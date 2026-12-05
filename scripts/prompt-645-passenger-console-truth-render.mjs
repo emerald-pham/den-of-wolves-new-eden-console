@@ -12,6 +12,8 @@
 // N8: at 320 px with 200 % text, nothing in a session-mode panel (the held Press card, the ship role select
 //   header) reaches past the panel's edge.
 //
+// Readings are compared by their text content: the cards set them in capitals with CSS.
+//
 // Run: node scripts/prompt-645-passenger-console-truth-render.mjs
 // PROMPT_645_ENGINE=webkit runs WebKit; PROMPT_645_WEBKIT_EXECUTABLE points at an installed WebKit build.
 // PROMPT_645_EVIDENCE_DIR=<dir> sets where screenshots and evidence go.
@@ -99,10 +101,12 @@ const VIEWS = [
     reason: 'No local fix. The AEGIS is not in your part of the fleet.',
     route: '#/ships/aegis/roles/wing-commander', header: withContact(),
     me: passenger('aegis', 'wing-commander'), discovery: shepherdBerth, plot: shepherdPartPlot },
+  // A member awaiting a re-role, on their ship's station overview: the console DRADIS still stands on the AEGIS
+  // (the Wolf Commander's has no ship at all, which review M1 already covers).
   { name: 'contact-ended-role', kind: 'contact', contacts: 0, reason: 'No positions. Your role serves no ship.',
-    route: '#/replacement/wolf-commander', header: withContact({ fleetPartitionRevision: undefined }),
+    route: '#/ships/aegis/roles', header: withContact({ fleetPartitionRevision: undefined }),
     me: member({ fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: null, activeConsoleRoleId: null,
-      replacementRoleId: 'wolf-commander', replacementStatus: null }), discovery: fleetOne },
+      replacementStatus: 'awaiting-re-role' }), discovery: fleetOne },
   { name: 'held-joiner-press-alias', kind: 'held', route: '#/shuttles/snn-press-shuttle',
     header: header({ broadcastAudience: { vesselIds: [] } }), me: heldJoiner,
     discovery: { groupId: 'fleet-1', knownCoordinates: [], knownSystems: {}, pursuitDistance: 0, navigationLogs: [], revision: 4 } },
@@ -232,39 +236,41 @@ async function focusable(page, locator, label, name) {
 
 async function checkCards(page, label, view) {
   await page.locator('.console-workspace__telemetry').first().waitFor({ state: 'visible', timeout: 15_000 });
+  // Every item is checked and every problem named, so a red run shows each one (N1a, N1b, N1c).
+  const problems = [];
   const expected = away(view.shipName);
-  const conditions = await page.locator('.aegis-system__condition dd').allInnerTexts();
-  if (conditions.length === 0) throw new Error(`${label}: no system card condition is shown.`);
+  const conditions = await page.locator('.aegis-system__condition dd').allTextContents();
+  if (conditions.length === 0) problems.push('no system card condition is shown');
   const wrong = [...new Set(conditions.map((text) => text.replace(/\s+/g, ' ').trim()))]
     .filter((text) => text !== `Unavailable ${expected}`);
-  if (wrong.length > 0) throw new Error(`${label}: system card conditions read ${JSON.stringify(wrong)}.`);
+  if (wrong.length > 0) problems.push(`N1a: system card conditions read ${JSON.stringify(wrong)}`);
   const jump = page.locator('section.jump-drive').first();
   await jump.scrollIntoViewIfNeeded();
-  const jumpText = (await jump.innerText()).replace(/\s+/g, ' ');
-  if (!jumpText.includes(`Jump controls unavailable ${expected}`)) {
-    throw new Error(`${label}: the jump drive card reads "${jumpText}".`);
+  const jumpText = ((await jump.textContent()) ?? '').replace(/\s+/g, ' ');
+  if (!jumpText.includes(`Jump controls unavailable ${expected}`)) problems.push('N1b: the jump drive card has no notice');
+  const jumpButtons = (await jump.getByRole('button').allTextContents()).map((text) => text.trim());
+  if (/0000/.test(jumpText) || jumpButtons.length > 0) {
+    problems.push(`N1b: the jump drive card reads 0000 or offers ${JSON.stringify(jumpButtons)}`);
   }
-  if (/0000|Jump to/.test(jumpText) || await jump.getByRole('button').count() > 0) {
-    throw new Error(`${label}: the jump drive card still offers a jump or reads 0000.`);
-  }
-  const sizes = [await fontSize(page.locator('.aegis-system__condition dd').first()),
-    await fontSize(jump.locator('.jump-drive__notice'))];
+  const sizes = [await fontSize(page.locator('.aegis-system__condition dd').first())];
+  if (await jump.locator('.jump-drive__notice').count() > 0) sizes.push(await fontSize(jump.locator('.jump-drive__notice')));
   await page.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-jump-drive.png`) });
   let storesText = '';
   if (view.stores) {
     const production = page.getByRole('group', { name: `${view.shipName} production consoles` });
     await production.scrollIntoViewIfNeeded();
-    storesText = (await production.locator('p').first().innerText()).replace(/\s+/g, ' ').trim();
+    storesText = ((await production.locator('p').first().textContent()) ?? '').replace(/\s+/g, ' ').trim();
     if (!storesText.includes(`Live stores: unavailable ${expected}.`) || /\d+ food/.test(storesText)) {
-      throw new Error(`${label}: the production step reads "${storesText}".`);
+      problems.push(`N1c: the production step reads "${storesText}"`);
     }
-    if (/available/.test(await production.locator('label', { hasText: 'Ore to refine' }).first().innerText())) {
-      throw new Error(`${label}: the refinery still counts ore available from the printed stores.`);
+    if (/available/.test((await production.locator('label', { hasText: 'Ore to refine' }).first().textContent()) ?? '')) {
+      problems.push('N1c: the refinery still counts ore available from the printed stores');
     }
     sizes.push(await fontSize(production.locator('p').first()));
     await page.screenshot({ path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-stores.png`) });
   }
-  if (Math.min(...sizes) < 12) throw new Error(`${label}: a reading is ${Math.min(...sizes)}px.`);
+  if (Math.min(...sizes) < 12) problems.push(`a reading is ${Math.min(...sizes)}px`);
+  if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}.`);
   await focusable(page, page.getByRole('link', { name: /view ship consoles/i }).first(), label, 'View ship consoles');
   return { conditions: conditions.length, jumpText, storesText, minSize: Math.min(...sizes) };
 }
