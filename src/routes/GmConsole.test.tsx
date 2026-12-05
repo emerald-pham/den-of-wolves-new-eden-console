@@ -6529,3 +6529,66 @@ it('#596 shows the facilitator the Wolf Commander targeting rerolls lost to a la
   expect(within(lost).getAllByRole('listitem').map((item) => item.textContent)).toEqual([rerolls]);
   expect(screen.queryByRole('region', { name: 'Boarding choices lost to a lapse' })).not.toBeInTheDocument();
 });
+
+// #645: the facilitator picks the Wolf threat's target part by its ships, never by its group id.
+it('names each target part in the facilitator threat controls by its ships, not its group id', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession, phase: 'active', currentTurn: 3,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 2, 'fleet-2': 7 },
+    turnPhase: { turn: 3, teamPhaseEndsAt: new Date(Date.now() - 1_000).toISOString(),
+      openAirspaceEndsAt: new Date(Date.now() + 300_000).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+  } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackWindow).mockImplementation((_id, onWindow) => {
+    onWindow({ status: 'resolved', turn: 2, revision: 2 });
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_id, onState) => {
+    onState({ status: 'resolved', turn: 2, attackNumber: 1, revision: 3, currentStep: 'resolved',
+      deadlineAt: new Date(Date.now()).toISOString(), airspaceLocked: false, parkedCraftIds: [], launchedCraftIds: [],
+      attackId: 'attack-1' } as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const controls = await screen.findByRole('region', { name: /cycle controls/i });
+  const group = within(controls).getByRole('combobox', { name: 'Target fleet group' });
+  expect(within(group).getAllByRole('option').map((option) => option.textContent))
+    .toEqual(['Select a fleet group', 'Part with AEGIS and Dione', 'Part with Shepherd']);
+});
+
+it('names the homing beacon\'s target part by its ships, not its group id', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
+    onReceipt({
+      type: 'wolf-action-receipt', status: 'committed', action: 'homing-beacon',
+      projectionRevision: 7, sessionId: 's1', requestId: 'wolf-beacon-1', cycle: 4,
+      actorUid: 'u2', actorRoleId: 'dione-engineer', phase: 'active', revision: 3,
+      idempotencyKey: 'wolf-beacon-1', auditId: 'wolf-homing-beacon-wolf-beacon-1',
+      groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
+      arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
+      newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+    });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
+  expect(receipt).toHaveTextContent('5143 // Part with AEGIS and Dione // eligible after cycle 5 starts');
+  expect(receipt).not.toHaveTextContent(/fleet-\d/i);
+});
