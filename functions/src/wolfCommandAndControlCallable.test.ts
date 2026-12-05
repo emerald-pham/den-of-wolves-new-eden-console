@@ -817,3 +817,34 @@ it('waits for the Admiral\'s charged Command and Control choice before Long Rang
       commandAndControl: { status: 'pending', actors: [{ uid: 'admiral-1', connected: true }] } },
   });
 });
+
+// #596 (596-A3, 0.5.97 boarding-lapse): Command and Control at targeting follows the same seat rule as
+// the other Battle Sheet choices. An operator whose seat the server opened after the lease lapsed is
+// not waited for; one the server still seats keeps the choice (R2).
+function targetingClock(): void {
+  session({
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2026-10-03T12:00:00.000Z', openAirspaceEndsAt: '2026-10-03T12:10:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+  });
+}
+it('goes on to Long Range without Command and Control once the server opened the seat of the EO whose lease lapsed (#596)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'long-range',
+    targetingCompletion: { commandAndControl: 'unavailable', reason: 'no-current-executive-officer' },
+  });
+});
+it('keeps targeting waiting for the Command and Control of an offline EO whose seat the server still holds (#596)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'targeting' });
+});
