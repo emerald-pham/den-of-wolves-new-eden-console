@@ -1916,7 +1916,7 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
 
   // #596 review S3: the table reads every boarding choice lost to a lapse, in the attack results that the
   // member attack view and the GM console show, as soon as it is recorded and in the resolved attack.
-  const lapseLines = (path: string, key: 'memberResults' | 'results' = 'memberResults') =>
+  const lapseLines = (path: string, key: 'memberResults' | 'results' | 'lapseResults' = 'memberResults') =>
     ((fields(path)[key] ?? []) as Fields[]).filter(({ sourceId }) => String(sourceId).startsWith('boarding-lapse-'))
       .map(({ sourceId, targetId, effect }) => ({ sourceId, targetId, effect }));
   const aegisLine = { sourceId: 'boarding-lapse-aegis-reroll', targetId: 'aegis',
@@ -1987,7 +1987,7 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     expect(lapseLines(attackPath)).toEqual([line]);
     // The attack is still declared, so the member projection comes from its own trigger.
     await syncWolfAttackAudienceProjection.run(firestoreEvent({ sessionId: 's1' }));
-    expect(lapseLines(`${sessionPath}/wolfAttackAudience/current`, 'results')).toEqual([line]);
+    expect(lapseLines(`${sessionPath}/wolfAttackAudience/current`, 'lapseResults')).toEqual([line]);
   });
 
   it('tells the table that nobody defended a ship whose crew all lost their fleet link', async () => {

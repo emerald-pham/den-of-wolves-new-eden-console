@@ -168,6 +168,19 @@ describe('Wolf attack DRADIS lines of choices lost to a lapse', () => {
   });
 });
 
+it('reads the lost Commander choices sent beside the results, in attack order (#596)', () => {
+  const rerolls = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  render(<WolfAttackDradisView view={view({ currentStep: 'boarding', range: null,
+    results: [result({ range: 'long' })],
+    lapseResults: [result({ range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null,
+      contactReference: 'Wolf Commander', effect: rerolls, outcome: {} })] })}
+  visibleTargetIds={['dione']} />);
+  const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem');
+  expect(items).toHaveLength(2);
+  expect(items[0]).toHaveTextContent(`Effect${rerolls}`);
+  expect(items[1]).toHaveTextContent('Missile hit');
+});
+
 describe('Wolf attack DRADIS live adapter', () => {
   it('subscribes to the supplied current session and rejects foreign or late session views', () => {
     const listeners: Array<{

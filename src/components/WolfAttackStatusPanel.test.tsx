@@ -129,6 +129,23 @@ it('says the Wolf Commander targeting rerolls were lost to a lapse, under Target
   expect(results).not.toHaveTextContent('Committed effect recorded');
 });
 
+// #596: the lines only newer tabs read arrive in `lapseResults`; the attack status reads them in attack order.
+it('reads the lost Commander choices sent beside the results, in attack order', () => {
+  const rerolls = 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them';
+  const lead = 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing';
+  const relocation = 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation';
+  const line = (range: 'targeting' | 'boarding' | 'long', sourceId: string, targetId: string | null,
+    contactReference: string, effect: string) => ({ range, sourceId, targetId, bearing: null, contactReference, effect,
+    outcome: {}, serverTime: '2026-10-04T09:58:00.000Z' });
+  render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding', range: null,
+    results: [line('boarding', 'boarding-lapse-pallas-relocation', 'aegis', 'Pallas', relocation)],
+    lapseResults: [line('targeting', 'targeting-lapse-commander-rerolls', null, 'Wolf Commander', rerolls),
+      line('boarding', 'boarding-lapse-commander', null, 'Wolf Commander', lead)] }} />);
+  const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem');
+  expect(items.map((item) => item.textContent)).toEqual([`Targeting${rerolls}`, `Boarding${lead}`,
+    `Boarding${relocation}`]);
+});
+
 // Table parity (A4): the AEGIS Battle Sheet goes to the battle table with the
 // AEGIS (Player's Guide, "Wolf Attacks"; AEGIS Battle Sheet). A part without the
 // AEGIS fights without it, and its attack view says why. The reader's own part

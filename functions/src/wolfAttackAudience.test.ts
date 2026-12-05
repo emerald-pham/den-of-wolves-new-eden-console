@@ -107,8 +107,28 @@ describe('Wolf attack audience projection', () => {
   it('publishes the targetless lines of Wolf Commander choices lost to a lapse (#596)', () => {
     const view = projectWolfAttackMemberView({ sessionId: 'session-1',
       state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
-    expect(view.results).toEqual(lapseLines.map(({ range, sourceId, targetId, bearing, contactReference, effect, outcome,
-      serverTime }) => ({ range, sourceId, targetId, bearing, contactReference, effect, outcome, serverTime })));
+    const published = lapseLines.map(({ range, sourceId, targetId, bearing, contactReference, effect, outcome,
+      serverTime }) => ({ range, sourceId, targetId, bearing, contactReference, effect, outcome, serverTime }));
+    // A member tab built before 0.5.97 rejects a view whose results hold a line it cannot read, so these
+    // travel in `lapseResults`, a field older tabs drop, and `results` keeps the shapes they read.
+    expect(view.results).toEqual([]);
+    expect(view.lapseResults).toEqual(published);
+    expect(isWolfAttackMemberView(view)).toBe(true);
+    expect(isWolfAttackMemberView({ ...view, results: published, lapseResults: undefined })).toBe(false);
+  });
+  it('keeps the lines older member tabs read in results, beside the lines only newer tabs read (#596)', () => {
+    const relocation = { status: 'committed', range: 'boarding', sourceId: 'boarding-lapse-pallas-relocation',
+      targetId: 'aegis', bearing: null, contactReference: 'Pallas',
+      effect: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation',
+      outcome: {}, serverTime: '2026-10-02T19:35:00.000Z' };
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: [lapseLines[1], ...hiddenAttack.memberResults, lapseLines[0], relocation] },
+      serverTime: '2026-10-02T19:40:00.000Z' });
+    expect(view.results.map((result) => result.sourceId)).toEqual(['aegis:missile-launchers', 'boarding-lapse-pallas-relocation']);
+    expect(view.results.every((result) => typeof result.targetId === 'string' &&
+      ['long', 'medium', 'short', 'boarding'].includes(result.range))).toBe(true);
+    expect(view.lapseResults?.map((result) => result.sourceId))
+      .toEqual(['targeting-lapse-commander-rerolls', 'boarding-lapse-commander']);
     expect(isWolfAttackMemberView(view)).toBe(true);
   });
   it.each([
