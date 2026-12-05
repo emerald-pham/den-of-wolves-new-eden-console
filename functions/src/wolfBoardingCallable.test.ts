@@ -1912,4 +1912,77 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: { status: 'unavailable',
       reason: 'no-current-crew-actor', securityTeams: 0, actorUid: 'server', lapsedUids: ['xo-1'] } } });
   });
+
+  // #596 review S3: the table reads every boarding choice lost to a lapse, in the attack results that the
+  // member attack view and the GM console show, as soon as it is recorded and in the resolved attack.
+  const lapseLines = (path: string, key: 'memberResults' | 'results' = 'memberResults') =>
+    ((fields(path)[key] ?? []) as Fields[]).filter(({ sourceId }) => String(sourceId).startsWith('boarding-lapse-'))
+      .map(({ sourceId, targetId, effect }) => ({ sourceId, targetId, effect }));
+  const aegisLine = { sourceId: 'boarding-lapse-aegis-reroll', targetId: 'aegis',
+    effect: 'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it' };
+  const pallasLine = { sourceId: 'boarding-lapse-pallas-reroll', targetId: 'aegis',
+    effect: 'Pallas boarding reroll unavailable; its holder lost their fleet link before choosing it' };
+
+  it('tells the table that the AEGIS and Pallas rerolls were lost to a lapse when boarding resolves in the same run', async () => {
+    completeBoardingFixture();
+    await skipCommanderAndRelocation();
+    await crewDefence(2);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    expect(lapseLines(attackPath)).toEqual([aegisLine, pallasLine]);
+    expect(lapseLines(`${sessionPath}/wolfAttackAudience/current`, 'results')).toEqual([aegisLine, pallasLine]);
+  });
+
+  it('tells the table about the lost rerolls while boarding still waits, and once in the resolved attack', async () => {
+    completeBoardingFixture();
+    patch(sessionPath, { shipResources: { aegis: { securityTeams: 22 } } });
+    await special('commander-1', { kind: 'commander', targetShipId: 'aegis' }, 'review-commander');
+    await special('xo-1', { kind: 'relocation', craftId: 'pallas', targetShipId: null,
+      expectedControlRevision: 0 }, 'review-no-relocation');
+    await crewDefence(22);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ status: 'declared', boardingCommanderRulingRequiredTarget: 'aegis' });
+    expect(lapseLines(attackPath)).toEqual([aegisLine, pallasLine]);
+    put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
+    put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+    await special('gm-1', { kind: 'commander-ruling', targetShipId: 'aegis', rulingText: 'Explicit current ruling.' },
+      'review-commander-ruling', 'gm-instance');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    expect(lapseLines(attackPath)).toEqual([aegisLine, pallasLine]);
+  });
+
+  it('tells the table that the Commander, the Pallas relocation, the Militia Leader and the crew defence were lost to lapses', async () => {
+    completeBoardingFixture();
+    seatMilitia();
+    lapse('commander-1');
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(lapseLines(attackPath)).toEqual([
+      { sourceId: 'boarding-lapse-commander', targetId: 'aegis',
+        effect: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing' },
+      { sourceId: 'boarding-lapse-pallas-relocation', targetId: 'aegis',
+        effect: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation' },
+    ]);
+    // The Militia Leader aboard still defends for the ship, then lapses before using their own dice.
+    await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'militia-crew-defence',
+      expectedTurn: 1, expectedRevision: fields(attackPath).revision, targetShipId: 'aegis', securityTeams: 0 }, 'militia-1'));
+    lapse('militia-1');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(lapseLines(attackPath).at(-1)).toEqual({ sourceId: 'boarding-lapse-militia', targetId: 'aegis',
+      effect: 'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them' });
+  });
+
+  it('tells the table that nobody defended a ship whose crew all lost their fleet link', async () => {
+    completeBoardingFixture();
+    await skipCommanderAndRelocation();
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(lapseLines(attackPath)).toEqual([{ sourceId: 'boarding-lapse-defence', targetId: 'aegis',
+      effect: 'No Security Teams defended; the crew aboard lost their fleet link before choosing' }]);
+  });
 });
