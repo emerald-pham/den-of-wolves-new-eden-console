@@ -52,6 +52,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 import { repairConsolesFromPhilia } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
 import { planFleetTaxiTransfer } from './fleetGroupOperations';
+import type { FleetGroupRecord } from './fleetGroups';
 
 const command = {
   sessionId: 's1', requestId: 'repair-1', expectedControlRevision: 2,
@@ -483,7 +484,7 @@ it('refuses a Philia repair from a Dione Engineer console a scout taxi carried i
 // Dione Engineer console and for the ship the Philia is docked with.
 describe('a Philia repair checks the holder\'s own part of a split fleet (#645)', () => {
   const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
-  function splitFleet(dockShipId: string, holderGroupId: string, parts: readonly Fields[]): void {
+  function splitFleet(dockShipId: string, holderGroupId: string, parts: readonly (Fields | FleetGroupRecord)[]): void {
     const session = mock.documents.get('sessions/s1')!;
     put('sessions/s1', { ...session, fleetPartitionRevision: 1, activeVesselIds: ['dione', 'aegis', 'shepherd'],
       shuttleDockings: [{ shuttleId: 'philia', shipId: dockShipId, dockedAt: 'now' }],
@@ -491,7 +492,7 @@ describe('a Philia repair checks the holder\'s own part of a split fleet (#645)'
       shipResources: { ...session.shipResources as Fields,
         aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 12, securityTeams: 9 } } });
     put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, fleetGroupId: holderGroupId });
-    for (const part of parts) put(`sessions/s1/fleetGroups/${part.id as string}`, part);
+    for (const part of parts) put(`sessions/s1/fleetGroups/${part.id as string}`, { ...part } as Fields);
   }
   const aegisRepair = { ...command, requestId: 'split-repair', expectedHostShipId: 'aegis', systemIds: ['reactor'] };
 
@@ -517,7 +518,7 @@ describe('a Philia repair checks the holder\'s own part of a split fleet (#645)'
   });
 
   it('commits once a scout taxi carries the holder back aboard Dione, and not before', async () => {
-    const before = [
+    const before: FleetGroupRecord[] = [
       { id: 'fleet-1', vesselIds: ['dione', 'aegis'], memberUids: ['crew-1'], memberShipIds: { 'crew-1': 'dione' } },
       { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['pilot', 'holder'],
         memberShipIds: { pilot: 'shepherd', holder: 'shepherd' } },
