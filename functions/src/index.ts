@@ -35713,18 +35713,20 @@ function wolfEscortSourceId(value: unknown): WolfEscortSourceId | null {
 }
 
 function requireWolfEscortActor(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
-  groupSnapshot: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
+  groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   if (sourceId === 'maliades') requireDioneEngineer(player); else requirePdfColonel(player);
-  requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, sourceId);
+  requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, attack, sourceId);
 }
 
 /**
  * The escort owner's authority beyond its bound console: the role is active
  * in this session, the owner is aboard the current host ship, holds Maliades
- * when it is the source, and the host is usable.
+ * when it is the source, and the host is usable. While the fleet is split, the
+ * host must also be in the part the attack targets (#648 audience; #645 risk
+ * review S1), so a spared escort owner reads and commits nothing of it.
  */
 function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
-  groupSnapshot: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
+  groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   const roleId = sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel';
   const shipId = sourceId === 'maliades' ? 'dione' : 'refinery-124';
   if (player.id !== uid || !sessionActiveRoleIds(session).includes(roleId)) {
@@ -35742,6 +35744,7 @@ function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: Docu
       throw new HttpsError('permission-denied', 'Current Maliades custody is required.');
     }
   }
+  requireWolfAttackDefenderShip(attack, shipId);
   requireUsableShip(session, shipId);
 }
 
@@ -35789,7 +35792,7 @@ export const getWolfEscortRangeActionChoice = onCall<{ sessionId?: unknown; sour
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-    requireWolfEscortActor(session, player, uid, group, sourceId);
+    requireWolfEscortActor(session, player, uid, group, attack, sourceId);
     const inputs = requireWolfRangeState(session, attack, range);
     const state = wolfEscortRangeState(session, attack, pdfWing, sourceId, inputs.turn);
     const choice = wolfEscortChoice(attack, range, sourceId);
@@ -35880,7 +35883,7 @@ export const commitWolfEscortRangeActionChoice = onCall<{
         authorize: async () => {
           requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-          requireWolfEscortOwnerAuthority(session, player, uid, group, sourceId);
+          requireWolfEscortOwnerAuthority(session, player, uid, group, attack, sourceId);
         },
         // The declared attack at the requested range step; the step checks the escort launched.
         wolfAttackException: () => { rangeInputs(); },

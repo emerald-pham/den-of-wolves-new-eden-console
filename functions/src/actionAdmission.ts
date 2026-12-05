@@ -762,7 +762,9 @@ export const ACTION_ADMISSION = {
       'also match; no GM path.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the escort role must be ' +
-      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.',
+      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.' +
+      ' While the fleet is split, the host ship must be in the part the attack targets (#648 audience;' +
+      ' #645 risk review S1).',
   },
   commitWolfFighterRangeActionChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1402,7 +1404,9 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Active Dione Engineer (Maliades) or P.D.F. Colonel (escort wing) console, role ' +
       'active in the session, berth aboard Dione or Refinery 124, and for Maliades current shuttle ' +
-      'custody (holderUid); host ship not in mutiny; read-only projection.',
+      'custody (holderUid); host ship not in mutiny; read-only projection. While the fleet is split, ' +
+      'refuses a host ship outside the attacked part (#648 audience; #645 risk review S1), as the ' +
+      'defenders\' own views do.',
   },
   getWolfFighterRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
