@@ -792,7 +792,8 @@ export interface WolfAttackDecisionActor {
 
 /** Stable member-safe Wolf-attack endpoint; private dice and composition never cross this shape. */
 export interface WolfAttackMemberResult {
-  readonly range: 'long' | 'medium' | 'short' | 'boarding';
+  /** `targeting` carries only a targeting choice lost to a lapse (#596). */
+  readonly range: 'long' | 'medium' | 'short' | 'boarding' | 'targeting';
   readonly sourceId: string;
   readonly targetId: string | null;
   readonly bearing: number | null;

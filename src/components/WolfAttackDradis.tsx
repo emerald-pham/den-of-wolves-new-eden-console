@@ -111,7 +111,8 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
             {results.map(({ result, target, contact }, index) => (
               <li className="wolf-attack-dradis__result" key={index}>
                 <div className="wolf-attack-dradis__result-header">
-                  <span>{result.range === 'boarding' ? 'Boarding' : `${result.range} range`}</span>
+                  <span>{result.range === 'boarding' ? 'Boarding' : result.range === 'targeting' ? 'Targeting'
+                    : `${result.range} range`}</span>
                   <span className="wolf-attack-dradis__committed">Committed</span>
                 </div>
                 <dl className="wolf-attack-dradis__values">

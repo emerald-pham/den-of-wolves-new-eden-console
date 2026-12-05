@@ -10,7 +10,8 @@ export type WolfAttackPublicStep = typeof WOLF_ATTACK_PUBLIC_STEPS[number];
 export type WolfAttackPublicRange = 'long' | 'medium' | 'short' | null;
 
 export interface WolfAttackMemberResult {
-  readonly range: 'long' | 'medium' | 'short' | 'boarding';
+  /** `targeting` carries only a targeting choice lost to a lapse (#596). */
+  readonly range: 'long' | 'medium' | 'short' | 'boarding' | 'targeting';
   readonly sourceId: string;
   readonly targetId: string | null;
   readonly bearing: number | null;
@@ -158,19 +159,21 @@ function targetlessSupportResult(value: Record<string, unknown>): boolean {
 }
 
 /** #596 (596-A3): a choice lost to a lapse before it named a target has no target to publish. */
-const TARGETLESS_LAPSE_SOURCES: Readonly<Record<string, string>> = {
-  'boarding-lapse-commander': 'Wolf Commander',
+const TARGETLESS_LAPSE_SOURCES: Readonly<Record<string, readonly [range: string, contactReference: string]>> = {
+  'boarding-lapse-commander': ['boarding', 'Wolf Commander'],
+  'targeting-lapse-commander-rerolls': ['targeting', 'Wolf Commander'],
 };
 
 function targetlessLapseResult(value: Record<string, unknown>): boolean {
-  return typeof value.sourceId === 'string' && Object.hasOwn(TARGETLESS_LAPSE_SOURCES, value.sourceId) &&
-    value.range === 'boarding' && value.targetId === null && value.bearing === null &&
-    value.contactReference === TARGETLESS_LAPSE_SOURCES[value.sourceId] &&
-    record(value.outcome) && Object.keys(value.outcome).length === 0;
+  const source = typeof value.sourceId === 'string' && Object.hasOwn(TARGETLESS_LAPSE_SOURCES, value.sourceId)
+    ? TARGETLESS_LAPSE_SOURCES[value.sourceId] : undefined;
+  return source !== undefined && value.range === source[0] && value.targetId === null && value.bearing === null &&
+    value.contactReference === source[1] && record(value.outcome) && Object.keys(value.outcome).length === 0;
 }
 
 function resultProjection(value: unknown): WolfAttackMemberResult | undefined {
-  const range = record(value) ? canonicalRange(value.range) : undefined;
+  const range = record(value) ? canonicalRange(value.range) ??
+    (value.range === 'targeting' && targetlessLapseResult(value) ? 'targeting' : undefined) : undefined;
   if (!record(value) || value.status !== 'committed' || range === undefined ||
       typeof value.sourceId !== 'string' || value.sourceId.length < 1 || value.sourceId.length > 128 ||
       !((typeof value.targetId === 'string' && value.targetId.length >= 1 && value.targetId.length <= 128) ||

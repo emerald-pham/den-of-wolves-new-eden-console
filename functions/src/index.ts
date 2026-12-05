@@ -28846,6 +28846,20 @@ async function readWolfLapsedOperatorUids(
  * the sweep marked them disconnected (Leave clears the replacement role, and Kick is handled apart).
  * A missing seat record names no one. It includes the Battle Sheet operator's lapsed holders.
  */
+/**
+ * #596 (596-A3): a replacement-role holder (Wolf Commander, Rosal Militia Leader) has no seat, so they
+ * lapse once the presence sweep marked them disconnected. Leave clears the role instead.
+ */
+function isLapsedReplacementHolder(player: DocumentSnapshot | undefined): boolean {
+  return !!player && player.get('role') === 'player' && typeof player.get('replacementRoleId') === 'string' &&
+    !isActiveSessionMember(player) && player.get('connected') === false;
+}
+
+/** #596 (596-A3): the marker the server records when every assigned Wolf Commander lapsed at targeting. */
+function wolfCommanderRerollsLapsedRequestId(turn: number): string {
+  return `wolf-commander-rerolls-lapsed-${turn}`;
+}
+
 async function readWolfBoardingLapsedUids(
   tx: Transaction,
   sessionId: string,
@@ -29862,7 +29876,11 @@ function wolfAttackDecisionSummary(
     );
     const marker = state.get('commanderRerollCompletion');
     const waitingForChoice = currentStep === WOLF_ATTACK_DECLARATION_STEP && completion === 'pending';
-    commander = waitingForChoice
+    // #596 (596-A3): the server recorded the rerolls unused because every Commander lapsed.
+    const lapsedRerolls = isRecord(marker) && marker.turn === turn && marker.actorUid === 'server' &&
+      marker.requestId === wolfCommanderRerollsLapsedRequestId(turn as number);
+    commander = lapsedRerolls ? { status: 'unavailable', actors: [] }
+      : waitingForChoice
       ? { status: 'pending', actors: commanders.map(actor) }
       : completion === 'record-no-commander'
         ? { status: 'pending', actors: [], reason: 'no-configured-commander' }
@@ -31122,7 +31140,32 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       const completion = commanderRerollsCompletionDecision(
         state.get('commanderRerollCompletion'), inputs.turn, inputs.revision, assignedCommanders,
       );
-      if (completion === 'pending') return;
+      if (completion === 'pending') {
+        // #596 (596-A3): once every assigned Commander lapsed, their rerolls are recorded unused. The
+        // finish marker closes the window for good, so a return cannot reopen it. Every read is done.
+        if (assignedCommanders.length === 0 || !assignedCommanders.every((uid) =>
+          isLapsedReplacementHolder(players.docs.find((player) => player.id === uid)))) return;
+        const nextRevision = inputs.revision + 1;
+        const requestId = wolfCommanderRerollsLapsedRequestId(inputs.turn);
+        const committedAt = new Date().toISOString();
+        tx.update(stateRef, {
+          revision: nextRevision,
+          commanderRerollCompletion: { status: 'finished', turn: inputs.turn, revision: nextRevision,
+            actorUid: 'server', requestId },
+          memberResults: [...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
+            { status: 'committed', range: 'targeting', sourceId: 'targeting-lapse-commander-rerolls', targetId: null,
+              bearing: null, contactReference: 'Wolf Commander',
+              effect: 'Wolf Commander targeting rerolls unused; the Commander lost their fleet link before choosing them',
+              outcome: {}, serverTime: committedAt }],
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(db.doc(`${stateRef.path}/audit/${requestId}`), {
+          type: 'wolf-commander-targeting-unavailable', turn: inputs.turn, revision: nextRevision,
+          actorUid: 'server', requestId, reason: 'commander-lapsed', lapsedUids: [...assignedCommanders],
+          generatedAt: committedAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        return;
+      }
       let usedRedirect: AegisCommandAndControlUse | undefined;
       try {
         usedRedirect = currentAegisCommandAndControlRedirect(

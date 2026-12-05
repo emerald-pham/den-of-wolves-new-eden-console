@@ -3338,20 +3338,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   </>}
                 </section>;
               })()}
-              {/* #596 (596-A3, review S3): the facilitator reads each boarding choice lost to a lapse. */}
-              {wolfAttackState && (() => {
+              {/* #596 (596-A3, review S3): the facilitator reads each targeting and boarding choice lost to a lapse. */}
+              {wolfAttackState && ([['targeting', 'Targeting'], ['boarding', 'Boarding']] as const).map(([stage, label]) => {
                 const lost = (wolfAttackState.memberResults ?? []).flatMap((row) => {
                   if (typeof row !== 'object' || row === null) return [];
                   const { sourceId, range, effect } = row as Record<string, unknown>;
-                  return range === 'boarding' && typeof sourceId === 'string' && sourceId.startsWith('boarding-lapse-') &&
+                  return range === stage && typeof sourceId === 'string' && sourceId.startsWith(`${stage}-lapse-`) &&
                     typeof effect === 'string' ? [effect] : [];
                 });
                 if (lost.length === 0) return null;
-                return <section className="gm-event-alert" aria-label="Boarding choices lost to a lapse">
-                  <p>Boarding // choices lost to a lapse</p>
+                return <section key={stage} className="gm-event-alert" aria-label={`${label} choices lost to a lapse`}>
+                  <p>{label} // choices lost to a lapse</p>
                   <ul>{lost.map((effect, index) => <li key={index}>{effect}</li>)}</ul>
                 </section>;
-              })()}
+              })}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}
