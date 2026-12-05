@@ -5371,3 +5371,65 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.97, found in #645 round 3): in WebKit on a 320 px phone with 200% text, the
+// elected President's office scrolled 94px sideways: the President workspace's heading and
+// paragraphs reached x = 414, wherever the President stood. The Dione President station
+// shows the same workspace. Checked in the real app shell in both engines, on phones, a wide
+// desktop and a short landscape phone, at default and 200% text, with the longest record
+// choice chosen: nothing reaches past the screen, words stay whole, each select shows its
+// whole choice, and the route keeps a visible, focusable way back.
+const presidentSession = (roleId) => {
+  const state = preparedSession(roleId);
+  return {...state, session: {...state.session, currentMemberIsPresident: true,
+    activeRoleIds: ['admiral', 'dione-captain', 'dione-president', 'icebreaker-captain'],
+    activeVesselIds: ['aegis', 'dione', 'icebreaker'], shipUnrest: {icebreaker: 2}}};
+};
+const PRESIDENT_PAGES = [
+  {name: 'president-office', route: '/president', state: presidentSession('icebreaker-captain'),
+    ready: '.president-office .president-workspace', back: {name: 'Back to stations'}},
+  {name: 'dione-president-console', route: '/ships/dione/roles/dione-president', state: presidentSession('dione-president'),
+    ready: '.console-workspace .president-workspace', back: {name: /view ship consoles/i}},
+];
+const PRESIDENT_VIEWPORTS = [NARROW_PHONE, PHONE, DESKTOP, {width: 844, height: 390}];
+
+async function presidentWorkspaceProblems(engine, engineName) {
+  const problems = [];
+  for (const target of PRESIDENT_PAGES) {
+    for (const viewport of PRESIDENT_VIEWPORTS) {
+      for (const rootFontSize of ['16px', '32px']) {
+        await withConsolePage(target, viewport, async (page) => {
+          const at = `${engineName} ${target.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          // The longest record choice, chosen the way a player's pick reaches React.
+          await page.evaluate(async () => {
+            const select = document.querySelector('#president-action-kind');
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'address');
+            select.dispatchEvent(new Event('change', {bubbles: true}));
+            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          });
+          await page.screenshot({path: `${EVIDENCE}/${target.name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          const {scroll, reaching} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: scrolls ${scroll}px sideways (${reaching.slice(0, 6).join('; ')})`);
+          const splits = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.president-office, .president-workspace'));
+          if (splits.length > 0) problems.push(`${at}: splits ${splits.slice(0, 6).map(shownSplit).join('; ')}`);
+          problems.push(...(await measureChosenText(page, '.president-workspace')).map((problem) => `${at}: ${problem}`));
+          const back = page.getByRole('link', target.back).first();
+          if (!(await back.isVisible())) problems.push(`${at}: no visible way back`);
+          else {
+            await back.focus();
+            if (!(await back.evaluate((element) => element === document.activeElement))) problems.push(`${at}: the way back takes no focus`);
+          }
+        }, {rootFontSize, engine});
+      }
+    }
+  }
+  return problems;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} with default and 200% text on phones, a wide desktop and a short landscape phone, the President's office and the Dione President console keep the President workspace on screen in whole words (#617)`,
+    async () => {
+      const problems = await presidentWorkspaceProblems(engineName === 'chromium' ? browser : webkitBrowser, engineName);
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
