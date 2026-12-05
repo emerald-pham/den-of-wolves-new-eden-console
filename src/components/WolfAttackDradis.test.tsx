@@ -341,3 +341,30 @@ it('names an aftermath source by its readable name (#617)', () => {
   ] })} visibleTargetIds={['dione']} />);
   expect(screen.getByRole('listitem')).toHaveTextContent(/Source\s*Doctor \/\/ Medical Aid/);
 });
+
+// #617 round 3: a finished attack's headline reads when its resolution committed (the records the
+// server writes with the resolution), not the view's last projection time; with no such record it
+// reads "Committed" with no time.
+describe('Wolf attack DRADIS resolution time (#617)', () => {
+  const finished = (results: WolfAttackMemberView['results']) => view({ status: 'resolved', currentStep: 'resolved',
+    serverTime: '2026-10-04T12:30:00.000Z', results });
+
+  it('heads a finished attack with its resolution commit time', () => {
+    const { container } = render(<WolfAttackDradisView view={finished([
+      result({ range: 'boarding', sourceId: 'wolf-attack-damage', contactReference: 'dione damage record',
+        serverTime: '2026-10-04T12:20:00.000Z' }),
+      result({ range: 'boarding', sourceId: 'doctor-medical-aid', contactReference: 'dione medical-aid result',
+        serverTime: '2026-10-04T12:25:00.000Z' }),
+    ])} visibleTargetIds={['dione']} />);
+    const headline = container.querySelector('.wolf-attack-dradis__stamp');
+    expect(headline).toHaveTextContent(/^Committed \/\/ /);
+    expect(headline?.querySelector('time')?.dateTime).toBe('2026-10-04T12:20:00.000Z');
+  });
+
+  it('heads a finished attack with no time when no resolution record carries one', () => {
+    const { container } = render(<WolfAttackDradisView view={finished([result()])} visibleTargetIds={['dione']} />);
+    const headline = container.querySelector('.wolf-attack-dradis__stamp');
+    expect(headline).toHaveTextContent(/^Committed$/);
+    expect(headline?.querySelector('time')).toBeNull();
+  });
+});
