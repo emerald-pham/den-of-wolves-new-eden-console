@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { localGmAccessConfiguration, grantLocalGmAccess } from './local-gm-access.mjs';
+import { seedEmulatorGmAccess } from './emulator-gm-access.mjs';
 const env = Object.fromEntries((await readFile('.env.emulators.local','utf8')).trim().split('\n').map(line=>line.split('=')));
 const projectId = process.env.VITE_FIREBASE_PROJECT_ID;
 const config = localGmAccessConfiguration('serve', {...env,VITE_LOCAL_GM_ACCESS:'1',VITE_FIREBASE_PROJECT_ID:projectId});
@@ -27,6 +28,9 @@ const sessionId = created.body.result.session.id;
 const claim = {sessionId,instanceId:'local-native-gm',name:'Local native GM',deviceLabel:'Local emulator validation'};
 const unseeded = await call('claimGmInstance',claim);
 assert.equal(unseeded.body.error.status,'PERMISSION_DENIED');
+const unconfigured = await call('loginGmAccess',{password:'not-a-gm-password'});
+assert.equal(unconfigured.body.error.status,'FAILED_PRECONDITION', 'GM login fails closed until serverConfig/gmAccess exists.');
+await seedEmulatorGmAccess({firestorePort:config.firestorePort,projectId});
 const wrongPassword = await call('loginGmAccess',{password:'not-a-gm-password'});
 assert.equal(wrongPassword.body.error.status,'PERMISSION_DENIED');
 const clientWrite = await fetch(`http://127.0.0.1:${config.firestorePort}/v1/projects/${projectId}/databases/(default)/documents/gmAccess/${localId}`, {

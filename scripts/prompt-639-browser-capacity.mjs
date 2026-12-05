@@ -14,6 +14,7 @@ import { connectFirestoreEmulator, doc, getDoc, getFirestore } from 'firebase/fi
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { EMULATOR_GM_PASSWORD, seedEmulatorGmAccess } from './emulator-gm-access.mjs';
 import {
   coordinationFilePath,
   readCoordinationState,
@@ -320,10 +321,11 @@ try {
 
   await owner.call('elevateToGm', { sessionId, targetUid: owner.uid });
   evidence.stage = 'configuring-session';
-  await owner.call('loginGmAccess', { password: 'bananasplit' });
+  await seedEmulatorGmAccess({ firestorePort: ports.firestore, projectId });
+  await owner.call('loginGmAccess', { password: EMULATOR_GM_PASSWORD });
   await owner.call('claimGmInstance', { sessionId, instanceId: 'p639-bridge', name: 'P639 Bridge', deviceLabel: 'P639 capacity' });
   await owner.call('elevateToGm', { sessionId, targetUid: gm2.uid });
-  await gm2.call('loginGmAccess', { password: 'bananasplit' });
+  await gm2.call('loginGmAccess', { password: EMULATOR_GM_PASSWORD });
   await gm2.call('claimGmInstance', { sessionId, instanceId: 'p639-observer', name: 'P639 Observer', deviceLabel: 'P639 capacity' });
   const setup = await owner.call('confirmSetup', {
     sessionId, instanceId: 'p639-bridge', requestId: `p639-setup-${randomUUID()}`, expectedSetupRevision: 0,

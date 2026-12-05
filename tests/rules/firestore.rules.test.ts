@@ -237,6 +237,24 @@ beforeEach(async () => {
 
 const as = (uid: string) => env.authenticatedContext(uid).firestore();
 
+describe('server-only GM access configuration', () => {
+  it('denies every client read, listing and write of serverConfig/gmAccess', async () => {
+    const digest = { passwordSha256: '6bf3552f42035f58d855c076cc36110a5b817a2f36a6da926697c8e5d7d06632' };
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'serverConfig/gmAccess'), digest);
+    });
+
+    for (const client of [as('alice'), as('gm1'), env.unauthenticatedContext().firestore()]) {
+      await assertFails(getDoc(doc(client, 'serverConfig/gmAccess')));
+      await assertFails(getDocs(collection(client, 'serverConfig')));
+      await assertFails(setDoc(doc(client, 'serverConfig/gmAccess'), digest));
+      await assertFails(updateDoc(doc(client, 'serverConfig/gmAccess'), digest));
+      await assertFails(deleteDoc(doc(client, 'serverConfig/gmAccess')));
+      await assertFails(setDoc(doc(client, 'serverConfig/other'), digest));
+    }
+  });
+});
+
 describe('Commissar purge private authority boundary', () => {
   it('allows only the live exact captain or Commissar projection and denies raw state/listing', async () => {
     await assertSucceeds(getDoc(doc(as('captain'), `${SESSION}/commissarPurgeAuthority/captain`)));
