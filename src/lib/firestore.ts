@@ -2090,7 +2090,7 @@ function aegisWeaponsFired(value: unknown): { range: WolfAttackRange; hits: numb
     for (const roll of dice) {
       if (typeof roll !== 'object' || roll === null) return [];
       const { actionId, successes } = roll as Record<string, unknown>;
-      if (!weaponActionIds.includes(actionId)) continue;
+      if (typeof actionId !== 'string' || !weaponActionIds.includes(actionId)) continue;
       if (!Number.isSafeInteger(successes) || (successes as number) < 0) return [];
       hits += successes as number;
     }
