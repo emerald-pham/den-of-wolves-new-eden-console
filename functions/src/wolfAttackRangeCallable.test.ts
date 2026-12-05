@@ -4261,6 +4261,74 @@ it('names an Admiral whose seat the server opened after their lease lapsed as ab
       range: { range: 'short-range', status: 'pending', actors: [], reason: 'no-current-admiral' } } });
 });
 
+// #596 (596-A3, review R-S1): locked dice wait on their holder only while the
+// server still holds the holder's seat. Once the presence sweep opened it after
+// the lease lapsed, nobody holds the Battle Sheet for them, as after a
+// replacement role, so the facilitator's Release range opens and commits.
+it.each([
+  { seat: 'opened by the server', status: 'open', holderUid: null, reason: 'lock-holder-not-operator', actors: [] },
+  { seat: 'still held', status: 'claimed', holderUid: 'xo-1', reason: 'lock-holder-away',
+    actors: [{ uid: 'xo-1', connected: false }] },
+] as const)('names an offline lock holder whose seat is $seat as $reason (#596 596-A3)',
+  async ({ status, holderUid, reason, actors }) => {
+    await commitWolfRangeActionChoice.run(request({
+      sessionId: 's1', requestId: `lock-long-596-${status}`, expectedTurn: 1, expectedRevision: 4,
+      range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+    }));
+    const seated = testState.documents.get('sessions/s1/players/xo-1')!;
+    put('sessions/s1/players/xo-1', { ...seated, connected: false });
+    put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status, holderUid,
+      ...(status === 'open' ? { claimedAt: null } : {}) });
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+      rangeDecisions: { 'long-range': { status: 'locked', actorUid: 'xo-1' } },
+      decisionSummary: { range: { range: 'long-range', status: 'targets-required', actors, reason } } });
+  });
+
+it('releases dice locked by an operator whose seat the server opened after their lease lapsed (#596 596-A3)', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-596-lapsed', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
+  put('sessions/s1/gmInstances/gm-1', { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  const seated = testState.documents.get('sessions/s1/players/xo-1')!;
+  // What expireStalePlayers writes once the lease lapsed: offline, binding and console kept, seat opened.
+  put('sessions/s1/players/xo-1', { ...seated, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const held = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+
+  await expect(releaseWolfRangeLock.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-after-lapse', expectedTurn: 1,
+    expectedRevision: held.revision as number, range: 'long-range',
+  }, 'gm-1'))).resolves.toMatchObject({
+    status: 'committed', fromStep: 'long-range', currentStep: 'medium-range', committedContacts: 0 });
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
+// #596 (596-A3, review N6): the Enriched Warheads choice waits on an offline
+// Executive Officer only while the server still holds their seat. Once the
+// presence sweep opened it after the lease lapsed, targeting stops waiting.
+it.each([
+  { seat: 'opened by the server', status: 'open', holderUid: null, step: 'long-range',
+    expected: { status: 'unavailable', actors: [] } },
+  { seat: 'still held', status: 'claimed', holderUid: 'xo-1', step: 'targeting',
+    expected: { status: 'pending', actors: [{ uid: 'xo-1', connected: false }] } },
+] as const)('reads the Enriched Warheads choice of an offline EO whose seat is $seat as $expected.status (#596 596-A3)',
+  async ({ status, holderUid, step, expected }) => {
+    enrichedWarheadFixture();
+    put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
+    put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status, holderUid,
+      ...(status === 'open' ? { claimedAt: null } : {}) });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    // Past the warhead hold, this fixture's uncharged sources pass and targeting goes on to Long Range.
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: step,
+      decisionSummary: { enrichedWarheads: expected } });
+  });
+
 // #638: a Highwall or Boa range choice waits on the shuttle's custody holder
 // only while that holder has no replacement role. A re-roled holder can no
 // longer open the source console, so the support action has no current owner.

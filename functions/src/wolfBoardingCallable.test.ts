@@ -511,6 +511,198 @@ it.each([{ activeConsoleRoleId: null }, { activeConsoleRoleId: 'admiral' }, { co
       .rejects.toMatchObject({ code: 'permission-denied' });
   },
 );
+// #596 (596-A3, review R-S1): R2 keeps the reroll for an Executive Officer the
+// server still seats, offline or off the console. Once the presence sweep opened
+// their seat after the lease lapsed, nobody holds the Battle Sheet for them, so
+// the AEGIS reroll is recorded unavailable and boarding resolves.
+it('records the AEGIS reroll unavailable once the server opened the seat of an EO whose lease lapsed (#596 596-A3)', async () => {
+  await pendingEoFixture();
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
+    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
+});
+// #596 (596-A3): the Pallas is owned by the Executive Officer's role, so an EO whose
+// seat the server opened would otherwise stall boarding at the Pallas reroll instead.
+it('resolves boarding without the Pallas reroll of an EO whose seat the server opened (#596 596-A3)', async () => {
+  completeBoardingFixture();
+  await skipCommanderAndRelocation();
+  await crewDefence(2);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).not.toHaveProperty('boardingRerollChoices.pallas');
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
+    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
+});
+// #596 (596-A3, review S1): Firestore refuses a transaction read after a write, so the skipped
+// reroll is recorded only after the reconcile's last read, also when boarding finalizes in that run.
+it.each(['finalizes', 'waits for the ruling'] as const)(
+  'records a skipped reroll after every read when boarding %s in the same run (#596 596-A3)', async (outcome) => {
+    completeBoardingFixture();
+    if (outcome === 'waits for the ruling') {
+      patch(sessionPath, { shipResources: { aegis: { securityTeams: 22 } } });
+      await special('commander-1', { kind: 'commander', targetShipId: 'aegis' }, 'review-commander');
+      await special('xo-1', { kind: 'relocation', craftId: 'pallas', targetShipId: null,
+        expectedControlRevision: 0 }, 'review-no-relocation');
+      await crewDefence(22);
+    } else {
+      // A boarding casualty that empties AEGIS raises an alert, whose audience finalization reads.
+      patch(sessionPath, { shipSurvivors: { ...fields(sessionPath).shipSurvivors as Fields, aegis: 1 },
+        shipUnrest: { ...fields(sessionPath).shipUnrest as Fields, aegis: 7 } });
+      entropy.randomInt.mockReturnValue(0);
+      await skipCommanderAndRelocation();
+      await crewDefence(2);
+    }
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    patch(`${sessionPath}/players/xo-1`, { connected: false });
+    testState.documents.set(`${sessionPath}/seats/executive-officer`,
+      { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+    testState.get.mockClear(); testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject(outcome === 'finalizes' ? { status: 'resolved' }
+      : { status: 'declared', boardingCommanderRulingRequiredTarget: 'aegis',
+        boardingRerollChoices: { aegis: { status: 'unavailable' }, pallas: { status: 'unavailable' } } });
+    const lastRead = Math.max(...testState.get.mock.invocationCallOrder);
+    const firstWrite = Math.min(...[testState.set, testState.update, testState.remove]
+      .flatMap((write) => write.mock.invocationCallOrder));
+    expect(lastRead).toBeLessThan(firstWrite);
+  });
+// #596 (596-A3, review S1): once boarding moved past an EO whose seat the server opened, the
+// EO's return does not reopen their rerolls ahead of the facilitator ruling it already asked for.
+it('keeps the facilitator ruling open when an EO whose seat the server opened returns after boarding moved on (#596 596-A3)', async () => {
+  completeBoardingFixture();
+  patch(sessionPath, { shipResources: { aegis: { securityTeams: 22 } } });
+  await special('commander-1', { kind: 'commander', targetShipId: 'aegis' }, 'review-commander');
+  await special('xo-1', { kind: 'relocation', craftId: 'pallas', targetShipId: null,
+    expectedControlRevision: 0 }, 'review-no-relocation');
+  await crewDefence(22);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', boardingCommanderRulingRequiredTarget: 'aegis' });
+  // #596 review RC-N2 pin: each skip leaves a server audit record naming the source, the reason and the lapsed EO.
+  expect(fields(`${attackPath}/audit/wolf-boarding-reroll-unavailable-aegis-1`)).toMatchObject({
+    type: 'wolf-boarding-reroll-unavailable', source: 'aegis', reason: 'no-current-executive-officer', lapsedUid: 'xo-1' });
+  expect(fields(`${attackPath}/audit/wolf-boarding-reroll-unavailable-pallas-1`)).toMatchObject({
+    type: 'wolf-boarding-reroll-unavailable', source: 'pallas', reason: 'pallas-holder-lapsed', lapsedUid: 'xo-1' });
+
+  // The EO comes back and reclaims the seat (#597) while the ruling waits.
+  patch(`${sessionPath}/players/xo-1`, { connected: true });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1')))
+    .resolves.toMatchObject({ type: 'wolf-boarding-special-choice-unavailable' });
+  put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
+  put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  const ruling = await special('gm-1', { kind: 'commander-ruling', targetShipId: 'aegis',
+    rulingText: 'Explicit current ruling.' }, 'review-commander-ruling', 'gm-instance');
+  expect(ruling.result).toMatchObject({ status: 'committed', choiceKind: 'commander-ruling' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
+    boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
+});
+// #596 review RC-N2 pin, a characterization (not test-first): with no Executive Officer seated the
+// Admiral operates the Battle Sheet (#628), so their lapse records the AEGIS skip for the Admiral.
+// With no Executive Officer, the Pallas is not in play.
+it('records the skipped AEGIS reroll of an Admiral who operates the Battle Sheet and whose seat the server opened (#596 review RC-N2 pin)', async () => {
+  completeBoardingFixture();
+  patch(`${sessionPath}/players/xo-1`, { assignedRoleId: null });
+  put(`${sessionPath}/players/admiral-1`, { uid: 'admiral-1', role: 'player', connected: true,
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { memberUids: ['xo-1', 'admiral-1'],
+    memberShipIds: { 'xo-1': 'aegis', 'admiral-1': 'aegis' } });
+  await special('commander-1', { kind: 'commander', targetShipId: null }, 'review-no-commander');
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'review-crew-defence',
+    expectedTurn: 1, expectedRevision: fields(attackPath).revision, targetShipId: 'aegis', securityTeams: 2 }, 'admiral-1'));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+  patch(`${sessionPath}/players/admiral-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/admiral`,
+    { roleId: 'admiral', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+  expect(fields(`${attackPath}/audit/wolf-boarding-reroll-unavailable-aegis-1`)).toMatchObject({
+    type: 'wolf-boarding-reroll-unavailable', source: 'aegis', reason: 'no-current-admiral', lapsedUid: 'admiral-1' });
+});
+it('keeps the AEGIS reroll for an offline EO whose seat the server still holds (#596 596-A3)', async () => {
+  await pendingEoFixture();
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  const before = structuredClone(fields(attackPath));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding', revision: before.revision });
+  expect(fields(attackPath)).not.toHaveProperty('calculationReceipt.boarding');
+});
+// #596 review S2: review-added pins, characterizations of the 596-A3 code (not test-first).
+// The Pallas skip names only a lapsed operator, and the special-choice callables read the seat.
+function pallasPilotFixture() {
+  completeBoardingFixture();
+  put(`${sessionPath}/players/pilot-1`, { uid: 'pilot-1', role: 'player', connected: true,
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+  const control = fields(sessionPath).shuttleControl as Record<string, Fields>;
+  patch(sessionPath, { shuttleControl: { ...control, pallas: { ...control.pallas, holderUid: 'pilot-1', revision: 1 } } });
+}
+async function pilotBoardingToRerolls() {
+  await special('commander-1', { kind: 'commander', targetShipId: null }, 'review-no-commander');
+  await special('pilot-1', { kind: 'relocation', craftId: 'pallas', targetShipId: null,
+    expectedControlRevision: 1 }, 'review-no-relocation');
+  await crewDefence(2);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+}
+it('offers and admits the Pallas reroll of a current holder after the server opened the EO seat (#596 review S2 pin)', async () => {
+  pallasPilotFixture();
+  await pilotBoardingToRerolls();
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'pilot-1'))).resolves.toMatchObject({
+    type: 'wolf-boarding-special-choice-view', choice: { kind: 'reroll', source: 'pallas', targetShipId: 'aegis' } });
+  const pallas = await special('pilot-1', { kind: 'reroll', source: 'pallas', targetShipId: 'aegis', dieIndexes: [0] },
+    'review-pilot-pallas-reroll');
+  expect(pallas.result).toMatchObject({ status: 'committed', choiceKind: 'reroll' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+});
+it('waits for the Pallas reroll of a holder outside the operator role who drops offline (#596 review S2 pin)', async () => {
+  pallasPilotFixture();
+  await pilotBoardingToRerolls();
+  await special('xo-1', { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] }, 'review-eo-reroll');
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  patch(`${sessionPath}/players/pilot-1`, { connected: false });
+  const before = structuredClone(fields(attackPath));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding', revision: before.revision });
+  expect(fields(attackPath)).not.toHaveProperty('boardingRerollChoices.pallas');
+});
+it('waits for the Pallas reroll of an offline EO whose seat the server still holds (#596 review S2 pin)', async () => {
+  completeBoardingFixture();
+  await skipCommanderAndRelocation();
+  await crewDefence(2);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await special('xo-1', { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] }, 'review-eo-reroll');
+  patch(`${sessionPath}/players/xo-1`, { connected: false });
+  testState.documents.set(`${sessionPath}/seats/executive-officer`,
+    { roleId: 'executive-officer', status: 'claimed', holderUid: 'xo-1' });
+  const before = structuredClone(fields(attackPath));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding', revision: before.revision });
+  expect(fields(attackPath)).not.toHaveProperty('boardingRerollChoices.pallas');
+});
 it.each(['removed', 'kicked', 'replaced', 'wrong-berth'].flatMap(change => [false, true].map(rerolled => ({ change, rerolled }))))(
   'R2 audits $change EO as unavailable while preserving prior Pallas reroll=$rerolled', async ({ change, rerolled }) => {
   await pendingEoFixture();

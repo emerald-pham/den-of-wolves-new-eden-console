@@ -689,6 +689,11 @@ export interface WolfAttackDeclarationState {
   /** #611: why an automatic attack step is held, while it is the current revision. */
   readonly resolutionBlocker?: WolfAttackResolutionBlocker;
   readonly memberResults?: readonly unknown[];
+  /**
+   * #596 (596-A3): boarding locked AEGIS defence dice and no AEGIS reroll is
+   * recorded yet, so boarding waits for the Battle Sheet operator (R2).
+   */
+  readonly pendingAegisBoardingReroll?: Readonly<{ lockedDice: number }>;
 }
 
 export interface WolfAttackResolutionBlocker {

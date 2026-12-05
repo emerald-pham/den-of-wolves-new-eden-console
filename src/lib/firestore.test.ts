@@ -4150,6 +4150,42 @@ it.each(['pre-target-force-field', 'targeting'] as const)(
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ attackId: 'wolf-attack-live', revision: 4 }));
   });
 
+// #596 (596-A3, review S2): once boarding locked AEGIS defence dice, the attack
+// waits for the Battle Sheet operator's AEGIS reroll (R2). The facilitator's
+// private state says so, and a malformed lock record never hides the attack.
+it.each([
+  ['locked AEGIS dice and no AEGIS reroll yet', [{ target: 'aegis', securityTeams: 2, lockedRolls: [2, 5] }], {},
+    { lockedDice: 2 }],
+  ['an AEGIS reroll already chosen', [{ target: 'aegis', securityTeams: 2, lockedRolls: [2, 5] }],
+    { aegis: { source: 'aegis', dieIndexes: [0], rolls: [4] } }, undefined],
+  ['no AEGIS dice locked', [{ target: 'dione', securityTeams: 1, lockedRolls: [3] }], {}, undefined],
+  ['a malformed lock record', 'locked', {}, undefined],
+] as const)('reads the pending AEGIS boarding reroll from %s (#596 596-A3)', (_label, locked, rerolls, expected) => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+    currentStep: 'boarding', deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+    preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+      generatedAt: '2026-12-04T18:39:14.516Z',
+      pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+        damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+    boardingLockedDefence: locked, boardingRerollChoices: rerolls,
+  }) });
+
+  const state = onState.mock.lastCall?.[0];
+  expect(state).toMatchObject({ attackId: 'wolf-attack-live', currentStep: 'boarding' });
+  expect(state.pendingAegisBoardingReroll).toEqual(expected);
+});
+
 it('#611 delivers the server attack hold, its step and its remedy to the private GM state', () => {
   const { callbacks } = captureSessionListener();
   const onState = vi.fn();

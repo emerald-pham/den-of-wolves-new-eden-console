@@ -28829,6 +28829,16 @@ function wolfLapsedSeatHolderUids(
     !(seat.get('status') === 'claimed' && seat.get('holderUid') === player.id)).map((player) => player.id));
 }
 
+/** Read the operator role's seat in the caller's transaction and name its lapsed holders (596-A2). */
+async function readWolfLapsedOperatorUids(
+  tx: Transaction,
+  sessionId: string,
+  players: readonly DocumentSnapshot[],
+  roleId: AegisBattleSheetOperatorRoleId,
+): Promise<ReadonlySet<string>> {
+  return wolfLapsedSeatHolderUids(await tx.get(db.doc(`sessions/${sessionId}/seats/${roleId}`)), players, roleId);
+}
+
 type WolfFighterLaunchChoiceStatus = WolfFighterLaunchChoiceRecord['status'];
 
 const WOLF_FIGHTER_LAUNCH_SOURCE_IDS: readonly WolfFighterLaunchChoiceSourceId[] = [
@@ -29914,17 +29924,17 @@ function wolfAttackDecisionSummary(
     // seated operator away from the console (Release role) can still return
     // and assign them (R2-S1), and otherwise its current operator does.
     const locked = isRecord(rawDecision) && rawDecision.status === 'locked' && typeof rawDecision.actorUid === 'string';
-    const entitledOperators = locked && executiveOfficers.length === 0
-      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state) : [];
-    const lockHolderGone = locked && executiveOfficers.length === 0 && entitledOperators.length === 0;
+    // #596 (596-A2, 596-A3): the range, and dice locked in it, never wait on an
+    // operator whose seat the server opened after their lease lapsed.
+    const rangeOperators = executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
+    const entitledOperators = locked && rangeOperators.length === 0
+      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+        .filter((player) => !lapsedOperatorUids.has(player.id)) : [];
+    const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0;
     // R3-S1: a seated operator who is offline or away from the console holds the
     // release closed, so the facilitator is told who they are and that they are absent.
-    const lockHolderAway = locked && !executiveOfficers.some((player) => isActiveSessionMember(player)) &&
-      (executiveOfficers.length > 0 || entitledOperators.length > 0);
-    // #596 (596-A2): the range does not wait on an operator whose seat the
-    // server opened after their lease lapsed; locked dice keep the 635-A2 rule.
-    const rangeOperators = locked ? executiveOfficers
-      : executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
+    const lockHolderAway = locked && !rangeOperators.some((player) => isActiveSessionMember(player)) &&
+      (rangeOperators.length > 0 || entitledOperators.length > 0);
     range = {
       range: currentStep, status,
       actors: (rangeOperators.length === 0 && lockHolderAway ? entitledOperators : rangeOperators).map(actor),
@@ -29972,7 +29982,8 @@ function wolfAttackDecisionSummary(
       : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
-  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state);
+  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+    .filter((player) => !lapsedOperatorUids.has(player.id));
   let warheadStatus: 'pending' | 'enriched' | 'passed' | 'unavailable' = 'unavailable';
   try { warheadStatus = currentAegisEnrichedWarheads(state) ??
     (currentStep === WOLF_ATTACK_DECLARATION_STEP && warheadOwners.length > 0 &&
@@ -30060,6 +30071,9 @@ function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: Doc
   });
 }
 
+/** Writes the boarding reconcile makes only after its last transaction read (#596, 596-A3). */
+type WolfBoardingDeferredWrites = { lapsedRerolls?: (onState: boolean) => void; finalized: boolean };
+
 async function reconcileWolfAttackBoarding(
   tx: Transaction,
   sessionId: string,
@@ -30071,6 +30085,29 @@ async function reconcileWolfAttackBoarding(
   windowProjection: DocumentSnapshot,
   preparationProjection: DocumentSnapshot,
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  lapsedOperatorUids: ReadonlySet<string>,
+): Promise<void> {
+  const deferred: WolfBoardingDeferredWrites = { finalized: false };
+  await reconcileWolfAttackBoardingSteps(tx, sessionId, session, state, players, fleetGroupSnapshots,
+    finalizationCache, windowProjection, preparationProjection, battleSheetOperator, lapsedOperatorUids, deferred);
+  // Firestore refuses a transaction read after a write, and finalization may still read the
+  // casualty alert audience. A resolved attack cannot reopen a reroll: only the audit records it.
+  deferred.lapsedRerolls?.(!deferred.finalized);
+}
+
+async function reconcileWolfAttackBoardingSteps(
+  tx: Transaction,
+  sessionId: string,
+  session: DocumentSnapshot,
+  state: DocumentSnapshot,
+  players: readonly DocumentSnapshot[],
+  fleetGroupSnapshots: readonly DocumentSnapshot[],
+  finalizationCache: { current?: WolfAttackFinalizationCache },
+  windowProjection: DocumentSnapshot,
+  preparationProjection: DocumentSnapshot,
+  battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  lapsedOperatorUids: ReadonlySet<string>,
+  deferred: WolfBoardingDeferredWrites,
 ): Promise<void> {
   const turn = state.get('turn');
   const revision = state.get('revision');
@@ -30081,7 +30118,8 @@ async function reconcileWolfAttackBoarding(
 
   let boardingSnapshot: WolfBoardingProtocolSnapshot;
   try {
-    boardingSnapshot = wolfBoardingProtocolSnapshot(session, state, players, fleetGroupSnapshots, battleSheetOperator);
+    boardingSnapshot = wolfBoardingProtocolSnapshot(session, state, players, fleetGroupSnapshots, battleSheetOperator,
+      lapsedOperatorUids);
   } catch (error) {
     // #624: a boarding that cannot read its craft or crew records shows the
     // facilitator why, instead of stalling silently.
@@ -30102,6 +30140,29 @@ async function reconcileWolfAttackBoarding(
   const { targetRing, receipt: targeting, roster } = inputs;
   const currentTurn = inputs.turn;
   const currentRevision = inputs.revision;
+  // #596 (596-A3, review S1): a reroll skipped because its holder's seat was opened after the lease
+  // lapsed is recorded in this run, as a pass with no dice, so the holder's return never reopens it
+  // after a later step acted. It is written after the last read; other writes set the same revision.
+  if (boardingSnapshot.lapsedRerolls.length > 0) deferred.lapsedRerolls = (onState) => {
+    const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+    const previous = isRecord(state.get('boardingRerollChoices')) ? state.get('boardingRerollChoices') : {};
+    const nextRevision = currentRevision + 1;
+    const committedAt = new Date().toISOString();
+    const records = Object.fromEntries(boardingSnapshot.lapsedRerolls.map(({ source, targetShipId, lapsedUid }) => {
+      const reason = source === 'pallas' ? 'pallas-holder-lapsed'
+        : boardingSnapshot.battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer';
+      const requestId = `wolf-boarding-reroll-unavailable-${source}-${currentTurn}`;
+      tx.set(db.doc(`${stateRef.path}/audit/${requestId}`), {
+        type: 'wolf-boarding-reroll-unavailable', source, targetShipId, turn: currentTurn, revision: nextRevision,
+        actorUid: 'server', requestId, reason, lapsedUid, createdAt: FieldValue.serverTimestamp(),
+      });
+      return [source, { source, targetShipId, dieIndexes: [], rolls: [], status: 'unavailable', reason,
+        actorUid: 'server', requestId, attackId: state.get('attackId'), turn: currentTurn, committedAt,
+        revision: nextRevision }];
+    }));
+    if (onState) tx.update(stateRef, { revision: nextRevision, boardingRerollChoices: { ...previous, ...records },
+      updatedAt: FieldValue.serverTimestamp() });
+  };
   const rawRangeReceipts = state.get('rangeReceipts');
   const expectedRanges: readonly WolfCombatRange[] = ['long-range', 'medium-range', 'short-range'];
   if (!Array.isArray(rawRangeReceipts) || rawRangeReceipts.length !== expectedRanges.length ||
@@ -30765,6 +30826,7 @@ async function reconcileWolfAttackBoarding(
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
+  deferred.finalized = true;
   tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
     ...resolvedState,
     ...(storedHeld !== undefined ? { heldFinalization: FieldValue.delete() } : {}),
@@ -30783,7 +30845,9 @@ async function reconcileWolfAttackBoarding(
     ...(unheldParkingDecisions.length > 0 || lostShuttleIds.length > 0
       ? { unheldCraftAtDestroyedHosts: { parked: unheldParkingDecisions, lost: lostShuttleIds } } : {}),
     boardingRerollAvailability: {
-      aegis: protocol.rerollChoices.aegis !== undefined ? { status: 'committed' }
+      aegis: isRecord(protocol.rerollChoices.aegis) && protocol.rerollChoices.aegis.status === 'unavailable'
+        ? { status: 'unavailable', reason: protocol.rerollChoices.aegis.reason }
+        : protocol.rerollChoices.aegis !== undefined ? { status: 'committed' }
         : (protocol.diceCounts.aegis ?? 0) > 0 && protocol.aegisRerollActorUid === undefined
           ? { status: 'unavailable', reason: boardingSnapshot.battleSheetOperator === 'admiral'
             ? 'no-current-admiral' : 'no-current-executive-officer' } : { status: 'not-required' },
@@ -30836,13 +30900,11 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (!session.exists || !state.exists || state.get('status') !== 'declared' ||
         state.get('airspaceLocked') !== true) return;
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
-    // #596 (596-A2): the presence sweep opens a seat only once its holder's
-    // lease lapsed. A Battle Sheet operator who is offline with their seat
-    // opened is not waited for; a drop inside the lease keeps the seat.
-    const lapsedOperatorUids = isWolfCombatRange(state.get('currentStep'))
-      ? wolfLapsedSeatHolderUids(await tx.get(db.doc(`sessions/${sessionId}/seats/${battleSheetOperator}`)),
-        players.docs, battleSheetOperator)
-      : new Set<string>();
+    // #596 (596-A2, 596-A3): the presence sweep opens a seat only once its
+    // holder's lease lapsed. A Battle Sheet operator who is offline with their
+    // seat opened is not waited for, at a range, with locked dice or at the
+    // boarding reroll; a drop inside the lease keeps the seat.
+    const lapsedOperatorUids = await readWolfLapsedOperatorUids(tx, sessionId, players.docs, battleSheetOperator);
     const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator,
       lapsedOperatorUids);
     const summaryChanged = decisionSummary && JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary);
@@ -30861,8 +30923,10 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (state.get('currentStep') === WOLF_ATTACK_DECLARATION_STEP) {
       let warheadStatus: ReturnType<typeof currentAegisEnrichedWarheads>;
       try { warheadStatus = currentAegisEnrichedWarheads(state); } catch { return; }
+      // #596 (596-A3): an operator whose seat the server opened after their lease lapsed is not waited for.
       const warheadOwner = sessionActiveRoleIds(session).includes(battleSheetOperator) &&
-        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state).length > 0;
+        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state)
+          .some((player) => !lapsedOperatorUids.has(player.id));
       if (!warheadStatus && warheadOwner && aegisEnrichedWarheadAvailable(session, turn as number, state)) return;
       const currentCalculation = state.get('calculationReceipt');
       const forceFieldChoice = state.get('forceFieldChoice');
@@ -31029,7 +31093,7 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     const step = state.get('currentStep');
     if (step === 'boarding') {
       await reconcileWolfAttackBoarding(tx, sessionId, session, state, players.docs, fleetGroups.docs,
-        finalizationCache, windowProjection, preparationProjection, battleSheetOperator);
+        finalizationCache, windowProjection, preparationProjection, battleSheetOperator, lapsedOperatorUids);
       if (summaryChanged) tx.update(stateRef, { decisionSummary, updatedAt: FieldValue.serverTimestamp() });
       return;
     }
@@ -34970,6 +35034,9 @@ export const releaseWolfRangeLock = onCall<{
     const staleView = () => commandError('failed-precondition',
       'The Wolf attack has moved on. Refresh the current facilitator view before releasing the range.', 'stale-revision');
     const operatorRoleId = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    // #596 (596-A3): an operator whose seat the server opened after their lease lapsed holds no lock.
+    const lapsedOperatorUids = await readWolfLapsedOperatorUids(tx, sessionId, players.docs, operatorRoleId);
+    const current = (player: DocumentSnapshot) => !lapsedOperatorUids.has(player.id);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'releaseWolfRangeLock',
@@ -34982,12 +35049,15 @@ export const releaseWolfRangeLock = onCall<{
           requireActiveGameplayPhase(session);
         },
         // The declared attack at this range, its dice locked while nobody operates the Battle Sheet
-        // or is entitled to: a seated operator away from the console keeps the choice (R2-S1).
+        // or is entitled to: a seated operator away from the console keeps the choice (R2-S1)
+        // while the server holds their seat (596-A3).
         wolfAttackException: () => {
           rangeInputs();
           const decision = wolfRangeDecisionValue(state, range);
-          const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state);
-          const entitled = currentWolfRoleOwners(players.docs, fleetGroups.docs, operatorRoleId, 'aegis', state);
+          const operators = currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, operatorRoleId, state)
+            .filter(current);
+          const entitled = currentWolfRoleOwners(players.docs, fleetGroups.docs, operatorRoleId, 'aegis', state)
+            .filter(current);
           if (!isRecord(decision) || decision.status !== 'locked' || typeof decision.actorUid !== 'string' ||
               operators.length > 0 || entitled.length > 0) {
             throw commandError('failed-precondition',
@@ -36573,7 +36643,11 @@ type WolfBoardingProtocolSnapshot = Readonly<{
   protocol: WolfBoardingProtocolInput;
   /** Who may take the AEGIS boarding reroll on the Battle Sheet (#628). */
   battleSheetOperator: AegisBattleSheetOperatorRoleId;
+  /** Rerolls skipped only because their holder is a lapsed operator, still unrecorded (#596, 596-A3). */
+  lapsedRerolls: readonly WolfBoardingLapsedReroll[];
 }>;
+
+type WolfBoardingLapsedReroll = Readonly<{ source: 'aegis' | 'pallas'; targetShipId: string; lapsedUid: string }>;
 
 // Availability follows the current assignment and authoritative berth, not console presence.
 function currentRolePlayer(player: DocumentSnapshot): boolean {
@@ -36654,6 +36728,7 @@ function wolfBoardingProtocolSnapshot(
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  lapsedOperatorUids: ReadonlySet<string>,
 ): WolfBoardingProtocolSnapshot {
   const inputs = wolfBoardingDefenceInputs(session, state);
   const current = wolfBoardingCurrentAuthority(session, players, fleetGroupSnapshots);
@@ -36712,11 +36787,15 @@ function wolfBoardingProtocolSnapshot(
     if (militia[0]) militiaUidByTarget[target] = militia[0].id;
   }
   // The AEGIS reroll belongs to the Battle Sheet operator aboard AEGIS: the
-  // seated Executive Officer, or the Admiral with that seat vacant (#628).
-  const executiveOfficers = players.filter((player) => currentRolePlayer(player) &&
+  // seated Executive Officer, or the Admiral with that seat vacant (#628). R2
+  // keeps it for an operator offline or off the console while the server holds
+  // their seat; once the server opened it after their lease lapsed, nobody
+  // holds the Battle Sheet for them (#596, 596-A3).
+  const seatedOperators = players.filter((player) => currentRolePlayer(player) &&
     player.get('replacementRoleId') == null &&
     boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === battleSheetOperator &&
     playerShipByUid.get(player.id) === 'aegis');
+  const executiveOfficers = seatedOperators.filter((player) => !lapsedOperatorUids.has(player.id));
   if (executiveOfficers.length > 1) {
     throw commandError('failed-precondition', battleSheetOperator === 'admiral'
       ? 'More than one current AEGIS Admiral is assigned.'
@@ -36754,7 +36833,9 @@ function wolfBoardingProtocolSnapshot(
     rollsLocked: rawLocked !== undefined,
     diceCounts,
     ...(executiveOfficers[0] ? { aegisRerollActorUid: executiveOfficers[0].id } : {}),
-    ...(pallas ? { pallasRerollActorUid: pallas.holderUid } : {}),
+    // #596 (596-A3): the Pallas is the Executive Officer role's craft; an operator whose seat the
+    // server opened after their lease lapsed is not waited for at its reroll either.
+    ...(pallas && !lapsedOperatorUids.has(pallas.holderUid) ? { pallasRerollActorUid: pallas.holderUid } : {}),
     rerollChoices,
     ...(typeof commanderRulingRequiredTarget === 'string' ? { commanderRulingRequiredTarget } : {}),
     ...(isRecord(commanderRuling) ? { commanderRuling: {
@@ -36762,9 +36843,27 @@ function wolfBoardingProtocolSnapshot(
     } } : {}),
   };
   // A held Wolf draw closes boarding (b2fix5 R2): no stage re-opens while it stands.
-  const stage: WolfBoardingProtocolStage = heldWolfBoardingDefence(state)
-    ? { kind: 'complete' } : nextWolfBoardingStage(protocol);
-  return { state, inputs, supportCraft, playerShipByUid, protocol, stage, battleSheetOperator };
+  const held = heldWolfBoardingDefence(state);
+  const stage: WolfBoardingProtocolStage = held ? { kind: 'complete' } : nextWolfBoardingStage(protocol);
+  // #596 (596-A3, review S1): the rerolls boarding moves past only because their holder is an
+  // operator whose seat the server opened. Reconcile records them, so a return cannot reopen them.
+  const lapsedRerolls: WolfBoardingLapsedReroll[] = [];
+  const lapsedAegisOperator = executiveOfficers.length === 0
+    ? seatedOperators.find((player) => lapsedOperatorUids.has(player.id)) : undefined;
+  let withLapsed: WolfBoardingProtocolInput = {
+    ...protocol,
+    ...(lapsedAegisOperator ? { aegisRerollActorUid: lapsedAegisOperator.id } : {}),
+    ...(pallas && lapsedOperatorUids.has(pallas.holderUid) ? { pallasRerollActorUid: pallas.holderUid } : {}),
+  };
+  for (let next = nextWolfBoardingStage(withLapsed); !held &&
+      (next.kind === 'aegis-reroll' || next.kind === 'pallas-reroll') && lapsedOperatorUids.has(next.actorUid);
+    next = nextWolfBoardingStage(withLapsed)) {
+    const source = next.kind === 'aegis-reroll' ? 'aegis' : 'pallas';
+    lapsedRerolls.push({ source, targetShipId: next.kind === 'aegis-reroll' ? 'aegis' : next.target,
+      lapsedUid: next.actorUid });
+    withLapsed = { ...withLapsed, rerollChoices: { ...withLapsed.rerollChoices, [source]: { lapsed: true } } };
+  }
+  return { state, inputs, supportCraft, playerShipByUid, protocol, stage, battleSheetOperator, lapsedRerolls };
 }
 
 function wolfBoardingSecurityTeams(session: DocumentSnapshot, targetShipId: string): number {
@@ -36832,12 +36931,14 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    const lapsedOperatorUids = await readWolfLapsedOperatorUids(tx, sessionId, players.docs, battleSheetOperator);
     if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
     const groupId = currentPlayerFleetGroupId(player);
     const groupSnapshot = groups.docs.find((group) => group.id === groupId);
     if (!groupSnapshot) throw new HttpsError('permission-denied', 'The current ship berth is unavailable.');
     const berth = requireWolfBoardingPlayerBerth(player, uid, groupSnapshot);
-    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
+    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator,
+      lapsedOperatorUids);
     const inputs = snapshot.inputs;
     if (!inputs.targetRing.includes(berth.targetShipId)) {
       throw new HttpsError('permission-denied', 'This ship is not an active Wolf attack target.');
@@ -36915,8 +37016,10 @@ export const commitWolfBoardingDefenceChoice = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    const lapsedOperatorUids = await readWolfLapsedOperatorUids(tx, sessionId, players.docs, battleSheetOperator);
     let boarding: ReturnType<typeof wolfBoardingProtocolSnapshot> | undefined;
-    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
+    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator,
+      lapsedOperatorUids);
     const staleChoice = () => commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -37121,7 +37224,9 @@ export const getWolfBoardingSpecialChoice = onCall<{
     if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
     // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
-    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
+    const lapsedOperatorUids = await readWolfLapsedOperatorUids(tx, sessionId, players.docs, battleSheetOperator);
+    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator,
+      lapsedOperatorUids);
     const stage = snapshot.stage;
     const committedRelocation = player.get('role') === 'player' && isActiveSessionMember(player)
       ? wolfBoardingCommittedRelocationFor(state, uid, snapshot.inputs.turn, snapshot.supportCraft) : undefined;
@@ -37303,8 +37408,10 @@ export const commitWolfBoardingSpecialChoice = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
+    const lapsedOperatorUids = await readWolfLapsedOperatorUids(tx, sessionId, players.docs, battleSheetOperator);
     let boarding: ReturnType<typeof wolfBoardingProtocolSnapshot> | undefined;
-    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator);
+    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs, battleSheetOperator,
+      lapsedOperatorUids);
     const staleChoice = () => commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {

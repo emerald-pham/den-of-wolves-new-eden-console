@@ -497,6 +497,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const serverRoleIds = knownRoleIds(activeRoleIds);
   const normalizedServerRoleIds = normalizeRoleDraft(serverRoleIds);
   const me = useSessionStore((state) => state.me);
+  const seats = useSessionStore((state) => state.seats);
   const local = useSessionStore((state) => state.gmInstance);
   const isGm = useSessionStore(selectIsGm);
   const pendingCommands = useSessionStore((state) => state.pendingCommands);
@@ -3264,6 +3265,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     these locked dice and is {offline ? 'offline' : 'away from the Battle Sheet'}.</p>
                   <p>Release range stays closed while they hold the seat, because the choice of targets is still
                     theirs. When they return to the Battle Sheet, they assign the dice.</p>
+                  {/* #596 (596-A3): once the presence sweep opens an offline holder's seat, the release opens. */}
+                  {offline && <p>If they stay offline, the server releases their seat within about a minute, and
+                    Release range then opens here.</p>}
                   {/* Batch C risk review 4, R4-N1: an Admiral seated aboard AEGIS takes the Battle Sheet (#628). */}
                   <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
                     them a replacement role. {summary.battleSheetOperator === 'admiral'
@@ -3295,6 +3299,43 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
                   <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
                     on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
+                </section>;
+              })()}
+              {/* #596 (596-A3): boarding waits for the AEGIS reroll of the operator who holds the seat (R2). */}
+              {wolfAttackState?.status === 'declared' && wolfAttackState.currentStep === 'boarding' &&
+                wolfAttackState.pendingAegisBoardingReroll && (() => {
+                const operatorRole = wolfAttackState.decisionSummary?.battleSheetOperator ?? 'executive-officer';
+                const operator = operatorRole === 'admiral' ? 'Admiral' : 'Executive Officer';
+                // The server's reroll actor also has no pending re-role and is not fleeing (#596 review N1).
+                const holder = allPlayers.find((player) => player.role === 'player' && !player.replacementRoleId &&
+                  !player.replacementStatus && !player.escapeState && !player.escapeStateMalformed &&
+                  (player.assignedRoleId ?? player.seatId) === operatorRole);
+                if (!holder) return null;
+                // The server stops waiting once it opened the seat of an operator whose lease lapsed (596-A3).
+                const seat = seats.find((candidate) => candidate.id === operatorRole);
+                if (seat && !isCurrentActivePlayer(holder, clock) &&
+                    !(seat.status === 'claimed' && seat.holderUid === holder.uid)) return null;
+                const name = normalizeDisplayName(holder.displayName) || 'Assigned player';
+                const dice = wolfAttackState.pendingAegisBoardingReroll.lockedDice;
+                const presence = !isCurrentActivePlayer(holder, clock) ? 'offline'
+                  : holder.activeConsoleRoleId === operatorRole ? 'choosing at the Battle Sheet' : 'away from the Battle Sheet';
+                return <section className="gm-event-alert" aria-label="Boarding waiting for the AEGIS reroll">
+                  <p>Boarding waiting // AEGIS reroll</p>
+                  {/* The Battle Sheet rerolls up to three dice, chosen by the operator (#596 review N2). */}
+                  <p>{`${name}, the ${operator}, ${dice === 1 ? 'chooses whether to reroll the 1 locked AEGIS defence die'
+                    : dice <= 3 ? `chooses which of the ${dice} locked AEGIS defence dice to reroll`
+                    : `chooses up to three of the ${dice} locked AEGIS defence dice to reroll`} and is ${presence}.`}</p>
+                  {presence !== 'choosing at the Battle Sheet' && <>
+                    <p>Boarding waits while they hold the seat, because the reroll is still theirs. When they return to
+                      the Battle Sheet, they choose.</p>
+                    {presence === 'offline' && <p>If they stay offline, the server releases their seat within about a
+                      minute, records the AEGIS reroll unavailable, and boarding goes on.</p>}
+                    <p>If they have left the game, record them removed in Facilitator replacement roles, then assign
+                      them a replacement role. {operatorRole === 'admiral'
+                      ? 'That frees the seat, the AEGIS reroll is recorded unavailable, and boarding goes on.'
+                      : 'That frees the seat: an Admiral seated aboard AEGIS then takes the reroll; with none, the AEGIS ' +
+                        'reroll is recorded unavailable and boarding goes on.'}</p>
+                  </>}
                 </section>;
               })()}
               {wolfAttackState?.currentStep === 'targeting' && (
