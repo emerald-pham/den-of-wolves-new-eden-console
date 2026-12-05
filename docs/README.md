@@ -82,7 +82,6 @@ presentation does not grant another vessel's gameplay authority.
 | [Capacity conclusions](CAPACITY_CONCLUSIONS.md) | Measured local envelope and unproven boundaries |
 | [60-browser scenario](CAPACITY_60_BROWSER_PROOF.md) | Reproduction, thresholds and bounded closure result |
 | [Runtime threat model](../security/threat-model.json) | Machine-readable hostile-client/resource control map |
-| [Rollback anchor](PRESERVED_IN_AMBER.md) | Recovery ref and preservation policy |
 | [CI/deploy setup](ci-deploy-setup.md) | Dated Workload Identity Federation setup and troubleshooting |
 | [Release learnings](CHECKPOINT_RELEASE_LEARNINGS.md) | Observed checkpoint-release improvements and measurements |
 | [Render baselines](RENDER_PERFORMANCE_BASELINES.md) / [DRADIS method](DRADIS_BENCHMARK.md) | Performance limits, evidence and deterministic benchmark workload |
