@@ -30009,7 +30009,9 @@ function wolfAttackDecisionSummary(
       const boardingParties = parties![target];
       if (boardingParties < 1) continue;
       const actors = players.filter((player) => player.get('role') === 'player' &&
-        player.get('replacementStatus') == null && currentShipByUid.get(player.id) === target).map(actor);
+        player.get('replacementStatus') == null && currentShipByUid.get(player.id) === target &&
+        // #596 (596-A3): crew whose seat the sweep opened no longer hold the defence choice.
+        !boardingLapsedUids.has(player.id)).map(actor);
       const choice = choices[target];
       if (isRecord(choice) && choice.type === 'wolf-boarding-defence-choice' && choice.turn === turn &&
           Number.isSafeInteger(choice.securityTeams)) {
