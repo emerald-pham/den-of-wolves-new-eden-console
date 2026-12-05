@@ -173,7 +173,7 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
       await listed.getByText(RELAY_TEXT, { exact: false }).waitFor({ timeout: 30_000 });
       assert.equal(await listed.getByRole('listitem').count(), 1, `${engine}: the one relay is listed.`);
       assert.match(await listed.getByRole('listitem').innerText(), /\/\/ Whole fleet \/\//,
-        `${engine}: the relay names its part from the stored ships.`);
+        `${engine}: the listed relay reads as the whole fleet.`);
 
       const layout = [];
       for (const viewport of viewports) {
