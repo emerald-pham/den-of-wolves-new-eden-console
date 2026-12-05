@@ -5935,3 +5935,50 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): the Icebreaker ration table scrolls sideways
+// inside its own frame on phones at 200% text, but WebKit gives such a frame no keyboard focus,
+// so Safari's Option-Tab passed it by and a keyboard-only reader could never see its last
+// columns. Where the table scrolls, the keyboard reaches its frame and the arrow keys scroll it;
+// where it fits (a desktop at default text), the frame costs no Tab stop.
+async function tabToRationTable(page, engineName) {
+  await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
+  for (let press = 0; press < 120; press += 1) {
+    await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    if (await page.evaluate(() => Boolean(document.activeElement?.closest('.aegis-ration-table')))) return true;
+  }
+  return false;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the keyboard reaches and scrolls the Icebreaker ration table only where it scrolls (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(ICEBREAKER_PAGE, viewport, async (page) => {
+          const overflow = await page.evaluate(() => {
+            const frame = document.querySelector('.aegis-ration-table');
+            return frame.scrollWidth - frame.clientWidth;
+          });
+          const reached = await tabToRationTable(page, engineName);
+          if (overflow <= 1) {
+            if (reached) problems.push(`${at}: the table fits, yet its frame takes a Tab stop`);
+            return;
+          }
+          if (!reached) { problems.push(`${at}: the table hides ${overflow}px, and the keyboard never reaches it`); return; }
+          // WebKit animates keyboard scrolling and drops a key pressed mid-animation (and the first
+          // after focus), so each press waits for the frame to settle.
+          for (let press = 0; press < 12; press += 1) {
+            await page.keyboard.press('ArrowRight');
+            await page.waitForTimeout(150);
+            if (await page.evaluate(() => document.querySelector('.aegis-ration-table').scrollLeft) >= 1) break;
+          }
+          await page.screenshot({path: `${EVIDENCE}/ration-keyboard-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const scrolled = await page.evaluate(() => document.querySelector('.aegis-ration-table').scrollLeft);
+          if (scrolled < 1) problems.push(`${at}: the arrow keys leave the table at its start (${overflow}px hidden)`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
