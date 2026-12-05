@@ -89,7 +89,7 @@ export default function JumpDriveConsole(props: Props) {
         </div>
         <strong className="jump-drive__mode">UNAVAILABLE</strong>
       </header>
-      <p className="jump-drive__notice">Jump controls unavailable {awayFromConsoleShip(visited, props.shipName)}</p>
+      <p className="jump-drive__notice jump-drive__away">Jump controls unavailable {awayFromConsoleShip(visited, props.shipName)}</p>
     </section>
   );
 }

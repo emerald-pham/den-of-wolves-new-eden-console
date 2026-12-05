@@ -4065,6 +4065,9 @@ body {
 .jump-drive__notice,
 .jump-drive__lockout { margin: 0; color: var(--cic-amber); }
 .jump-drive__lockout { color: var(--cic-danger); }
+/* The passenger's away notice is the card's whole reading, so it takes the console's reading size, not the
+   eyebrow's (issue 645, review N1). */
+.jump-drive__notice.jump-drive__away { font-size: 0.78rem; letter-spacing: 0.04em; line-height: 1.5; }
 
 .pursuit-emergency-window {
   display: grid;
