@@ -73,3 +73,27 @@ it('keeps the sending part\'s stored ships, reads a record written before they w
   expect(audits[1]).not.toHaveProperty('partShipIds');
   expect(audits[1]).not.toHaveProperty('wholeFleet');
 });
+
+it('drops every malformed stored part: a flag without ships, a repeated, slashed or blank ship, or more than 32 ships (#672 review S2)', () => {
+  listeners.length = 0;
+  const onAudits = vi.fn();
+  subscribeGmPdfNewsRelayAudits('s1', onAudits);
+  const record = (requestId: string, extra: Record<string, unknown>) => ({ id: requestId, data: () => ({
+    type: 'pdf-news-relay-audit', sessionId: 's1', requestId, actorRoleId: 'refinery-124-pdf-colonel',
+    groupId: 'fleet-1', cycle: 1, text: 'Outer marker clear.', handedToPress: false,
+    createdAt: '2026-12-05T12:00:00.000Z', ...extra,
+  }) });
+
+  listeners[0]!.next({ metadata: { fromCache: false }, docs: [
+    record('empty', { partShipIds: [], wholeFleet: false }),
+    record('flag-only', { wholeFleet: true }),
+    record('repeated', { partShipIds: ['aegis', 'aegis'], wholeFleet: false }),
+    record('slashed', { partShipIds: ['aegis/x'], wholeFleet: false }),
+    record('blank', { partShipIds: [''], wholeFleet: false }),
+    record('too-many', { partShipIds: Array.from({ length: 33 }, (_, index) => `ship-${index}`), wholeFleet: false }),
+  ] });
+
+  const audits = onAudits.mock.lastCall![0] as Record<string, unknown>[];
+  expect(audits.map((audit) => audit.requestId)).toEqual(['empty']);
+  expect(audits[0]).toMatchObject({ partShipIds: [], wholeFleet: false });
+});
