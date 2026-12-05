@@ -6991,14 +6991,18 @@ body {
 }
 /* A wide screen with enlarged text (ticket 614): the workspace measures itself in
    root-text units. When its header's two minimum columns (12rem and 20rem, plus
-   gap and inset) no longer fit, the header takes one column and its four
-   readouts sit two by two; narrower screens already take one column by media
-   query, and at default text a workspace under 35rem is never 600px wide. The
+   gap and inset) no longer fit, the header takes one column, at any workspace
+   width (ticket 617: at 1024px with 200% text a ship console's workspace is about
+   537px); narrower screens already take one column by media query, and at
+   default text a desktop workspace is never under 35rem. From 600px its four
+   readouts sit two by two; below that they keep their own fit. The
    maintenance cycle and its systems (the jump drive) stack when the systems
    column would be narrower than the drive's controls; at default text the two
    columns only appear on workspaces wider than 40rem. */
-@container console-workspace (600px <= width < 35rem) {
+@container console-workspace (width < 35rem) {
   .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
+}
+@container console-workspace (600px <= width < 35rem) {
   .console-workspace__telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container console-workspace (width < 40rem) {
@@ -8364,7 +8368,7 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
 /* A replacement station shares the screen with the compact DRADIS (ticket 617). On a desktop
    it keeps its place, and its right gutter grows only as far as the plot fixed at the top
    right reaches into it; where enlarged text then leaves its workspace narrower than 35rem,
-   the workspace header takes one column, as it does on phones. On phones and short screens,
+   the workspace header takes one column, as every console's does. On phones and short screens,
    where the plot scrolls with the page, the station starts below the plot, as a ship's role
    list does, unless a top-of-route notice has already cleared it. */
 @media (min-width: 42.01rem) and (min-height: 42.01rem) {
@@ -8372,9 +8376,6 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     padding-right: max(clamp(1rem, 5vw, 3rem), calc(var(--ship-plot-widget-size) +
       max(0.75rem, env(safe-area-inset-right)) + 0.75rem - (100% - min(68rem, 100%)) / 2));
   }
-}
-@container console-workspace (width < 35rem) {
-  .replacement-role-workspace .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 42rem), (max-height: 42rem) {
   html:has(.ship-plot[data-aboard='true'][data-expanded='false']):not(:has(.app-top-flow:not(:empty))) .replacement-role-workspace {
