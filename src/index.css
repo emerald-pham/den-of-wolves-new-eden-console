@@ -8277,7 +8277,8 @@ body {
 .president-workspace > header p,
 .president-workspace > header h3 { margin: 0; }
 .president-workspace > header > p:first-child,
-.president-workspace form > label {
+.president-workspace form > label,
+.president-workspace__visit > label {
   color: var(--cic-cyan); font: 0.68rem/1.3 var(--cic-mono);
   letter-spacing: 0.1em; text-transform: uppercase;
 }

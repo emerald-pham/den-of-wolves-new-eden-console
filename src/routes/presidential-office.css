@@ -194,6 +194,10 @@
   .president-office__header { padding: clamp(min(1rem, 16px), 3vw, min(2rem, 32px)); }
   .election-office__header h1,
   .president-office__header h1 { font-size: clamp(min(1.3rem, 6.5vw), 3.5vw, 2.25rem); }
+  /* Its intro stops at 6vw, as the President workspace's own paragraphs do, so it is never
+     larger than the text it introduces; 6vw is above 1rem on any phone (ticket 617). */
+  .election-office__header p:last-child,
+  .president-office__header p:last-child { font-size: min(1rem, 6vw); }
 }
 
 @media (max-height: 42rem) {
