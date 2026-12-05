@@ -890,3 +890,16 @@ it('keeps targeting waiting for a Wolf Commander the server has not marked disco
   expect(state).toMatchObject({ currentStep: 'targeting', revision: 1 });
   expect(state.commanderRerollCompletion).toBeUndefined();
 });
+it('names no lapsed operator under Command and Control in the facilitator summary once it is recorded unavailable (#596)', async () => {
+  currentGame({ commander: false });
+  targetingClock();
+  put('sessions/s1/players/xo-1', { ...mock.documents.get('sessions/s1/players/xo-1')!, connected: false });
+  put('sessions/s1/seats/executive-officer', { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range',
+    targetingCompletion: { commandAndControl: 'unavailable', reason: 'no-current-executive-officer' } });
+  expect((state.decisionSummary as Fields).commandAndControl).toEqual({ status: 'unavailable', actors: [],
+    reason: 'no-current-executive-officer' });
+});
