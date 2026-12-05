@@ -4248,6 +4248,43 @@ it.each([
     expect(state.rangeSupportAssignments).toEqual(expected);
   });
 
+// #596 (boarding-lapse review S3): a 0.5.97 server keeps the general reason in the summary and names the
+// support-only wait beside it. The GM tab reads both the support wait and the support whose hits the
+// operator assigns, which together drive the facilitator's range-wait section. A characterization of the
+// merged parser output the GmConsole S3 test consumes, not test-first.
+it('reads a 0.5.97 support-only wait with the support hits the operator assigns (#596 review S3)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const range = { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: false }],
+    actionCount: 0, reason: 'automatic-progress-pending' };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    type: 'wolf-attack-state', status: 'declared', turn: 2, revision: 9, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-12-04T19:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-live', memberResults: [],
+    preparation: { turn: 2, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 2, step: 'targeting',
+      generatedAt: '2026-12-04T18:39:14.516Z',
+      pursuitPressure: { navigationRevision: 2, targetGroupId: 'fleet-1', targetGroupValue: 4 },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts },
+        damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0) },
+    decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+      commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' }, range },
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' },
+    rangeSupportChoices: { 'short-range': { highwall: supportChoice('highwall', 'short-range', 'used') } },
+    fighterRangeChoices: { 'short-range': { 'fighter-wing-alpha': { type: 'wolf-fighter-range-action-choice',
+      status: 'committed', sourceId: 'fighter-wing-alpha', range: 'short-range', fighterIndexes: [0] } } },
+  }) });
+
+  const state = onState.mock.lastCall?.[0];
+  expect(state.decisionSummary.range).toEqual({ ...range, reason: 'support-targets-pending' });
+  expect(state.rangeSupportAssignments).toEqual(['highwall', 'aegis-alpha-wing']);
+});
+
 // #596 (range-wait re-check R-N3): the facilitator's AEGIS weapons list also
 // covers ranges where the weapons fired. The server records those only in the
 // committed range decision (its weapon actions and their locked dice), so the
