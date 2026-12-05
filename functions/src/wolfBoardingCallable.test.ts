@@ -1986,6 +1986,16 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
       effect: 'No Security Teams defended; the crew aboard lost their fleet link before choosing' }]);
   });
 
+  it('names only the current crew in the GM summary while one crew member aboard had their seat opened', async () => {
+    completeBoardingFixture();
+    seatAegisCrew();
+    await skipCommanderAndRelocation();
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ decisionSummary: { boarding: { status: 'pending',
+      targets: [{ targetShipId: 'aegis', status: 'pending', actors: [{ uid: 'crew-1', connected: true }] }] } } });
+  });
+
   // Firestore refuses a transaction read after a write. The lapse reads (each lapsed player's seat) come
   // first, and the skip records come after the defence step's own write. A characterization, not test-first.
   it('reads every lapsed seat before any write when it records skipped choices and a crew-less defence in one run', async () => {
