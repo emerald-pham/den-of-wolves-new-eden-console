@@ -638,6 +638,18 @@ try {
     assert.ok(boarding.some(choice => choice.kind === kind), `The ordinary attack traverses a genuine ${kind} decision.`);
   }
   const finalSession = (await f.session.get()).data();
+  // The attack's dice can destroy the Dione, whose loss takes its Maliades out of every member's
+  // view before the member-durability claim reads it, or the AEGIS the next-Team fighter branch
+  // needs. Neither is a claim; each is ground the claims below stand on, so a destroyed host is
+  // recorded as a dice miss and the parent starts a fresh session. It is never a pass.
+  const destroyedHosts = ['dione', 'aegis'].filter(id => finalSession.shipDamage?.[id]?.destroyed === true);
+  if (destroyedHosts.length > 0) {
+    const receipt = finalState.calculationReceipt;
+    throw new DicePreconditionMiss(`the attack leaves the Dione (Maliades host) and AEGIS (fighter host) intact; destroyed: ${destroyedHosts.join(', ')}`, {
+      attempt: freshProcessAttempt(), attackId: finalState.attackId,
+      targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
+      fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
+  }
   assert.equal(finalState.currentStep, 'resolved');
   assert.equal(finalState.airspaceLocked, false);
   assert.equal(finalSession.turnPhase.airspace.state, 'lifted');
@@ -705,6 +717,7 @@ try {
   const member = await command(eo, 'getCurrentMemberSession');
   assert.ok(member.session);
   assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
+  assert.ok(member.session.maliadesState, 'The member reads the surviving Dione\'s Maliades through its operational view.');
   assert.equal(JSON.stringify(member.session.maliadesState).includes('rolls'), false);
   checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
   // A server-selected damage card may disable the Construction Bay. Recover
