@@ -31098,10 +31098,13 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       let warheadStatus: ReturnType<typeof currentAegisEnrichedWarheads>;
       try { warheadStatus = currentAegisEnrichedWarheads(state); } catch { return; }
       // #596 (596-A3): an operator whose seat the server opened after their lease lapsed is not waited for.
-      const warheadOwner = sessionActiveRoleIds(session).includes(battleSheetOperator) &&
-        currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state)
-          .some((player) => !lapsedOperatorUids.has(player.id));
-      if (!warheadStatus && warheadOwner && aegisEnrichedWarheadAvailable(session, turn as number, state)) return;
+      const warheadOwners = sessionActiveRoleIds(session).includes(battleSheetOperator)
+        ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+      const warheadOwner = warheadOwners.some((player) => !lapsedOperatorUids.has(player.id));
+      const warheadsOpen = !warheadStatus && aegisEnrichedWarheadAvailable(session, turn as number, state);
+      if (warheadsOpen && warheadOwner) return;
+      // #596 review N8: warheads still there to buy, lost because every owner lapsed.
+      const warheadsLapsed = warheadsOpen && warheadOwners.length > 0;
       const currentCalculation = state.get('calculationReceipt');
       const forceFieldChoice = state.get('forceFieldChoice');
       if (isRecord(currentCalculation) && currentCalculation.step === 'pre-target-force-field') {
@@ -31207,13 +31210,15 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
       const isCharged = aegisCommandAndControlChargeState(session, inputs.turn);
       const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
       // #596 (596-A3, 0.5.97): an operator whose seat the server opened after their lease lapsed is not waited for.
-      const hasCurrentExecutiveOfficer =
-        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator, state)
-          .some((player) => !lapsedOperatorUids.has(player.id));
-      const canRedirect = executiveOfficerRoleConfigured && hasCurrentExecutiveOfficer && isCharged &&
+      const battleSheetOperators =
+        currentWolfAegisBattleSheetOperators(players.docs, fleetGroups.docs, battleSheetOperator, state);
+      const hasCurrentExecutiveOfficer = battleSheetOperators.some((player) => !lapsedOperatorUids.has(player.id));
+      const commandAndControlOpen = executiveOfficerRoleConfigured && isCharged &&
         isDamaged === 'undamaged' && inputs.receipt.rolls.length > 0 &&
         !usedRedirect && !passCommitted;
-      if (canRedirect) return;
+      if (commandAndControlOpen && hasCurrentExecutiveOfficer) return;
+      // #596 review N8: Command and Control still there to use, lost because every operator lapsed.
+      const commandAndControlLapsed = commandAndControlOpen && battleSheetOperators.length > 0;
 
       const attackId = state.get('attackId');
       if (typeof attackId !== 'string' || !attackId) return;
@@ -31269,10 +31274,24 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
         : !hasCurrentExecutiveOfficer
           ? battleSheetOperator === 'admiral' ? 'no-current-admiral' : 'no-current-executive-officer'
           : undefined;
+      // #596 review N8: the table reads each Battle Sheet choice lost to a lapse, as for the others.
+      const operatorName = battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer';
+      const operatorLapseResults = ([
+        [warheadsLapsed, 'targeting-lapse-enriched-warheads', 'Enriched Warheads unused', 'them'],
+        [commandAndControlLapsed, 'targeting-lapse-command-and-control', 'Command and Control unused', 'it'],
+      ] as const).filter(([lost]) => lost).map(([, sourceId, lead, object]) => ({
+        status: 'committed', range: 'targeting', sourceId, targetId: null, bearing: null,
+        contactReference: 'AEGIS Battle Sheet',
+        effect: `${lead}; the ${operatorName} lost their fleet link before choosing ${object}`,
+        outcome: {}, serverTime: new Date().toISOString(),
+      }));
       tx.update(stateRef, {
         revision: nextRevision,
         currentStep: 'long-range',
         ...(noCommanderMarker ? { commanderRerollCompletion: noCommanderMarker } : {}),
+        ...(operatorLapseResults.length > 0 ? { memberResults: [
+          ...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
+          ...operatorLapseResults] } : {}),
         targetingCompletion: {
           turn: inputs.turn, revision: nextRevision, status: completion === 'record-no-commander'
             ? 'no-commander' : 'finished',

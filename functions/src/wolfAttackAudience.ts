@@ -167,6 +167,9 @@ function targetlessSupportResult(value: Record<string, unknown>): boolean {
 const TARGETLESS_LAPSE_SOURCES: Readonly<Record<string, readonly [range: string, contactReference: string]>> = {
   'boarding-lapse-commander': ['boarding', 'Wolf Commander'],
   'targeting-lapse-commander-rerolls': ['targeting', 'Wolf Commander'],
+  // #596 review N8: the Battle Sheet operator's targeting choices lost to a lapse.
+  'targeting-lapse-enriched-warheads': ['targeting', 'AEGIS Battle Sheet'],
+  'targeting-lapse-command-and-control': ['targeting', 'AEGIS Battle Sheet'],
 };
 
 function targetlessLapseResult(value: Record<string, unknown>): boolean {
