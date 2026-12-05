@@ -541,6 +541,39 @@ it('resolves boarding without the Pallas reroll of an EO whose seat the server o
   expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
     boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
 });
+// #596 (596-A3, review S1): Firestore refuses a transaction read after a write, so the skipped
+// reroll is recorded only after the reconcile's last read, also when boarding finalizes in that run.
+it.each(['finalizes', 'waits for the ruling'] as const)(
+  'records a skipped reroll after every read when boarding %s in the same run (#596 596-A3)', async (outcome) => {
+    completeBoardingFixture();
+    if (outcome === 'waits for the ruling') {
+      patch(sessionPath, { shipResources: { aegis: { securityTeams: 22 } } });
+      await special('commander-1', { kind: 'commander', targetShipId: 'aegis' }, 'review-commander');
+      await special('xo-1', { kind: 'relocation', craftId: 'pallas', targetShipId: null,
+        expectedControlRevision: 0 }, 'review-no-relocation');
+      await crewDefence(22);
+    } else {
+      // A boarding casualty that empties AEGIS raises an alert, whose audience finalization reads.
+      patch(sessionPath, { shipSurvivors: { ...fields(sessionPath).shipSurvivors as Fields, aegis: 1 },
+        shipUnrest: { ...fields(sessionPath).shipUnrest as Fields, aegis: 7 } });
+      entropy.randomInt.mockReturnValue(0);
+      await skipCommanderAndRelocation();
+      await crewDefence(2);
+    }
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    patch(`${sessionPath}/players/xo-1`, { connected: false });
+    testState.documents.set(`${sessionPath}/seats/executive-officer`,
+      { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+    testState.get.mockClear(); testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject(outcome === 'finalizes' ? { status: 'resolved' }
+      : { status: 'declared', boardingCommanderRulingRequiredTarget: 'aegis',
+        boardingRerollChoices: { aegis: { status: 'unavailable' }, pallas: { status: 'unavailable' } } });
+    const lastRead = Math.max(...testState.get.mock.invocationCallOrder);
+    const firstWrite = Math.min(...[testState.set, testState.update, testState.remove]
+      .flatMap((write) => write.mock.invocationCallOrder));
+    expect(lastRead).toBeLessThan(firstWrite);
+  });
 // #596 (596-A3, review S1): once boarding moved past an EO whose seat the server opened, the
 // EO's return does not reopen their rerolls ahead of the facilitator ruling it already asked for.
 it('keeps the facilitator ruling open when an EO whose seat the server opened returns after boarding moved on (#596 596-A3)', async () => {
