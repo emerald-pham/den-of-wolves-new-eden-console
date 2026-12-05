@@ -1838,9 +1838,11 @@ it('#624 holds on a support craft whose custody names the wrong printed owner, a
 });
 
 // #596 (596-A3, review N3; release 0.5.97 lane boarding-lapse): a player whose seat the presence
-// sweep opened after the 45 s lease lapsed never stalls a Wolf boarding. Every boarding ability is
-// optional in the printed rules and none covers an absent player, so the lapsed player's choice is
-// recorded as not taken (fail closed), nobody takes it for them, and their return cannot reopen it.
+// sweep opened after the 45 s lease lapsed never stalls a Wolf boarding. The special boarding abilities
+// are optional in the printed rules and none covers an absent player, so the lapsed player's choice is
+// recorded as not taken, nobody takes it for them, and their return cannot reopen it. Defence is the
+// ship's Security Teams defending, so a crew that all lapsed defends with every available team
+// (review S2, provisional pending the owner's ruling).
 describe('#596 boarding choices of a player whose seat the server opened', () => {
   function lapse(uid: string, seatId?: string) {
     patch(`${sessionPath}/players/${uid}`, { connected: false });
