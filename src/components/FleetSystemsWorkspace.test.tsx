@@ -449,6 +449,26 @@ describe('a taxi passenger\'s console cards (#645 N1)', () => {
     expect(within(card).queryByText(/Jump controls unavailable/)).not.toBeInTheDocument();
   });
 
+  // The Refinery 124 production step read "Live stores" from the printed stores the client fills in for a ship
+  // whose state it does not hold (review N1).
+  it('says the Refinery 124 live stores are unavailable aboard the Shepherd, not its printed stores', () => {
+    seat('refinery-124-engineer', aboard('shepherd'));
+    openConsole('refinery-124', 'refinery-124-engineer');
+
+    const production = screen.getByRole('group', { name: 'Refinery 124 production consoles' });
+    expect(within(production).getByText(/^Resolve or explicitly skip/)).toHaveTextContent(
+      'Live stores: unavailable aboard the Shepherd // shown again when the Refinery 124 is in your part of the fleet.');
+    expect(production).not.toHaveTextContent(/\d+ food/);
+  });
+
+  it('keeps the live stores for crew aboard the Refinery 124', () => {
+    seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
+    openConsole('refinery-124', 'refinery-124-engineer');
+
+    expect(screen.getByRole('group', { name: 'Refinery 124 production consoles' }))
+      .toHaveTextContent('Live stores: 9 food // 4 water // 0 materials // 12 ore // 5 fuel.');
+  });
+
   it('keeps the condition readings for crew aboard the console ship', () => {
     seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
     openConsole('refinery-124', 'refinery-124-engineer');
