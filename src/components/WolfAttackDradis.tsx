@@ -6,6 +6,7 @@ import type { WolfAttackMemberResult, WolfAttackMemberView } from '@/types/game'
 import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
+import { clockTime } from '@/lib/clockTime';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -76,11 +77,6 @@ function visibleResult(result: WolfAttackMemberResult, visibleTargets: ReadonlyS
   return contact ? { result, target: contact, contact: null } : null;
 }
 
-function publishedTime(instant: string): string {
-  const value = new Date(instant);
-  return Number.isFinite(value.getTime()) ? `${value.toISOString().slice(11, 19)} UTC` : 'Time unavailable';
-}
-
 /** Member-projection readings only; this renderer never creates or positions a contact. */
 export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
   view: WolfAttackMemberView;
@@ -109,7 +105,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
         <p className="wolf-attack-dradis__stamp">
           <span>{complete ? 'Committed' : 'Deadline'} // </span>
           <time dateTime={complete ? view.serverTime : view.deadlineAt} title={complete ? view.serverTime : view.deadlineAt}>
-            {publishedTime(complete ? view.serverTime : view.deadlineAt)}
+            {clockTime(complete ? view.serverTime : view.deadlineAt)}
           </time>
         </p>
         {results.length > 0 ? (
@@ -137,7 +133,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                     <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>}
                 </dl>
                 <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime} title={result.serverTime}>
-                  {publishedTime(result.serverTime)}
+                  {clockTime(result.serverTime)}
                 </time>
               </li>
             ))}
