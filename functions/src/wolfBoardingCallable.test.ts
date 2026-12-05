@@ -2013,6 +2013,78 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
       effect: 'All 4 available Security Teams defended; the crew aboard lost their fleet link before choosing' }]);
   });
 
+  // #596 review S1: the seat rule covers every core role holder, not only the Battle Sheet operator.
+  // Characterizations of the widened rule, not test-first.
+  it('drops a crew member who never operated the Battle Sheet once the server opened their seat (#596 review S1)', async () => {
+    completeBoardingFixture();
+    seatAegisCrew();
+    await skipCommanderAndRelocation();
+    lapse('crew-1', 'wing-commander');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ decisionSummary: { boarding: { status: 'pending',
+      targets: [{ targetShipId: 'aegis', status: 'pending', actors: [{ uid: 'xo-1' }] }] } } });
+    // With the operator's seat opened too, nobody aboard is current and the ship's teams defend.
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const defence = (fields(attackPath).boardingDefenceChoices as Record<string, Fields>).aegis!;
+    expect(defence).toMatchObject({ status: 'defaulted', reason: 'crew-lapsed' });
+    expect([...defence.lapsedUids as string[]].sort()).toEqual(['crew-1', 'xo-1']);
+  });
+  it('counts a crew member lapsed once another player claimed their opened seat, and not while they hold it (#596 review S1)', async () => {
+    completeBoardingFixture();
+    seatAegisCrew();
+    await skipCommanderAndRelocation();
+    patch(`${sessionPath}/players/crew-1`, { connected: false });
+    testState.documents.set(`${sessionPath}/seats/wing-commander`,
+      { roleId: 'wing-commander', status: 'claimed', holderUid: 'crew-1' });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ decisionSummary: { boarding: { targets: [{
+      actors: [{ uid: 'xo-1' }, { uid: 'crew-1', connected: false }] }] } } });
+    testState.documents.set(`${sessionPath}/seats/wing-commander`,
+      { roleId: 'wing-commander', status: 'claimed', holderUid: 'crew-2' });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ decisionSummary: { boarding: { targets: [{
+      actors: [{ uid: 'xo-1' }] }] } } });
+  });
+  it('skips the fuelled Chepu relocation of a Colonel whose seat the server opened (#596 review S1)', async () => {
+    await colonelChepuRelocationFixture();
+    lapse('colonel-1', 'refinery-124-pdf-colonel');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ boardingRelocationChoices: { chepu: { target: null,
+      status: 'unavailable', reason: 'holder-lapsed', actorUid: 'server', lapsedUid: 'colonel-1',
+      hostBefore: 'refinery-124', hostAfter: 'refinery-124' } } });
+  });
+
+  // #596 review N1: R2 for a replacement-role holder. A Commander whose lease lapsed keeps the choice
+  // until the presence sweep marks them disconnected. A characterization, not test-first.
+  it('keeps the Commander lead open for a Wolf Commander whose lease lapsed until the sweep marks them disconnected (#596 review N1)', async () => {
+    completeBoardingFixture();
+    patch(`${sessionPath}/players/commander-1`, { lastSeenAt: new Date(Date.now() - 600_000) });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath).boardingCommanderChoice).toBeUndefined();
+    expect(lapseLines(attackPath)).toEqual([]);
+  });
+
+  // #596 review N4: when boarding resolves in the run that finds the lapse, the resolved attack keeps
+  // its results and only the audit records the lost rerolls. A characterization, not test-first.
+  it('writes only audits for rerolls lost in the run that resolves boarding, and keeps the resolved results (#596 review N4)', async () => {
+    completeBoardingFixture();
+    await skipCommanderAndRelocation();
+    await crewDefence(2);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    lapse('xo-1', 'executive-officer');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const attack = fields(attackPath);
+    expect(attack).toMatchObject({ status: 'resolved' });
+    expect((attack.boardingRerollChoices as Fields | undefined)?.aegis).toBeUndefined();
+    expect((attack.boardingRerollChoices as Fields | undefined)?.pallas).toBeUndefined();
+    expect(fields(`${attackPath}/audit/wolf-boarding-reroll-unavailable-aegis-1`)).toMatchObject({
+      type: 'wolf-boarding-reroll-unavailable', reason: 'no-current-executive-officer', lapsedUid: 'xo-1' });
+    const boardingResults = (attack.memberResults as Fields[]).filter(({ range, sourceId }) =>
+      range === 'boarding' && !String(sourceId).startsWith('boarding-lapse-'));
+    expect(boardingResults.length).toBeGreaterThan(0);
+  });
+
   it('names only the current crew in the GM summary while one crew member aboard had their seat opened', async () => {
     completeBoardingFixture();
     seatAegisCrew();

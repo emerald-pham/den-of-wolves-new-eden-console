@@ -161,6 +161,22 @@ describe('Wolf attack audience projection', () => {
     expect(audience.match(/resource\.data\.lapseResults\.size\(\) <= (\d+)/)?.[1])
       .toBe(String(TARGETLESS_LAPSE_SOURCE_IDS.length));
   });
+  // #596 review N3: the validator keeps each lapse line where only the tabs that read it look.
+  // Characterizations, not test-first.
+  it('rejects a member view with a lapse line in the wrong list, or an empty lapse list (#596 review N3)', () => {
+    const view = projectWolfAttackMemberView({ sessionId: 'session-1',
+      state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
+    const { lapseResults, ...withoutLapse } = view;
+    expect(isWolfAttackMemberView(withoutLapse)).toBe(true);
+    expect(isWolfAttackMemberView({ ...withoutLapse, results: [...lapseResults!] })).toBe(false);
+    expect(isWolfAttackMemberView({ ...withoutLapse, lapseResults: [] })).toBe(false);
+    const relocation = { range: 'boarding', sourceId: 'boarding-lapse-pallas-relocation', targetId: 'aegis',
+      bearing: null, contactReference: 'Pallas',
+      effect: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation',
+      outcome: {}, serverTime: '2026-10-02T19:35:00.000Z' };
+    expect(isWolfAttackMemberView({ ...withoutLapse, results: [relocation] })).toBe(true);
+    expect(isWolfAttackMemberView({ ...withoutLapse, lapseResults: [relocation] })).toBe(false);
+  });
   it('rejects a member view that repeats a lapse line source (#596 review M1)', () => {
     const view = projectWolfAttackMemberView({ sessionId: 'session-1',
       state: { ...hiddenAttack, memberResults: lapseLines }, serverTime: '2026-10-02T19:40:00.000Z' });
