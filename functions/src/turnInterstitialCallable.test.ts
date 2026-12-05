@@ -246,6 +246,10 @@ it('lets every kind of admitted member clear the held briefing, marking each con
       expect.soft(await members(request({requestId:'probe'},'u9')), who).toEqual(cleared);
       expect.soft(writes, who).toEqual([]);
       expect.soft(memberQueries, who).toHaveLength(1);
+      // Another member's clear of the now-cleared hold answers with that clear: no write and no member read.
+      expect.soft(await members(request({requestId:'second'},'u1')), who).toEqual(cleared);
+      expect.soft(writes, who).toEqual([]);
+      expect.soft(memberQueries, who).toHaveLength(1);
     }
   } finally {
     vi.useRealTimers();
