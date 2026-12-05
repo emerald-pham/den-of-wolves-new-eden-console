@@ -79,3 +79,17 @@ it('retries a record the facilitator is not entitled to at most once per accepte
   expect(attempts).toEqual(['s1', 's1']);
   expect(screen.getByRole('status')).toHaveTextContent(/unavailable/i);
 });
+
+it('says the relay record is still loading, not that no relay was sent, until the record arrives (#672 N3)', () => {
+  let push: (audits: readonly PdfNewsRelayAudit[] | null) => void = () => undefined;
+  const subscribe = (_sessionId: string, onAudits: typeof push) => { push = onAudits; return () => undefined; };
+  render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
+
+  const log = screen.getByRole('region', { name: 'P.D.F. news relay record' });
+  expect(within(log).queryByText('No P.D.F. Colonel relay has been sent.')).not.toBeInTheDocument();
+  expect(within(log).getByRole('status')).toHaveTextContent('Checking the relay record…');
+
+  act(() => push([]));
+  expect(within(log).getByText('No P.D.F. Colonel relay has been sent.')).toBeVisible();
+  expect(within(log).queryByText('Checking the relay record…')).not.toBeInTheDocument();
+});
