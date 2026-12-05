@@ -6883,6 +6883,7 @@ body {
   .aegis-craft,
   .aegis-doctrine,
   .jump-drive { padding: min(0.8rem, 12.8px); }
+  .aegis-craft-grid { padding: min(0.75rem, 12px); }
   .jump-drive__digit-bank { grid-template-columns: repeat(4, minmax(min(2.6rem, 44px), 1fr)); }
 }
 
