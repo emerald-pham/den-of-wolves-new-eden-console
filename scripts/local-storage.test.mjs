@@ -22,8 +22,8 @@ import * as storage from './local-storage.mjs';
 import { after } from 'node:test';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { existsSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.parse('2026-12-05T12:00:00Z');
@@ -117,4 +117,19 @@ test('cleanup removes nothing when it cannot tell which sockets are live', async
     throw new Error('lsof unavailable');
   } }), /Cannot tell which emulator sockets are live \(lsof unavailable\); removed nothing\./);
   assert.equal(existsSync(oldOrphan), true);
+});
+
+test('cleanup keeps a live socket bound through a symlinked temp folder path', async () => {
+  // macOS's temp folder is /var/folders/…, a symlinked path to /private/var/folders/…: lsof reports the path the
+  // emulator bound, not its realpath, so the live check must compare canonical paths on both sides.
+  const real = join(fixtureDir(), 'real');
+  mkdirSync(real);
+  const linked = join(dirname(real), 'linked');
+  symlinkSync(real, linked);
+  const live = join(linked, 'fire_emu_00000000000000e1.sock');
+  await liveSocket(live, 30);
+
+  assert.deepEqual(storage.removeStaleEmulatorSockets(linked, { now: NOW, minAgeMs: 0 }),
+    { removed: [], keptLive: 1, keptRecent: 0 });
+  assert.equal(existsSync(join(real, 'fire_emu_00000000000000e1.sock')), true);
 });
