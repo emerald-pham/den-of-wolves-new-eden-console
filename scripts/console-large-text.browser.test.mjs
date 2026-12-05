@@ -5196,6 +5196,50 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// P5: the Icebreaker's and AEGIS's red "If Damaged" labels read 4.45:1 against their panels.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the "If Damaged" labels on the Icebreaker and AEGIS consoles read at least 4.5:1 on phones and desktops (#617)`,
+    async () => {
+      const problems = [];
+      let checked = 0;
+      for (const target of [ICEBREAKER_PAGE, AEGIS_CONSOLE]) {
+        for (const viewport of [NARROW_PHONE, DESKTOP]) {
+          await withConsolePage(target, viewport, async (page) => {
+            const labels = await page.evaluate(() => [...document.querySelectorAll('.aegis-system__damaged-rule dt')]
+              .filter((label) => label.getBoundingClientRect().width > 2).map((label, index) => {
+                label.dataset.damagedProbe = String(index);
+                // Any colour format the engine reports, as the engine paints it.
+                const canvas = document.createElement('canvas');
+                canvas.width = 1;
+                canvas.height = 1;
+                const context = canvas.getContext('2d');
+                context.fillStyle = getComputedStyle(label).color;
+                context.fillRect(0, 0, 1, 1);
+                return {index, color: [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)], raw: getComputedStyle(label).color};
+              }));
+            for (const label of labels) {
+              const box = await page.evaluate((index) => {
+                const element = document.querySelector(`[data-damaged-probe="${index}"]`);
+                element.scrollIntoView({block: 'center'});
+                element.style.color = 'transparent';
+                const rect = element.getBoundingClientRect();
+                return {x: rect.left, y: rect.top, width: Math.max(1, rect.width), height: Math.max(1, rect.height)};
+              }, label.index);
+              const lowest = Math.min(...decodePng(await page.screenshot({clip: box})).map((pixel) => contrast(label.color, pixel)));
+              await page.evaluate((index) => { document.querySelector(`[data-damaged-probe="${index}"]`).style.color = ''; }, label.index);
+              checked += 1;
+              if (lowest < MIN_TEXT_CONTRAST) {
+                problems.push(`${target.name} ${viewport.width}px: "If Damaged" ${label.index} in ${label.raw} reads ${lowest.toFixed(2)}:1`);
+              }
+            }
+          }, {engine: engineFor(engineName)});
+        }
+      }
+      assert.ok(checked > 0, 'the consoles show "If Damaged" labels');
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
