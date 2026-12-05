@@ -149,3 +149,26 @@ it('asks for no extra sample when only another part or an unseen field was writt
   expect(read).toHaveBeenCalledTimes(2);
  }finally{vi.useRealTimers();}
 });
+// #645 S3: the server gives an ended role (the Wolf Commander, or dead and awaiting a re-role) an
+// empty plot, which never becomes a sample. The stream must not keep asking for it every 5 seconds.
+it.each([
+ ['the Wolf Commander',{replacementRoleId:'wolf-commander',replacementStatus:null}],
+ ['awaiting a re-role',{replacementRoleId:null,replacementStatus:'awaiting-re-role'}],
+] as const)('asks for no plot sample for a member who is %s',async(_state,fields)=>{
+ vi.useFakeTimers();
+ try{
+  act(()=>useSessionStore.getState().setMe({...useSessionStore.getState().me!,assignedRoleId:'shepherd-scientist',...fields}));
+  const {result}=renderHook(()=>useFleetGroupNavigation(true));
+  await act(async()=>{await vi.advanceTimersByTimeAsync(15_000);});
+  expect(read).not.toHaveBeenCalled();
+  expect(result.current).toBeUndefined();
+ }finally{vi.useRealTimers();}
+});
+// #645 N7: the console DRADIS drops the part's plot it already holds the moment the role ends.
+it('drops the plot it holds when the member is re-roled to Wolf Commander',async()=>{
+ act(()=>useSessionStore.getState().setMe({...useSessionStore.getState().me!,assignedRoleId:'admiral'}));
+ const {result}=renderHook(()=>useFleetGroupNavigation(true));
+ await waitFor(()=>expect(result.current).toEqual(projection));
+ act(()=>useSessionStore.getState().setMe({...useSessionStore.getState().me!,replacementRoleId:'wolf-commander',replacementStatus:null}));
+ expect(result.current).toBeUndefined();
+});

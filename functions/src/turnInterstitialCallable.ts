@@ -1,4 +1,4 @@
-import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
+import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
@@ -13,6 +13,12 @@ interface Dependencies {
   requireActiveGameplayPhase: (session: DocumentSnapshot) => void;
   serverTimestamp: () => unknown;
   now?: () => number;
+  /**
+   * The session's connected member records, read in the clear's own transaction. A member's
+   * session view is a serialized read that runs when its own record changes or every 5 s, so
+   * each one is marked with the clear and a held device reads the cleared session at once (#666).
+   */
+  connectedMemberRecords?: (tx: Transaction, sessionId: string) => Promise<readonly DocumentReference[]>;
 }
 function record(v: unknown): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function identifier(v: unknown): v is string { return typeof v === 'string' && /^[\w-]{1,128}$/.test(v); }
@@ -56,6 +62,8 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
       actorUid:uid,instanceId:null,expectedRevision:cycle,payload:{pausedAt}};
     return deps.db.runTransaction(async tx => {
       const [session,player,hold] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef)]);
+      // Only a clear of a still-held briefing can mark members; a replay or a later clear reads no member record.
+      const members = hold.get('status') === 'held' ? await deps.connectedMemberRecords?.(tx,sessionId) ?? [] : [];
       if (!session.exists) throw new HttpsError('not-found','No such session.');
       const phase = turnPhaseState(session.get('turnPhase'));
       const storedEntity = session.get('turnState');
@@ -112,6 +120,7 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
               fields: buildPrivacySafeEventRecord({
                 type:'timer-pause',payload:{action:'resumed',reason:'turn-interstitial',turn:cycle,window:'restricted'},
                 createdAt:deps.serverTimestamp()}) },
+            ...members.map(reference => ({ kind: 'update' as const, reference, fields: {cycleBriefingCleared:{cycle,pausedAt}} })),
           ] };
         },
       });

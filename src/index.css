@@ -886,6 +886,9 @@ body {
 .indicator[data-status='green'] {
   --dot: #5fbf7a;
 }
+.indicator[data-status='reconnecting'] {
+  --dot: var(--cic-amber);
+}
 .indicator[data-status='awaiting-cic'] {
   --dot: var(--cic-danger);
   color: var(--cic-danger);
@@ -3517,6 +3520,13 @@ body {
   text-decoration: none;
 }
 
+/* The station release sits on its own line beneath the return (issue 671). */
+.ship-console__release {
+  display: flex;
+  width: fit-content;
+  text-align: start;
+}
+
 .ship-console__back::before {
   content: "←";
   margin-right: 0.55rem;
@@ -4162,6 +4172,42 @@ body {
   text-align: center;
   text-transform: uppercase;
   transform: translate(-50%, -50%);
+}
+
+/* Ticket 645 (N8): why an ended role's console DRADIS shows no ship positions. It takes the corner
+   label's place, and as a sentence it is set at the 0.75rem label size, not the 0.58rem chrome. */
+.ship-plot__withheld-status {
+  position: absolute;
+  top: 0.55rem;
+  right: 0.65rem;
+  left: 0.65rem;
+  z-index: 3;
+  padding: 0.3rem 0.4rem;
+  border-left: 2px solid var(--cic-amber);
+  background: color-mix(in srgb, var(--cic-void) 88%, transparent);
+  color: var(--cic-amber);
+  font: 600 0.75rem/1.35 var(--cic-mono);
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+/* Ticket 645 (F5, F6): compact, the short reason keeps above the Zoom control at 320px and 200% text,
+   up to five lines (the Refinery 124's "not in your part of the fleet"). */
+.ship-plot[data-expanded='false'] .ship-plot__withheld-status {
+  top: 0.3rem;
+  right: 0.5rem;
+  left: 0.5rem;
+  padding: 0.15rem 0.35rem;
+  line-height: 1.2;
+}
+
+/* Expanded, Close DRADIS holds the top corner: the reason takes the coordinate readout's place
+   under it, across the plot. */
+.ship-plot[data-expanded='true'] .ship-plot__withheld-status {
+  top: max(4.7rem, env(safe-area-inset-top));
+  right: max(1rem, env(safe-area-inset-right));
+  left: max(1rem, env(safe-area-inset-left));
+  max-width: 36rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6931,6 +6977,17 @@ body {
      still fits a 320px phone in the widest monospace face (SF Mono). */
   .aegis-system dd,
   .maintenance-controls label { font-size: min(0.875rem, 7.5vw); }
+  /* The maintenance cycle on a 320px phone at 200% text (ticket 617): its own
+     actions (BEGIN MAINTENANCE CYCLE) take the maintenance-controls action size
+     and padding, and its notes and system effects (FACILITATOR'S, MAINTENANCE,
+     REFUELLING.) stop at 7.5vw. The pursuit tracker's map depth (START SYSTEM)
+     breaks only where a word cannot fit its line, so the label beside it wraps
+     first. Each min() equals its rem value at the default root on any phone. */
+  .maintenance-systems__cycle .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
+  .maintenance-systems .maintenance-systems__cycle > ol > li > p,
+  .aegis-system > p { font-size: min(0.875rem, 7.5vw); }
+  .maintenance-controls p { font-size: min(1rem, 7.5vw); }
+  .pursuit-tracker__metric strong { overflow-wrap: break-word; }
   .aegis-ration-table th { overflow-wrap: normal; }
   /* In the AEGIS console on a 320px phone at 200% text, the jump drive title
      (CONTROL), its coordinate readout and the Commissar purge action
@@ -7943,9 +8000,11 @@ body {
   line-height: 1.5;
 }
 
+/* 14px at the default text size; rem, so both return links grow with a player's
+   enlarged text (ticket 617). */
 .role-brief-screen .session-mode__back,
 .role-brief-screen .role-brief__return {
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 /* Crisis selection must shrink inside the phone-width facilitator panel. */

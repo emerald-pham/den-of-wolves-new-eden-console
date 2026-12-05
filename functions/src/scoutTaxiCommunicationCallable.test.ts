@@ -6,6 +6,23 @@ const mock = vi.hoisted(() => {
   const ref = (path: string) => ({ path, id: path.split('/').at(-1)!, get: async () => snapshot(path) });
   const snapshot = (path: string) => ({ ...ref(path), ref: ref(path), exists: documents.has(path),
     data: () => documents.get(path), get: (field: string) => documents.get(path)?.[field] });
+  /**
+   * #669: with `options.firestoreSnapshotShape`, player and fleet-group collection reads return snapshots
+   * shaped like the Admin SDK's: `id`, `ref`, `exists`, `data()` and `get()` live on the prototype, so a
+   * spread copy of one keeps none of them.
+   */
+  const options = { firestoreSnapshotShape: false };
+  class AdminSdkShapedSnapshot {
+    readonly #path: string;
+    constructor(path: string) { this.#path = path; }
+    get id() { return this.#path.split('/').at(-1)!; }
+    get ref() { return ref(this.#path); }
+    get exists() { return documents.has(this.#path); }
+    data() { return documents.get(this.#path); }
+    get(field: string) { return documents.get(this.#path)?.[field]; }
+  }
+  const collectionSnapshot = (path: string) => options.firestoreSnapshotShape &&
+    /^sessions\/[^/]+\/(players|fleetGroups)\/[^/]+$/.test(path) ? new AdminSdkShapedSnapshot(path) : snapshot(path);
   const writes = vi.fn();
   const reads = vi.fn();
   const transactions = vi.fn();
@@ -16,7 +33,7 @@ const mock = vi.hoisted(() => {
       if (queued.length) throw new Error('Native Firestore forbids reads after writes');
       reads(target.path);
       return target.collection ? { docs: [...documents.keys()].filter(path => path.startsWith(`${target.path}/`) &&
-        !path.slice(target.path.length + 1).includes('/')).map(snapshot) } : snapshot(target.path);
+        !path.slice(target.path.length + 1).includes('/')).map(collectionSnapshot) } : snapshot(target.path);
     }, set: (target: { path: string }, value: Fields) => queued.push([target.path, value]),
     update: (target: { path: string }, value: Fields) => queued.push([target.path, { ...documents.get(target.path), ...value }]),
     create: (target: { path: string }, value: Fields) => {
@@ -29,7 +46,7 @@ const mock = vi.hoisted(() => {
     queued.forEach(([path, value]) => { writes(path, value); documents.set(path, value); });
     return result;
   };
-  return { documents, writes, reads, transactions, db: { doc: ref, collection: (path: string) => ({ path, collection: true }), runTransaction } };
+  return { documents, options, writes, reads, transactions, db: { doc: ref, collection: (path: string) => ({ path, collection: true }), runTransaction } };
 });
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => mock.db,
@@ -41,6 +58,7 @@ vi.mock('firebase-functions/v2/https', () => ({ HttpsError: class extends Error 
 }, onCall: (handler: (request: unknown) => unknown) => ({ run: handler }) }));
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_: unknown, handler: unknown) => ({ run: handler }) }));
 import * as callables from './index';
+import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain } from './shuttleTransit';
 const calls = callables as unknown as { sendScoutTaxiCourier: { run: (request: unknown) => Promise<unknown> };
   sendScoutTaxiTransfer: { run: (request: unknown) => Promise<unknown> };
   readFleetGroupMessages: { run: (request: unknown) => Promise<unknown> };
@@ -56,6 +74,7 @@ const put = (path: string, value: Fields) => mock.documents.set(path, value);
 
 beforeEach(() => {
   mock.documents.clear(); mock.writes.mockClear(); mock.reads.mockClear(); mock.transactions.mockClear();
+  mock.options.firestoreSnapshotShape = false;
   put('sessions/s1', { phase: 'active', currentTurn: 3, chartId: 'A', chartSelectionLocked: true,
     activeRoleIds: ['wing-commander', 'quellon-explorer', 'shepherd-scientist'], activeVesselIds: ['aegis', 'quellon', 'shepherd'],
     fighterWingCounts: { 'fighter-wing-alpha': { count: 4, revision: 0 }, 'fighter-wing-bravo': { count: 0, revision: 0 } },
@@ -170,6 +189,33 @@ it('commits one legal passenger taxi with a Firestore-safe audit and exact repla
   mock.writes.mockClear();
   expect(await call()).toMatchObject({ status: 'replayed', requestId: taxi.requestId });
   expect(mock.writes).not.toHaveBeenCalled();
+});
+
+// #669: a passenger taxi moves members between parts and re-publishes every member's discovery projection.
+// Each member keeps exactly the candidates their part (after the taxi) has found: the AEGIS part keeps the Ring
+// the AEGIS found, and the Admiral, carried to the Quellon's part, does not take it along. Run with the Admin
+// SDK's snapshot shape (where a spread copy has no `data()` or `ref`) and with the plain fake.
+it.each([
+  ['Admin SDK-shaped snapshots', true],
+  ['plain fake snapshots', false],
+])('keeps each part\'s own candidate reveals across a passenger taxi (%s)', async (_shape, adminShape) => {
+  seedPlayerTaxiScenario('0000');
+  mock.options.firestoreSnapshotShape = adminShape;
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { systemHistory: { aegis: { '6798': {
+    coordinate: '6798', discovery: { id: 'aegis-ring-arrival', occurredAt: '2026-01-01T00:00:00.000Z' },
+    candidateDiscovery: { id: 'aegis-ring-arrival', occurredAt: '2026-01-01T00:00:00.000Z',
+      code: 'N', title: 'Ancient Jump Ring', source: 'arrival' },
+    attempts: [], hazards: [], rewards: [], clearedThreats: [], candidateProgress: [] } } } });
+  const taxi = { sessionId: 's1', requestId: 'players-transfer-reveals', shuttleId: 'starlight', targetShipId: 'quellon',
+    expectedCycle: 3, expectedControlRevision: 0, expectedNavigationRevision: 2,
+    expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1', payload: { kind: 'players', playerUids: ['admiral'] } };
+
+  await expect(calls.sendScoutTaxiTransfer.run(request(taxi, 'wing'))).resolves.toMatchObject({ status: 'committed' });
+
+  const reveals = (uid: string) => mock.documents.get(`sessions/s1/playerDiscoveries/${uid}`)?.candidateReveals;
+  expect({ wing: reveals('wing'), admiral: reveals('admiral'), explorer: reveals('explorer'),
+    'shepherd-player': reveals('shepherd-player') }).toEqual({
+    wing: [{ code: 'N', title: 'Ancient Jump Ring' }], admiral: [], explorer: [], 'shepherd-player': [] });
 });
 
 it('denies an out-of-range passenger taxi without any write', async () => {
@@ -681,4 +727,96 @@ it('samples the fleet plot in a read-only transaction', async () => {
   await calls.readFleetGroupNavigation.run(request({ sessionId: 's1', requestId: 'nav-read-only',
     expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-2' }));
   expect(mock.transactions.mock.calls.at(-1)).toEqual([{ readOnly: true }]);
+});
+
+// #645 R2-S2: an ended role (dead and awaiting a re-role, or the Wolf Commander) no longer serves a
+// part of the fleet. Their record keeps the group pointer and their berth stays as a trace, but the
+// plot gives them no ship position, shuttle transit, docking or fighter wing. Crew still get the plot.
+function seedEndedRoles() {
+  seedSplitNavigation();
+  put('sessions/s1/players/wc', { role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    assignedRoleId: 'shepherd-scientist', replacementRoleId: 'wolf-commander', replacementStatus: null,
+    seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/players/dead', { role: 'player', connected: true, fleetGroupId: 'fleet-2',
+    assignedRoleId: 'quellon-explorer', replacementRoleId: null, replacementStatus: 'awaiting-re-role',
+    seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['wing', 'wc'],
+    memberShipIds: { wing: 'aegis', wc: 'aegis' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'],
+    memberUids: ['explorer', 'shepherd-player', 'dead'],
+    memberShipIds: { explorer: 'quellon', 'shepherd-player': 'shepherd', dead: 'quellon' } });
+  // The Hummingbird is in flight from the Quellon to the Shepherd, so the part's plot has a live
+  // transit that an ended role must not receive and its crew must.
+  const now = Date.now();
+  const entered = enterShuttleTransit({
+    transitRequestId: 'transit-645', actorUid: 'explorer', expectedDepartureRequestId: 'departure-645',
+    expectedControlRevision: 1, expectedCycle: 2,
+    departure: { status: 'requested', requestId: 'departure-645', shuttleId: 'hummingbird', holderUid: 'explorer',
+      fleetGroupId: 'fleet-2', originShipId: 'quellon', destinationShipId: 'shepherd', cycle: 2, controlRevision: 1,
+      requestedAt: new Date(now - 60_000).toISOString() },
+    control: { shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'explorer', holderUid: 'explorer', revision: 1 },
+    dockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: '2026-01-01T00:00:00Z' }],
+    group: { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'], memberUids: ['explorer'] },
+    phase: { turn: 2, teamPhaseEndsAt: new Date(now - 120_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    now,
+  }).transit;
+  put('sessions/s1/shuttleDepartures/hummingbird', toPublicShuttleTransit(entered) as unknown as Record<string, unknown>);
+  put('sessions/s1/shuttleTransitChains/hummingbird', toShuttleTransitChain(entered) as unknown as Record<string, unknown>);
+  Object.assign(mock.documents.get('sessions/s1')!, { shuttleDockings: [
+    { shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: '2026-01-01T00:00:00Z' },
+    { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-01-01T00:00:00Z' },
+  ] });
+}
+const plot = (uid: string, expectedGroupId: string) => calls.readFleetGroupNavigation.run(request({ sessionId: 's1',
+  requestId: `nav-${uid}`, expectedNavigationRevision: 2, expectedFleetPartitionRevision: 1, expectedGroupId }, uid)) as
+  Promise<{ groupId: string; ships: readonly unknown[]; transits: readonly unknown[];
+    dockedShuttles: readonly unknown[]; dockedFighterWings: readonly unknown[] }>;
+
+it.each([
+  ['the Wolf Commander', 'wc', 'fleet-1'],
+  ['awaiting a re-role', 'dead', 'fleet-2'],
+])('gives a member who is %s no ship, shuttle or wing on the fleet plot (#645)', async (_state, uid, groupId) => {
+  seedEndedRoles();
+  await expect(plot(uid, groupId)).resolves.toMatchObject({ groupId, ships: [], transits: [],
+    dockedShuttles: [], dockedFighterWings: [] });
+});
+
+it('keeps the fleet plot of crew serving beside an ended role (#645)', async () => {
+  seedEndedRoles();
+  const crew = await plot('explorer', 'fleet-2');
+  expect(crew.ships).toEqual([
+    { shipId: 'quellon', fleetGroupId: 'fleet-2', coordinate: '0000' },
+    { shipId: 'shepherd', fleetGroupId: 'fleet-2', coordinate: '5143' },
+  ]);
+  expect(crew.dockedShuttles).toEqual([expect.objectContaining({ shuttleId: 'endeavour' })]);
+  expect(crew.transits).toEqual([expect.objectContaining({ shuttleId: 'hummingbird', destinationShipId: 'shepherd' })]);
+  expect((await plot('wing', 'fleet-1')).dockedFighterWings).toEqual([
+    { wingId: 'fighter-wing-alpha', fleetGroupId: 'fleet-1', hostShipId: 'aegis' },
+  ]);
+});
+
+// #645 R2-S2: a share is sent as the ship the sender's own projection names. A Wolf Commander's
+// kept berth is a trace, not a ship they serve, so they cannot commit a share as that ship.
+it('refuses a Wolf Commander\'s share as their kept berth ship without any write (#645)', async () => {
+  seedEndedRoles();
+  await expect(calls.shareKnownSystemDetails.run(request({ sessionId: 's1', requestId: 'share-wc',
+    expectedGroupId: 'fleet-1', expectedNavigationRevision: 2, coordinate: '0000', recipientShipIds: 'all' }, 'wc')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.writes.mock.calls.filter(([path]) => !String(path).includes('callableRateLimit'))).toEqual([]);
+});
+
+// A taxi passenger's role still has a ship, so their berth names the host ship they are aboard.
+it('still sends a taxi passenger\'s share as the host ship they are berthed on (#645)', async () => {
+  seedSplitNavigation();
+  put('sessions/s1/players/passenger', { role: 'player', connected: true, fleetGroupId: 'fleet-2',
+    assignedRoleId: 'admiral', seatId: null, activeConsoleRoleId: null });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon', 'shepherd'],
+    memberUids: ['explorer', 'shepherd-player', 'passenger'],
+    memberShipIds: { explorer: 'quellon', 'shepherd-player': 'shepherd', passenger: 'quellon' } });
+  await expect(calls.shareKnownSystemDetails.run(request({ sessionId: 's1', requestId: 'share-passenger',
+    expectedGroupId: 'fleet-2', expectedNavigationRevision: 2, coordinate: '1413', recipientShipIds: ['shepherd'] },
+  'passenger'))).resolves.toMatchObject({ status: 'committed', recipientShipIds: ['shepherd'] });
+  expect(mock.documents.get('sessions/s1/fleetGroupShareAudits/share-passenger')).toMatchObject({ senderShipId: 'quellon' });
 });

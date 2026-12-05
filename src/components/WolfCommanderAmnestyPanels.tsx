@@ -12,10 +12,14 @@ import { SHIPS } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
 import './WolfCommanderAmnestyPanels.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { isOutdatedPrivateView } from '@/lib/clientGuardError';
 
 const CONDITION_TEXT = 'Surrender by medium jump to 0101.';
 
-function usePrivateAmnestyView(enabled: boolean) {
+/** Delays before re-reading an outdated facilitator read: three reads at most (#672 N10). */
+const OUTDATED_READ_RETRY_DELAYS_MS = [250, 500] as const;
+
+function usePrivateAmnestyView(enabled: boolean, reReadOutdated = false) {
   const sessionId = useSessionStore((state) => state.session?.id ?? null);
   const cycle = useSessionStore((state) => state.session?.currentTurn ?? 0);
   const uid = useSessionStore((state) => state.me?.uid ?? null);
@@ -29,20 +33,40 @@ function usePrivateAmnestyView(enabled: boolean) {
     setError(null);
     if (!enabled || !sessionId || !uid) return;
     let live = true;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const current = () => {
+      const state = useSessionStore.getState();
+      return live && state.session?.id === sessionId && state.me?.uid === uid;
+    };
+    const read = (attempt: number): void => {
+      void getWolfAmnestyView().then((next) => {
+        if (!current()) {
+          if (live) setLoading(false);
+          return;
+        }
+        setView(next);
+        setLoading(false);
+      }).catch((cause: unknown) => {
+        if (!current()) {
+          if (live) setLoading(false);
+          return;
+        }
+        const delay = OUTDATED_READ_RETRY_DELAYS_MS[attempt];
+        if (reReadOutdated && isOutdatedPrivateView(cause) && delay !== undefined) {
+          retryTimer = setTimeout(() => read(attempt + 1), delay);
+          return;
+        }
+        setError(caughtErrorMessage(cause, 'The private amnesty view is unavailable.'));
+        setLoading(false);
+      });
+    };
     setLoading(true);
-    void getWolfAmnestyView().then((next) => {
-      const current = useSessionStore.getState();
-      if (!live || current.session?.id !== sessionId || current.me?.uid !== uid) return;
-      setView(next);
-    }).catch((cause: unknown) => {
-      const current = useSessionStore.getState();
-      if (!live || current.session?.id !== sessionId || current.me?.uid !== uid) return;
-      setError(caughtErrorMessage(cause, 'The private amnesty view is unavailable.'));
-    }).finally(() => {
-      if (live) setLoading(false);
-    });
-    return () => { live = false; };
-  }, [enabled, sessionId, cycle, uid, refreshToken]);
+    read(0);
+    return () => {
+      live = false;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+    };
+  }, [enabled, sessionId, cycle, uid, refreshToken, reReadOutdated]);
 
   return {
     view, setView, loading, error, setError,
@@ -273,7 +297,7 @@ export function GmWolfAmnestyPanel() {
   const me = useSessionStore((state) => state.me);
   const instance = useSessionStore((state) => state.gmInstance);
   const gm = Boolean(me?.role === 'gm' && instance && instance.sessionId === me.sessionId && instance.uid === me.uid);
-  const { view, setView, loading, error, setError, refresh } = usePrivateAmnestyView(gm);
+  const { view, setView, loading, error, setError, refresh } = usePrivateAmnestyView(gm, true);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);

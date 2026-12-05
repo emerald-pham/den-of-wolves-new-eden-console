@@ -159,7 +159,28 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   takes it offline again: the new connection generation is not an actor
   change, and a listener the App restarts after the reply inherits the member
   actor an earlier listener confirmed. A changed group, role, console or seat still withdraws
-  freshness until the new member read confirms it (#666).
+  freshness until the new member read confirms it (#666). A resume that began
+  on a live, server-fresh view (a return to the tab) is recorded as
+  `resumingLiveView` until the attempt settles. The view stays unverified, but
+  the header shows Reconnecting rather than Offline, and the fleet panel stays
+  mounted, keeping its draft and focus, with its commands held; once the
+  resume is confirmed it re-reads its notes in place. A connect attempt waits
+  at most 15 s (`RESUME_REPLY_WAIT_MS`) for its resume reply. An attempt with
+  no reply by then ends: the view goes offline unless the listeners have
+  already returned it live and server-fresh, the resume stays outstanding for
+  the paced retry, and the abandoned call's late reply or failure is ignored.
+  While resumes go unanswered the retry backs off to 16, 32, then 64 s, with
+  jitter; a resume that fails fast leaves no call open and does not advance
+  the back-off, and an accepted resume resets it. The first answer from the
+  server after it could not be reached (a heartbeat reply or refusal, a denied
+  listener, or the listeners turning live) starts one resume at the next tick
+  once no attempt is in flight, without waiting out that pace and keeping the
+  back-off for the resumes after it. An answer starts at most one resume per
+  back-off step, so a slow server whose heartbeats only look lost keeps the
+  back-off.
+  The server may still apply that call and advance the connection generation;
+  the player's own snapshot carries the new generation, which is what a
+  disconnect is fenced on.
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.

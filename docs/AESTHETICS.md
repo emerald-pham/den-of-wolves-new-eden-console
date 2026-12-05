@@ -746,7 +746,11 @@ specialize the accent and modules but must not replace the shell.
   and route entitlement; it is not a decorative browser-history shortcut and
   does not release the user's seat, role, or shuttle state. Keep the existing
   Press `BACK TO INDEPENDENT STATIONS`, Joint Engineering Union, and GM leave
-  controls as semantically distinct labels. The ordinary return uses the
+  controls as semantically distinct labels. The Press return, like every
+  return, keeps the station: its holder reaches Roles, and the private brief
+  link there, without giving up the Press (#671). Giving the Press up is a
+  separate `RELEASE THE PRESS` button beneath it in the same treatment, shown
+  only to the holder. The ordinary return uses the
   shared square CIC text-button treatment, at least a 44px target, visible
   focus, and an accessible name that includes the actual destination. It
   remains reachable without overlapping identity or instruments at 320×844,
@@ -1157,7 +1161,11 @@ whole words are kept rather than relying on `hyphens: auto`: on phones, display
 headings and maintenance select text stop growing at a `vw` size that equals
 their rem size at 320px, so they never shrink at default text. Maintenance
 action button text stops at 6vw, so words such as REFUELLING stay whole on a
-320px phone at 200% text. Outside the console frame, the permissioned
+320px phone at 200% text; the maintenance cycle's own actions (BEGIN
+MAINTENANCE CYCLE) do the same with default-size padding, and its notes and
+system effects stop at 7.5vw. A short value beside a long label, such as the
+pursuit tracker's map depth (START SYSTEM), breaks only where a word cannot fit
+its line, so the label wraps first. Outside the console frame, the permissioned
 dismantling panel's gutter stops at its default-text size and its heading stops
 at 8.5vw, and a ship's capacity warning wraps under its value (an end-column
 warning keeps to the right edge, so its touch area and tooltip stay on screen).
@@ -1549,16 +1557,33 @@ announced as offline, never as “Connected to Firebase” beside a visible
 `NOT CONNECTED` label. Turn 1 and legacy `currentTurn` snapshots retain the
 same live/offline/grace semantics.
 
-When a browser restores a cached in-session identity after a refresh, loses page
-context, or returns from the background, its header light keeps the last known
-in-session reading while the real Firebase reconnect begins. This is visual
-continuity only: it never persists connection status or enables a command. The
-offline reading becomes eligible only when the player had interacted
-continuously for more than 30 seconds before the connection loss, and it is
-then withheld for one full 30-second reconnect window. A player who was not
-continuously active before the loss stays on the last connected reading;
-interaction or page re-entry after the loss never makes the offline reading
-eligible.
+A return to the tab on a live, server-fresh session still runs a full resume,
+and the header names it instead of hiding it (#666). While that resume is out,
+the light shows an amber dot (the same `--cic-amber` token as the pre-session
+`CONNECTED` light) with the label `Reconnecting` and the title “Reconnecting to
+the current session”. No “Saved view” row is added, and the fleet panel stays
+mounted with its commands held. The reading ends at `In session` when the
+resume is confirmed, or, if it fails, at `Offline` with the “Saved view” row.
+This is a deliberate deviation from the continuity rule below: a resume after
+backgrounding is unverified, so the light must not claim the session is live,
+but the view it resumes was live, so it must not claim offline either. A
+resume that gets no reply within 15 seconds is given up: the reading ends at
+`Offline` with the row, unless the session listeners have already brought the
+view back live, and the resume is retried at the paced interval, backing off
+to 16, 32, then 64 seconds. Each retry of a live view shows the amber
+`Reconnecting` reading again until the next member read returns it live, which
+measured from a few hundredths of a second to about four seconds.
+
+When a browser restores a cached in-session identity after a refresh, loses
+page context, or returns from the background to a view that was not live, its
+header light keeps the last known in-session reading while
+the real Firebase reconnect begins. This is visual continuity only: it never
+persists connection status or enables a command. The offline reading becomes
+eligible only when the player had interacted continuously for more than 30
+seconds before the connection loss, and it is then withheld for one full
+30-second reconnect window. A player who was not continuously active before
+the loss stays on the last connected reading; interaction or page re-entry
+after the loss never makes the offline reading eligible.
 
 Each live turn transition begins with `TURN N` before any other copy, except the
 Turn 0-to-1 initialization, which begins with `IRIS AUTHENTICATION CONFIRMED`

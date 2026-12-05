@@ -4,6 +4,7 @@ import { castingCallableTransport as auditedOnCall } from './castingCallableTran
 import { holdTurnAdvancePhase } from './turnInterstitial';
 import { counterRulingNoteKey, parseShipCounterRulingNotes } from './counterRulingNotes';
 import { isUnplacedSplitJoiner, parsedMemberSessionDetails } from './memberSession';
+import { hasEndedRole } from './endedRole';
 import { commitTerminal, safeGameOutcome, type CandidateDebriefInput } from './sessionDebrief';
 import { createSessionDebriefCommands } from './sessionDebriefCallable';
 import { createCurrentMemberSessionReader } from './memberSessionCallable';
@@ -2642,6 +2643,20 @@ function transactionDocumentSnapshot(
     ref: { path },
     exists: true,
     data: () => value,
+  } as unknown as DocumentSnapshot;
+}
+
+/**
+ * #669: a member's snapshot as the transaction that moves them between parts leaves it, for the
+ * discovery projections that transaction publishes. A spread copy of an Admin SDK snapshot keeps none of
+ * `ref`, `data()` or `exists` (they live on its prototype), which made the candidate reveal projection
+ * refuse every member and clear their reveals.
+ */
+function projectedPlayerSnapshot(sessionId: string, player: DocumentSnapshot, fleetGroupId: unknown): DocumentSnapshot {
+  const fields: Record<string, unknown> = { ...player.data(), fleetGroupId };
+  return {
+    ...transactionDocumentSnapshot(player.id, `sessions/${sessionId}/players/${player.id}`, fields),
+    get: (field: string) => field.split('.').reduce<unknown>((value, key) => isRecord(value) ? value[key] : undefined, fields),
   } as unknown as DocumentSnapshot;
 }
 
@@ -6209,6 +6224,33 @@ function setupRevision(session: DocumentSnapshot): number {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
 }
 
+/**
+ * Deal one holder's private role brief. The start deals every holder's with
+ * this writer, and a Press claimed after the start deals the same generic
+ * Press Officer brief with it (#671). Returns false when the role has no brief.
+ */
+function dealRoleBrief(
+  writer: Pick<DomainWriter, 'set'>,
+  sessionId: string,
+  holderUid: string,
+  roleId: string,
+  revision: number,
+  setup: { readonly expansion: string; readonly activeRoleIds: readonly string[] },
+): boolean {
+  const privateBrief = serializedRoleBrief(sessionId, holderUid, roleId, revision, {
+    capybaraExpansion: setup.expansion === 'capybara',
+    activeRoleIds: setup.activeRoleIds,
+  });
+  if (!privateBrief) return false;
+  writer.set(db.doc(`sessions/${sessionId}/roleBriefs/${holderUid}`), privateBrief);
+  return true;
+}
+
+/** Whether startGame has dealt the briefs: the session is in play or past it. */
+function sessionHasStarted(session: DocumentSnapshot): boolean {
+  return ['active', 'success', 'failure', 'debrief'].includes(String(session.get('phase')));
+}
+
 function requireCastingWindow(session: DocumentSnapshot): void {
   if (session.get('configurationLocked') === true ||
       !['lobby', 'casting'].includes(String(session.get('phase')))) {
@@ -6903,11 +6945,17 @@ function normalizedResponsibilities(instance: Pick<DocumentSnapshot, 'get'>): Fa
   return legacy === 'main' || legacy === 'assistant' ? [legacy] : [];
 }
 
-function responsibilityCoverage(instances: readonly DocumentSnapshot[]) {
-  return {
-    main: instances.filter((instance) => normalizedResponsibilities(instance).includes('main')).map((instance) => instance.id),
-    assistant: instances.filter((instance) => normalizedResponsibilities(instance).includes('assistant')).map((instance) => instance.id),
-  };
+/**
+ * Which live instances hold each lane, in the instances' order. It takes the ids as plain strings,
+ * never from a spread copy of a snapshot, which keeps no Admin SDK `id` (#672).
+ */
+function responsibilityCoverage(
+  instanceIds: readonly string[],
+  lanesByInstance: ReadonlyMap<string, readonly FacilitatorResponsibility[]>,
+) {
+  const holders = (lane: FacilitatorResponsibility) =>
+    instanceIds.filter((instanceId) => lanesByInstance.get(instanceId)?.includes(lane) ?? false);
+  return { main: holders('main'), assistant: holders('assistant') };
 }
 
 export const setFacilitatorResponsibility = onCall<{
@@ -7037,6 +7085,13 @@ export const setFacilitatorResponsibility = onCall<{
           liveInstances.map((candidate) => [candidate.id, normalizedResponsibilities(candidate)]),
         );
         const current = nextByInstance.get(instance.id) ?? [];
+        // A lane a live GM holds changes hands only through a holder; a lane no live GM holds may be
+        // picked up by any live GM (#672).
+        const laneHeld = [...nextByInstance.values()].some((lanes) => lanes.includes(responsibility.responsibility));
+        if (!onlyInstance && responsibility.mode !== 'drop' && laneHeld &&
+            !current.includes(responsibility.responsibility)) {
+          throw commandError('permission-denied', 'Only the facilitator holding this lane can share or hand it off.', 'unauthorized');
+        }
         if (onlyInstance) {
           nextByInstance.set(instance.id, ['main', 'assistant']);
         } else if (responsibility.mode === 'drop') {
@@ -7068,20 +7123,12 @@ export const setFacilitatorResponsibility = onCall<{
         });
 
         const nextRevision = responsibility.expectedSetupRevision + 1;
-        const nextInstances = liveInstances.map((candidate) => ({
-          ...candidate,
-          get: (field: string) => field === 'responsibilities'
-            ? nextByInstance.get(candidate.id) ?? []
-            : field === 'responsibility'
-              ? (nextByInstance.get(candidate.id)?.[0] ?? null)
-              : candidate.get(field),
-        } as DocumentSnapshot));
         const committed = {
           status: 'committed' as const,
           requestId: responsibility.requestId,
           setupRevision: nextRevision,
           responsibilities: nextByInstance.get(instance.id) ?? [],
-          coverage: responsibilityCoverage(nextInstances),
+          coverage: responsibilityCoverage(liveInstances.map((candidate) => candidate.id), nextByInstance),
         };
         writes.push(
           { kind: 'update', reference: sessionRef, fields: {
@@ -7272,7 +7319,8 @@ export const startGame = onCall<{
   let candidateMissionDeck: MissionDeckState | undefined;
 
   return db.runTransaction(async (tx) => {
-    const [authority, players, instances, seats, secrets, craftOwnershipManifest, census, missionDeckSnapshot, storedGroup] = await Promise.all([
+    const [authority, players, instances, seats, secrets, craftOwnershipManifest, census, missionDeckSnapshot, storedGroup,
+      storedNavigation] = await Promise.all([
       readFacilitatorActor(tx, start.sessionId, uid, start.instanceId),
       tx.get(playersRef),
       tx.get(instancesRef),
@@ -7282,6 +7330,7 @@ export const startGame = onCall<{
       tx.get(censusRef),
       tx.get(missionDeckRef),
       tx.get(fleetGroupRefForStart),
+      tx.get(navigationStateRef(start.sessionId)),
     ]);
     const { reply: startReply } = await runCommandReceipt(tx, db, {
       ...startCommand(authority),
@@ -7503,9 +7552,11 @@ export const startGame = onCall<{
           loyaltySource = 'explicit-preserved';
         }
 
-        // Do not draw randomness until every start precondition has passed. The
-        // candidate is still shared across callback retries and only the first
-        // successful transaction persists it.
+        // Do not draw randomness until every start precondition above has passed. One
+        // later refusal, "Start blocked: navigation." below, is checked after the Wolf
+        // draw and this shuffle; a refusal persists neither. The candidate is still
+        // shared across callback retries and only the first successful transaction
+        // persists it.
         const missionDeckState = persistedMissionDeck ?? (candidateMissionDeck ??=
           missionDeckStateFromCards(shuffledMissionDeck()));
 
@@ -7547,6 +7598,33 @@ export const startGame = onCall<{
             updatedAt: FieldValue.serverTimestamp(),
           }, { merge: true });
         }
+        // CB-O1: then publish every member's full starting projection from the starting berths, as a
+        // resume would, so each cast player reads their ship's navigation from cycle 1. It is the
+        // last write to each projection. A malformed navigation authority refuses the start here, after
+        // the Wolf draw and the mission-deck shuffle, and the refused transaction persists neither; a
+        // missing document falls back to the legacy session fields.
+        let storedStartNavigation: NavigationState;
+        try { storedStartNavigation = navigationStateForSession(storedNavigation, authority.session, lockedSetup.activeVesselIds); }
+        catch { throw commandError('failed-precondition', 'Start blocked: navigation.', 'conflict'); }
+        const { pursuitGroupDistances: creditedDistances, pursuitGroupChanges: recordedChanges, ...startNavigationFields } =
+          storedStartNavigation;
+        void creditedDistances;
+        void recordedChanges;
+        const rawStartNavigationRevision = storedNavigation.get('revision');
+        publishDiscoveryProjections(
+          writes, start.sessionId, players.docs, { ...startNavigationFields, pursuitGroups: initialPursuitGroups },
+          typeof rawStartNavigationRevision === 'number' && Number.isSafeInteger(rawStartNavigationRevision) &&
+            rawStartNavigationRevision >= 0 ? rawStartNavigationRevision : 0,
+          sessionPursuitChart(authority.session), [initialGroup], false,
+          {
+            sessionSnapshot: authority.session,
+            navigationSnapshot: storedNavigation,
+            fleetGroupSnapshots: [transactionDocumentSnapshot(initialGroup.id,
+              `sessions/${start.sessionId}/fleetGroups/${initialGroup.id}`, { ...initialGroup })],
+          },
+          undefined,
+          { window: undefined },
+        );
         const gmUids = [...new Set(effectiveLiveGmInstances
           .map((instance) => instance.uid))];
         const serverTime = new Date().toISOString();
@@ -7580,20 +7658,9 @@ export const startGame = onCall<{
           event: 'game-started',
         } as const;
         for (const holder of holders) {
-          const privateBrief = serializedRoleBrief(
-            start.sessionId,
-            holder.uid,
-            holder.roleId,
-            committedSetupRevision,
-            {
-              capybaraExpansion: lockedSetup.expansion === 'capybara',
-              activeRoleIds: lockedSetup.activeRoleIds,
-            },
-          );
-          if (!privateBrief) {
+          if (!dealRoleBrief(writes, start.sessionId, holder.uid, holder.roleId, committedSetupRevision, lockedSetup)) {
             throw commandError('failed-precondition', 'Start blocked: brief-unavailable.', 'malformed-input');
           }
-          writes.set(db.doc(`sessions/${start.sessionId}/roleBriefs/${holder.uid}`), privateBrief);
           if (loyaltySource === 'automatic-default') {
             const assignment = loyaltyAssignments[holder.uid];
             if (!assignment) throw commandError('failed-precondition', 'Start blocked: loyalties-missing-result.', 'unavailable-service');
@@ -13784,6 +13851,13 @@ function requireReplacementCandidate(
   return { role, activeVesselIds };
 }
 
+/** The ship a replacement role berths its holder on: the role's ship, or its craft's docked host. */
+function replacementBerthShipId(session: DocumentSnapshot, vesselId: string | undefined): string | undefined {
+  if (!vesselId) return undefined;
+  const small = activeVesselIdsForSession(session).includes(vesselId) ? undefined : smallShipId(vesselId);
+  return small ? storedSmallShipState(session, small)?.hostShipId ?? undefined : vesselId;
+}
+
 /**
  * Where a replacement role moves its holder while the fleet is separated (#646):
  * into the group that holds the role's ship, or its docked host's. Undefined
@@ -13792,9 +13866,7 @@ function requireReplacementCandidate(
 function replacementGroupPlacement(session: DocumentSnapshot, groupSnapshots: { readonly docs?: readonly DocumentSnapshot[] },
   uid: string, vesselId: string | undefined) {
   if (!vesselId || !hasFleetPartition(session)) return undefined;
-  const activeVesselIds = activeVesselIdsForSession(session);
-  const small = activeVesselIds.includes(vesselId) ? undefined : smallShipId(vesselId);
-  const shipId = small ? storedSmallShipState(session, small)?.hostShipId ?? undefined : vesselId;
+  const shipId = replacementBerthShipId(session, vesselId);
   if (!shipId) return undefined;
   const groups = (groupSnapshots.docs ?? []).map((snapshot) => {
     const group = fleetGroupRecord(snapshot.data());
@@ -13959,8 +14031,8 @@ export const assignReplacementRole = onCall<{
           authority.session,
           storedNavigation,
           navigation,
-          placement ? (players.docs ?? []).map(player => ({ ...player, exists: player.exists, id: player.id,
-            get: (field: string) => placedGroupId(player.id, field, player.get(field)) } as DocumentSnapshot))
+          placement ? (players.docs ?? []).map(player => projectedPlayerSnapshot(assignment.sessionId, player,
+            placedGroupId(player.id, 'fleetGroupId', player.get('fleetGroupId'))))
             : players.docs ?? [],
           placement ? (fleetGroupSnapshots.docs ?? []).map(snapshot => {
             const placed = [placement.from, placement.to].find(group => group.id === snapshot.id);
@@ -13973,9 +14045,21 @@ export const assignReplacementRole = onCall<{
         const targetGroupSnapshot = typeof targetGroupId === 'string'
           ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
           : undefined;
-        const targetGroup = placement ? placement.to
+        const storedTargetGroup = placement ? placement.to
           : targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
-        for (const group of placement ? [placement.from, placement.to] : []) {
+        // #645 CB-O2: within the member's own group (unsplit, or a part that already holds the ship) the
+        // berth also moves to the new role's ship, replacing an ended role's berth or a taxi's: the role
+        // a player now holds decides where they crew, as the placement above decides across groups.
+        const berthShipId = replacementBerthShipId(authority.session, role.vesselId);
+        const reberthed = !placement && storedTargetGroup && berthShipId &&
+          storedTargetGroup.memberUids.includes(assignment.targetUid) &&
+          storedTargetGroup.vesselIds.includes(berthShipId) &&
+          storedTargetGroup.memberShipIds?.[assignment.targetUid] !== berthShipId
+          ? { ...storedTargetGroup,
+            memberShipIds: { ...(storedTargetGroup.memberShipIds ?? {}), [assignment.targetUid]: berthShipId } }
+          : undefined;
+        const targetGroup = reberthed ?? storedTargetGroup;
+        for (const group of placement ? [placement.from, placement.to] : reberthed ? [reberthed] : []) {
           writes.update(db.doc(`sessions/${assignment.sessionId}/fleetGroups/${group.id}`), {
             memberUids: [...group.memberUids], memberShipIds: { ...group.memberShipIds },
             updatedAt: FieldValue.serverTimestamp(),
@@ -13984,7 +14068,8 @@ export const assignReplacementRole = onCall<{
         writePlayerDiscoveryProjection(
           writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
           { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId
-            : placedGroupId(assignment.targetUid, field, target.get(field)) },
+            : field === 'replacementStatus' ? null
+              : placedGroupId(assignment.targetUid, field, target.get(field)) },
           navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
           targetGroup?.memberShipIds?.[assignment.targetUid], sessionPursuitChart(authority.session),
         );
@@ -19704,7 +19789,11 @@ export const shareKnownSystemDetails = onCall(async request => {
     const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
     const groupId = actor.get('fleetGroupId');
     const group = groups.find(candidate => candidate.id === groupId && candidate.memberUids.includes(uid));
-    const senderShipId = group?.memberShipIds?.[uid] ?? playerShipId(actor);
+    // #645 R2-S2: the sender is the ship their own projection names. A berth names it only while the
+    // member's current role has a ship, so an ended role's kept berth sends nothing.
+    const senderRoleShipId = playerShipId(actor);
+    const senderShipId = senderRoleShipId === undefined ? undefined
+      : group?.memberShipIds?.[uid] ?? senderRoleShipId;
     const currentNavigationRevision = storedNavigation.get('revision');
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -19896,6 +19985,12 @@ export const readFleetGroupNavigation = onCall(async request => {
     }
     const group = groups.find(candidate => candidate.id === groupId);
     if (!group) throw commandError('failed-precondition', 'Current fleet navigation is unavailable.', 'conflict');
+    // #645 R2-S2: an ended role no longer serves the part, so it reads none of its ships, shuttles or wings.
+    if (!gmView && hasEndedRole(actor.data() ?? {})) {
+      return { groupId: group.id, navigationRevision: data.expectedNavigationRevision,
+        fleetPartitionRevision: partitionRevision as number, sampledAt: new Date().toISOString(),
+        ships: [], transits: [], dockedShuttles: [], dockedFighterWings: [] };
+    }
     const coordinates = navigationSnapshot.get('shipGalacticCoordinates');
     const ships = group.vesselIds.map(shipId => {
       const coordinate = isRecord(coordinates) ? coordinates[shipId] : undefined;
@@ -20471,11 +20566,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
             revision: nextNavigationRevision, updatedAt: FieldValue.serverTimestamp() } });
           const passengerUids = plan.playerUids;
           const targetGroupId = plan.targetGroupId;
-          const projectedPlayers = players.docs.map(player => ({
-            ...player, exists: true, id: player.id,
-            get: (field: string) => passengerUids.includes(player.id) && field === 'fleetGroupId'
-              ? targetGroupId : player.get(field),
-          } as DocumentSnapshot));
+          // #669: each member as this taxi leaves them (passengers in the target part), so every member keeps
+          // exactly the candidates their part has found.
+          const projectedPlayers = players.docs.map(player => projectedPlayerSnapshot(data.sessionId, player,
+            passengerUids.includes(player.id) ? targetGroupId : player.get('fleetGroupId')));
           const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
             group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
           ));
@@ -20790,9 +20884,15 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
           for (const group of groups) if (!survivingGroupIds.has(group.id)) {
             writes.delete(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`));
           }
-          const projectedPlayers = players.map(player => ({ ...player, exists: true, id: player.id,
-            get: (field: string) => field === 'fleetGroupId' ? plan.memberGroups[player.id] : player.get(field),
-          } as DocumentSnapshot));
+          // #669: the projections are derived from the partition this transaction writes. Each member's
+          // snapshot carries its new part, and each part's snapshot is the group as written, so the candidate
+          // reveal projection checks membership against one consistent topology. (A spread copy of an Admin
+          // SDK snapshot keeps none of `ref` or `data()`, which cleared every member's reveals.)
+          const projectedPlayers = players.map(player =>
+            projectedPlayerSnapshot(data.sessionId, player, plan.memberGroups[player.id]));
+          const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
+            group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
+          ));
           for (const player of players) if (player.get('fleetGroupId') !== plan.memberGroups[player.id]) {
             writes.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
           }
@@ -20801,7 +20901,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             updatedAt: FieldValue.serverTimestamp() });
           publishDiscoveryProjections(writes, data.sessionId, projectedPlayers, plan.navigation, revision,
             lockedNavigationChart(session), plan.groups, true, {
-              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
+              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
             }, undefined, pursuitDecision.window ? { window: pursuitDecision.window } : undefined);
           // Vacate first: a retired duplicate leaves no document, and a moved arrival may take a vacated identity.
           for (const migration of missionMigrations) {
@@ -21087,8 +21187,16 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
         pursuitGroups: navigation.pursuitGroups,
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
+      // #669: a split fleet's groups are as this join leaves them, so the members published with them are
+      // too, the joiner included; pairing them with the players read before the join refused every
+      // member's candidate reveals. An unsplit fleet's group snapshot is the one read before the join.
+      const joiningPlayer = player.exists ? player : transactionDocumentSnapshot(uid, `sessions/${sessionId}/players/${uid}`,
+        { role: 'player', connected: true });
+      const projectedPlayers = partitions
+        ? [...playerDocs.filter(doc => doc.id !== uid), projectedPlayerSnapshot(sessionId, joiningPlayer, group.id)]
+        : playerDocs;
       publishDiscoveryProjections(
-        tx, sessionId, playerDocs, navigation, navigationRevision,
+        tx, sessionId, projectedPlayers, navigation, navigationRevision,
         sessionDoc.get('chartId') === 'B' || sessionDoc.get('chartId') === 'C' ? sessionDoc.get('chartId') : 'A',
         fleet.groups, false,
         { sessionSnapshot: sessionDoc, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleet.snapshots },
@@ -23676,6 +23784,10 @@ export const getNebulaJumpWorkspace = onCall<{
     // #654: a member held for placement mid-split belongs to no part, so reads no part's Nebula results.
     if (!facilitator && isUnplacedSplitJoiner(player.data(), groups.docs.length > 1)) {
       throw new HttpsError('permission-denied', 'Deep Nebula results open once the facilitator gives you a role in your part of the fleet.');
+    }
+    // #645 M1: an ended role no longer serves the part, so reads none of its Nebula results.
+    if (!facilitator && hasEndedRole(player.data() ?? {})) {
+      throw new HttpsError('permission-denied', 'Deep Nebula results are only for roles that serve a ship.');
     }
     const cycle = sessionTurn(session.get('currentTurn'));
     const coordinate = nebulaCoordinateForSession(session);
@@ -28701,6 +28813,22 @@ function currentWolfAegisBattleSheetOperators(
   });
 }
 
+/**
+ * #596 (596-A2): players bound to the operator role who are offline while the
+ * server holds their seat open, which the presence sweep does only once a
+ * holder's lease lapsed. A missing seat record names no one.
+ */
+function wolfLapsedSeatHolderUids(
+  seat: DocumentSnapshot,
+  players: readonly DocumentSnapshot[],
+  roleId: AegisBattleSheetOperatorRoleId,
+): ReadonlySet<string> {
+  if (!seat.exists) return new Set();
+  return new Set(players.filter((player) => !isActiveSessionMember(player) &&
+    boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === roleId &&
+    !(seat.get('status') === 'claimed' && seat.get('holderUid') === player.id)).map((player) => player.id));
+}
+
 type WolfFighterLaunchChoiceStatus = WolfFighterLaunchChoiceRecord['status'];
 
 const WOLF_FIGHTER_LAUNCH_SOURCE_IDS: readonly WolfFighterLaunchChoiceSourceId[] = [
@@ -29622,6 +29750,7 @@ function wolfAttackDecisionSummary(
   players: readonly DocumentSnapshot[],
   fleetGroupSnapshots: readonly DocumentSnapshot[],
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
+  lapsedOperatorUids: ReadonlySet<string> = new Set(),
 ): Record<string, unknown> | undefined {
   const turn = state.get('turn');
   if (!Number.isSafeInteger(turn) || (turn as number) < 1) return undefined;
@@ -29792,13 +29921,17 @@ function wolfAttackDecisionSummary(
     // release closed, so the facilitator is told who they are and that they are absent.
     const lockHolderAway = locked && !executiveOfficers.some((player) => isActiveSessionMember(player)) &&
       (executiveOfficers.length > 0 || entitledOperators.length > 0);
+    // #596 (596-A2): the range does not wait on an operator whose seat the
+    // server opened after their lease lapsed; locked dice keep the 635-A2 rule.
+    const rangeOperators = locked ? executiveOfficers
+      : executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
     range = {
       range: currentStep, status,
-      actors: (executiveOfficers.length === 0 && lockHolderAway ? entitledOperators : executiveOfficers).map(actor),
+      actors: (rangeOperators.length === 0 && lockHolderAway ? entitledOperators : rangeOperators).map(actor),
       ...(actionCount === undefined ? {} : { actionCount }),
       ...(selectedActionCount === undefined ? {} : { selectedActionCount }),
       ...(status === 'pending' && actionCount === 0 ? { reason: 'automatic-progress-pending' } : {}),
-      ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && executiveOfficers.length === 0
+      ...(status === 'pending' && actionCount !== undefined && actionCount > 0 && rangeOperators.length === 0
         ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
       ...(lockHolderGone ? { reason: 'lock-holder-not-operator' } : {}),
       ...(lockHolderAway ? { reason: 'lock-holder-away' } : {}),
@@ -30703,7 +30836,15 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     if (!session.exists || !state.exists || state.get('status') !== 'declared' ||
         state.get('airspaceLocked') !== true) return;
     const battleSheetOperator = await readAegisBattleSheetOperator(tx, sessionId, players.docs);
-    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator);
+    // #596 (596-A2): the presence sweep opens a seat only once its holder's
+    // lease lapsed. A Battle Sheet operator who is offline with their seat
+    // opened is not waited for; a drop inside the lease keeps the seat.
+    const lapsedOperatorUids = isWolfCombatRange(state.get('currentStep'))
+      ? wolfLapsedSeatHolderUids(await tx.get(db.doc(`sessions/${sessionId}/seats/${battleSheetOperator}`)),
+        players.docs, battleSheetOperator)
+      : new Set<string>();
+    const decisionSummary = wolfAttackDecisionSummary(session, state, players.docs, fleetGroups.docs, battleSheetOperator,
+      lapsedOperatorUids);
     const summaryChanged = decisionSummary && JSON.stringify(state.get('decisionSummary')) !== JSON.stringify(decisionSummary);
     // Boarding can still read the current casualty alert audience. Defer this
     // projection write until those reads finish, preserving Firestore ordering.
@@ -30908,8 +31049,18 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // the console. Only absent/ineligible holders become automatic passes.
     if (rangeBundles.status === 'waiting' || rangeBundles.status === 'unsupported') return;
     const executiveOfficerRoleConfigured = sessionActiveRoleIds(session).includes(battleSheetOperator);
-    const hasCurrentExecutiveOfficer = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis') &&
-      currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state).length > 0;
+    // #596 (596-A1): the range reads the Battle Sheet operator as targeting
+    // does. An entitled operator holds the range only with the console open:
+    // Release role is their own step away from the sheet, while a dropped
+    // connection or a hidden tab keeps the console, and with it the choice.
+    const allEntitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+      ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    // #596 (596-A2): an operator whose seat the server opened after their lease lapsed is absent.
+    const entitledOperators = allEntitledOperators.filter((player) => !lapsedOperatorUids.has(player.id));
+    const hasCurrentExecutiveOfficer = entitledOperators
+      .some((player) => player.get('activeConsoleRoleId') === battleSheetOperator);
+    const operatorLapsed = !hasCurrentExecutiveOfficer && entitledOperators.length < allEntitledOperators.length;
+    const operatorLeftConsole = !hasCurrentExecutiveOfficer && !operatorLapsed && entitledOperators.length > 0;
     const fixedTargets = rangeBundles.actionTargets;
     const needsExecutiveAssignments = inputs.actions.length > 0 || rangeBundles.actions.some(({ actionId }) => !fixedTargets[actionId]);
     if (hasCurrentExecutiveOfficer && needsExecutiveAssignments) return;
@@ -30948,9 +31099,15 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
         status: 'committed', range: step, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
         contactReference: 'AEGIS weapons',
         effect: `AEGIS ${step === 'long-range' ? 'Long' : step === 'medium-range' ? 'Medium' : 'Short'} Range weapons ` +
-          (battleSheetOperator === 'admiral'
-            ? 'unavailable; no Admiral aboard AEGIS can choose them'
-            : 'unavailable; no current Executive Officer can choose them'),
+          (operatorLapsed
+            ? `unavailable; the ${battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer'} lost their fleet ` +
+              'link before choosing them'
+            : operatorLeftConsole
+            ? `unavailable; the ${battleSheetOperator === 'admiral' ? 'Admiral' : 'Executive Officer'} left the AEGIS ` +
+              'console before choosing them'
+            : battleSheetOperator === 'admiral'
+              ? 'unavailable; no Admiral aboard AEGIS can choose them'
+              : 'unavailable; no current Executive Officer can choose them'),
         outcome: { damage: 0 }, serverTime: committedAt,
       });
     }
@@ -41106,6 +41263,7 @@ export const refreshPresence = onCall<{
   const secretsRef = db.collection(`sessions/${sessionId}/secrets`);
   const wolfSecretRef = db.doc(`sessions/${sessionId}/secrets/wolf-assignment`);
   const censusRef = db.doc(`sessions/${sessionId}/loyaltyCensus/current`);
+  const ownBriefRef = db.doc(`sessions/${sessionId}/roleBriefs/${uid}`);
   const reconciliationRef = presenceReconciliationRef(sessionId, uid);
   const stationSelectionRequired = await db.runTransaction(async (tx) => {
     const requestedRoleId = activeConsoleRoleId ?? null;
@@ -41197,7 +41355,10 @@ export const refreshPresence = onCall<{
       tx.set(membershipRef, { sessionId, connectedAt: FieldValue.serverTimestamp() });
       return false;
     }
-    const [holders, pressHolders, wolfSecret, players, secrets, census, pressFleetGroups] = await Promise.all([
+    // A Press claimed after the start is dealt the brief the start deals (#671),
+    // so the claimant's own brief is read before any write.
+    const latePressClaim = activeConsoleRoleId === 'press-officer' && sessionHasStarted(session);
+    const [holders, pressHolders, wolfSecret, players, secrets, census, pressFleetGroups, ownBrief] = await Promise.all([
       roleHolders ? tx.get(roleHolders) : null,
       tx.get(pressHoldersRef),
       tx.get(wolfSecretRef),
@@ -41205,6 +41366,7 @@ export const refreshPresence = onCall<{
       tx.get(secretsRef),
       tx.get(censusRef),
       activeConsoleRoleId === 'press-officer' ? tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)) : null,
+      latePressClaim ? tx.get(ownBriefRef) : null,
     ]);
     ensureFleetTickerBaseline(tx, sessionRef, session, new Date().toISOString());
     if (reclaimedSeatId !== undefined) {
@@ -41353,6 +41515,17 @@ export const refreshPresence = onCall<{
           presenceUpdate.assignedRoleId = null;
         }
         pressHolderUidUpdate = uid;
+        // The claimant keeps a Press Officer brief already dealt to them, and
+        // is dealt no loyalty: they keep whatever loyalty they already hold.
+        if (latePressClaim && ownBrief?.get('roleId') !== 'press-officer') {
+          const lateSetup = canonicalSetupForSession(
+            session,
+            Array.isArray(session.get('activeRoleIds')) ? configuredRoleIds(session) : [],
+          );
+          if (!dealRoleBrief(tx, sessionId, uid, 'press-officer', setupRevision(session), lateSetup)) {
+            throw commandError('failed-precondition', 'Press brief unavailable.', 'malformed-input');
+          }
+        }
       }
       presenceUpdate.activeConsoleRoleId = requestedRoleId;
     }
@@ -51118,6 +51291,8 @@ function requireMissionMovementAvailable(session: DocumentSnapshot, craftIds: re
 export const clearTurnAdvanceInterstitial = onCall(createTurnInterstitialHandler({
   db, requireActiveGameplayPhase,
   serverTimestamp: () => FieldValue.serverTimestamp(),
+  connectedMemberRecords: async (tx, sessionId) =>
+    (await tx.get(db.collection(`sessions/${sessionId}/players`).where('connected', '==', true))).docs.map(doc => doc.ref),
 }));
 
 /** Choose the unspecified initial host for an enabled printed Union craft. */

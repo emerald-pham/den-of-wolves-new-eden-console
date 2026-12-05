@@ -5,14 +5,14 @@
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {mkdir} from 'node:fs/promises';
 import {inflateSync} from 'node:zlib';
-import {join, resolve} from 'node:path';
+import {resolve} from 'node:path';
 import test, {after, before} from 'node:test';
-import {createServer, preview} from 'vite';
+import {preview} from 'vite';
 import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
+import {withViteCacheServer} from './vite-cache-server.mjs';
 import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
@@ -942,11 +942,13 @@ const panelsHarness = {
 // `sfMonoWidth` paints the monospace stack at SF Mono's advance, as withConsolePage does.
 // `engine` opens the page in another launched browser (real WebKit) instead of Chromium.
 async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sfMonoWidth = false, engine = browser}) {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
-  const devServer = await createServer({
-    configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
+  await withViteCacheServer('large-text-panels-vite-', {
+    configFile: resolve('vite.config.ts'), logLevel: 'error', plugins: [panelsHarness],
     server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
-  });
+  }, (devServer) => openHarnessPanel(devServer, scene, viewport, ready, check, {rootFontSize, sfMonoWidth, engine}));
+}
+
+async function openHarnessPanel(devServer, scene, viewport, ready, check, {rootFontSize, sfMonoWidth, engine}) {
   const context = await engine.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
   try {
     await devServer.listen();
@@ -993,7 +995,6 @@ async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize, sf
     assert.deepEqual(pageErrors, [], `${scene} raised page errors`);
   } finally {
     await context.close();
-    await devServer.close();
   }
 }
 
@@ -3130,6 +3131,7 @@ async function applyLiveState(page, spec) {
         JSON.stringify(state.session[key]) !== JSON.stringify(value))) state.setSession({...state.session, ...spec.session});
       if (spec.commError && state.communicationError?.message !== spec.commError.message) state.setCommunicationError(spec.commError);
       if (spec.privateLoyalty && state.privateLoyalty?.kind !== spec.privateLoyalty.kind) state.setPrivateLoyalty(spec.privateLoyalty);
+      if (spec.roleBrief && state.roleBrief?.roleId !== spec.roleBrief.roleId) state.setRoleBrief(spec.roleBrief);
       if (spec.gmAwayMissionHandPointers && JSON.stringify(state.gmAwayMissionHandPointers) !==
         JSON.stringify(spec.gmAwayMissionHandPointers)) state.setGmAwayMissionHandPointers(spec.gmAwayMissionHandPointers);
       if (spec.feed) result.feed = live.feed(spec.feed);
@@ -4908,5 +4910,113 @@ for (const engineName of ['chromium', 'webkit']) {
         }
       }, {rootFontSize: '32px', engine: engineName === 'chromium' ? browser : webkitBrowser});
       assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.95 typography review n2): on /brief, "Back to stations" and "Return to station catalog"
+// were fixed at 14px, so with 200% text they stayed small beside 32px body text. They read 14px at
+// the default text size and 28px with 200% text, keep whole words, leave the phone without a
+// sideways scroll, and "Back to stations" still returns to Roles. Reached through the real app
+// shell: Roles, then "Open private brief" once the private briefing arrives, as a listener delivers it.
+const BRIEF_PLAYER = {name: 'role-brief', route: '/console', state: preparedSession('admiral'), ready: '.app-header',
+  live: {roleBrief: {assignmentUid: UID, roleId: 'admiral', roleName: 'Admiral', vesselName: 'Battlestar Aegis',
+    text: 'You command the fleet from the Battlestar Aegis.', commonRules: 'Keep the fleet together.', setupRevision: 1}}};
+const BRIEF_RETURNS = ['Back to stations', 'Return to station catalog'];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the /brief return links read 14px at default text and grow to 28px with 200% text on phones and desktops, keeping whole words (#617)`,
+    async () => {
+      const problems = [];
+      const cases = [[PHONE, '16px', 14], [NARROW_PHONE, '32px', 28], [{width: 360, height: 740}, '32px', 28],
+        [PHONE, '32px', 28], [DESKTOP, '32px', 28]];
+      for (const [viewport, rootFontSize, expected] of cases) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(BRIEF_PLAYER, viewport, async (page) => {
+          await applyLiveState(page, BRIEF_PLAYER.live);
+          await page.getByRole('link', {name: 'Open private brief'}).click();
+          await page.locator('.role-brief h1').waitFor({state: 'visible', timeout: 15_000});
+          await page.screenshot({path: `${EVIDENCE}/role-brief-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          for (const name of BRIEF_RETURNS) {
+            const link = page.locator('.role-brief-screen').getByRole('link', {name});
+            if (await link.count() === 0) { problems.push(`${at}: "${name}" is not shown`); continue; }
+            const size = await link.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+            if (Math.abs(size - expected) > 0.25) problems.push(`${at}: "${name}" reads ${size}px, not ${expected}px`);
+          }
+          const split = unhyphenatedSplits(await measureWordBreaks(page, '.session-mode__back, .role-brief__return', '.role-brief'));
+          problems.push(...split.map((entry) => `${at}: ${shownSplit(entry)}`));
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          await page.locator('.role-brief-screen').getByRole('link', {name: 'Back to stations'}).click();
+          try { await page.getByRole('link', {name: 'Open private brief'}).waitFor({state: 'visible', timeout: 10_000}); } catch {
+            problems.push(`${at}: "Back to stations" did not return to Roles`);
+          }
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (from #621): the Icebreaker ship route keeps every word whole on 320 and 390 px phones
+// with 200% text, not only its titles: its maintenance actions (MAINTENANCE), ration and
+// production notes (FACILITATOR'S, MAINTENANCE,) and the pursuit tracker's map depth (START
+// SYSTEM). Its "4 consoles" readout and "Maintenance cycle" heading show in full, nothing is
+// clipped and the page never scrolls sideways. The default text size is checked the same way.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the Icebreaker ship route keeps every word whole and clips no readout (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(ICEBREAKER_PAGE, viewport, async (page) => {
+            const maintenance = page.locator('.maintenance-systems__cycle').first();
+            if (await maintenance.count() === 0) { problems.push(`${at}: the maintenance cycle is not shown`); return; }
+            await maintenance.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/icebreaker-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const named = await page.evaluate(() => {
+              const shown = (element) => element && element.scrollWidth <= element.clientWidth + 1 &&
+                element.getBoundingClientRect().right <= innerWidth + 0.5;
+              const consoles = [...document.querySelectorAll('.console-workspace dd')].find((dd) => /^\d+ consoles$/.test(dd.textContent.trim()));
+              const heading = document.querySelector('.maintenance-systems__cycle > h3');
+              return [!shown(consoles) && 'the "4 consoles" readout is not shown in full',
+                !shown(heading) && 'the "Maintenance cycle" heading is not shown in full'].filter(Boolean);
+            });
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+            problems.push(...[...named, ...await measureClipping(page),
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, 'main')).map(shownSplit)]
+              .map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
+// 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at the default text size on 320 and 390 px phones, every dialog keeps whole words inside the phone (#617)`,
+    async () => {
+      const failures = [];
+      const engine = engineName === 'chromium' ? browser : webkitBrowser;
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const target of DIALOGS) {
+          await withConsolePage({...target, ready: target.open ? 'main' : target.dialog}, viewport, async (page) => {
+            if (target.open) {
+              await target.open(page);
+              await page.locator(target.dialog).first().waitFor({state: 'visible', timeout: 15_000});
+            }
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const problems = await dialogProblems(page, target.dialog);
+            if (problems.length > 0) failures.push(`${target.name} ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+          }, {rootFontSize: '16px', withoutChoices: target.withoutChoices, engine});
+        }
+        await withHarnessPanel('focus-dialog', viewport, '.focus-dialog h2', async (page) => {
+          const problems = await dialogProblems(page, '.focus-dialog');
+          if (problems.length > 0) failures.push(`focus-dialog ${viewport.width}px:\n  ${problems.join('\n  ')}`);
+        }, {rootFontSize: '16px', engine});
+      }
+      assert.deepEqual(failures, [], `Dialogs at the default text size on phones:\n${failures.join('\n')}`);
     });
 }

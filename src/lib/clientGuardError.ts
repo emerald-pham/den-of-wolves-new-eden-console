@@ -10,3 +10,12 @@ export class ClientGuardError extends Error {
     this.name = 'ClientGuardError';
   }
 }
+
+/** The refusal a private read gives when the session authority moved while it was in flight (#672 N10). */
+export const OUTDATED_PRIVATE_VIEW_MESSAGE =
+  'The session or player authority changed before this private view arrived.';
+
+/** Whether a private read came back outdated, so reading again is safe and expected. */
+export function isOutdatedPrivateView(cause: unknown): boolean {
+  return cause instanceof ClientGuardError && cause.message === OUTDATED_PRIVATE_VIEW_MESSAGE;
+}
