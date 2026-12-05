@@ -199,7 +199,10 @@ export default function PresidentWorkspace({ writable, consoleLocked = false }: 
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const commands = useCommandClient();
   const live = writable && connection === 'live' && freshness === 'server' && !consoleLocked;
-  const away = useAwayFromConsoleShip('dione', 'Dione');
+  // #645 round 3: the elected office is the session's, not the Dione's. The member session sends an elected
+  // President their ledger and record wherever they stand (#649), so only the Dione President station is gated.
+  const awayFromDione = useAwayFromConsoleShip('dione', 'Dione');
+  const away = session?.currentMemberIsPresident === true ? undefined : awayFromDione;
   return <PresidentWorkspaceView session={session ?? null} live={live} away={away}
     onRecordPresidentAction={(kind, text) => recordPresidentAction(kind, text, commands)}
     onChangePoliticalCapital={(action) => updatePoliticalCapital(action, commands)}
