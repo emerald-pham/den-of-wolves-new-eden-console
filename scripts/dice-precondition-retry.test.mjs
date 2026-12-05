@@ -138,3 +138,13 @@ test('a child records only a dice miss, and only when its parent named a miss fi
   assert.equal(await recordDicePreconditionMiss(new DicePreconditionMiss('x', {}), {}), false);
   await assert.rejects(readFile(join(directory, 'miss.json'), 'utf8'), { code: 'ENOENT' });
 });
+
+test('fresh-process attempts: a child that records a miss but exits 0 fails the run, never passes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  await assert.rejects(retryInFreshProcesses({
+    label: 'composed', maxAttempts: 3, directory,
+    run: async ({ env }) => {
+      await recordDicePreconditionMiss(new DicePreconditionMiss('two open fighter slots', { found: 1 }), env);
+    },
+  }), /recorded a dice precondition miss but exited 0/);
+});
