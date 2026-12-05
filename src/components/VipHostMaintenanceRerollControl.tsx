@@ -14,6 +14,7 @@ export default function VipHostMaintenanceRerollControl({
   maintenanceCycle,
   canUseGrant,
   consoleRoleId,
+  away,
 }: Readonly<{
   shipId: string;
   shipLabel: string;
@@ -21,6 +22,8 @@ export default function VipHostMaintenanceRerollControl({
   maintenanceCycle: MaintenanceCycle;
   canUseGrant: boolean;
   consoleRoleId?: string;
+  /** #645 round 3: where a taxi passenger stands when the ship is in another part of the fleet. */
+  away?: string | undefined;
 }>) {
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
@@ -59,7 +62,7 @@ export default function VipHostMaintenanceRerollControl({
 
   return <VipHostMaintenanceRerollPanel cycle={cycle} cycleStep={maintenanceCycle.step}
     shipLabel={shipLabel} unrestRolls={maintenanceCycle.unrestRolls}
-    grantStatus={benefit.status} canUseGrant={canUseGrant}
+    grantStatus={benefit.status} canUseGrant={canUseGrant} away={away}
     onReroll={async (dieIndex) => {
       await expectReply(commands.send(hostedShipMaintenanceRerollAction({
         shipId, expectedCycle: cycle, expectedGrantRevision: benefit.revision,

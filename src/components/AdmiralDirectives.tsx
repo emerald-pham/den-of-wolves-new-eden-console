@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { admiralDirectiveAction } from '@/lib/admiralDirectiveService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useAwayFromConsoleShip } from '@/lib/aboardShip';
 import type { AdmiralDirectiveKind, AdmiralDirectiveState } from '@/types/game';
 
 const LABELS: Readonly<Record<AdmiralDirectiveKind, string>> = {
@@ -51,7 +52,9 @@ export default function AdmiralDirectiveWorkspace({
   });
   const [pending, setPending] = useState<AdmiralDirectiveKind | null>(null);
   const [status, setStatus] = useState('');
-  const live = connection === 'live' && freshness === 'server' && !consoleLocked;
+  // #645 round 2: the directives record belongs to the AEGIS's part; a passenger's session does not hold it.
+  const away = useAwayFromConsoleShip('aegis', 'AEGIS');
+  const live = connection === 'live' && freshness === 'server' && !consoleLocked && !away;
 
   async function submit(event: FormEvent, kind: AdmiralDirectiveKind): Promise<void> {
     event.preventDefault();
@@ -99,10 +102,11 @@ export default function AdmiralDirectiveWorkspace({
           </form>
         ))}
       </div>
-      {!live && <p className="admiral-directives__availability" role="status">
+      {away ? <p className="admiral-directives__availability" role="status">Fleet directives unavailable {away}</p>
+        : !live && <p className="admiral-directives__availability" role="status">
         Publication unavailable // reconnect to live Admiral authority
       </p>}
-      <DirectiveList state={directives} />
+      {!away && <DirectiveList state={directives} />}
       <p className="admiral-directives__status" role="status" aria-live="polite">{status}</p>
     </section>
   );

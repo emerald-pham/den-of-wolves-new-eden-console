@@ -11,6 +11,7 @@ import { releaseConsoleRole } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import { awaitsFleetPlacement } from '@/lib/fleetPart';
 import HeldPressPage from '@/routes/HeldPressPage';
+import { useAwayFromConsoleShip } from '@/lib/aboardShip';
 
 function dismantlingConnection(
   connection: 'idle' | 'connecting' | 'live' | 'offline',
@@ -36,6 +37,10 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
   const activeRoles = session?.activeRoleIds ?? DEFAULT_ACTIVE_ROLE_IDS;
   const captainRole = findConsoleRole(shuttle?.captainRoleId);
   const docking = dockingForShuttle(session ?? {}, shuttleId);
+  // #645 round 2: a taxi passenger's craft is their console ship's, in another part of the fleet. Unless the
+  // member session names it among their own part's craft, it holds none of its docking, fuel or record.
+  const awayFromCraft = useAwayFromConsoleShip(captainRole?.shipId, shuttle?.shortName ?? '');
+  const away = session?.memberSessionScope?.craftIds.includes(shuttleId) === true ? undefined : awayFromCraft;
   const isPressShuttle = shuttleId === 'snn-press-shuttle';
   // #645 review N4: the Press's shuttle alias holds a member awaiting placement exactly as #/press does.
   const pressHeldForPlacement = isPressShuttle && !isGm && awaitsFleetPlacement(session, me);
@@ -151,6 +156,6 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
       }
     : undefined;
   return <ShuttleConsoleTemplate shuttle={shuttle} captainName={captainRole?.name ?? 'Captain'}
-    canLeave={isGm} docking={docking} fuelled={session.shuttleFuelled?.[shuttle.id] === true}
+    canLeave={isGm} docking={docking} fuelled={session.shuttleFuelled?.[shuttle.id] === true} away={away}
     returnTo={returnTo} release={release} control={control} permissionedDismantling={permissionedDismantling} />;
 }

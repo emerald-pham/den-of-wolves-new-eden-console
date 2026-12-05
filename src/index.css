@@ -3248,6 +3248,20 @@ body {
   min-height: 13rem;
 }
 
+/* The two-column role select: at 200% text a nine-letter role name (COMMANDER) stays inside its card. The card's
+   padding stops at its default-text size and the name is no wider than the card, as a ship name is no wider
+   than its banner; default text is unchanged (issue 645, round 2). */
+@media (min-width: 60.01rem) {
+  .ship-role-select .role-card {
+    container-type: inline-size;
+    padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px));
+  }
+
+  .ship-role-select .role-card__name {
+    font-size: min(clamp(1.35rem, 2.5vw, 1.75rem), 100cqi / 6);
+  }
+}
+
 /* Fleet roster ------------------------------------------------------ */
 
 .fleet-roster {

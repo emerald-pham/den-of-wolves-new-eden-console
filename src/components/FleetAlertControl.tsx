@@ -4,6 +4,7 @@ import { useConsoleAccess } from '@/lib/consoleAccess';
 import { useSessionStore } from '@/store/useSessionStore';
 import { fleetRedAlertAction } from '@/lib/fleetAlertService';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { useAwayFromConsoleShip } from '@/lib/passengerBerth';
 
 const FLEET_ALERT_COOLDOWN_MINUTES = 10;
 const FLEET_ALERT_COOLDOWN_MS = FLEET_ALERT_COOLDOWN_MINUTES * 60 * 1000;
@@ -30,6 +31,8 @@ export default function FleetAlertControl() {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [lockout]);
+  // #645 round 2: the alert belongs to the AEGIS's part; a passenger's session does not hold it.
+  const away = useAwayFromConsoleShip('aegis', 'AEGIS');
   const authorizedRoleId = access.roleId ?? me?.activeConsoleRoleId;
   if (authorizedRoleId !== 'admiral' || typeof me?.replacementRoleId === 'string') return null;
   const lockoutMinutes = lockout
@@ -39,7 +42,7 @@ export default function FleetAlertControl() {
     ? `${lockoutMinutes} ${lockoutMinutes === 1 ? 'MINUTE' : 'MINUTES'} REMAINING // FLEET ALERT COOLDOWN`
     : null;
   const gameplayFrozen = ['success', 'failure', 'debrief', 'closed'].includes(session?.phase ?? '');
-  const unavailable = !access.writable || connection !== 'live' || gameplayFrozen;
+  const unavailable = Boolean(away) || !access.writable || connection !== 'live' || gameplayFrozen;
   const execute = async (nextActive = !active) => {
     if (busy.current || unavailable) return;
     busy.current = true; setPending(true); setError('');
@@ -81,7 +84,9 @@ export default function FleetAlertControl() {
       </button>
     </div>
     <p className="confetti-dispenser__status">
-      FLEET COMMAND // {gameplayFrozen
+      FLEET COMMAND // {away
+        ? `UNAVAILABLE ${away.toUpperCase()}`
+        : gameplayFrozen
           ? 'ENDGAME EVALUATION // COMMAND FROZEN'
           : pending
             ? 'TRANSMITTING'
