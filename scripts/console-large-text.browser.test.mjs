@@ -6309,3 +6309,27 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 typography review Q3): a ship console's "Assigned shuttlecraft"
+// heading stays at 1.1rem on phones, so at 200% text on a 320px phone it split as
+// "shuttlecra / ft". It keeps whole words on 320 and 390 px phones at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the "Assigned shuttlecraft" heading keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(PAGES[2], viewport, async (page) => {
+            const section = page.locator('section[aria-label="Assigned shuttlecraft"]');
+            if (await section.count() === 0) { problems.push(`${at}: no assigned shuttlecraft are shown`); return; }
+            await section.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/assigned-shuttlecraft-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h3', 'section[aria-label="Assigned shuttlecraft"]'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
