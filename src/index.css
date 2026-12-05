@@ -3248,6 +3248,17 @@ body {
   min-height: 13rem;
 }
 
+/* Between 960px and about 1150px (wider with enlarged text) the panel is narrower than its two
+   columns' minimums, gap and padding, and the role cards ran past it (ticket 617): the panel then
+   takes one column, as it does below 960px. The page measures itself, so the rule follows the
+   panel's real width at any text size; a wide desktop keeps its two columns. */
+.ship-role-select { container: ship-role-select / inline-size; }
+@container ship-role-select (width < calc(722px + clamp(1.5rem, 4vw, 3.5rem) + 2 * clamp(1.25rem, 4vw, 2.25rem))) {
+  .ship-role-select .session-mode__panel { grid-template-columns: minmax(0, 1fr); }
+  .ship-role-select__intro { max-width: 38rem; }
+  .ship-role-select .role-select__grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+}
+
 /* The two-column role select: at 200% text a nine-letter role name (COMMANDER) stays inside its card. The card's
    padding stops at its default-text size and the name is no wider than the card, as a ship name is no wider
    than its banner; default text is unchanged (issue 645, round 2). */
