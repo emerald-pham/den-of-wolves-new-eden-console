@@ -136,8 +136,8 @@ it('shows the GM each authoritative split group without merging location or purs
   } as unknown as GameSession} />);
 
   const status = screen.getByRole('region', { name: 'GM fleet group status' });
-  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
-  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  const first = within(status).getByRole('region', { name: 'Part with AEGIS status' });
+  const second = within(status).getByRole('region', { name: 'Part with Dione and Shepherd status' });
   expect(first).toHaveTextContent('AEGIS');
   expect(first).toHaveTextContent('5143');
   expect(first).toHaveTextContent('4 / 10');
@@ -165,12 +165,12 @@ it('gives the GM each part\'s pursuit distance and last change with its cause, a
   } as unknown as GameSession} />);
 
   const status = screen.getByRole('region', { name: 'GM fleet group status' });
-  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
+  const first = within(status).getByRole('region', { name: 'Part with AEGIS status' });
   expect(first).toHaveTextContent('Pursuit distance3 systems from 0000');
   expect(first).toHaveTextContent(
     'Last change // ship movement: 5 → 3. −2: this part of the fleet now counts 3 systems from 0000, up from 1.',
   );
-  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  const second = within(status).getByRole('region', { name: 'Part with Dione and Shepherd status' });
   expect(second).toHaveTextContent('7 / 10');
   expect(second).not.toHaveTextContent('Last change');
 });
@@ -207,8 +207,8 @@ it('shows the facilitator each part\'s group notes beside that part\'s ships, re
   </CommandClientContext.Provider>);
 
   const status = screen.getByRole('region', { name: 'GM fleet group status' });
-  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
-  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  const first = within(status).getByRole('region', { name: 'Part with AEGIS status' });
+  const second = within(status).getByRole('region', { name: 'Part with Dione and Shepherd status' });
   expect(await within(first).findByText('AEGIS holds at the jump point.')).toBeVisible();
   expect(within(first).queryByText('Dione needs water before the next jump.')).toBeNull();
   expect(within(second).getByText('Dione needs water before the next jump.')).toBeVisible();
@@ -245,8 +245,8 @@ it('marks only the part whose notes cannot be read, and still shows the other pa
   </CommandClientContext.Provider>);
 
   const status = screen.getByRole('region', { name: 'GM fleet group status' });
-  const first = within(status).getByRole('region', { name: 'FLEET-1 status' });
-  const second = within(status).getByRole('region', { name: 'FLEET-2 status' });
+  const first = within(status).getByRole('region', { name: 'Part with AEGIS status' });
+  const second = within(status).getByRole('region', { name: 'Part with Dione and Shepherd status' });
   expect(await within(first).findByText('AEGIS holds at the jump point.')).toBeVisible();
   expect(within(second).getByText(
     'This part\'s stored group notes cannot be read.')).toBeVisible();
