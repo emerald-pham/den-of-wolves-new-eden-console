@@ -92,6 +92,13 @@
   .wolf-attack-status__results strong,
   .wolf-attack-status__results small { font-size: min(0.875rem, 4.375vw); }
 
+  /* The threat counts keep whole words ("remaining", "returning") at 200% text on a 320px
+     phone: like each result, the line's insets and text stop at their default size (ticket 617). */
+  .wolf-attack-status__threats {
+    padding: min(0.55rem, 8.8px) min(0.7rem, 11.2px);
+    font-size: min(0.875rem, 4.375vw);
+  }
+
   .wolf-attack-status__phase {
     justify-self: start;
   }
