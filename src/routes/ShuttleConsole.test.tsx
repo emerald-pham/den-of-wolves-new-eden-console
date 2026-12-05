@@ -3908,7 +3908,7 @@ it('offers Reclaim control to the current printed owner, not the stale custody o
 function seatShuttlePassenger(roleId: string, shuttleId: string, craftHeld = false) {
   const state = useSessionStore.getState();
   state.setSession({
-    ...state.session!, phase: 'active', currentTurn: 3, ...cargoPhase('lifted'),
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'),
     activeRoleIds: [roleId], activeVesselIds: ['aegis', 'icebreaker', 'shepherd'],
     playerDiscovery: {
       groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], shipId: 'shepherd',
