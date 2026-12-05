@@ -4952,6 +4952,30 @@ describe('a taxi berth through a fleet rejoin (#645 F3)', () => {
     expect(projection('u4')).toMatchObject({ groupId: 'fleet-2', shipId: 'shepherd' });
   });
 
+  // Review S1: a destroyed ship stays in its part's vessels. A passenger whose role ship was destroyed while
+  // they were away is not put back aboard the wreck; they stay on the host that carried them.
+  it('keeps an ex-passenger off their destroyed role ship when the parts rejoin', async () => {
+    mock.damage = { dione: { damagedSystemIds: [], destroyed: true } };
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-1', assignedRoleId: 'admiral', seatId: 'admiral' } },
+      // The Dione engineer was taxied to the Shepherd's part; the Dione was destroyed while they were away.
+      { id: 'u3', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'dione-engineer',
+        seatId: 'dione-engineer', escapeState: { shipId: 'dione', status: 'pending', destructionEventId: 'd1', revision: 1 } } },
+    ];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1', 'u2'], memberShipIds: { u2: 'aegis' } },
+      { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd', 'quellon', 'refinery-124'], memberUids: ['u3'],
+        memberShipIds: { u3: 'shepherd' } },
+    ];
+
+    await expect(confirm().run(request({ sessionId: 's1', instanceId: 'bridge', requestId: 'rejoin-wreck',
+      expectedNavigationRevision: 0 }))).resolves.toMatchObject({ status: 'committed', groupIds: ['fleet-1'] });
+
+    expect(writtenGroup('fleet-1')?.memberShipIds).toEqual({ u2: 'aegis', u3: 'shepherd' });
+    expect(projection('u3')).toMatchObject({ groupId: 'fleet-1', shipId: 'shepherd' });
+  });
+
   it('refuses a player who is not the facilitator and moves no berth', async () => {
     mock.fleetGroups = [
       { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'], memberShipIds: { u2: 'aegis' } },
