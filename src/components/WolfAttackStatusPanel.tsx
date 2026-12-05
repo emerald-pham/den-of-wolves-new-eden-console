@@ -7,6 +7,7 @@ import type { WolfAttackMemberView } from '@/types/game';
 import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
+import { clockTime } from '@/lib/clockTime';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -17,12 +18,9 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   resolved: 'Attack complete',
 };
 
-/**
- * A server time reads as a clock time, as the app's other player clock times do; the ISO
- * instant stays in `dateTime` for machines (ticket 617).
- */
-function clockTime(time: string): ReactNode {
-  return <time dateTime={time}>{new Date(time).toLocaleTimeString()}</time>;
+/** A server time reads as a clock time; the ISO instant stays in `dateTime` for machines (ticket 617). */
+function serverClockTime(time: string): ReactNode {
+  return <time dateTime={time}>{clockTime(time)}</time>;
 }
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
@@ -89,7 +87,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
       <p className="wolf-attack-status__deadline">
         {view.currentStep === 'resolved' ? 'Resolution committed' : 'Current deadline'}
         {' // '}
-        {clockTime(view.deadlineAt)}
+        {serverClockTime(view.deadlineAt)}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.contacts && view.contacts.length > 0 && <>
@@ -125,7 +123,7 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                 <span>{result.sourceId} → {result.contactReference}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {clockTime(result.serverTime)}</small>
+              <small>Committed {serverClockTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>
