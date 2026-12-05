@@ -3271,6 +3271,16 @@ body {
   .ship-role-select .role-card__name {
     font-size: min(clamp(1.35rem, 2.5vw, 1.75rem), 100cqi / 6);
   }
+
+  /* The title (AEGIS // STATION OVERVIEW) stops growing where its longest word still ends before the
+     role cards, at the widest monospace advance (0.64em per letter, as a ship title allows; the
+     title carries that word's letter count as --role-select-title-longest-word). At default text it
+     already ends there, so it keeps its size (ticket 617). */
+  .ship-role-select__intro { container-type: inline-size; }
+  .ship-role-select .role-select__title {
+    font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw,
+      (100cqi + clamp(1.5rem, 4vw, 3.5rem)) / (0.64 * var(--role-select-title-longest-word, 1)));
+  }
 }
 
 /* Fleet roster ------------------------------------------------------ */
