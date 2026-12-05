@@ -3506,9 +3506,13 @@ it('refuses Fighter Ace permission from a console a scout taxi carried into anot
 
 // #645 (from #647): the Fighter Ace permission checks the Wing Commander's own part of a split
 // fleet directly, for the source ship and for the Fighter Ace who would fly the fighter.
-// The refusal says what brings the Ace back, as the Fighter Ace permission panel does (#645 F3).
-const ACE_AWAY = 'The Fighter Ace is with another part of the fleet. Your fighters wait until a scout taxi ' +
-  'brings the Ace aboard Refinery 124 in your part, or the fleet rejoins.';
+// The refusal speaks only of the officer's own part (#645 risk review M1): Refinery 124 in another
+// part waits for the fleet to rejoin, and a part with no Fighter Ace aboard Refinery 124 waits for one.
+// Neither says where an Ace is, so the other part's players stay unseen.
+const ACE_HOST_AWAY = 'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until ' +
+  'the fleet rejoins.';
+const ACE_NOT_IN_PART = 'No Fighter Ace is aboard Refinery 124 in your part of the fleet. Fighter Ace ' +
+  'permission waits until one is aboard.';
 function splitAceFleet(otherPart: Fields): void {
   put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
   const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
@@ -3534,13 +3538,13 @@ it('lets the Wing Commander grant Fighter Ace permission to an Ace in the same p
   });
 });
 
-it('refuses, in the crew\'s words, Fighter Ace permission for an Ace aboard Refinery 124 in the other part of a split fleet (#645)', async () => {
+it('refuses, in the crew\'s words, Fighter Ace permission while Refinery 124 is in the other part of a split fleet (#645)', async () => {
   const f = admitCurrentAce('fighter-wing-alpha');
   splitAceFleet({ vesselIds: ['refinery-124'], memberUids: ['ace-current', 'colonel-1'],
     memberShipIds: { 'ace-current': 'refinery-124', 'colonel-1': 'refinery-124' } });
   const saved = structuredClone([...testState.documents]);
   await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
-    code: 'permission-denied', message: ACE_AWAY,
+    code: 'permission-denied', message: ACE_HOST_AWAY,
   });
   expect([...testState.documents]).toEqual(saved);
 });
@@ -3550,7 +3554,7 @@ it('grants Fighter Ace permission once a scout taxi carries the Ace aboard Refin
   splitAceFleet({ vesselIds: ['shepherd'], memberUids: ['ace-current', 'pilot'],
     memberShipIds: { 'ace-current': 'shepherd', pilot: 'shepherd' } });
   await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
-    code: 'permission-denied', message: ACE_AWAY,
+    code: 'permission-denied', message: ACE_NOT_IN_PART,
   });
   const groups = ['fleet-1', 'fleet-2'].map((id) => testState.documents.get(`sessions/s1/fleetGroups/${id}`)!) as never[];
   const taxi = planFleetTaxiTransfer({ actorUid: 'pilot', groups, sourceGroupId: 'fleet-2', targetGroupId: 'fleet-1',
@@ -3573,12 +3577,12 @@ it('refuses the Fighter Ace permission view to a Wing Commander a scout taxi car
       message: 'Your console’s ship is with another part of the fleet. Take a scout taxi back aboard to use it.' });
 });
 
-it('tells the Wing Commander the Fighter Ace is in another part of a split fleet, not only that the Ace is unavailable (#645)', async () => {
+it('tells the Wing Commander Refinery 124 is in another part of a split fleet, not where a Fighter Ace is (#645)', async () => {
   const f = admitCurrentAce('fighter-wing-alpha');
   splitAceFleet({ vesselIds: ['refinery-124'], memberUids: ['ace-current', 'colonel-1'],
     memberShipIds: { 'ace-current': 'refinery-124', 'colonel-1': 'refinery-124' } });
   await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, f.officer)))
-    .resolves.toMatchObject({ status: 'waiting', reason: 'ace-in-other-part', availableFighterIndexes: [] });
+    .resolves.toMatchObject({ status: 'waiting', reason: 'refinery-124-in-other-part', availableFighterIndexes: [] });
 });
 
 it('refuses a further Wing Commander Ace permission once the Ace has acted in this attack', async () => {

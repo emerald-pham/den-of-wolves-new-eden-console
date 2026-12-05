@@ -3,9 +3,10 @@
 // AEGIS Wing Commander console, with a prepared live session in the store.
 //
 // While the fleet is split, the Wing Commander's launched Fighter Wing Alpha is in the attacked part,
-// but the P.D.F. Fighter Ace is aboard the Refinery 124 in the other part. The server's permission view
-// says so (reason "ace-in-other-part"). The Fighter Ace permission panel on the console must say why the
-// Ace is out of reach and what brings it back, in player copy, readable at every checked size, with the
+// but Refinery 124, where the P.D.F. Fighter Ace flies from, is in the other part. The server's permission
+// view says so (reason "refinery-124-in-other-part"). The Fighter Ace permission panel on the console must
+// say that Fighter Ace permission waits for the fleet to rejoin, without saying where an Ace is (risk
+// review M1), in player copy, readable at every checked size, with the
 // console's visible "View ship consoles" route back to its parent. The page must not scroll sideways, and
 // nothing in the fighter launch panel or the Fighter Ace panel may reach past its own frame (#645 F1).
 //
@@ -37,8 +38,8 @@ const TURN = 4;
 const ATTACK_ID = 'attack-645-ace-view';
 const REVISION = 6;
 const ENGINE = process.env.PROMPT_645_ENGINE === 'webkit' ? 'webkit' : 'chromium';
-const ACE_COPY = 'The Fighter Ace is with another part of the fleet. Your fighters wait until a scout taxi ' +
-  'brings the Ace aboard Refinery 124 in your part, or the fleet rejoins.';
+const ACE_COPY = 'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until the ' +
+  'fleet rejoins.';
 
 async function freePort() {
   const server = createServer();
@@ -86,10 +87,10 @@ const launchView = (wingId) => ({ type: 'aegis-fighter-wing-launch-view', sessio
   launched: wingId === 'fighter-wing-alpha', eligible: false,
   reason: wingId === 'fighter-wing-alpha' ? 'already-launched' : 'waiting' });
 
-// What getPdfFighterAcePermissionView answers once #645 names an Ace in the other part.
+// What getPdfFighterAcePermissionView answers while Refinery 124 is in the other part (#645).
 const permissionView = () => ({ type: 'pdf-fighter-ace-permission-view', sessionId: SESSION_ID, attackId: ATTACK_ID,
   turn: TURN, revision: REVISION, range: 'medium', sourceId: 'fighter-wing-alpha',
-  sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'waiting', reason: 'ace-in-other-part', fighters: 3,
+  sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'waiting', reason: 'refinery-124-in-other-part', fighters: 3,
   availableFighterIndexes: [] });
 
 // Two client modules are served with a harness switch at their top: the member attack view comes from the
@@ -280,7 +281,7 @@ async function main() {
       : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT_SIZES) {
-        const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name} ace-in-other-part`;
+        const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name} refinery-124-in-other-part`;
         const { context, page, pageErrors, patched } = await openView(browser, appUrl, viewport, text);
         try {
           // The copy and the layout are reported separately, so one failure does not hide the other.
@@ -293,14 +294,14 @@ async function main() {
           if (problems.length > 0) messages.push(`${label}: ${problems.join('; ')}`);
           if (pageErrors.length > 0) messages.push(`${label}: page errors ${pageErrors.join(' | ')}`);
           if (messages.length > 0) throw new Error(messages.join(' || '));
-          await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-ace-in-other-part-${viewport.name}-${text.name}.png`) });
+          await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-refinery-124-in-other-part-${viewport.name}-${text.name}.png`) });
           // The fighter launch panel, whole, for review of its wrapping.
           await page.locator('section[aria-label="AEGIS fighter wing launches"]').first()
             .screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-launch-panel-${viewport.name}-${text.name}.png`) });
           evidence.push({ engine: ENGINE, viewport: viewport.name, text: text.name, ...result });
           console.log(`passed: ${label}`);
         } catch (error) {
-          await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${ENGINE}-ace-in-other-part-${viewport.name}-${text.name}.png`) })
+          await page.screenshot({ path: resolve(OUTPUT_DIR, `failed-${ENGINE}-refinery-124-in-other-part-${viewport.name}-${text.name}.png`) })
             .catch(() => undefined);
           failures.push(error instanceof Error ? error.message : String(error));
           console.log(`FAILED: ${error instanceof Error ? error.message : String(error)}`);
