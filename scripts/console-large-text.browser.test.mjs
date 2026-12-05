@@ -6114,3 +6114,34 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the #645 passenger console lane): on the ship role list between 960 and
+// about 1180px wide, the two-column panel's columns kept minimums wider than the panel, so the
+// role cards ran past it: 135px at 961px with default text, and 75px at 1180px with 200% text.
+// The role cards stay inside the panel there, and a wide desktop at default text keeps the two
+// columns.
+const AEGIS_ROLE_LIST = {name: 'aegis-role-list', route: '/ships/aegis/roles', state: preparedSession('admiral'), ready: '.role-card'};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} from 961 to 1180px wide at default and 200% text, the ship role list's cards stay inside its panel (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 961, height: 800}, '16px'], [{width: 1024, height: 768}, '16px'],
+        [{width: 1024, height: 768}, '32px'], [{width: 1180, height: 820}, '32px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(AEGIS_ROLE_LIST, viewport, async (page) => {
+          await page.screenshot({path: `${EVIDENCE}/role-list-cards-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          const {past, columns} = await page.evaluate(() => {
+            const panel = document.querySelector('.ship-role-select .session-mode__panel');
+            const edge = panel.getBoundingClientRect();
+            return {columns: getComputedStyle(panel).gridTemplateColumns.split(' ').length,
+              past: [...document.querySelectorAll('.ship-role-select .role-card')].map((card) => card.getBoundingClientRect())
+                .filter((box) => box.right > edge.right + 0.5).map((box) => `a role card ends at ${Math.round(box.right)}px, past the panel's edge at ${Math.round(edge.right)}px`)};
+          });
+          problems.push(...past.slice(0, 2).map((problem) => `${at}: ${problem}`));
+          if (viewport === DESKTOP && columns !== 2) problems.push(`${at}: the panel takes ${columns} column(s) at default text`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
