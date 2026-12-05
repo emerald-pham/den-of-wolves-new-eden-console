@@ -5,8 +5,8 @@
 // While the fleet is split, the Wing Commander's launched Fighter Wing Alpha is in the attacked part,
 // but Refinery 124, where the P.D.F. Fighter Ace flies from, is in the other part. The server's permission
 // view says so (reason "refinery-124-in-other-part"). The Fighter Ace permission panel on the console must
-// say that Fighter Ace permission waits for the fleet to rejoin, without saying where an Ace is (risk
-// review M1), in player copy, readable at every checked size, with the
+// say what Fighter Ace permission needs, without saying where an Ace is (risk review M1) or promising
+// a wait (re-check R-S1), in player copy, readable at every checked size, with the
 // console's visible "View ship consoles" route back to its parent. The page must not scroll sideways, and
 // nothing in the fighter launch panel or the Fighter Ace panel may reach past its own frame (#645 F1).
 //
@@ -38,8 +38,8 @@ const TURN = 4;
 const ATTACK_ID = 'attack-645-ace-view';
 const REVISION = 6;
 const ENGINE = process.env.PROMPT_645_ENGINE === 'webkit' ? 'webkit' : 'chromium';
-const ACE_COPY = 'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until the ' +
-  'fleet rejoins.';
+const ACE_COPY = 'Refinery 124 is with another part of the fleet. Fighter Ace permission needs Refinery 124 ' +
+  'in your part of the fleet.';
 
 async function freePort() {
   const server = createServer();

@@ -70,7 +70,7 @@ export const FLEET_PART_SHUTTLE_UPGRADE_REFUSAL =
  * M1): it never says where a Fighter Ace is.
  */
 export const FLEET_PART_ACE_HOST_REFUSAL =
-  'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until the fleet rejoins.';
+  'Refinery 124 is with another part of the fleet. Fighter Ace permission needs Refinery 124 in your part of the fleet.';
 
 /**
  * The player-facing refusal for a Fighter Ace permission while no current Fighter Ace is aboard
@@ -78,7 +78,7 @@ export const FLEET_PART_ACE_HOST_REFUSAL =
  * from the officer's part alone, so it is the same whatever the other part's players are doing.
  */
 export const FLEET_PART_FIGHTER_ACE_REFUSAL =
-  'No Fighter Ace is aboard Refinery 124 in your part of the fleet. Fighter Ace permission waits until one is aboard.';
+  'No Fighter Ace is aboard Refinery 124 in your part of the fleet. Fighter Ace permission needs a Fighter Ace aboard Refinery 124.';
 
 export function admitFleetPart(
   groups: readonly FleetGroupRecord[] | undefined,

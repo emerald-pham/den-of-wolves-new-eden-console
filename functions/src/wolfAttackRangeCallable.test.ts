@@ -3507,12 +3507,13 @@ it('refuses Fighter Ace permission from a console a scout taxi carried into anot
 // #645 (from #647): the Fighter Ace permission checks the Wing Commander's own part of a split
 // fleet directly, for the source ship and for the Fighter Ace who would fly the fighter.
 // The refusal speaks only of the officer's own part (#645 risk review M1): Refinery 124 in another
-// part waits for the fleet to rejoin, and a part with no Fighter Ace aboard Refinery 124 waits for one.
-// Neither says where an Ace is, so the other part's players stay unseen.
-const ACE_HOST_AWAY = 'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until ' +
-  'the fleet rejoins.';
+// part, or no Fighter Ace aboard Refinery 124 in this part. Neither says where an Ace is, so the
+// other part's players stay unseen. Each states what permission needs, not a wait (re-check R-S1),
+// so it stays true once Refinery 124 is lost.
+const ACE_HOST_AWAY = 'Refinery 124 is with another part of the fleet. Fighter Ace permission needs ' +
+  'Refinery 124 in your part of the fleet.';
 const ACE_NOT_IN_PART = 'No Fighter Ace is aboard Refinery 124 in your part of the fleet. Fighter Ace ' +
-  'permission waits until one is aboard.';
+  'permission needs a Fighter Ace aboard Refinery 124.';
 function splitAceFleet(otherPart: Fields): void {
   put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
   const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
