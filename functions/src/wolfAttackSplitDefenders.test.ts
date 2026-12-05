@@ -519,3 +519,54 @@ it('shows the escort range view only to escort owners whose ship the attack targ
   await expect(commit('maliades', 'engineer-1')).rejects.toMatchObject(spared);
   expect([...testState.documents]).toEqual(saved);
 });
+
+// #645 (risk review S2, probe P5): AEGIS and Refinery 124 may fall in different parts. The Ace's
+// combat view follows Refinery 124 and the Wing Commander's permission view follows AEGIS, each
+// from its own ship, for every production-shaped combination.
+function aceAndWingCommanderSplit(attackedShips: readonly string[], aceShipId = 'refinery-124'): void {
+  attackedWingCommanderWithAlphaLaunched();
+  berth('ace-1', 'admiral', aceShipId, { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  splitFleet(attackedShips);
+}
+const aceCombatView = () => getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-1')) as Promise<Fields>;
+const wingCommanderAceView = () => getPdfFighterAcePermissionView.run(request({ sessionId: 's1',
+  sourceId: 'fighter-wing-alpha' }, 'wc-1')) as Promise<Fields>;
+const SPARED_DEFENDER = { code: 'permission-denied', message: 'Only ships in the attacked part of the fleet can defend this attack.' };
+
+it('shows the Fighter Ace the attack on Refinery 124\'s part, and refuses the Wing Commander whose AEGIS it spares (#645)', async () => {
+  aceAndWingCommanderSplit(['refinery-124', ...ATTACKED_SHIPS]);
+  const combat = await aceCombatView();
+  expect(combat).toMatchObject({ attackId: read(ATTACK).attackId, revision: 4, range: 'medium' });
+  expect((combat.targets as unknown[]).length).toBeGreaterThan(0);
+  await expect(wingCommanderAceView()).rejects.toMatchObject(SPARED_DEFENDER);
+});
+
+it('shows the Fighter Ace aboard a spared Refinery 124 no attack, and tells AEGIS\'s Wing Commander Refinery 124 is in the other part (#645)', async () => {
+  aceAndWingCommanderSplit(['aegis', ...ATTACKED_SHIPS]);
+  await expect(aceCombatView()).resolves.toMatchObject({ attackId: null, revision: 0, range: null, targets: [] });
+  await expect(wingCommanderAceView()).resolves.toMatchObject({ attackId: read(ATTACK).attackId, status: 'waiting',
+    reason: 'refinery-124-in-other-part', availableFighterIndexes: [] });
+});
+
+it('lets the Wing Commander authorize the Fighter Ace when the attack targets AEGIS and Refinery 124 together (#645)', async () => {
+  aceAndWingCommanderSplit(['aegis', 'refinery-124', ...ATTACKED_SHIPS]);
+  const combat = await aceCombatView();
+  expect(combat).toMatchObject({ attackId: read(ATTACK).attackId, revision: 4, range: 'medium' });
+  expect((combat.targets as unknown[]).length).toBeGreaterThan(0);
+  await expect(wingCommanderAceView()).resolves.toMatchObject({ status: 'ready', reason: null,
+    availableFighterIndexes: [0, 1, 2, 3] });
+});
+
+it('shows neither the Fighter Ace nor the Wing Commander an attack that spares AEGIS and Refinery 124 (#645)', async () => {
+  aceAndWingCommanderSplit([...ATTACKED_SHIPS]);
+  await expect(aceCombatView()).resolves.toMatchObject({ attackId: null, revision: 0, range: null, targets: [] });
+  await expect(wingCommanderAceView()).rejects.toMatchObject(SPARED_DEFENDER);
+});
+
+it('tells the Wing Commander no Fighter Ace is ready while the Ace in their own part is away from Refinery 124 (#645)', async () => {
+  // Probe P2's state after a scout taxi: the Ace is in the Wing Commander's part, aboard another ship.
+  aceAndWingCommanderSplit(['aegis', 'refinery-124', ...ATTACKED_SHIPS], 'shepherd');
+  await expect(wingCommanderAceView()).resolves.toMatchObject({ status: 'waiting', reason: 'current-ace-unavailable',
+    availableFighterIndexes: [] });
+});

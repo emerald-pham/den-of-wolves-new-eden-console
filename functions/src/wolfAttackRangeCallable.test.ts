@@ -3595,6 +3595,21 @@ it('tells the Wing Commander no Fighter Ace is ready aboard Refinery 124 when th
     .resolves.toMatchObject({ status: 'waiting', reason: 'current-ace-unavailable', availableFighterIndexes: [] });
 });
 
+// #645 (risk review M1, mutant R1-M27): an Ace in the Wing Commander's own part who is away from
+// Refinery 124 does not count as aboard it, so the grant gets the own-part refusal.
+it('refuses Fighter Ace permission while the Ace in the Wing Commander\'s part is away from Refinery 124 (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['icebreaker'], memberUids: [] });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group,
+    memberShipIds: { ...group.memberShipIds as Fields, 'ace-current': 'shepherd' } });
+  const saved = structuredClone([...testState.documents]);
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
+    code: 'permission-denied', message: ACE_NOT_IN_PART,
+  });
+  expect([...testState.documents]).toEqual(saved);
+});
+
 // #645 (risk review M1): the grant's refusal is decided from the Wing Commander's own part, so it is
 // the same whether the other part's Ace is connected, disconnected or gone.
 it('refuses Fighter Ace permission in the same words whatever the other part\'s Ace is doing (#645)', async () => {
