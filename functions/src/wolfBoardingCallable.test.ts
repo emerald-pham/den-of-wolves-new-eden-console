@@ -1905,13 +1905,26 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
       .resolves.not.toMatchObject({ choice: { kind: 'militia' } });
   });
 
-  it('records no crew defence when every crew member of the boarded ship had their seat opened by the server', async () => {
+  // #596 review S2 (provisional, pending the owner's ruling on #596): the boarded ship is defended by
+  // its Security Teams, as a facilitator would roll them for an absent crew, so a crew that all lapsed
+  // defends with every available team rather than none.
+  it('defends with every available Security Team when every crew member of the boarded ship had their seat opened by the server', async () => {
     completeBoardingFixture();
     await skipCommanderAndRelocation();
     lapse('xo-1', 'executive-officer');
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
-    expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: { status: 'unavailable',
-      reason: 'no-current-crew-actor', securityTeams: 0, actorUid: 'server', lapsedUids: ['xo-1'] } } });
+    expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: {
+      type: 'wolf-boarding-defence-choice', status: 'defaulted', reason: 'crew-lapsed', targetShipId: 'aegis',
+      securityTeams: 4, availableBefore: 4, actorUid: 'server', actorRoleId: 'server', lapsedUids: ['xo-1'],
+      requestId: 'wolf-boarding-defence-crew-lapsed-aegis-1' } } });
+    expect(fields(`${attackPath}/audit/wolf-boarding-defence-crew-lapsed-aegis-1`)).toMatchObject({
+      type: 'wolf-boarding-defence-defaulted', reason: 'crew-lapsed', targetShipId: 'aegis', securityTeams: 4,
+      availableBefore: 4, availableAfter: 0, actorUid: 'server', lapsedUids: ['xo-1'] });
+    // The teams leave the ship's inventory as a crew commit does, and boarding goes on with them.
+    expect((fields(sessionPath).shipResources as Fields).aegis).toMatchObject({ securityTeams: 0 });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+    expect((fields(attackPath).boardingLockedDefence as Fields[])[0]).toMatchObject({ target: 'aegis' });
   });
 
   // #596 review S3: the table reads every boarding choice lost to a lapse, in the attack results that the
@@ -1990,13 +2003,13 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     expect(lapseLines(`${sessionPath}/wolfAttackAudience/current`, 'lapseResults')).toEqual([line]);
   });
 
-  it('tells the table that nobody defended a ship whose crew all lost their fleet link', async () => {
+  it('tells the table that every available Security Team defended a ship whose crew all lost their fleet link', async () => {
     completeBoardingFixture();
     await skipCommanderAndRelocation();
     lapse('xo-1', 'executive-officer');
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     expect(lapseLines(attackPath)).toEqual([{ sourceId: 'boarding-lapse-defence', targetId: 'aegis',
-      effect: 'No Security Teams defended; the crew aboard lost their fleet link before choosing' }]);
+      effect: 'All 4 available Security Teams defended; the crew aboard lost their fleet link before choosing' }]);
   });
 
   it('names only the current crew in the GM summary while one crew member aboard had their seat opened', async () => {
@@ -2019,7 +2032,7 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     expect(fields(attackPath)).toMatchObject({ boardingCommanderChoice: { status: 'unavailable' },
       boardingRelocationChoices: { pallas: { status: 'unavailable' } },
-      boardingDefenceChoices: { aegis: { reason: 'no-current-crew-actor' } } });
+      boardingDefenceChoices: { aegis: { reason: 'crew-lapsed' } } });
     expect(testState.get.mock.calls.map(([target]) => (target as { path: string }).path))
       .toContain(`${sessionPath}/seats/executive-officer`);
     const lastRead = Math.max(...testState.get.mock.invocationCallOrder);
