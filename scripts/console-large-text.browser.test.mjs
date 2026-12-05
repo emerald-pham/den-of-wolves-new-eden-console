@@ -6177,3 +6177,47 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the #645 passenger console lane): for a Wing Commander aboard a ship in
+// another part of the fleet, each Fighter Wing card's status caption carries the whole away
+// sentence ("Unavailable aboard the ... // shown again when the AEGIS is in your part of the
+// fleet") at the card caption's 0.56rem, about 9px at default text. A sentence a player must read
+// takes at least the console's 0.75rem label size (12px at default text), and at 200% text on a
+// 320px phone it keeps whole words.
+const PASSENGER_DISCOVERY = {groupId: 'fleet-1', shipId: 'shepherd', fleetGroupVesselIds: ['dione', 'shepherd'], currentCoordinate: '0000',
+  knownCoordinates: ['0000'], knownSystems: {'system-01': '0000'}, pursuitDistance: 0, navigationLogs: [], revision: 2};
+const PASSENGER_WING_COMMANDER = {...WING_COMMANDER_PAGE, name: 'passenger-wing-commander', ready: '.aegis-craft',
+  state: (() => {
+    const state = structuredClone(WING_COMMANDER_PAGE.state);
+    state.me.fleetGroupId = 'fleet-1';
+    return state;
+  })(),
+  live: {session: {playerDiscovery: PASSENGER_DISCOVERY}}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, a passenger Wing Commander's Fighter Wing away sentence reads at least 12px at default text and keeps whole words at 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[PHONE, '16px'], [DESKTOP, '16px'], [NARROW_PHONE, '32px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(PASSENGER_WING_COMMANDER, viewport, async (page) => {
+          await applyLiveState(page, PASSENGER_WING_COMMANDER.live);
+          await page.locator('.aegis-craft__state', {hasText: 'aboard the'}).first().waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.aegis-craft').first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/fighter-wing-away-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const sizes = await page.evaluate(() => [...document.querySelectorAll('.aegis-craft *')]
+            .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && /aboard the/.test(node.data)))
+            .map((element) => ({text: element.textContent.trim().slice(0, 40), size: parseFloat(getComputedStyle(element).fontSize)})));
+          if (sizes.length === 0) problems.push(`${at}: no away sentence is shown on the Fighter Wing cards`);
+          if (rootFontSize === '16px') {
+            problems.push(...sizes.filter(({size}) => size < 12 - 0.01)
+              .map(({text, size}) => `${at}: "${text}" reads ${size.toFixed(2)}px, under 12px`));
+          } else {
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-craft-grid'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
