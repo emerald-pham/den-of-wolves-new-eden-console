@@ -5350,6 +5350,36 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// From the #617 President office lane: the election office's title shares the office header rule
+// that split "PRESIDEN / T'S" at 320 px with 200% text. The election office header (its way back,
+// eyebrow, title and lede) keeps whole words and stays on screen on 320 and 390 px phones.
+const ELECTION_OFFICE = {name: 'election-office', route: '/election', state: preparedSession('icebreaker-captain'),
+  ready: '.election-office__header h1'};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the election office header keeps whole words on screen (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(ELECTION_OFFICE, viewport, async (page) => {
+            await page.screenshot({path: `${EVIDENCE}/election-office-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...[
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT.concat(', a'), '.election-office__header')).map(shownSplit),
+              ...await wordsPastContent(page, '.election-office__header'),
+            ].map((problem) => `${at}: ${problem}`));
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+            const back = page.getByRole('link', {name: 'Back to stations'}).first();
+            if (!(await back.isVisible())) problems.push(`${at}: no visible way back`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
