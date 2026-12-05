@@ -11,6 +11,7 @@ it('shows the facilitator each P.D.F. relay with its time, Colonel role, group, 
   const view = render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
 
   const log = screen.getByRole('region', { name: 'P.D.F. news relay record' });
+  act(() => push([]));
   expect(within(log).getByText('No P.D.F. Colonel relay has been sent.')).toBeVisible();
   act(() => push([{ requestId: 'relay-1', actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-2', cycle: 4,
     text: 'Raiders sighted near the refinery.', handedToPress: true, createdAt: '2026-11-05T20:00:00.000Z' }]));
