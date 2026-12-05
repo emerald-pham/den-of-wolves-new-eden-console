@@ -6041,7 +6041,8 @@ for (const engineName of ['chromium', 'webkit']) {
             problems.push(...(await rawIdLeaks(page)).map((leak) => `${at}: raw group id in ${leak}`));
             problems.push(...(await rawIdLayoutProblems(page, view.region, view.expect.map(([selector]) => selector).join(', ')))
               .map((problem) => `${at}: ${problem}`));
-            await region.scrollIntoViewIfNeeded();
+            // Centre the first checked line, clear of the pinned ticker, so the evidence shows it.
+            await page.locator(view.expect[0][0]).first().evaluate((node) => node.scrollIntoView({block: 'center'}));
             await page.screenshot({path: `${EVIDENCE}/645-${engineName}-${view.scene.name}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
           }, {rootFontSize, engine: engineFor(engineName)});
         }
