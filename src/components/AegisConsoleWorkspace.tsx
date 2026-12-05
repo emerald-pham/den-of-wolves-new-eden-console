@@ -142,7 +142,7 @@ function SystemStatus({
   if (away) {
     return (
       <dl>
-        <div className="aegis-system__condition"><dt>Condition</dt><dd>Unavailable {away}</dd></div>
+        <div className="aegis-system__condition aegis-away-condition"><dt>Condition</dt><dd>Unavailable {away}</dd></div>
         {charge && <div><dt>Charge</dt><dd>Unavailable</dd></div>}
         {upgraded && <div><dt>{upgraded.label}</dt><dd>Unavailable</dd></div>}
         <div className="aegis-system__damaged-rule"><dt>If Damaged</dt><dd>{damagedRule}</dd></div>
@@ -347,7 +347,9 @@ export function FighterWingCard({
     >
       <p>{craft.type} // {craft.assignment}</p>
       <h3>{craft.name}</h3>
-      <p className="aegis-craft__state" role="status" aria-live="polite">{away ? `Unavailable ${away}` : snapshotLabel}</p>
+      <p className={away ? 'aegis-craft__state aegis-craft__state--away' : 'aegis-craft__state'} role="status" aria-live="polite">
+        {away ? `Unavailable ${away}` : snapshotLabel}
+      </p>
       {away ? <dl>
         <div><dt>Effective capacity</dt><dd>Unavailable</dd></div>
         <div><dt>Launch eligibility</dt><dd>Unavailable</dd></div>

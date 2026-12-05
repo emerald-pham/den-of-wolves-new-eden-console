@@ -6652,6 +6652,14 @@ body {
   font-size: 0.56rem !important;
   letter-spacing: 0.08em;
 }
+/* Where a passenger stands is a sentence to read (issue 645), so it takes the size of the
+   console's away notices, not the short caption's (ticket 617). */
+.aegis-craft__state--away,
+.aegis-craft .aegis-away-condition dd {
+  font-size: 0.78rem !important;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
 .aegis-craft__construction-action p {
   margin: 0.75rem 0 0.5rem;
   color: var(--cic-ink);
@@ -7129,6 +7137,10 @@ body {
   .aegis-system h3,
   .aegis-craft h3,
   .aegis-doctrine h3 { font-size: min(1.15rem, 7vw); }
+  /* A Fighter Wing card's away sentence stops at 5vw, where UNAVAILABLE stays whole in WebKit at
+     200% text on a 320px phone; at default text it keeps its 0.78rem (ticket 617). */
+  .aegis-craft__state--away,
+  .aegis-craft .aegis-away-condition dd { font-size: min(0.78rem, 5vw) !important; }
   /* A closed select shows one line: its text stops growing where the current
      choice still fits. The ration table keeps whole words and scrolls instead. */
   .maintenance-controls select { font-size: min(1em, 6vw); }
