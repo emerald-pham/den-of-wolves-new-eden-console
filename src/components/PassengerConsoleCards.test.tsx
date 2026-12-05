@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import FleetConsoleWorkspace from './FleetConsoleWorkspace';
 import { SHIPS } from '@/data/ships';
 import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { useSessionStore } from '@/store/useSessionStore';
+import PresidentOffice from '@/routes/PresidentOffice';
 
 // #645 round 2: a taxi passenger's own ship is in another part of the fleet, so the member session holds none of
 // its state and the client fills in printed defaults. Every card on their role console that reads that ship says
@@ -167,5 +168,27 @@ describe('a taxi passenger\'s command records (#645 round 2)', () => {
 
     expect(screen.getByRole('region', { name: 'Political capital ledger' })).toHaveTextContent('0 / 8');
     expect(screen.queryByText(/unavailable aboard the/)).not.toBeInTheDocument();
+  });
+});
+
+describe('an elected President in a part without the Dione (#645 round 3)', () => {
+  // The office is the session's, not the Dione's: the member session sends an elected President their ledger and
+  // record wherever they stand (#649), and the server admits their record and a visit within their own part.
+  // Round 2's away gate read the Dione as their ship and closed the office on #/president.
+  it('keeps the office ledger, visit and record open on #/president', () => {
+    seat('icebreaker-captain', aboard('icebreaker'), {
+      currentMemberIsPresident: true, activeVesselIds: ['dione', 'icebreaker'], shipUnrest: { icebreaker: 2 },
+    });
+    render(<MemoryRouter initialEntries={['/president']}><Routes>
+      <Route path="/president" element={<PresidentOffice />} />
+    </Routes></MemoryRouter>);
+
+    expect(screen.getByRole('heading', { name: 'President\'s office' })).toBeVisible();
+    expect(screen.queryByText(/unavailable aboard the/)).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Political capital ledger' })).toHaveTextContent('0 / 8');
+    expect(within(screen.getByRole('region', { name: 'Presidential visit' }))
+      .getByRole('combobox', { name: 'Ship to visit' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Decision record' })).toBeEnabled();
+    expect(screen.getByText('No President actions recorded')).toBeVisible();
   });
 });
