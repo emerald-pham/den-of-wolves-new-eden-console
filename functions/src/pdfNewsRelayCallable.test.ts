@@ -265,6 +265,21 @@ describe('the relay record keeps the sending part as it stood (#672)', () => {
     }
   });
 
+  it('replays an exact retry after the parts rejoin without rewriting the stored ships (#672 review S1)', async () => {
+    const first = await calls.relayPdfColonelNews.run(request());
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124', 'aegis'],
+      memberUids: ['colonel', 'engineer', 'admiral'] });
+    mock.documents.delete('sessions/s1/fleetGroups/fleet-2');
+    Object.assign(mock.documents.get('sessions/s1/players/admiral')!, { fleetGroupId: 'fleet-1' });
+    mock.writes.mockClear();
+    const before = snapshotAll();
+
+    expect(await calls.relayPdfColonelNews.run(request())).toEqual(first);
+    expect(mock.writes).not.toHaveBeenCalled();
+    expect(snapshotAll()).toEqual(before);
+    expect(audit('relay-1')).toMatchObject({ partShipIds: ['refinery-124'], wholeFleet: false });
+  });
+
   it('still refuses a member who is not the P.D.F. Colonel after the parts rejoin, and writes no record', async () => {
     put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['refinery-124', 'aegis'],
       memberUids: ['colonel', 'engineer', 'admiral'] });
