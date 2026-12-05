@@ -81,6 +81,7 @@ import {
   getPdfFighterAceCombatView,
   getPdfFighterAcePermissionView,
   getWolfBoardingDefenceChoice,
+  getWolfFighterRangeActionChoice,
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
   launchAegisFighterWing,
@@ -142,13 +143,13 @@ beforeEach(() => {
  * their berth. The attack is the one declared against `fleet-1`, with the
  * target ring and receipts of that part only.
  */
-function splitFleet(): void {
+function splitFleet(attackedShips: readonly string[] = ATTACKED_SHIPS): void {
   const groupPaths = [...testState.documents.keys()].filter((path) => path.startsWith('sessions/s1/fleetGroups/'));
   const berths: Record<string, string> = Object.assign({}, ...groupPaths.map((path) => read(path).memberShipIds as Fields));
   for (const path of groupPaths) testState.documents.delete(path);
   const active = read('sessions/s1').activeVesselIds as string[];
-  const attacked = active.filter((id) => ATTACKED_SHIPS.includes(id));
-  const other = active.filter((id) => !ATTACKED_SHIPS.includes(id));
+  const attacked = active.filter((id) => attackedShips.includes(id));
+  const other = active.filter((id) => !attackedShips.includes(id));
   for (const [groupId, vesselIds] of [['fleet-1', attacked], ['fleet-2', other]] as const) {
     const members = Object.entries(berths).filter(([, shipId]) => vesselIds.includes(shipId));
     put(`sessions/s1/fleetGroups/${groupId}`, { id: groupId, vesselIds: [...vesselIds],
@@ -398,4 +399,25 @@ it('refuses the Fighter Ace permission view to a Wing Commander whose AEGIS the 
   await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, 'wc-1')))
     .rejects.toMatchObject({ code: 'permission-denied',
       message: 'Only ships in the attacked part of the fleet can defend this attack.' });
+});
+
+it('shows the AEGIS fighter range view only to the part the attack targets (#645)', async () => {
+  // The same Wing Commander and Medium Range, split twice: first with AEGIS in the attacked part
+  // (control), then in the part the attack spares.
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    fighterWingCounts: initialFighterWingCounts() });
+  berth('wc-1', 'wing-commander', 'aegis');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }] });
+  const ask = () => getWolfFighterRangeActionChoice.run(request({ sessionId: 's1', range: 'medium-range',
+    sourceId: 'fighter-wing-alpha' }, 'wc-1'));
+
+  splitFleet(['aegis', ...ATTACKED_SHIPS]);
+  await expect(ask()).resolves.toMatchObject({ sessionId: 's1', turn: 1, revision: 4 });
+
+  splitFleet();
+  const saved = structuredClone([...testState.documents]);
+  await expect(ask()).rejects.toMatchObject({ code: 'permission-denied',
+    message: 'Only ships in the attacked part of the fleet can defend this attack.' });
+  expect([...testState.documents]).toEqual(saved);
 });
