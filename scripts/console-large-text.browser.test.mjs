@@ -6221,3 +6221,46 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 large-text round): in an 844x390 short landscape view with 200%
+// text the expanded DRADIS's orientation compass grew to 304x251px and covered the galactic
+// coordinates readout on the left of the plot. Expanded, the compass overlaps none of the
+// galactic coordinates, the DRADIS label or Close DRADIS, at default and 200% text.
+const PLOT_SHIP = {name: 'plot-ship', route: '/ships/shepherd/roles/shepherd-scientist', ready: '.ship-plot',
+  state: liveSession('shepherd-scientist', {currentTurn: 4, chartId: 'A'})};
+const PLOT_DISCOVERY = {groupId: 'fleet-1', shipId: 'shepherd', fleetGroupVesselIds: LIVE_SHIPS, currentCoordinate: '0000',
+  knownCoordinates: ['0000'], knownSystems: {'system-01': '0000'}, pursuitDistance: 1, pursuitValue: 3, navigationLogs: [], revision: 4};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 844x390 with default and 200% text, the expanded DRADIS compass covers no other DRADIS readout or control (#617)`,
+    async () => {
+      const problems = [];
+      for (const rootFontSize of ['16px', '32px']) {
+        const at = `844x390 root ${rootFontSize}`;
+        await withConsolePage(PLOT_SHIP, SHORT_LANDSCAPE, async (page) => {
+          await applyLiveState(page, {session: {playerDiscovery: PLOT_DISCOVERY}});
+          await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).click();
+          await page.getByRole('button', {name: 'Close DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await page.screenshot({path: `${EVIDENCE}/dradis-compass-${engineName}-844x390-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...(await page.evaluate(() => {
+            const plot = document.querySelector('.ship-plot[data-expanded="true"]');
+            const compass = plot.querySelector('.ship-plot__compass').getBoundingClientRect();
+            const found = [];
+            for (const [name, selector] of [['the galactic coordinates', '.ship-plot__galactic-coordinate'],
+              ['the DRADIS label', '.ship-plot__label'], ['Close DRADIS', '.ship-plot__close']]) {
+              const other = plot.querySelector(selector);
+              if (!other) { found.push(`${name} is not shown`); continue; }
+              const box = other.getBoundingClientRect();
+              if (compass.left < box.right - 0.5 && box.left < compass.right - 0.5 && compass.top < box.bottom - 0.5 && box.top < compass.bottom - 0.5) {
+                found.push(`the compass at ${Math.round(compass.left)}-${Math.round(compass.right)}x${Math.round(compass.top)}-${Math.round(compass.bottom)} overlaps ${name} at ` +
+                  `${Math.round(box.left)}-${Math.round(box.right)}x${Math.round(box.top)}-${Math.round(box.bottom)}`);
+              }
+            }
+            return found;
+          })).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
