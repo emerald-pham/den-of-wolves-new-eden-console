@@ -38659,7 +38659,9 @@ export const getPdfEscortWingLaunch = onCall<{ sessionId?: unknown }>(async requ
   requirePdfColonel(player);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'refinery-124');
-  requireWolfAttackDefenderShip(attack, 'refinery-124');
+  // #645: as the pass does, only a Colonel aboard Refinery 124, in the part the attack targets, reads the launch.
+  const group = await db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`).get();
+  requireWolfFighterLaunchCurrentBerth(player, uid, group, 'pdf-escort-fighter-wing', attack);
   return pdfEscortWingLaunchView(sessionId, session, attack, wing);
 });
 
@@ -38711,8 +38713,13 @@ export const launchPdfEscortWing = onCall<{
         action: 'launchPdfEscortWing',
         actor: coreConsoleActor(uid, player, 'refinery-124-pdf-colonel'),
         denialWording: consoleHolderDenials('The active P.D.F. Colonel console is required.'),
-        // #648: then Refinery 124 must be in the attacked part of a split fleet.
-        authorize: () => { requireConsoleCrewSettled(player); requireWolfAttackDefenderShip(attack, 'refinery-124'); },
+        // #645: as the pass does, the Colonel must be aboard Refinery 124 in their current part, and
+        // (#648) Refinery 124 must be in the attacked part of a split fleet. Read before any write.
+        authorize: async () => {
+          requireConsoleCrewSettled(player);
+          const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          requireWolfFighterLaunchCurrentBerth(player, uid, group, 'pdf-escort-fighter-wing', attack);
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
           requireUsableShip(session, 'refinery-124');
