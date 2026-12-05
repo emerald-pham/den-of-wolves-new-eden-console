@@ -103,6 +103,16 @@ it('atomically spends Scrap, repairs selected consoles, records an event, and re
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
 
+// Craft-part-check review N8: the Macaw repair binds its actor as the Philia repair does, to the
+// active Capybara Captain console and the bound role and seat, not to the active console alone.
+it('refuses a Macaw repair from a player on the Capybara Captain console whose seat is another role', async () => {
+  put('sessions/s1/players/holder', { ...mock.documents.get('sessions/s1/players/holder')!, seatId: 'capybara-recycler' });
+  await expect(repairConsolesFromMacaw.run(request({ ...command, requestId: 'unbound-seat' }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only a connected Macaw holder may repair consoles.',
+  });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('canonicalizes selection order and rejects a request with an unknown field', async () => {
   const reverse = { ...command, requestId: 'macaw-repair-reverse', systemIds: ['storage', 'reactor'] };
   await expect(repairConsolesFromMacaw.run(request(reverse))).resolves.toMatchObject({
@@ -386,6 +396,18 @@ describe('a Macaw repair checks the holder\'s own part of a split fleet (#645)',
       { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'aegis' } },
     ]);
     await expect(repairConsolesFromMacaw.run(request(aegisRepair)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // Craft-part-check review N2: the part check reads the authoritative dock, never the client's
+  // expectedHostShipId. A request naming a ship in the holder's part is refused for the real dock.
+  it('refuses a Macaw docked with the other part even when the request names a host in the holder\'s part', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['capybara', 'shepherd'], memberUids: ['holder'], memberShipIds: { holder: 'capybara' } },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'aegis' } },
+    ]);
+    await expect(repairConsolesFromMacaw.run(request({ ...aegisRepair, requestId: 'spoofed-host', expectedHostShipId: 'shepherd' })))
       .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });

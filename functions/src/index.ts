@@ -399,10 +399,15 @@ import {
 import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } from './fleetGroupOperations';
 import {
   FLEET_PART_CONSOLE_REFUSAL,
+  FLEET_PART_ACE_HOST_REFUSAL,
   FLEET_PART_FIGHTER_ACE_REFUSAL,
+  FLEET_PART_SHUTTLE_AWAY_REFUSAL,
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
+  FLEET_PART_SHUTTLE_UPGRADE_REFUSAL,
+  FLEET_PART_TARGET_REFUSAL,
   admitFleetPart,
   readFleetParts,
+  readFleetPartsWith,
   requireFleetPartAdmitted,
   requireSmallCraftCaptainAdmitted,
   type FleetPartAnchor,
@@ -8853,6 +8858,7 @@ export const transferShuttleCargoCommand = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     // Everything a new transfer checks before its control-revision compare.
     const cargoState = readOnce(() => {
       requireCandidateCraftNotConsumed(session, [data.shuttleId]);
@@ -8896,6 +8902,10 @@ export const transferShuttleCargoCommand = onCall<{
               'conflict',
             );
           }
+          // #645: the shuttle's docked host is checked against the holder's own part of a split
+          // fleet through the shared part rule, not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId) }, FLEET_PART_SHUTTLE_AWAY_REFUSAL);
         },
         // Cargo moves on the shuttle's host, which keeps its open airspace
         // while a Wolf attack holds another part of a split fleet (#651).
@@ -9108,6 +9118,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const rechargeRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
@@ -9244,6 +9255,10 @@ export const rechargeHostConsoleFromShuttle = onCall<{
         authorize: () => requirePlayerReplacementSettled(actor),
         // The declared holder rule, with the refusal a new recharge always gave.
         authorizeAfterReceipt: () => {
+          // #645: first, the shuttle's docked host is checked against the holder's own part of a
+          // split fleet through the shared part rule, not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId) }, FLEET_PART_SHUTTLE_AWAY_REFUSAL);
           if (read().control.holderUid !== uid) {
             throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
           }
@@ -9459,6 +9474,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    const fleetParts = await readFleetParts(tx, data.sessionId, session);
     const repairRejected = (cause: unknown) => commandError(
       'failed-precondition',
       cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
@@ -9575,6 +9591,10 @@ export const repairConsolesFromBlacksmith = onCall<{
         authorize: () => requirePlayerReplacementSettled(actor),
         // The declared holder rule, with the refusal the repair procedure always gave.
         authorizeAfterReceipt: () => {
+          // #645: first, the Blacksmith's docked host is checked against the holder's own part of a
+          // split fleet through the shared part rule, not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'blacksmith') }, FLEET_PART_SHUTTLE_AWAY_REFUSAL);
           if (read().control.holderUid !== uid) {
             throw commandError('failed-precondition', 'Only the current Blacksmith holder may repair consoles.', 'conflict');
           }
@@ -10095,10 +10115,8 @@ export const repairConsolesFromMacaw = onCall<{
     const outcome = await runCommandReceipt<MacawRepairCallableReply | CoordinationRepairStaleReply<'macaw'>>(tx, db, {
       admission: {
         action: 'repairConsolesFromMacaw',
-        actor: {
-          uid, player: actor, now: new Date(),
-          consoleHolderUid: actor.get('activeConsoleRoleId') === 'capybara-captain' ? uid : undefined,
-        },
+        // The active Capybara Captain console and the bound role and seat, as the Philia repair checks (#645 N8).
+        actor: coreConsoleActor(uid, actor, 'capybara-captain'),
         denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
         authorize: () => {
           requireConsoleCrewSettled(actor);
@@ -10604,6 +10622,10 @@ export const repairConsolesFromChacau = onCall(async request => {
           // #647: the Refinery 124 Engineer console works only from Refinery 124's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] },
             FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the ship the Chacau is docked with is checked against the Engineer's own part,
+          // not only through the Engineer's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'chacau') }, FLEET_PART_SHUTTLE_REPAIR_REFUSAL);
         },
         // The repair revision, then the cycle and control revision: any moved on
         // gives the unstored stale reply.
@@ -10943,6 +10965,12 @@ export const upgradeEndeavourFieldTargets = onCall<{
           }
           // #647: the Shepherd Scientist console works only from Shepherd's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['shepherd'] }, FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the ship the Endeavour is docked with, and every ship it upgrades, are checked
+          // against the Scientist's own part, not only through the Scientist's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'endeavour') }, FLEET_PART_SHUTTLE_UPGRADE_REFUSAL);
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: canonicalTargets.map(({ shipId }) => shipId) }, FLEET_PART_TARGET_REFUSAL);
         },
         // The upgrade revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
@@ -15890,6 +15918,15 @@ function pdfFighterAceCombatView(
   };
 }
 
+/** The Ace's combat view with no attack in the Ace's part of the fleet (#645). */
+function pdfFighterAceNoAttackCombatView(sessionId: string, session: DocumentSnapshot): PdfFighterAceCombatView {
+  return {
+    status: 'waiting', type: 'pdf-fighter-ace-combat-view', sessionId,
+    attackId: null, turn: sessionTurn(session.get('currentTurn')), revision: 0,
+    range: null, actionUsed: false, targets: [], fighterSources: [],
+  };
+}
+
 function isPdfFighterAceCombatView(value: unknown, sessionId: string): value is PdfFighterAceCombatView {
   return isRecord(value) && Object.keys(value).every((key) => [
     'status', 'type', 'sessionId', 'attackId', 'turn', 'revision', 'range', 'actionUsed', 'targets', 'fighterSources',
@@ -15931,7 +15968,11 @@ export const getPdfFighterAceCombatView = onCall<{ sessionId?: unknown }>(async 
   requirePdfFighterAceCurrentBerth(player, uid, fleetGroups.docs);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'refinery-124');
-  const view = pdfFighterAceCombatView(sessionId, uid, session, state, pdfWing);
+  // #645 (#648 audience): an Ace aboard a Refinery 124 the attack spares reads no attack at all,
+  // exactly as when none is declared: not its id, revision, range or contacts.
+  const view = wolfAttackDefends(state, 'refinery-124')
+    ? pdfFighterAceCombatView(sessionId, uid, session, state, pdfWing)
+    : pdfFighterAceNoAttackCombatView(sessionId, session);
   if (!isPdfFighterAceCombatView(view, sessionId)) {
     throw commandError('failed-precondition', 'The current Fighter Ace view is malformed.', 'conflict');
   }
@@ -15951,8 +15992,9 @@ function pdfFighterAcePermissionView(
   state: DocumentSnapshot,
   pdfWing: DocumentSnapshot,
   sourceId: PdfFighterAceSourceId,
-  aceAvailable: boolean,
+  ace: 'available' | 'unavailable' | 'host-in-other-part',
 ): PdfFighterAcePermissionView {
+  const aceAvailable = ace === 'available';
   const current = pdfFighterAceTargetRoster(session, state);
   let snapshot: PdfFighterAceSourceSnapshot | undefined;
   let reason: string | null = null;
@@ -15963,7 +16005,10 @@ function pdfFighterAcePermissionView(
   const rangeOpen = Boolean(current.attackId && current.range && state.get('status') === 'declared' &&
     state.get('airspaceLocked') === true && !current.actionUsed);
   const status = existing ? 'granted' : !rangeOpen ? 'closed' : !snapshot || !aceAvailable ? 'waiting' : 'ready';
-  if (status === 'waiting' && !reason) reason = aceAvailable ? 'source-not-launched' : 'current-ace-unavailable';
+  if (status === 'waiting' && !reason) {
+    reason = aceAvailable ? 'source-not-launched'
+      : ace === 'host-in-other-part' ? 'refinery-124-in-other-part' : 'current-ace-unavailable';
+  }
   if (status === 'closed') reason = current.actionUsed ? 'ace-already-acted' : 'range-not-open';
   return {
     type: 'pdf-fighter-ace-permission-view', sessionId, attackId: current.attackId,
@@ -16014,17 +16059,29 @@ export const getPdfFighterAcePermissionView = onCall<{
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   if (sourceId === 'pdf-escort-fighter-wing') requirePdfColonel(officer);
   else requireAegisWingCommanderPlayer(officer, uid);
+  const sourceShipId = sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis';
+  // #645 (#647): the source officer's console works only from its ship's part of a split fleet, as
+  // the grant does, and (#648 audience) only that part reads the attack: an officer whose ship the
+  // attack spares is refused as its defenders are.
+  const fleetParts = await readFleetPartsWith(async () => fleetGroups, sessionId, session);
+  requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [sourceShipId] }, FLEET_PART_CONSOLE_REFUSAL);
+  requireWolfAttackDefenderShip(state, sourceShipId);
   requireActiveGameplayPhase(session);
-  requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
+  requireUsableShip(session, sourceShipId);
+  // #645 (risk review M1): the reason is decided from the officer's own part only, so the other
+  // part's players, and whether they are connected, never show through it. With Refinery 124 in
+  // another part the Ace's permission waits for the fleet to rejoin; otherwise it waits for a
+  // current Fighter Ace aboard Refinery 124 here.
+  const refineryInPart = admitFleetPart(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] }).admitted;
   const aceOwners = currentPdfFighterAceOwners(players.docs);
   const ace = aceOwners.length === 1 && isActiveSessionMember(aceOwners[0]!) ? aceOwners[0] : undefined;
-  let aceAvailable = false;
-  if (ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
+  let aceState: 'available' | 'unavailable' | 'host-in-other-part' = refineryInPart ? 'unavailable' : 'host-in-other-part';
+  if (refineryInPart && ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
       currentPlayerFleetGroupId(ace) === currentPlayerFleetGroupId(officer)) {
     requireAceSourceOfficerAndSameFleet(sourceId, officer, ace, uid, ace.id, fleetGroups.docs, players.docs, state);
-    aceAvailable = true;
+    aceState = 'available';
   }
-  const view = pdfFighterAcePermissionView(sessionId, session, state, pdfWing, sourceId, aceAvailable);
+  const view = pdfFighterAcePermissionView(sessionId, session, state, pdfWing, sourceId, aceState);
   if (!isPdfFighterAcePermissionView(view, sessionId)) {
     throw commandError('failed-precondition', 'The current Fighter Ace permission view is malformed.', 'conflict');
   }
@@ -16121,11 +16178,15 @@ export const grantPdfFighterAcePermission = onCall<{
           // #647: the source officer's console works only from its ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid },
             { shipIds: [sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis'] }, FLEET_PART_CONSOLE_REFUSAL);
-          // #645: and the one current Fighter Ace is checked against the officer's own part, not only
-          // through the Ace's berth and group record.
-          const aceOwners = currentPdfFighterAceOwners(players.docs);
-          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
-            { playerUids: aceOwners.length === 1 ? [aceOwners[0]!.id] : [] }, FLEET_PART_FIGHTER_ACE_REFUSAL);
+          // #645 (risk review M1): while the fleet is split, the Fighter Ace is checked from the
+          // officer's own part only, so the refusal is the same whatever the other part's players are
+          // doing: Refinery 124 must be in this part, with a current Fighter Ace aboard it.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['refinery-124'] }, FLEET_PART_ACE_HOST_REFUSAL);
+          if (fleetParts && fleetParts.length > 1 && !currentPdfFighterAceOwners(players.docs).some((owner) =>
+            admitFleetPart(fleetParts, { playerUid: uid }, { playerUids: [owner.id] }).admitted &&
+            currentPlayerShipInGroups(owner, owner.id, fleetGroups.docs) === 'refinery-124')) {
+            throw commandError('permission-denied', FLEET_PART_FIGHTER_ACE_REFUSAL, 'unauthorized');
+          }
         },
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -35652,18 +35713,20 @@ function wolfEscortSourceId(value: unknown): WolfEscortSourceId | null {
 }
 
 function requireWolfEscortActor(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
-  groupSnapshot: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
+  groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   if (sourceId === 'maliades') requireDioneEngineer(player); else requirePdfColonel(player);
-  requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, sourceId);
+  requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, attack, sourceId);
 }
 
 /**
  * The escort owner's authority beyond its bound console: the role is active
  * in this session, the owner is aboard the current host ship, holds Maliades
- * when it is the source, and the host is usable.
+ * when it is the source, and the host is usable. While the fleet is split, the
+ * host must also be in the part the attack targets (#648 audience; #645 risk
+ * review S1), so a spared escort owner reads and commits nothing of it.
  */
 function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
-  groupSnapshot: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
+  groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   const roleId = sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel';
   const shipId = sourceId === 'maliades' ? 'dione' : 'refinery-124';
   if (player.id !== uid || !sessionActiveRoleIds(session).includes(roleId)) {
@@ -35681,6 +35744,7 @@ function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: Docu
       throw new HttpsError('permission-denied', 'Current Maliades custody is required.');
     }
   }
+  requireWolfAttackDefenderShip(attack, shipId);
   requireUsableShip(session, shipId);
 }
 
@@ -35728,7 +35792,7 @@ export const getWolfEscortRangeActionChoice = onCall<{ sessionId?: unknown; sour
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-    requireWolfEscortActor(session, player, uid, group, sourceId);
+    requireWolfEscortActor(session, player, uid, group, attack, sourceId);
     const inputs = requireWolfRangeState(session, attack, range);
     const state = wolfEscortRangeState(session, attack, pdfWing, sourceId, inputs.turn);
     const choice = wolfEscortChoice(attack, range, sourceId);
@@ -35819,7 +35883,7 @@ export const commitWolfEscortRangeActionChoice = onCall<{
         authorize: async () => {
           requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-          requireWolfEscortOwnerAuthority(session, player, uid, group, sourceId);
+          requireWolfEscortOwnerAuthority(session, player, uid, group, attack, sourceId);
         },
         // The declared attack at the requested range step; the step checks the escort launched.
         wolfAttackException: () => { rangeInputs(); },

@@ -71,6 +71,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_schedule: stri
 import {
   advanceWolfAttackLifecycle,
   commitWolfBoardingDefenceChoice,
+  commitWolfEscortRangeActionChoice,
   commitWolfRangeActionChoice,
   commitWolfRangeSupportActionChoice,
   getAegisCommandAndControl,
@@ -78,7 +79,11 @@ import {
   getAegisFighterWingLaunch,
   getDioneMaliadesLaunch,
   getPdfEscortWingLaunch,
+  getPdfFighterAceCombatView,
+  getPdfFighterAcePermissionView,
   getWolfBoardingDefenceChoice,
+  getWolfEscortRangeActionChoice,
+  getWolfFighterRangeActionChoice,
   getWolfRangeActionChoice,
   getWolfRangeSupportActionChoice,
   launchAegisFighterWing,
@@ -138,15 +143,18 @@ beforeEach(() => {
  * Split the fleet as `confirmFleetPartition` stores it: `fleet-1` holds the
  * attacked ships, `fleet-2` every other active ship, and each player keeps
  * their berth. The attack is the one declared against `fleet-1`, with the
- * target ring and receipts of that part only.
+ * target ring and receipts of that part only. Like `confirmFleetPartition`, it
+ * stamps the session's `fleetPartitionRevision`, so part admission really runs.
  */
-function splitFleet(): void {
+function splitFleet(attackedShips: readonly string[] = ATTACKED_SHIPS): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, fleetPartitionRevision: Number(session.fleetPartitionRevision ?? 0) + 1 });
   const groupPaths = [...testState.documents.keys()].filter((path) => path.startsWith('sessions/s1/fleetGroups/'));
   const berths: Record<string, string> = Object.assign({}, ...groupPaths.map((path) => read(path).memberShipIds as Fields));
   for (const path of groupPaths) testState.documents.delete(path);
   const active = read('sessions/s1').activeVesselIds as string[];
-  const attacked = active.filter((id) => ATTACKED_SHIPS.includes(id));
-  const other = active.filter((id) => !ATTACKED_SHIPS.includes(id));
+  const attacked = active.filter((id) => attackedShips.includes(id));
+  const other = active.filter((id) => !attackedShips.includes(id));
   for (const [groupId, vesselIds] of [['fleet-1', attacked], ['fleet-2', other]] as const) {
     const members = Object.entries(berths).filter(([, shipId]) => vesselIds.includes(shipId));
     put(`sessions/s1/fleetGroups/${groupId}`, { id: groupId, vesselIds: [...vesselIds],
@@ -365,4 +373,200 @@ it('does not name AEGIS as in another part when the attack\'s part list is malfo
 
   const summary = read(ATTACK).decisionSummary as Record<string, Fields>;
   expect(summary.commandAndControl).toMatchObject({ status: 'unavailable', reason: 'no-current-executive-officer' });
+});
+
+// #645 (craft-part-check review S2): the Fighter Ace views follow the #648 audience rule. An
+// AEGIS Wing Commander and a Fighter Ace aboard Refinery 124 in the part the attack spares read
+// nothing of the other part's attack: not its id, cycle revision, range or contacts.
+function sparedAceAndWingCommander(ace = true): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    fighterWingCounts: initialFighterWingCounts(),
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false } } });
+  berth('wc-1', 'wing-commander', 'aegis');
+  if (ace) {
+    berth('ace-1', 'admiral', 'refinery-124', { seatId: null, activeConsoleRoleId: null,
+      replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  }
+  splitFleet();
+}
+
+it('shows a Fighter Ace aboard Refinery 124 in the spared part none of the other part\'s attack (#645)', async () => {
+  sparedAceAndWingCommander();
+  await expect(getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-1'))).resolves.toEqual({
+    type: 'pdf-fighter-ace-combat-view', sessionId: 's1', status: 'waiting',
+    attackId: null, turn: 1, revision: 0, range: null, actionUsed: false, targets: [], fighterSources: [] });
+});
+
+it('refuses the Fighter Ace permission view to a Wing Commander whose AEGIS the attack spares (#645)', async () => {
+  // With no current Ace beside them, the view never reached a check that knows the attack's part.
+  sparedAceAndWingCommander(false);
+  await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'permission-denied',
+      message: 'Only ships in the attacked part of the fleet can defend this attack.' });
+});
+
+it('shows the AEGIS fighter range view only to the part the attack targets (#645)', async () => {
+  // The same Wing Commander and Medium Range, split twice: first with AEGIS in the attacked part
+  // (control), then in the part the attack spares.
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    fighterWingCounts: initialFighterWingCounts() });
+  berth('wc-1', 'wing-commander', 'aegis');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }] });
+  const ask = () => getWolfFighterRangeActionChoice.run(request({ sessionId: 's1', range: 'medium-range',
+    sourceId: 'fighter-wing-alpha' }, 'wc-1'));
+
+  splitFleet(['aegis', ...ATTACKED_SHIPS]);
+  await expect(ask()).resolves.toMatchObject({ sessionId: 's1', turn: 1, revision: 4 });
+
+  splitFleet();
+  const saved = structuredClone([...testState.documents]);
+  await expect(ask()).rejects.toMatchObject({ code: 'permission-denied',
+    message: 'Only ships in the attacked part of the fleet can defend this attack.' });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+// #645 (risk review M1): an attack declared on AEGIS's part, with Fighter Wing Alpha launched. The
+// Wing Commander's Fighter Ace permission view is decided from their own part only: whether
+// Refinery 124 is there, and whether a Fighter Ace is ready aboard it. Nothing about the other
+// part's players, or whether they are connected, reaches the reason.
+function attackedWingCommanderWithAlphaLaunched(): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    fighterWingCounts: initialFighterWingCounts(),
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false } } });
+  berth('wc-1', 'wing-commander', 'aegis');
+  const attack = read(ATTACK);
+  put(ATTACK, { ...attack, currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }],
+    aegisFighterWingState: { type: 'aegis-fighter-wing-combat-state', attackId: attack.attackId, cycle: 1, revision: 1,
+      wings: { 'fighter-wing-alpha': { fighters: 4, launched: true, mediumResolved: false, shortResolved: false, losses: 0 },
+        'fighter-wing-bravo': { fighters: 4, launched: false, mediumResolved: false, shortResolved: false, losses: 0 } } },
+    fighterLaunchChoices: { 'fighter-wing-alpha': { type: 'wolf-fighter-launch-choice', status: 'launched',
+      sourceId: 'fighter-wing-alpha', attackId: attack.attackId, turn: 1, revision: 4, actorUid: 'wc-1',
+      actorRoleId: 'wing-commander', requestId: 'alpha-launch' } } });
+}
+
+async function wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes(): Promise<string[]> {
+  const view = async () => {
+    const result = await getPdfFighterAcePermissionView.run(request({ sessionId: 's1',
+      sourceId: 'fighter-wing-alpha' }, 'wc-1')) as Fields;
+    return `${result.status} / ${result.reason}`;
+  };
+  const ace = () => read('sessions/s1/players/ace-1');
+  const reasons = [await view()];
+  put('sessions/s1/players/ace-1', { ...ace(), connected: false });
+  reasons.push(await view());
+  put('sessions/s1/players/ace-1', { ...ace(), connected: true });
+  reasons.push(await view());
+  testState.documents.delete('sessions/s1/players/ace-1');
+  reasons.push(await view());
+  return reasons;
+}
+
+it('tells the Wing Commander only that Refinery 124 is in the other part, whatever its Fighter Ace is doing (#645)', async () => {
+  attackedWingCommanderWithAlphaLaunched();
+  berth('ace-1', 'admiral', 'refinery-124', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  splitFleet(['aegis', ...ATTACKED_SHIPS]);
+  expect(await wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes())
+    .toEqual(Array(4).fill('waiting / refinery-124-in-other-part'));
+});
+
+it('tells the Wing Commander only that no Fighter Ace is ready aboard their part\'s Refinery 124, whatever the other part\'s Ace is doing (#645)', async () => {
+  attackedWingCommanderWithAlphaLaunched();
+  berth('ace-1', 'admiral', 'dione', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  splitFleet(['aegis', 'refinery-124', ...ATTACKED_SHIPS]);
+  expect(await wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes())
+    .toEqual(Array(4).fill('waiting / current-ace-unavailable'));
+});
+
+// #645 (risk review S1): the P.D.F. Colonel's and Dione Engineer's escort range view follows the
+// #648 audience rule, as every other defender view does. An escort owner whose host ship the attack
+// spares reads nothing of the other part's attack: not its id, revision, range or contacts.
+it('shows the escort range view only to escort owners whose ship the attack targets (#645)', async () => {
+  const session = read('sessions/s1');
+  const attackId = read(ATTACK).attackId as string;
+  put('sessions/s1/serverState/pdfEscortWing', { ...beginPdfEscortWingAttack(initialPdfEscortWingState(), {
+    expectedRevision: 0, attackId, attackCycle: 1 }) });
+  put('sessions/s1', { ...session, maliadesState: initialMaliadesState(), activeRoleIds: [...recommendedRoleIds(13)],
+    shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'engineer-1',
+      holderUid: 'engineer-1', revision: 0 } },
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false },
+      dione: { damagedSystemIds: [], destroyed: false } } });
+  berth('colonel-1', 'refinery-124-pdf-colonel', 'refinery-124');
+  berth('engineer-1', 'dione-engineer', 'dione');
+  put(ATTACK, { ...read(ATTACK), currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }] });
+  const ask = (sourceId: string, uid: string) => getWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId,
+    range: 'medium-range' }, uid));
+  const commit = (sourceId: string, uid: string) => commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1',
+    sourceId, range: 'medium-range', requestId: `spared-${sourceId}`, expectedTurn: 1, expectedRevision: 4,
+    actions: [] }, uid));
+
+  // Control: both escort hosts in the attacked part read the attack.
+  splitFleet(['refinery-124', 'dione', ...ATTACKED_SHIPS]);
+  await expect(ask('pdf-escort-fighter-wing', 'colonel-1')).resolves.toMatchObject({ sessionId: 's1', attackId, revision: 4 });
+  await expect(ask('maliades', 'engineer-1')).resolves.toMatchObject({ sessionId: 's1', attackId, revision: 4 });
+
+  // Both escort hosts in the part the attack spares: refused, with nothing written.
+  splitFleet();
+  const saved = structuredClone([...testState.documents]);
+  const spared = { code: 'permission-denied', message: 'Only ships in the attacked part of the fleet can defend this attack.' };
+  await expect(ask('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(spared);
+  await expect(ask('maliades', 'engineer-1')).rejects.toMatchObject(spared);
+  await expect(commit('pdf-escort-fighter-wing', 'colonel-1')).rejects.toMatchObject(spared);
+  await expect(commit('maliades', 'engineer-1')).rejects.toMatchObject(spared);
+  expect([...testState.documents]).toEqual(saved);
+});
+
+// #645 (risk review S2, probe P5): AEGIS and Refinery 124 may fall in different parts. The Ace's
+// combat view follows Refinery 124 and the Wing Commander's permission view follows AEGIS, each
+// from its own ship, for every production-shaped combination.
+function aceAndWingCommanderSplit(attackedShips: readonly string[], aceShipId = 'refinery-124'): void {
+  attackedWingCommanderWithAlphaLaunched();
+  berth('ace-1', 'admiral', aceShipId, { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  splitFleet(attackedShips);
+}
+const aceCombatView = () => getPdfFighterAceCombatView.run(request({ sessionId: 's1' }, 'ace-1')) as Promise<Fields>;
+const wingCommanderAceView = () => getPdfFighterAcePermissionView.run(request({ sessionId: 's1',
+  sourceId: 'fighter-wing-alpha' }, 'wc-1')) as Promise<Fields>;
+const SPARED_DEFENDER = { code: 'permission-denied', message: 'Only ships in the attacked part of the fleet can defend this attack.' };
+
+it('shows the Fighter Ace the attack on Refinery 124\'s part, and refuses the Wing Commander whose AEGIS it spares (#645)', async () => {
+  aceAndWingCommanderSplit(['refinery-124', ...ATTACKED_SHIPS]);
+  const combat = await aceCombatView();
+  expect(combat).toMatchObject({ attackId: read(ATTACK).attackId, revision: 4, range: 'medium' });
+  expect((combat.targets as unknown[]).length).toBeGreaterThan(0);
+  await expect(wingCommanderAceView()).rejects.toMatchObject(SPARED_DEFENDER);
+});
+
+it('shows the Fighter Ace aboard a spared Refinery 124 no attack, and tells AEGIS\'s Wing Commander Refinery 124 is in the other part (#645)', async () => {
+  aceAndWingCommanderSplit(['aegis', ...ATTACKED_SHIPS]);
+  await expect(aceCombatView()).resolves.toMatchObject({ attackId: null, revision: 0, range: null, targets: [] });
+  await expect(wingCommanderAceView()).resolves.toMatchObject({ attackId: read(ATTACK).attackId, status: 'waiting',
+    reason: 'refinery-124-in-other-part', availableFighterIndexes: [] });
+});
+
+it('lets the Wing Commander authorize the Fighter Ace when the attack targets AEGIS and Refinery 124 together (#645)', async () => {
+  aceAndWingCommanderSplit(['aegis', 'refinery-124', ...ATTACKED_SHIPS]);
+  const combat = await aceCombatView();
+  expect(combat).toMatchObject({ attackId: read(ATTACK).attackId, revision: 4, range: 'medium' });
+  expect((combat.targets as unknown[]).length).toBeGreaterThan(0);
+  await expect(wingCommanderAceView()).resolves.toMatchObject({ status: 'ready', reason: null,
+    availableFighterIndexes: [0, 1, 2, 3] });
+});
+
+it('shows neither the Fighter Ace nor the Wing Commander an attack that spares AEGIS and Refinery 124 (#645)', async () => {
+  aceAndWingCommanderSplit([...ATTACKED_SHIPS]);
+  await expect(aceCombatView()).resolves.toMatchObject({ attackId: null, revision: 0, range: null, targets: [] });
+  await expect(wingCommanderAceView()).rejects.toMatchObject(SPARED_DEFENDER);
+});
+
+it('tells the Wing Commander no Fighter Ace is ready while the Ace in their own part is away from Refinery 124 (#645)', async () => {
+  // Probe P2's state after a scout taxi: the Ace is in the Wing Commander's part, aboard another ship.
+  aceAndWingCommanderSplit(['aegis', 'refinery-124', ...ATTACKED_SHIPS], 'shepherd');
+  await expect(wingCommanderAceView()).resolves.toMatchObject({ status: 'waiting', reason: 'current-ace-unavailable',
+    availableFighterIndexes: [] });
 });

@@ -134,6 +134,21 @@ it('lets a source commander authorize one specific current fighter slot', async 
   }));
 });
 
+// #645: while the fleet is split, the commander is told Refinery 124 is with another part and that
+// Fighter Ace permission waits for the fleet to rejoin. The copy speaks only of the commander's own
+// part (risk review M1): it never says where a Fighter Ace is.
+it('tells a source commander Refinery 124 is with another part of the fleet, and that permission waits for the fleet to rejoin', () => {
+  render(<PdfFighterAcePermissionPanel view={{
+    type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-8',
+    turn: 4, revision: 9, range: 'long', sourceId: 'fighter-wing-alpha',
+    sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'waiting', reason: 'refinery-124-in-other-part',
+    fighters: 4, availableFighterIndexes: [],
+  }} onGrant={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Refinery 124 is with another part of the fleet. Fighter Ace permission waits until the fleet rejoins.');
+  expect(screen.getByRole('button', { name: 'Authorize Fighter Ace' })).toBeDisabled();
+});
+
 it('does not offer source permission when the attack range is closed or the Ace is unavailable', () => {
   const { rerender } = render(<PdfFighterAcePermissionPanel view={{
     type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: null,
@@ -150,6 +165,7 @@ it('does not offer source permission when the attack range is closed or the Ace 
     sourceLabel: 'PDF Escort Fighter Wing', status: 'waiting', reason: 'current-ace-unavailable',
     fighters: 4, availableFighterIndexes: [],
   }} onGrant={vi.fn()} />);
-  expect(screen.getByText(/current fighter ace is unavailable/i)).toBeVisible();
+  expect(screen.getByText('No Fighter Ace is ready aboard Refinery 124. Fighter Ace permission waits until one is ' +
+    'aboard and connected.')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Authorize Fighter Ace' })).toBeDisabled();
 });

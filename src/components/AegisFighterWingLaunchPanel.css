@@ -13,6 +13,11 @@
   min-width: 0;
 }
 
+/* Ticket 645 (F1): at 200% text on a phone the status wraps below the heading instead of leaving the frame. */
+.aegis-fighter-launch__header {
+  flex-wrap: wrap;
+}
+
 .aegis-fighter-launch__header h2,
 .aegis-fighter-launch__wing h3,
 .aegis-fighter-launch__wing p {
@@ -34,7 +39,7 @@
 }
 
 .aegis-fighter-launch__wing > div {
-  min-width: 10rem;
+  min-width: min(10rem, 100%);
   flex: 1 1 10rem;
 }
 
