@@ -312,3 +312,28 @@ production TypeScript check. These are candidate mocked-handler results, not
 released behavior, emulator/Rules proof or native gameplay. Reuse the contract
 and existing fixtures; do not import the candidate's unpublished modules or
 require its test count as a new release gate.
+
+## Dice preconditions in native runners
+
+Random results stay on the server: no client, runner or emulator-only seam
+chooses or seeds a die. When a runner's later claims need a dice outcome (the
+Capybara surviving its first attack, open fighter slots after combat), use
+[`scripts/dice-precondition-retry.mjs`](../../scripts/dice-precondition-retry.mjs).
+The runner throws `DicePreconditionMiss` with the dice it saw before it asserts
+any claim that needs the outcome. The helper records that attempt as
+"precondition not met" and starts a fresh session, up to a cap the runner
+states. A failed claim ends the run at once, and a run whose attempts all miss
+fails. Each claim is asserted only on the attempt that meets the precondition.
+
+- In-process attempts (`retryOnDicePreconditionMiss`) suit an HTTP runner whose
+  per-session state is small, such as `test-pc09-aftermath-branches-http.mjs`,
+  which lists its attempts in its evidence's `attempts`.
+- Fresh child processes (`retryInFreshProcesses`) suit runners that hold
+  browsers or start a whole emulator row, such as
+  `test-pc09-composed-attack-http.mjs` and `test-pc10-8-capybara.emulator.mjs`.
+  The child writes its miss to the file the parent names, so only this
+  attempt's own miss is retried. Attempts are listed in
+  `dice-precondition-attempts.json` beside the runner's evidence.
+
+Waive nothing for a miss: report every attempt, with its dice, in the release
+record.
