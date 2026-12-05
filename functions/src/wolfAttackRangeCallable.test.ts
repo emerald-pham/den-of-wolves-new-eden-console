@@ -3585,6 +3585,42 @@ it('tells the Wing Commander Refinery 124 is in another part of a split fleet, n
     .resolves.toMatchObject({ status: 'waiting', reason: 'refinery-124-in-other-part', availableFighterIndexes: [] });
 });
 
+// #645 (risk review M1): with Refinery 124 in the Wing Commander's part and the Ace in the other
+// part (case a), the view says only that no Fighter Ace is ready aboard Refinery 124.
+it('tells the Wing Commander no Fighter Ace is ready aboard Refinery 124 when the Ace is in the other part (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['shepherd'], memberUids: ['ace-current', 'pilot'],
+    memberShipIds: { 'ace-current': 'shepherd', pilot: 'shepherd' } });
+  await expect(getPdfFighterAcePermissionView.run(request({ sessionId: 's1', sourceId: 'fighter-wing-alpha' }, f.officer)))
+    .resolves.toMatchObject({ status: 'waiting', reason: 'current-ace-unavailable', availableFighterIndexes: [] });
+});
+
+// #645 (risk review M1): the grant's refusal is decided from the Wing Commander's own part, so it is
+// the same whether the other part's Ace is connected, disconnected or gone.
+it('refuses Fighter Ace permission in the same words whatever the other part\'s Ace is doing (#645)', async () => {
+  for (const [otherPart, words] of [
+    [{ vesselIds: ['refinery-124'], memberUids: ['ace-current', 'colonel-1'],
+      memberShipIds: { 'ace-current': 'refinery-124', 'colonel-1': 'refinery-124' } }, ACE_HOST_AWAY],
+    [{ vesselIds: ['shepherd'], memberUids: ['ace-current', 'pilot'],
+      memberShipIds: { 'ace-current': 'shepherd', pilot: 'shepherd' } }, ACE_NOT_IN_PART],
+  ] as const) {
+    resetFixture();
+    const f = admitCurrentAce('fighter-wing-alpha');
+    splitAceFleet(otherPart);
+    const ace = () => testState.documents.get('sessions/s1/players/ace-current')!;
+    const refusal = async () => grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))
+      .then(() => 'granted', (error: { code?: string; message?: string }) => `${error.code}: ${error.message}`);
+    const connected = await refusal();
+    put('sessions/s1/players/ace-current', { ...ace(), connected: false });
+    const disconnected = await refusal();
+    put('sessions/s1/players/ace-current', { ...ace(), connected: true });
+    const reconnected = await refusal();
+    testState.documents.delete('sessions/s1/players/ace-current');
+    const gone = await refusal();
+    expect([connected, disconnected, reconnected, gone]).toEqual(Array(4).fill(`permission-denied: ${words}`));
+  }
+});
+
 it('refuses a further Wing Commander Ace permission once the Ace has acted in this attack', async () => {
   const f = admitCurrentAce('fighter-wing-alpha');
   await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));

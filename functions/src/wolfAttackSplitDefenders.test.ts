@@ -424,3 +424,58 @@ it('shows the AEGIS fighter range view only to the part the attack targets (#645
     message: 'Only ships in the attacked part of the fleet can defend this attack.' });
   expect([...testState.documents]).toEqual(saved);
 });
+
+// #645 (risk review M1): an attack declared on AEGIS's part, with Fighter Wing Alpha launched. The
+// Wing Commander's Fighter Ace permission view is decided from their own part only: whether
+// Refinery 124 is there, and whether a Fighter Ace is ready aboard it. Nothing about the other
+// part's players, or whether they are connected, reaches the reason.
+function attackedWingCommanderWithAlphaLaunched(): void {
+  const session = read('sessions/s1');
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    fighterWingCounts: initialFighterWingCounts(),
+    shipDamage: { ...(session.shipDamage as Fields), 'refinery-124': { damagedSystemIds: [], destroyed: false } } });
+  berth('wc-1', 'wing-commander', 'aegis');
+  const attack = read(ATTACK);
+  put(ATTACK, { ...attack, currentStep: 'medium-range', rangeReceipts: [{ range: 'long-range' }],
+    aegisFighterWingState: { type: 'aegis-fighter-wing-combat-state', attackId: attack.attackId, cycle: 1, revision: 1,
+      wings: { 'fighter-wing-alpha': { fighters: 4, launched: true, mediumResolved: false, shortResolved: false, losses: 0 },
+        'fighter-wing-bravo': { fighters: 4, launched: false, mediumResolved: false, shortResolved: false, losses: 0 } } },
+    fighterLaunchChoices: { 'fighter-wing-alpha': { type: 'wolf-fighter-launch-choice', status: 'launched',
+      sourceId: 'fighter-wing-alpha', attackId: attack.attackId, turn: 1, revision: 4, actorUid: 'wc-1',
+      actorRoleId: 'wing-commander', requestId: 'alpha-launch' } } });
+}
+
+async function wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes(): Promise<string[]> {
+  const view = async () => {
+    const result = await getPdfFighterAcePermissionView.run(request({ sessionId: 's1',
+      sourceId: 'fighter-wing-alpha' }, 'wc-1')) as Fields;
+    return `${result.status} / ${result.reason}`;
+  };
+  const ace = () => read('sessions/s1/players/ace-1');
+  const reasons = [await view()];
+  put('sessions/s1/players/ace-1', { ...ace(), connected: false });
+  reasons.push(await view());
+  put('sessions/s1/players/ace-1', { ...ace(), connected: true });
+  reasons.push(await view());
+  testState.documents.delete('sessions/s1/players/ace-1');
+  reasons.push(await view());
+  return reasons;
+}
+
+it('tells the Wing Commander only that Refinery 124 is in the other part, whatever its Fighter Ace is doing (#645)', async () => {
+  attackedWingCommanderWithAlphaLaunched();
+  berth('ace-1', 'admiral', 'refinery-124', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  splitFleet(['aegis', ...ATTACKED_SHIPS]);
+  expect(await wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes())
+    .toEqual(Array(4).fill('waiting / refinery-124-in-other-part'));
+});
+
+it('tells the Wing Commander only that no Fighter Ace is ready aboard their part\'s Refinery 124, whatever the other part\'s Ace is doing (#645)', async () => {
+  attackedWingCommanderWithAlphaLaunched();
+  berth('ace-1', 'admiral', 'dione', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  splitFleet(['aegis', 'refinery-124', ...ATTACKED_SHIPS]);
+  expect(await wingCommanderAceReasonsAsTheOtherPartsAceComesAndGoes())
+    .toEqual(Array(4).fill('waiting / current-ace-unavailable'));
+});
