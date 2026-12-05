@@ -15,3 +15,106 @@ test('warns independently about low storage and accumulated worktrees', () => {
   assert.equal(storageWarnings(2 * 1024 ** 3, 349).length, 2);
   assert.deepEqual(storageWarnings(20 * 1024 ** 3, 20), []);
 });
+
+// #617: the Functions emulator leaves a `fire_emu_<hex>.sock` socket in the OS temp folder for each
+// runtime worker. Status counts them; cleanup removes only old ones that no live process holds.
+import * as storage from './local-storage.mjs';
+import { after } from 'node:test';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { existsSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const HOUR = 60 * 60 * 1000;
+const NOW = Date.parse('2026-12-05T12:00:00Z');
+// Socket paths are short on macOS (104 bytes), so fixtures live under /tmp, not the long per-user temp folder.
+const fixtures = [];
+const liveServers = [];
+after(async () => {
+  await Promise.all(liveServers.map((server) => new Promise((done) => server.close(done))));
+  for (const dir of fixtures) rmSync(dir, { recursive: true, force: true });
+});
+
+function fixtureDir() {
+  const dir = realpathSync(mkdtempSync('/tmp/dowsock-'));
+  fixtures.push(dir);
+  return dir;
+}
+
+function age(path, hours) {
+  const when = new Date(NOW - hours * HOUR);
+  utimesSync(path, when, when);
+}
+
+/** A socket file whose process died without unlinking it, as an emulator worker leaves one. */
+async function orphanSocket(path, hours) {
+  const child = spawn(process.execPath, ['-e',
+    "require('net').createServer().listen(process.argv[1], () => process.stdout.write('up'))", path]);
+  await new Promise((ready) => child.stdout.once('data', ready));
+  const exited = new Promise((done) => child.once('exit', done));
+  child.kill('SIGKILL');
+  await exited;
+  age(path, hours);
+}
+
+/** A socket a live process (this test) still listens on. */
+async function liveSocket(path, hours) {
+  const server = createServer();
+  await new Promise((ready) => server.listen(path, ready));
+  liveServers.push(server);
+  age(path, hours);
+}
+
+test('status counts emulator sockets and how many are past the safe age', async () => {
+  const dir = fixtureDir();
+  await orphanSocket(join(dir, 'fire_emu_00000000000000a1.sock'), 30);
+  await orphanSocket(join(dir, 'fire_emu_00000000000000a2.sock'), 2);
+  await orphanSocket(join(dir, 'other_00000000000000a3.sock'), 30);
+  writeFileSync(join(dir, 'fire_emu_00000000000000a4.sock'), 'not a socket');
+  age(join(dir, 'fire_emu_00000000000000a4.sock'), 30);
+
+  assert.deepEqual(storage.emulatorSocketInventory(dir, { now: NOW }), { total: 2, stale: 1 });
+});
+
+test('cleanup removes only old emulator sockets that no live process holds', async () => {
+  const dir = fixtureDir();
+  const oldOrphan = join(dir, 'fire_emu_00000000000000b1.sock');
+  const recentOrphan = join(dir, 'fire_emu_00000000000000b2.sock');
+  const oldLive = join(dir, 'fire_emu_00000000000000b3.sock');
+  const oldOtherSocket = join(dir, 'other_00000000000000b4.sock');
+  const oldPlainFile = join(dir, 'fire_emu_00000000000000b5.sock');
+  await orphanSocket(oldOrphan, 30);
+  await orphanSocket(recentOrphan, 2);
+  await liveSocket(oldLive, 30);
+  await orphanSocket(oldOtherSocket, 30);
+  writeFileSync(oldPlainFile, 'not a socket');
+  age(oldPlainFile, 30);
+
+  // The default live check asks the OS which socket paths are open, so the live one is real.
+  const result = storage.removeStaleEmulatorSockets(dir, { now: NOW });
+
+  assert.deepEqual(result, { removed: ['fire_emu_00000000000000b1.sock'], keptLive: 1, keptRecent: 1 });
+  assert.deepEqual([oldOrphan, recentOrphan, oldLive, oldOtherSocket, oldPlainFile].map((path) => existsSync(path)),
+    [false, true, true, true, true]);
+});
+
+test('cleanup previews without removing', async () => {
+  const dir = fixtureDir();
+  const oldOrphan = join(dir, 'fire_emu_00000000000000c1.sock');
+  await orphanSocket(oldOrphan, 30);
+
+  assert.deepEqual(storage.removeStaleEmulatorSockets(dir, { now: NOW, dryRun: true }),
+    { removed: ['fire_emu_00000000000000c1.sock'], keptLive: 0, keptRecent: 0 });
+  assert.equal(existsSync(oldOrphan), true);
+});
+
+test('cleanup removes nothing when it cannot tell which sockets are live', async () => {
+  const dir = fixtureDir();
+  const oldOrphan = join(dir, 'fire_emu_00000000000000d1.sock');
+  await orphanSocket(oldOrphan, 30);
+
+  assert.throws(() => storage.removeStaleEmulatorSockets(dir, { now: NOW, openSocketPaths: () => {
+    throw new Error('lsof unavailable');
+  } }), /Cannot tell which emulator sockets are live \(lsof unavailable\); removed nothing\./);
+  assert.equal(existsSync(oldOrphan), true);
+});
