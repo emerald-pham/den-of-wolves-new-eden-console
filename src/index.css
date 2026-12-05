@@ -6224,6 +6224,22 @@ body {
   margin-top: 0.45rem;
 }
 
+/* Enlarged text on phones (ticket 617): the list's insets and the bullet indent stop at their
+   default-text size, and entry text stops at 6vw, so the changelog's longest words
+   (RESPONSIBILITIES, FACILITATOR'S,) fit a 320px phone at 200% text and the bounded list
+   never scrolls sideways. Each min() equals its rem value at the default text size. */
+@media (max-width: 42rem) {
+  .settings-changelog__entries { padding-inline: min(0.75rem, 12px); }
+  .settings-changelog__progress {
+    margin-inline: max(-0.75rem, -12px);
+    padding-inline: min(0.75rem, 12px);
+  }
+  .settings-changelog__entry ul {
+    padding-left: min(1.15rem, 18.4px);
+    font-size: min(0.8rem, 6vw);
+  }
+}
+
 .landing__motion-status {
   margin: -0.4rem 0 0;
   color: var(--cic-muted);
