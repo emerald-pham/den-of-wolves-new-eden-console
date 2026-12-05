@@ -317,3 +317,27 @@ describe('Wolf attack DRADIS live adapter', () => {
     expect(screen.queryByRole('region', { name: /wolf attack dradis/i })).not.toHaveTextContent(/dione/i);
   });
 });
+
+// #617 (coordinator's choice): every Wolf attack screen reads one clock. The DRADIS shows the
+// deadline and each committed time as the reader's local clock time, like the attack status and
+// choice panels, not "HH:MM:SS UTC"; the ISO instant stays in dateTime.
+describe('Wolf attack DRADIS times (#617)', () => {
+  const clock = /^\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?$/u;
+
+  it('shows the deadline and each committed time as a local clock time', () => {
+    const { container } = render(<WolfAttackDradisView view={view({ results: [result()] })} visibleTargetIds={['dione']} />);
+    const times = [...container.querySelectorAll('time')];
+    expect(times.map((time) => time.dateTime)).toEqual(['2026-10-04T12:10:00.000Z', STAMP]);
+    for (const time of times) expect(time.textContent).toMatch(clock);
+    expect(container.textContent).not.toMatch(/UTC/);
+  });
+});
+
+// #617: the DRADIS and the attack status share one source-name list, so an aftermath line reads
+// by name ("Doctor // Medical Aid"), not as its id with the dashes removed.
+it('names an aftermath source by its readable name (#617)', () => {
+  render(<WolfAttackDradisView view={view({ status: 'resolved', currentStep: 'resolved', results: [
+    result({ range: 'boarding', sourceId: 'doctor-medical-aid', targetId: 'dione', contactReference: 'dione medical-aid result' }),
+  ] })} visibleTargetIds={['dione']} />);
+  expect(screen.getByRole('listitem')).toHaveTextContent(/Source\s*Doctor \/\/ Medical Aid/);
+});

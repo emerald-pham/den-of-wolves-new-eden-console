@@ -4482,6 +4482,12 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   renderConsole();
 
   const preparation = await screen.findByRole('region', { name: 'Private Wolf attack preparation' });
+  // #617: the facilitator reads the attack deadline as a clock time, never the raw ISO instant.
+  const clock = String.raw`\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?`;
+  await waitFor(() => expect(preparation).toHaveTextContent(
+    new RegExp(`Declaration // committed // Cycle 1 // targeting // deadline ${clock}`, 'u')));
+  expect(preparation).toHaveTextContent(new RegExp(`Current revision 4 // targeting // deadline ${clock}`, 'u'));
+  expect(within(preparation).queryByText(new RegExp(`deadline ${deadlineAt}`))).not.toBeInTheDocument();
   const recovery = within(preparation).getByRole('button', { name: 'Recover targeting progress' });
   expect(recovery.closest('details')).not.toHaveAttribute('open');
   expect(recovery).not.toBeVisible();
@@ -4502,7 +4508,8 @@ it('lets the live GM close targeting and enter Long Range on the existing attack
   await waitFor(() => expect(advanceWolfAttackToLongRange).toHaveBeenCalledWith(
     1, 4, 'Retry the committed targeting transition.', true,
   ));
-  expect(preparation).toHaveTextContent(`Targeting closed // Long Range // deadline ${deadlineAt}`);
+  expect(preparation).toHaveTextContent(new RegExp(`Targeting closed // Long Range // deadline ${clock}`, 'u'));
+  expect(preparation).not.toHaveTextContent(`deadline ${deadlineAt}`);
 });
 
 it.each([
@@ -5571,7 +5578,8 @@ it('ignores a late Long Range receipt after the active GM instance changes', asy
     currentStep: 'long-range', deadlineAt,
   }));
 
-  expect(preparation).not.toHaveTextContent(`Targeting closed // Long Range // deadline ${deadlineAt}`);
+  // #617: the deadline in this message is a clock time, so the stale reply is refused by its whole message.
+  expect(preparation).not.toHaveTextContent('Targeting closed // Long Range');
 });
 
 it('blocks ordinary cycle and window overrides while the attack is declared', async () => {

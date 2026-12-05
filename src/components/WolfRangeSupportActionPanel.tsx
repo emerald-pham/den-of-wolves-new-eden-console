@@ -9,6 +9,7 @@ import type {
 import { useSessionStore } from '@/store/useSessionStore';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfRangeSupportActionPanel.css';
+import { clockTime } from '@/lib/clockTime';
 
 type SupportRange = 'long-range' | 'medium-range' | 'short-range';
 
@@ -103,7 +104,7 @@ export function WolfRangeSupportActionPanelView({
       </header>
       <p className="wolf-range-support__range">{rangeText(view.range)}</p>
       <p className="wolf-range-support__deadline">
-        Attack deadline <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
+        Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
       </p>
       {view.choiceStatus === 'used' ? (
         <p className="wolf-range-support__notice" role="status">

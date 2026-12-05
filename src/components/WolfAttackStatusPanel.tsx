@@ -7,6 +7,9 @@ import type { WolfAttackMemberView } from '@/types/game';
 import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
+import { clockTime } from '@/lib/clockTime';
+import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
+import { findVessel } from '@/data/ships';
 
 const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   targeting: 'Targeting',
@@ -17,12 +20,27 @@ const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
   resolved: 'Attack complete',
 };
 
+/** A server time reads as a clock time; the ISO instant stays in `dateTime` for machines (ticket 617). */
+function serverClockTime(time: string): ReactNode {
+  return <time dateTime={time}>{clockTime(time)}</time>;
+}
+
 /**
- * A server time reads as a clock time, as the app's other player clock times do; the ISO
- * instant stays in `dateTime` for machines (ticket 617).
+ * The records the server commits with the resolution itself, all stamped with its commit time
+ * (functions/src/index.ts, Wolf attack resolution). Aftermath lines come later; lapse lines may not.
  */
-function clockTime(time: string): ReactNode {
-  return <time dateTime={time}>{new Date(time).toLocaleTimeString()}</time>;
+const RESOLUTION_SOURCES: ReadonlySet<string> = new Set(['wolf-boarding', 'wolf-attack-damage', 'gorgoneion-force-field']);
+
+/** When the resolution committed, from the view's own resolution records; none means no time is shown. */
+function resolutionTime(results: WolfAttackMemberView['results']): string | null {
+  const times = results.filter(({ sourceId }) => RESOLUTION_SOURCES.has(sourceId)).map(({ serverTime }) => serverTime)
+    .filter((time) => Number.isFinite(Date.parse(time)));
+  return times.length ? times.reduce((latest, time) => Date.parse(time) > Date.parse(latest) ? time : latest) : null;
+}
+
+/** A result's target by name: a fleet ship by its name, otherwise the server's published reference ("Wolf contact 3"). */
+function resultTarget(result: WolfAttackMemberView['results'][number]): string {
+  return findVessel(result.targetId ?? undefined)?.name ?? result.contactReference;
 }
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
@@ -77,6 +95,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
   aegisWithOtherPart?: boolean;
 }>) {
   const results = wolfAttackResultsInOrder(view);
+  // #617: a resolved attack shows when its resolution committed (or no time), never the stale deadline.
+  const headlineTime = view.currentStep === 'resolved' ? resolutionTime(results) : undefined;
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -87,9 +107,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
         <span className="wolf-attack-status__phase">{STEP_LABELS[view.currentStep]}</span>
       </header>
       <p className="wolf-attack-status__deadline">
-        {view.currentStep === 'resolved' ? 'Resolution committed' : 'Current deadline'}
-        {' // '}
-        {clockTime(view.deadlineAt)}
+        {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}</>
+          : <>Resolution committed{headlineTime && <>{' // '}{serverClockTime(headlineTime)}</>}</>}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.contacts && view.contacts.length > 0 && <>
@@ -122,10 +141,10 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                   <span>{result.effect}</span>
                   <span>{formatOutcome(result.outcome)}</span>
                 </> : <>
-                <span>{result.sourceId} → {result.contactReference}</span>
+                <span>{wolfAttackSourceLabel(result.sourceId)} → {resultTarget(result)}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {clockTime(result.serverTime)}</small>
+              <small>Committed {serverClockTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>
