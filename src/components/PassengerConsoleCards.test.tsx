@@ -90,3 +90,31 @@ describe('a taxi passenger\'s Wing Commander flight group (#645 round 2)', () =>
     expect(reading(card, 'Condition')).toBe('Operational');
   });
 });
+
+describe('a taxi passenger\'s maintenance cycle (#645 round 2)', () => {
+  // The maintenance lane offered to begin a cycle on a ship in another part, banded rations by the printed
+  // survivor count and said no shuttles were docked, all from defaults the session filled in.
+  it('offers a passenger no maintenance step and says why, with no live band or docking reading', () => {
+    seat('refinery-124-engineer', aboard('shepherd'));
+    openConsole('refinery-124', 'refinery-124-engineer');
+
+    const cycle = screen.getByRole('region', { name: 'Refinery 124 maintenance cycle' });
+    expect(within(cycle).getByText(`Maintenance unavailable ${away('Refinery 124')}`)).toBeVisible();
+    for (const button of within(cycle).getAllByRole('button').filter(item => !/operations reference/i.test(item.textContent ?? ''))) {
+      expect(button).toBeDisabled();
+    }
+    expect(within(cycle).getByRole('complementary', { name: 'Refinery 124 maintenance reference' }))
+      .not.toHaveTextContent(/survivors/);
+    expect(cycle).not.toHaveTextContent('No shuttles docked.');
+  });
+
+  it('keeps the maintenance lane open for crew aboard the Refinery 124', () => {
+    seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
+    openConsole('refinery-124', 'refinery-124-engineer');
+
+    const cycle = screen.getByRole('region', { name: 'Refinery 124 maintenance cycle' });
+    expect(within(cycle).getByRole('button', { name: 'Begin Maintenance Cycle: Cycle 4' })).toBeEnabled();
+    expect(within(cycle).queryByText(/Maintenance unavailable/)).not.toBeInTheDocument();
+    expect(cycle).toHaveTextContent('No shuttles docked.');
+  });
+});
