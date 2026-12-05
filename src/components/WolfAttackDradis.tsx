@@ -91,7 +91,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
       <div className="wolf-attack-dradis__readings" tabIndex={0} role="region" aria-label="Wolf attack committed readings">
         <p className="wolf-attack-dradis__stamp">
           <span>{complete ? 'Committed' : 'Deadline'}{headlineTime ? ' // ' : ''}</span>
-          {headlineTime && <time dateTime={headlineTime} title={headlineTime}>{clockTime(headlineTime)}</time>}
+          {headlineTime && <time dateTime={headlineTime}>{clockTime(headlineTime)}</time>}
         </p>
         {results.length > 0 ? (
           <ol className="wolf-attack-dradis__results" aria-label="Committed attack results">
@@ -117,7 +117,7 @@ export function WolfAttackDradisView({ view, visibleTargetIds }: Readonly<{
                   {!lapseLine(result) &&
                     <div><dt>Outcome</dt><dd className="wolf-attack-dradis__outcome">{outcomeLabel(result.outcome)}</dd></div>}
                 </dl>
-                <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime} title={result.serverTime}>
+                <time className="wolf-attack-dradis__result-time" dateTime={result.serverTime}>
                   {clockTime(result.serverTime)}
                 </time>
               </li>
