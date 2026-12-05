@@ -2964,11 +2964,21 @@ describe('App', () => {
   // ship (the AEGIS, or the Dione for the Press) and name it. It now marks no ship and says why.
   describe('a console DRADIS with no ship under it (#645 O4)', () => {
     const undocked = { ...session, shuttleDockings: [] };
+    // 30 seconds into the fixture session's next automatic ambient window, after the real-time waiver and
+    // motion acknowledgements. A contact count on these plots must not depend on the wall clock (review M1).
+    const insideWindow = () => {
+      for (let at = Date.now(), step = 0; step < 4; step += 1) {
+        at = nextAmbientDradisChange(session, at) ?? Number.NaN;
+        if (ambientDradisOccurrence(session, at + 30_000)?.source === 'automatic') return at + 30_000;
+      }
+      throw new Error('The fixture session has no automatic ambient window.');
+    };
 
     it.each([
       ['an undocked shuttle', '#/shuttles/starlight', 'Starlight'],
       ['the undocked Press shuttle', '#/press', 'SNN Press Shuttle'],
     ] as const)('says %s is not docked, and names no default ship', async (_label, route, shuttleName) => {
+      vi.useFakeTimers({ toFake: ['Date'], now: insideWindow() });
       const user = userEvent.setup();
       window.location.hash = route;
       useSessionStore.getState().setIdentity(undocked, player);
@@ -3006,17 +3016,9 @@ describe('App', () => {
     });
 
     // #645 review M1: 645-AS-O4 says a DRADIS with no ship draws no contacts, and that includes the
-    // automatic unknown contact. The clock is fixed 30 seconds into this fixture's next two-minute ambient
-    // window (after the real-time waiver and motion acknowledgements), and the docked Press shows the window
-    // is open there.
+    // automatic unknown contact. The clock is fixed inside the fixture's next ambient window, and the docked
+    // Press shows the window is open there.
     describe('inside an automatic ambient contact window', () => {
-      const insideWindow = () => {
-        for (let at = Date.now(), step = 0; step < 4; step += 1) {
-          at = nextAmbientDradisChange(session, at) ?? Number.NaN;
-          if (ambientDradisOccurrence(session, at + 30_000)?.source === 'automatic') return at + 30_000;
-        }
-        throw new Error('The fixture session has no automatic ambient window.');
-      };
       const ambientTags = (container: HTMLElement) => container.querySelectorAll("[data-ambient='true']");
       const openConsole = (identity: GameSession, me: Player, route: string) => {
         vi.useFakeTimers({ toFake: ['Date'], now: insideWindow() });
