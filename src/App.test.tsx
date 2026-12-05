@@ -2960,6 +2960,32 @@ describe('App', () => {
     expect(window.location.hash).toBe('#/press');
   });
 
+  // #645 review N4: the Press also answers at its shuttle alias. A held late joiner who opens it there gets the
+  // same closed Press card as on #/press, with its reason and way back: no Press console, no console DRADIS, and
+  // no claim of the Press for the server to refuse.
+  it('shows a held late joiner on the Press shuttle alias the same closed Press card', async () => {
+    const heldReason = 'Press opens once the facilitator places you in your part of the fleet.';
+    vi.mocked(selectConsoleRole).mockClear();
+    window.location.hash = '#/shuttles/snn-press-shuttle';
+    useSessionStore.getState().setIdentity({
+      ...session, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2,
+      broadcastAudience: { vesselIds: [] },
+    }, { ...player, role: 'player', assignedRoleId: null, seatId: null, activeConsoleRoleId: null });
+    useSessionStore.getState().setMode('console');
+    useSessionStore.getState().setLastRoute('/shuttles/snn-press-shuttle');
+
+    const { container } = render(<App />);
+
+    const card = await screen.findByRole('button', { name: /press officer/i });
+    expect(card).toBeDisabled();
+    expect(card).toHaveAccessibleDescription(heldReason);
+    expect(screen.queryByRole('heading', { name: /snn.*system news network/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to stations' })).toHaveAttribute('href', '#/console');
+    expect(container.querySelector('.ship-plot')).toHaveAttribute('data-aboard', 'false');
+    expect(selectConsoleRole).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('#/shuttles/snn-press-shuttle');
+  });
+
   // #645 (plot-views re-check O4): a console with no ship of its own used to centre its DRADIS on a default
   // ship (the AEGIS, or the Dione for the Press) and name it. It now marks no ship and says why.
   describe('a console DRADIS with no ship under it (#645 O4)', () => {

@@ -32,3 +32,18 @@ export function useVisitedShipAboard(consoleShipId: string | undefined): Visited
   const discovery = useSessionStore((state) => state.session?.playerDiscovery);
   return visitedShipAboard(me, discovery, consoleShipId);
 }
+
+/**
+ * #645 review N1: where a reading of the console's own ship stands while its reader is aboard a ship of
+ * another part, and what brings it back. The member session holds none of that ship's state, so a card says
+ * this in place of a printed default that would read as current.
+ */
+export function awayFromConsoleShip(visited: VisitedShip, consoleShipName: string): string {
+  return `aboard the ${visited.ship.name} // shown again when the ${consoleShipName} is in your part of the fleet`;
+}
+
+/** A system card's condition: the console ship's own, or unavailable while its reader is aboard another part's ship. */
+export function systemCondition(visited: VisitedShip | undefined, consoleShipName: string, damaged: boolean): string {
+  if (visited) return `Unavailable ${awayFromConsoleShip(visited, consoleShipName)}`;
+  return damaged ? 'Damaged' : 'Operational';
+}
