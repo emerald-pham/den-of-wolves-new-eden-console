@@ -100,7 +100,8 @@ regression.
 | `2a6fa10a0` | CI fingerprint `13ae98da…`: the #617 lane's `19caf467c` changed the `test:console-text:browser` npm script, which the fingerprint covers; the local CI handoff contract failed 56 of 84 until it was recorded, then passed 84/84 |
 | `c072f65a4` | the P.D.F. relay line: the record never worked since it was added on 2026-11-05, so the line says it no longer reads as unavailable rather than that it works again |
 | `37eeb62ad` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.96 candidate — 2026-12-04" |
-| this commit | render baseline v27 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
+| `0e66f03f6` | render baseline v27 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
+| this commit | this record: the release validation and the S9 native record (the other `proofs:affected` runners follow) |
 
 No test pins the current build or the newest changelog line, so no test
 changed. Progress: 738 done, 5 partial, 0 active, 8 missing, 0 blocked of 751
@@ -361,6 +362,10 @@ follow-up ticket.
   live large-text proof is intermittent at 320 px; `console-notices` and
   `station-reselect` can still leak a Vite folder on a failed start.
 - The `StationLossChooserLinks` fixture race (above).
+- The Capybara runner reads the EO's Command and Control choice once, at the
+  force field step, and can miss it when targeting opens later (default run 1);
+  it should wait for the targeting step. With #530's destroyed-ship gap, this
+  makes the Capybara runs dice-dependent.
 
 ## Render baseline v27
 
@@ -376,6 +381,114 @@ ceiling (16,725 bytes clear) and every timing budget are unchanged; see
 `docs/RENDER_PERFORMANCE_BASELINES.md`. If CI still fails on gzip,
 recalibrate on the CI-host figure from the failing assertion, plus 1,500.
 
+## Release validation
+
+Local only, on Node 22.12.0, with emulator row 1 from `emulators:configure -- auto`
+(PC11 on slot 9). Heavy suites and natives ran one at a time, each started below
+a 1-minute load of 8. Other lanes and system indexing pushed the load above 20
+at times, and the Mac restarted once during the S9 runs (see below).
+
+**CI mirror (`verify` steps), steps 1–25 on `6e8b02374` and 26–35 on
+`c072f65a4`.** Every step passed except three:
+- the CI handoff contract (56 of 84 failed) and `ci:fingerprint`: the #617
+  lane's npm script change, recorded in `2a6fa10a0`; both rerun green on
+  `0e66f03f6` (handoff 84/84, fingerprint `13ae98da…`);
+- P637 gzip, 498,090 against v26's 497,937: calibrated in v27, below.
+
+The results:
+- the contract suites: typography release gate 14/14, proof preflight, PT2A 22/22, branch cleanup, deploy batching 32/32, CI handoff 84/84, automerge and tooling;
+- `roadmap:check`, prompt tracker 68/68, `coordination:docs`, the threat model, `ci:fingerprint` and copy consistency;
+- lint (0 errors, 24 existing warnings);
+- unit 4917/4917, Functions 6966/6966 and rules 244/244;
+- the casting build, the built site-access gate and font consistency 69/69;
+- Red Alert 1/1, PT2A browser 12/12, the typography browser gate, cycle briefing (6 renders, 2 held 200% checks, 6 GM sign-in checks) and site access 10/10;
+- console large text 149/149 ("WebKit: 42 ran, 0 skipped"; no `large-text-panels-vite-*` folder leaked), console notices 1/1, and the ticker browser gate (766 s, 24 smoke cases, both lifecycle proofs, Stand Down two passes);
+- the bundle size check, the Functions build and artifact, PC10.1 emulator 1/1, 1/1 and 3/3, and `git diff --check`.
+
+`6e8b02374` and `c072f65a4` differ only in one changelog string and the
+recorded fingerprint, and from `c072f65a4` onward only the render baseline and
+docs changed.
+
+**P637.** On `37eeb62ad` (application code identical to `c072f65a4`), the
+local landing gzip is 498,087 bytes, 150 over v26; with the v27 ceiling of
+500,060 it passes (see Render baseline v27). The local p95 figures on the
+passing run:
+- landing 121.5 ms;
+- route 134.44 ms;
+- DRADIS 35 ms;
+- attack 35.1 ms;
+- mission hand 34.8 ms;
+- mobile frame 16.7 ms, with 0 long frames.
+
+**S9 native record, on `0e66f03f6`.** Runs are unseeded, and each runner
+recorded `0e66f03f6` as its source. Raw logs are in the session notes
+(`validation-logs/s9/`).
+
+| Runner | Result | Time | Notes |
+|---|---|---|---|
+| PC07 unavailable EO and Press (`test-pc07-unavailable-eo-press-http.mjs`) | pass | 125 s | 7/7 checks, plus the Press host record; meets #596's PC07 criterion on the release head |
+| PC08 boarding carryover | pass | 66 s | 15/15 checks |
+| PC09 positive (ordinary return rebuild) | pass | 223 s | 24/24 checks |
+| #666 release on clear (`test-666-player-release-on-clear.emulator.mjs`) | pass | 102 s | Chromium: the player left the hold 60 ms after the server's clear; WebKit 2336: 63 ms (133 ms after the press) |
+| PC11 launch (slot 9) | pass | 101 s | `PC11_THREE_ACTOR_TRADE_PHILIA_PASS`: 11 claims; cleanup left no errors or open ports |
+| Base game (`test-pc10-7-base-game`) | pass | 2721 s | session `4zI3tj63QWJRYmbK29ND`, debrief reached and closed, clean tree; no fleet split at the cycle 2 election, so the split branch did not run |
+| Capybara, default | pass on the second run | 2001 s | session `pSiIMypx1T1woiiYfXp9`, debrief reached (success cycle 5, 7 attempts, 0 heartbeat failures); see the diagnosis below |
+| Capybara, STAYS | pass on the third run | 1962 s | session `CtHDQQv1ktB9c41bS8zk`, `capybaraStays: true`, debrief reached (success cycle 5, 6 attempts, 0 heartbeat failures); see the diagnosis below |
+| Command receipt (covers the three `functions/src/*.emulator.test.ts` files) | pass | 59 s | — |
+| The other 58 runners `proofs:affected` listed | running at the time of this commit | — | recorded in the next record commit |
+
+**Failed runs and their diagnoses.** None is a product defect, and no product
+code, runner or test was changed.
+- **The Mac restarted** during the first STAYS run (in cycle 1). That run
+  recorded no result and counts as not run. The emulator row was claimed again
+  (row 1), and every run after it started below the load gate.
+- **Capybara default, run 1 (1166 s): runner ordering race.** It timed out
+  waiting for attack 2's long range, with the attack still `declared`.
+  - The runner reads the EO's AEGIS Command and Control choice once, right
+    after the force field step. In attack 2 that read landed while the server
+    was still moving the attack into targeting, so the EO was not yet offered
+    the choice, and the runner never chose. No pass or redirect was committed.
+  - The server then holds targeting while Command and Control can still
+    redirect (a charged, undamaged AEGIS with a current EO). That hold is the
+    table rule, and neither it nor the runner changed in this release.
+  - The second attack, and whether the EO can redirect in it, depend on the
+    dice. The second run had no second attack and passed.
+- **Capybara STAYS, run 1 (723 s; the run after the restart): dice.** Attack 1
+  destroyed the Capybara (9 damage), and the runner stops by design: "The
+  Capybara was destroyed in attack 1 (a genuine combat outcome)".
+  - Before the stop it met C4A.1, the C4A.2/C4A.3 cycle 1 maintenance and
+    production, C4B.1 (Macaw dismantling), C4B.2 (Boa recycling and
+    reclamation choice) and the C4B.4 mission.
+  - Its only refused calls were the runner's own refusal probes and schema
+    probes, the same as in the passing default run.
+- **Capybara STAYS, run 2 (783 s): the #530 destroyed-ship runner gap.**
+  - Attack 1 hit the Dione for 8. At cycle 2 maintenance the server refused
+    the dione-engineer's `runMaintenance`: "Flee the destroyed ship before
+    taking another ship action." The engineer's escape had begun, so the
+    refusal is correct.
+  - The runner does not yet skip or reroute actions for a destroyed ship's
+    crew (#530).
+  - Before the stop it met C4A.1, the cycle 1 maintenance and production,
+    C4B.1, C4B.2, C4B.4 and C4B.3 (the scrap path).
+
+**Waivers.**
+- PC10.1 scientist fieldwork, candidate discovery and fieldwork reload: covered
+  by the CI mirror's `test:pc10-1:emulator` step (1/1, 1/1 and 3/3) on
+  `c072f65a4`, whose app and Functions code is identical to the release head's.
+- The three `functions/src/*.emulator.test.ts` files: covered by the command
+  receipt runner above.
+- `prompt-596-range-wait-render.mjs`, `prompt-645-ended-role-render.mjs` and
+  `prompt-645-plot-views-render.mjs`: lane review harnesses, not native
+  runners; the lanes' reviews ran them on their approved heads.
+- `pc10-pending-procedure-ui-recipes.mjs`: a library module with no entry
+  point, imported by the PT2A contract and browser checks (22/22, 12/12).
+- `console-large-text.browser.test.mjs`, `vite-cache-server.mjs` and its test:
+  covered by the CI mirror's console large text gate (149/149).
+- `qualification/pc11-live-base-contract.test.mjs`: not a native runner. Run
+  with `node --test` on the release head: 20/20.
+- The 44 writes and 20 client files that `proofs:affected` could not trace:
+  judged by hand. Every native runner that can reach them was rerun above.
+
 ## Proof gaps
 
 - **Local only.** Exact-commit GitHub CI, the deployment and live-site gameplay
@@ -385,3 +498,7 @@ recalibrate on the CI-host figure from the failing assertion, plus 1,500.
 - **#596.** The PC07 destroyed-host branch has not run natively.
 - **#645.** Live sessions keep stored projections and berths until the next
   publication or re-role.
+- **Base game.** No fleet split at the cycle 2 election, so its split branch
+  did not run.
+- **Capybara.** The passing default run had one Wolf attack, so the second
+  attack's Command and Control path did not run natively in this release.
