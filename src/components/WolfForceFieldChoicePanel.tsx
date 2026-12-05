@@ -8,6 +8,7 @@ import type {
 } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfForceFieldChoicePanel.css';
+import { clockTime } from '@/lib/clockTime';
 
 function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
@@ -67,7 +68,7 @@ export function WolfForceFieldChoicePanelView({
         <span className="wolf-force-field__status">{locked ? 'Choice committed' : 'Captain choice required'}</span>
       </header>
       <p className="wolf-force-field__deadline">
-        Attack deadline <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
+        Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
       </p>
       {view.choiceStatus === 'selected' ? (
         <p className="wolf-force-field__notice" role="status">

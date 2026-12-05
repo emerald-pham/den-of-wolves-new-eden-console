@@ -7,22 +7,20 @@ import type { WolfAttackMemberView } from '@/types/game';
 import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
+import { clockTime } from '@/lib/clockTime';
+import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
+import { wolfAttackResolutionTime } from '@/lib/wolfAttackResolutionTime';
+import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
+import { findVessel } from '@/data/ships';
 
-const STEP_LABELS: Record<WolfAttackMemberView['currentStep'], string> = {
-  targeting: 'Targeting',
-  'long-range': 'Long Range',
-  'medium-range': 'Medium Range',
-  'short-range': 'Short Range',
-  boarding: 'Boarding Action',
-  resolved: 'Attack complete',
-};
+/** A server time reads as a clock time; the ISO instant stays in `dateTime` for machines (ticket 617). */
+function serverClockTime(time: string): ReactNode {
+  return <time dateTime={time}>{clockTime(time)}</time>;
+}
 
-/**
- * A server time reads as a clock time, as the app's other player clock times do; the ISO
- * instant stays in `dateTime` for machines (ticket 617).
- */
-function clockTime(time: string): ReactNode {
-  return <time dateTime={time}>{new Date(time).toLocaleTimeString()}</time>;
+/** A result's target by name: a fleet ship by its name, otherwise the server's published reference ("Wolf contact 3"). */
+function resultTarget(result: WolfAttackMemberView['results'][number]): string {
+  return findVessel(result.targetId ?? undefined)?.name ?? result.contactReference;
 }
 
 function formatOutcome(outcome: WolfAttackMemberView['results'][number]['outcome']): string {
@@ -77,6 +75,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
   aegisWithOtherPart?: boolean;
 }>) {
   const results = wolfAttackResultsInOrder(view);
+  // #617: a resolved attack shows when its resolution committed (or no time), never the stale deadline.
+  const headlineTime = view.currentStep === 'resolved' ? wolfAttackResolutionTime(results) : undefined;
   return (
     <section className="wolf-attack-status cic-frame" aria-label="Wolf attack status">
       <header className="wolf-attack-status__header">
@@ -84,12 +84,11 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
           <p className="eyebrow">Fleet alert // cycle {view.turn}</p>
           <h2>Wolf attack</h2>
         </div>
-        <span className="wolf-attack-status__phase">{STEP_LABELS[view.currentStep]}</span>
+        <span className="wolf-attack-status__phase">{WOLF_ATTACK_STEP_LABELS[view.currentStep]}</span>
       </header>
       <p className="wolf-attack-status__deadline">
-        {view.currentStep === 'resolved' ? 'Resolution committed' : 'Current deadline'}
-        {' // '}
-        {clockTime(view.deadlineAt)}
+        {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}</>
+          : <>Resolution committed{headlineTime && <>{' // '}{serverClockTime(headlineTime)}</>}</>}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}
       {view.contacts && view.contacts.length > 0 && <>
@@ -122,10 +121,10 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                   <span>{result.effect}</span>
                   <span>{formatOutcome(result.outcome)}</span>
                 </> : <>
-                <span>{result.sourceId} → {result.contactReference}</span>
+                <span>{wolfAttackSourceLabel(result.sourceId)} → {resultTarget(result)}</span>
                 <span>{formatOutcome(result.outcome)}</span>
               </>}
-              <small>Committed {clockTime(result.serverTime)}</small>
+              <small>Committed {serverClockTime(result.serverTime)}</small>
             </li>
           ))}
         </ol>

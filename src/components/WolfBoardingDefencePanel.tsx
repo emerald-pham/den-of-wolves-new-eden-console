@@ -7,6 +7,7 @@ import type {
 } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfBoardingDefencePanel.css';
+import { clockTime } from '@/lib/clockTime';
 
 function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
@@ -62,7 +63,7 @@ export function WolfBoardingDefencePanelView({
       {view.boardingParties} surviving boarding parties. {view.availableSecurityTeams} Security Teams are currently available.
     </p>
     <p className="wolf-boarding-defence__deadline">
-      Attack deadline <time dateTime={view.deadlineAt}>{view.deadlineAt}</time>
+      Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
     </p>
     {committed ? (
       <p className="wolf-boarding-defence__notice" role="status">
