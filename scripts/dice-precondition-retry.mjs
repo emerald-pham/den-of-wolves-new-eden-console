@@ -11,6 +11,16 @@
 // Every claim is asserted only on the attempt where the precondition holds. Any
 // other failure, a failed claim included, ends the run at once. If no attempt
 // meets the precondition, the run fails: a miss is never a pass.
+//
+// Runners that hold browsers, or that start a whole emulator row per run, retry
+// as fresh child processes instead (`retryInFreshProcesses`): the parent names
+// a miss file in the child's environment, the child writes its miss there
+// (`recordDicePreconditionMiss`) and exits non-zero, and only a miss file the
+// child wrote in this attempt makes the attempt a precondition miss.
+
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 /** Thrown by an attempt whose server dice did not meet the precondition its later claims need. */
 export class DicePreconditionMiss extends Error {
@@ -63,4 +73,71 @@ export async function retryOnDicePreconditionMiss({ label, maxAttempts, attempt,
   error.code = 'DICE_PRECONDITION_NEVER_MET';
   error.attempts = attempts;
   throw error;
+}
+
+/** The environment a parent gives each fresh-process attempt. */
+export const ATTEMPT_ENV = 'DICE_PRECONDITION_ATTEMPT';
+export const MISS_PATH_ENV = 'DICE_PRECONDITION_MISS_PATH';
+
+/** This process's attempt number when a fresh-process parent started it, else null. */
+export const freshProcessAttempt = (env = process.env) => (env[MISS_PATH_ENV] ? Number(env[ATTEMPT_ENV]) : null);
+
+/**
+ * Child side: writes a dice precondition miss to the file the parent named.
+ * Returns false (and writes nothing) for any other error, or when no parent
+ * named a file, so a failed claim stays a failure.
+ */
+export async function recordDicePreconditionMiss(error, env = process.env) {
+  if (!isDicePreconditionMiss(error) || !env[MISS_PATH_ENV]) return false;
+  await writeFile(env[MISS_PATH_ENV], `${JSON.stringify({ precondition: error.precondition, dice: error.dice }, null, 2)}\n`);
+  return true;
+}
+
+/**
+ * Parent side: runs `run({ attempt, env })`, which starts one fresh child with
+ * `env` added and throws when the child fails, at most `maxAttempts` times. An
+ * attempt is a precondition miss only when its child wrote this attempt's miss
+ * file. Writes every attempt to `directory/dice-precondition-attempts.json`.
+ *
+ * @returns {Promise<object[]>} every attempt, the passing one last.
+ */
+export async function retryInFreshProcesses({ label, maxAttempts, directory, run }) {
+  await mkdir(directory, { recursive: true });
+  const summaryPath = join(directory, 'dice-precondition-attempts.json');
+  const summarise = (result, attempts) => writeFile(summaryPath,
+    `${JSON.stringify({ label, maxAttempts, result, attempts }, null, 2)}\n`);
+  try {
+    const { attempts } = await retryOnDicePreconditionMiss({
+      label, maxAttempts,
+      attempt: async (attempt) => {
+        const missPath = join(directory, `dice-precondition-miss.attempt-${attempt}.json`);
+        await rm(missPath, { force: true });
+        try {
+          await run({ attempt, env: { [ATTEMPT_ENV]: String(attempt), [MISS_PATH_ENV]: missPath } });
+        } catch (error) {
+          let miss;
+          try { miss = JSON.parse(await readFile(missPath, 'utf8')); } catch { throw error; }
+          throw new DicePreconditionMiss(miss.precondition, miss.dice);
+        }
+      },
+      onMiss: ({ attempt, precondition }) => console.log(`[dice] ${label}: attempt ${attempt} of ${maxAttempts}, ` +
+        `precondition not met (${precondition}); starting a fresh attempt.`),
+    });
+    await summarise('precondition met', attempts);
+    return attempts;
+  } catch (error) {
+    await summarise(error.code === 'DICE_PRECONDITION_NEVER_MET' ? 'precondition never met' : 'failed', error.attempts ?? []);
+    throw error;
+  }
+}
+
+/** Runs this script again as a child with `env` added; resolves on exit 0, else rejects. */
+export function spawnScriptAttempt(scriptPath, env) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [...process.execArgv, scriptPath],
+      { stdio: 'inherit', env: { ...process.env, ...env } });
+    child.once('error', rejectPromise);
+    child.once('exit', (code, signal) => (code === 0 && signal === null ? resolvePromise()
+      : rejectPromise(new Error(`${scriptPath} exited with ${signal ?? `code ${code}`}.`))));
+  });
 }
