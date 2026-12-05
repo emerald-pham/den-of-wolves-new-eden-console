@@ -8353,14 +8353,20 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     padding-top: 1rem;
   }
 }
-/* A replacement station shares the screen with the compact DRADIS (ticket 617): on a desktop
-   it stays centred and narrows only where it would reach under the plot fixed at the top
-   right; on phones and short screens, where the plot scrolls with the page, it starts below
-   the plot, as a ship's role list does, unless a top-of-route notice has already cleared it. */
+/* A replacement station shares the screen with the compact DRADIS (ticket 617). On a desktop
+   it keeps its place, and its right gutter grows only as far as the plot fixed at the top
+   right reaches into it; where enlarged text then leaves its workspace narrower than 35rem,
+   the workspace header takes one column, as it does on phones. On phones and short screens,
+   where the plot scrolls with the page, the station starts below the plot, as a ship's role
+   list does, unless a top-of-route notice has already cleared it. */
 @media (min-width: 42.01rem) and (min-height: 42.01rem) {
   html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .replacement-role-workspace {
-    width: min(68rem, 100% - 2 * (var(--ship-plot-widget-size) + max(0.75rem, env(safe-area-inset-right)) + 0.75rem));
+    padding-right: max(clamp(1rem, 5vw, 3rem), calc(var(--ship-plot-widget-size) +
+      max(0.75rem, env(safe-area-inset-right)) + 0.75rem - (100% - min(68rem, 100%)) / 2));
   }
+}
+@container console-workspace (width < 35rem) {
+  .replacement-role-workspace .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 42rem), (max-height: 42rem) {
   html:has(.ship-plot[data-aboard='true'][data-expanded='false']):not(:has(.app-top-flow:not(:empty))) .replacement-role-workspace {
