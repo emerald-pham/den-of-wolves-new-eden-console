@@ -6145,3 +6145,35 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the #645 passenger console lane): with 200% text on a desktop the ship role
+// list's title ("AEGIS // STATION OVERVIEW") grew wider than its column and ran under the role
+// cards beside it (its OVERVIEW reached 87px into the card column at 1440px). The title keeps
+// whole words and no line of it lies under a role card, at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on desktops at default and 200% text, the ship role list's title keeps whole words clear of the role cards (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 1024, height: 768}, '32px'], [{width: 1280, height: 800}, '32px'],
+        [DESKTOP, '32px'], [DESKTOP, '16px'], [{width: 1920, height: 1080}, '32px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(AEGIS_ROLE_LIST, viewport, async (page) => {
+          await page.screenshot({path: `${EVIDENCE}/role-list-title-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const under = await page.evaluate(() => {
+            const title = document.querySelector('.ship-role-select .role-select__title');
+            const range = document.createRange();
+            range.selectNodeContents(title);
+            const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+            const cards = [...document.querySelectorAll('.ship-role-select .role-card')].map((card) => card.getBoundingClientRect());
+            return lines.flatMap((line) => cards.filter((card) => line.left < card.right - 0.5 && line.right > card.left + 0.5 &&
+              line.top < card.bottom - 0.5 && line.bottom > card.top + 0.5).slice(0, 1)
+              .map((card) => `a title line at ${Math.round(line.left)}-${Math.round(line.right)}x${Math.round(line.top)}-${Math.round(line.bottom)} lies under a role card at ${Math.round(card.left)}-${Math.round(card.right)}x${Math.round(card.top)}-${Math.round(card.bottom)}`));
+          });
+          problems.push(...[...under,
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'h1', '.ship-role-select')).map(shownSplit)]
+            .map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
