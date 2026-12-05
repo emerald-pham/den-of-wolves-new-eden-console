@@ -891,7 +891,7 @@ it('shows homing-beacon pressure as eligible only after the next cycle starts', 
 
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('Homing beacon');
-  expect(receipt).toHaveTextContent('5143 // fleet-1 // eligible after cycle 5 starts');
+  expect(receipt).toHaveTextContent('5143 // Part of the fleet // eligible after cycle 5 starts');
   expect(receipt).toHaveTextContent('11 + 5 = 16');
   expect(receipt).not.toHaveTextContent(/at cycle start/i);
 });
