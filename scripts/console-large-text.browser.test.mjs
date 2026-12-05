@@ -5164,6 +5164,38 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// P4: at 320 px with 200% text some words of the /brief session ground rules and core game loop
+// ("acknowledged", "information", "maintenance") ran past the edge of their lines.
+async function openBrief(page, target = BRIEF_PLAYER) {
+  await applyLiveState(page, target.live);
+  await page.getByRole('link', {name: 'Open private brief'}).click();
+  await page.locator('.role-brief h1').waitFor({state: 'visible', timeout: 15_000});
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320, 360 and 390 px phones at default and 200% text, every /brief word stays inside its line (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(BRIEF_PLAYER, viewport, async (page) => {
+            await openBrief(page);
+            await page.locator('.onboarding-guide').first().scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/brief-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...[
+              ...await wordsPastContent(page, '.role-brief'),
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.role-brief')).map(shownSplit),
+            ].map((problem) => `${at}: ${problem}`));
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617: the dialogs' enlarged-text fixes leave default text alone: at the default text size on
 // 320 and 390 px phones every dialog also keeps whole words inside the phone, in both engines.
 for (const engineName of ['chromium', 'webkit']) {
