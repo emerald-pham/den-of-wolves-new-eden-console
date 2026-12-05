@@ -146,6 +146,10 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
       assert.equal(relay.status, 'committed', `${engine}: the relay commits.`);
       const stored = (await db.doc(`sessions/${sessionId}/pdfNewsRelayAudits/${relayId}`).get()).data();
       assert.equal(stored?.type, 'pdf-news-relay-audit', `${engine}: the server wrote the relay record.`);
+      // #672: the record keeps the sending part's ships as they stood; the fleet has not split, so it is whole.
+      const inPlay = (await db.doc(`sessions/${sessionId}`).get()).get('activeVesselIds');
+      assert.deepEqual([...stored.partShipIds].sort(), [...inPlay].sort(), `${engine}: the record stores the part's ships.`);
+      assert.equal(stored.wholeFleet, true, `${engine}: the record marks the unsplit part as the whole fleet.`);
 
       const page = facilitator.page;
       await page.goto(`${app.url}/#/gm`);
@@ -168,6 +172,8 @@ if (await enterReconnectRow({ script, kind: 'gm-pdf-news-relays' })) {
         `${engine}: the relay record does not read as unavailable.`);
       await listed.getByText(RELAY_TEXT, { exact: false }).waitFor({ timeout: 30_000 });
       assert.equal(await listed.getByRole('listitem').count(), 1, `${engine}: the one relay is listed.`);
+      assert.match(await listed.getByRole('listitem').innerText(), /\/\/ Whole fleet \/\//,
+        `${engine}: the listed relay reads as the whole fleet.`);
 
       const layout = [];
       for (const viewport of viewports) {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PdfNewsRelayAudit, subscribeGmPdfNewsRelayAudits } from '@/lib/firestore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import { findConsoleRole } from '@/data/roles';
-import { fleetGroupPartName } from '@/lib/fleetPartName';
+import { fleetGroupPartName, fleetPartNameFromShips } from '@/lib/fleetPartName';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { useSessionStore } from '@/store/useSessionStore';
 import './PdfNewsRelayAuditLog.css';
@@ -26,7 +26,11 @@ function roleName(roleId: string): string {
   return roleId === PDF_ROLE_CONSOLE.roleId ? 'P.D.F. Colonel' : findConsoleRole(roleId)?.name ?? roleId;
 }
 
-/** Facilitator-only record of P.D.F. Colonel news relays (P2.2): part of the fleet, text, and Press hand-off. */
+/**
+ * Facilitator-only record of P.D.F. Colonel news relays (P2.2): part of the fleet, text, and Press hand-off.
+ * A relay names its part by the ships stored when it was sent (#672); an older record without them
+ * falls back to its group's ships now.
+ */
 export default function PdfNewsRelayAuditLog({ sessionId, subscribe = defaultSubscribe }: Readonly<{
   sessionId: string;
   subscribe?: Subscribe;
@@ -55,8 +59,9 @@ export default function PdfNewsRelayAuditLog({ sessionId, subscribe = defaultSub
         {audits.map((audit) => <li key={audit.requestId}>
           <time dateTime={audit.createdAt}>{new Date(audit.createdAt).toLocaleTimeString()}</time>
           <span>
-            Cycle {audit.cycle} // {roleName(audit.actorRoleId)} // {fleetGroupPartName(
-              audit.groupId, shipFleetGroupIds, activeVesselIds)} // {audit.text}
+            Cycle {audit.cycle} // {roleName(audit.actorRoleId)} // {audit.partShipIds
+              ? fleetPartNameFromShips(audit.partShipIds, audit.wholeFleet === true)
+              : fleetGroupPartName(audit.groupId, shipFleetGroupIds, activeVesselIds)} // {audit.text}
             {' // '}{audit.handedToPress ? 'Also handed to the Press' : 'Not handed to the Press'}
           </span>
         </li>)}

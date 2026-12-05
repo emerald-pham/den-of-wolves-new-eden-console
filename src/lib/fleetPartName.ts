@@ -30,9 +30,18 @@ export function fleetGroupPartName(
   const inPlay = Object.keys(shipFleetGroupIds ?? {})
     .filter((shipId) => !activeVesselIds || activeVesselIds.includes(shipId));
   const part = inPlay.filter((shipId) => shipFleetGroupIds?.[shipId] === groupId);
-  if (part.length === 0) return 'Part of the fleet';
-  if (part.length === inPlay.length) return 'Whole fleet';
-  const ordered = [...SHIPS.map((ship) => ship.id).filter((id) => part.includes(id)),
-    ...part.filter((id) => !SHIPS.some((ship) => ship.id === id))];
+  return fleetPartNameFromShips(part, part.length > 0 && part.length === inPlay.length);
+}
+
+/**
+ * The facilitator's name for a part given its ships (#672): "Part with AEGIS and Dione" in the
+ * catalog's ship order, "Whole fleet" when the part holds every ship in play, and "Part of the
+ * fleet" when it holds none.
+ */
+export function fleetPartNameFromShips(partShipIds: readonly string[], wholeFleet: boolean): string {
+  if (partShipIds.length === 0) return 'Part of the fleet';
+  if (wholeFleet) return 'Whole fleet';
+  const ordered = [...SHIPS.map((ship) => ship.id).filter((id) => partShipIds.includes(id)),
+    ...partShipIds.filter((id) => !SHIPS.some((ship) => ship.id === id))];
   return `Part with ${fleetPartShipNames(ordered)}`;
 }
