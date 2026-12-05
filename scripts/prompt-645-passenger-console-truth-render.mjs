@@ -14,6 +14,7 @@
 // Round 2: a passenger's Wing Commander fighter wing cards and their Pallas shuttle console say their readings
 //   are unavailable aboard the Shepherd; and no role card's content reaches past its card in any layout,
 //   including the two-column desktop role select at 200% text.
+// Round 3: an elected President in a part without the Dione keeps the office's record and visit on #/president.
 //
 // Readings are compared by their text content: the cards set them in capitals with CSS.
 //
@@ -123,6 +124,12 @@ const VIEWS = [
     header: header({ activeRoleIds: ['admiral', 'executive-officer', 'shepherd-captain'], shuttleDockings: [],
       shuttleVisitLog: [], memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] } }),
     me: passenger('aegis', 'executive-officer'), discovery: shepherdBerth, plot: shepherdPartPlot },
+  // Round 3: an elected President on their own Icebreaker, in a part without the Dione, keeps the office (#649).
+  { name: 'elected-president-office', kind: 'president', route: '#/president',
+    header: header({ currentMemberIsPresident: true, activeRoleIds: ['admiral', 'icebreaker-captain', 'dione-captain'],
+      activeVesselIds: ['aegis', 'dione', 'icebreaker'], shipUnrest: { icebreaker: 2 } }),
+    me: passenger('icebreaker', 'icebreaker-captain'),
+    discovery: { ...shepherdBerth, fleetGroupVesselIds: ['icebreaker'], shipId: 'icebreaker' } },
   { name: 'ship-role-select', kind: 'role-select', route: '#/ships/aegis/roles',
     header: header({ fleetPartitionRevision: undefined }), me: member({ fleetGroupId: 'fleet-1', assignedRoleId: null,
       seatId: null, activeConsoleRoleId: null }), discovery: fleetOne },
@@ -386,6 +393,21 @@ async function checkShuttle(page, label) {
   return { location, fuel, minSize: size };
 }
 
+async function checkPresident(page, label) {
+  const record = page.getByRole('textbox', { name: 'Decision record' });
+  await record.waitFor({ state: 'visible', timeout: 15_000 });
+  const problems = [];
+  const office = ((await page.locator('main.president-office').textContent()) ?? '').replace(/\s+/g, ' ');
+  if (/unavailable aboard the/.test(office)) problems.push('the office says it is unavailable aboard the Icebreaker');
+  if (!(await record.isEnabled())) problems.push('the decision record is disabled');
+  if (await page.getByRole('combobox', { name: 'Ship to visit' }).count() === 0) problems.push('no visit ship choice');
+  await page.locator('main.president-office').screenshot({
+    path: resolve(OUTPUT_DIR, `${label.replace(/[^a-z0-9]+/gi, '-')}-office.png`) });
+  if (problems.length > 0) throw new Error(`${label}: ${problems.join('; ')}.`);
+  await focusable(page, page.getByRole('link', { name: 'Back to stations' }).first(), label, 'Back to stations');
+  return { recordEnabled: true };
+}
+
 async function checkRoleSelect(page, label) {
   await page.locator('.ship-role-select__intro').waitFor({ state: 'visible', timeout: 15_000 });
   await focusable(page, page.locator('.ship-role-select__intro .session-mode__back').first(), label, 'Back');
@@ -422,6 +444,7 @@ async function main() {
                 : view.kind === 'held' ? await checkHeldPress(page, label)
                   : view.kind === 'wing' ? await checkWing(page, label)
                     : view.kind === 'shuttle' ? await checkShuttle(page, label)
+                      : view.kind === 'president' ? await checkPresident(page, label)
                       : await checkRoleSelect(page, label);
             await page.evaluate(() => window.scrollTo(0, 0));
             await page.screenshot({ path: resolve(OUTPUT_DIR, `${ENGINE}-${view.name}-${viewport.name}-${text.name}.png`) });
