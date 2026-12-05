@@ -6680,3 +6680,38 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, F6 from the #645 raw fleet-ids lane): at 200% text on a 320px phone, /brief for the
+// Shepherd Engineer scrolled sideways (11px in Chromium, 18px in WebKit), with or without the away
+// mission workspace open. The role title never drops below 1.8rem, so at 200% text its longest
+// word is wider than the brief, and the brief grows past the screen to hold it. On 320, 360 and
+// 390 px phones at default and 200% text the brief, with its mission workspace open, never
+// scrolls sideways.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320, 360 and 390 px phones at default and 200% text, /brief with the away mission workspace open never scrolls sideways (#617)`,
+    async () => {
+      const problems = [];
+      const live = {session: rawIdMemberSession(true), roleBrief: {assignmentUid: UID, roleId: RAW_ID_MEMBER,
+        roleName: 'Shepherd Engineer', vesselName: 'Shepherd', text: 'You keep the Shepherd running.',
+        commonRules: 'Keep the fleet together.', setupRevision: 1}};
+      for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          const target = {name: 'brief-mission', route: '/console', state: rawIdMemberState(true), ready: '.app-header'};
+          await withConsolePage(target, viewport, async (page) => {
+            await openBrief(page, {live});
+            await applyLiveState(page, {...live, states: [{match: ['Away mission workspace',
+              'Reconnect to refresh the current mission state'], index: 0,
+            value: {status: 'ready', missions: [rawIdMission('fleet-2')], projectionMissing: false}}]});
+            await page.locator('.away-mission-lifecycle__header').first().waitFor({state: 'visible', timeout: 15_000});
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.screenshot({path: `${EVIDENCE}/brief-mission-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const {scroll, reaching} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways: ${reaching.slice(0, 6).join('; ')}`);
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h1', '.role-brief')).map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
