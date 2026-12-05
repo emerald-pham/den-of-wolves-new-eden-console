@@ -5710,8 +5710,9 @@ body {
   transform-style: preserve-3d;
 }
 
-@media (max-width: 520px) {
-  /* The compass stops at its default-text size, leaving the effects beside it room (ticket 617). */
+@media (max-width: 520px), (max-height: 520px) {
+  /* The compass stops at its default-text size, leaving the effects beside it room (ticket 617);
+     in short landscape it also leaves the galactic coordinates above it uncovered. */
   .ship-plot__compass {
     width: min(9.5rem, 152px);
     padding: min(0.55rem, 8.8px);
