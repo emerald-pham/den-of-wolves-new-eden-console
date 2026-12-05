@@ -86,3 +86,36 @@ it('marks each connected member\'s own record in the clear, so a held device rea
   await members(request({requestId:'clear2'},'u2'));
   expect(writes).toEqual([]);
 });
+it('admits the caller before it reads the connected members, so a refused caller reads and locks no member record (#666 N1)', async () => {
+  // The connected-members query is the clear's only collection read; it records each transaction that runs it.
+  const memberQueries: unknown[] = [];
+  const members = createTurnInterstitialHandler({db,
+    requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
+    serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z'),
+    connectedMemberRecords:async(tx:unknown)=>{memberQueries.push(tx);return ['sessions/s1/players/u1','sessions/s1/players/u2'];}} as unknown as Parameters<typeof createTurnInterstitialHandler>[0]);
+  const refusal = (admissionDenial:string) => ({code:'permission-denied',message:'Reconnect before clearing the cycle briefing.',
+    details:{commandError:'unauthorized',admissionDenial}});
+  const refused: Array<readonly [string, Record<string,unknown> | undefined, string]> = [
+    ['a signed-in non-member', undefined, 'missing-player'],
+    ['a kicked member', {connected:true,kickedAt:'2026-10-03T01:09:00.000Z'}, 'kicked'],
+    ['a disconnected member', {connected:false}, 'disconnected'],
+    ['a member with stale presence', {connected:true,lastSeenAt:'2026-10-03T00:00:00.000Z'}, 'stale-presence'],
+  ];
+  for (const [who, record, denial] of refused) {
+    if (record) docs['sessions/s1/players/u9'] = record; else delete docs['sessions/s1/players/u9'];
+    await expect(handler(request({requestId:'probe'},'u9')), who).rejects.toMatchObject(refusal(denial));
+    await expect(members(request({requestId:'probe'},'u9')), who).rejects.toMatchObject(refusal(denial));
+    expect(memberQueries, who).toEqual([]);
+  }
+  expect(writes).toEqual([]);
+  expect(docs['sessions/s1/turnInterstitials/2']).toEqual({cycle:2,pausedAt,status:'held'});
+  // A connected member still clears the held briefing with the same reply, reading the members once in its own transaction.
+  const result = await members(request());
+  expect(result).toEqual({status:'cleared',cycle:2,pausedAt,turnPhase:{turn:2,teamPhaseEndsAt:'2026-10-03T01:15:00.000Z',
+    openAirspaceEndsAt:'2026-10-03T01:30:00.000Z',airspace:{state:'restricted',tickerActive:true,pressAccess:false}}});
+  expect(memberQueries).toHaveLength(1);
+  expect(writes.filter(w=>w.path.startsWith('sessions/s1/players/'))).toEqual([
+    {path:'sessions/s1/players/u1',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+    {path:'sessions/s1/players/u2',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+  ]);
+});
