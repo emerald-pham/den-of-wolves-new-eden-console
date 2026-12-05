@@ -1854,15 +1854,19 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   const preTargetRing = calculationReceipt?.targetRing;
   const finalPhase = calculationReceipt?.phase;
   const finalForceField = calculationReceipt?.forceField;
+  const pursuit = typeof stagedPursuit === 'object' && stagedPursuit !== null && !Array.isArray(stagedPursuit)
+    ? stagedPursuit as Record<string, unknown> : null;
+  // #596 review S1: the server records the attacked group's pursuit
+  // (`targetGroupId`, `targetGroupValue`); a `groupValues` map is still read.
+  const validPursuit = !!pursuit && Number.isSafeInteger(pursuit.navigationRevision) &&
+    ((typeof pursuit.targetGroupId === 'string' && pursuit.targetGroupId.length > 0 &&
+      Number.isSafeInteger(pursuit.targetGroupValue)) ||
+      (typeof pursuit.groupValues === 'object' && pursuit.groupValues !== null && !Array.isArray(pursuit.groupValues)));
   const validStagedCommon = calculationReceipt?.type === 'wolf-combat-calculation-stage' &&
     calculationReceipt.version === 1 && calculationReceipt.turn === state.turn &&
     ['pre-target-force-field', 'targeting', 'long-range', 'medium-range', 'short-range', 'boarding', 'resolved'].includes(String(calculationReceipt.step)) &&
     typeof calculationReceipt.generatedAt === 'string' && Number.isFinite(Date.parse(calculationReceipt.generatedAt)) &&
-    typeof stagedPursuit === 'object' && stagedPursuit !== null && !Array.isArray(stagedPursuit) &&
-    Number.isSafeInteger((stagedPursuit as Record<string, unknown>).navigationRevision) &&
-    typeof (stagedPursuit as Record<string, unknown>).groupValues === 'object' &&
-    (stagedPursuit as Record<string, unknown>).groupValues !== null &&
-    !Array.isArray((stagedPursuit as Record<string, unknown>).groupValues) &&
+    validPursuit &&
     typeof stagedComposition === 'object' && stagedComposition !== null && !Array.isArray(stagedComposition) &&
     Array.isArray((stagedComposition as Record<string, unknown>).shipIds) &&
     typeof (stagedComposition as Record<string, unknown>).counts === 'object' &&
@@ -4033,18 +4037,49 @@ export interface SessionStateHandlers {
    * A listener failed. `expected-refusal` marks a refusal that is not a lost
    * connection or membership: the first refusal of the player's own brief,
    * which the rules give when none is dealt to them (#666). Membership loss is
-   * signalled by the player document and the member read instead. Every other
-   * failure comes without an argument.
+   * signalled by the player document and the member read instead. `denied`
+   * marks a rules refusal (permission-denied or not-found) of the seats
+   * queries, the session document (full readers) or the player document: the
+   * server answered (#666 BF1). Those are the listeners that pass their error
+   * on; the others report a denial without an argument (the brief listener's
+   * restarted listens report none), as with every other failure, such as a
+   * member read that did not answer.
    */
   readonly onError: (failure?: SessionListenerFailure) => void;
 }
 
-export type SessionListenerFailure = 'expected-refusal';
+export type SessionListenerFailure = 'expected-refusal' | 'denied';
+
+/** A Firestore listener error the rules gave: the server answered with a refusal (#666 BF1). */
+function listenerDenied(failure: unknown): boolean {
+  const code = typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : undefined;
+  return code === 'permission-denied' || code === 'not-found';
+}
 
 // App owns one session identity at a time. Keep a generation so an older
 // listener's cleanup cannot clear private state that a replacement listener
 // has already hydrated.
 let currentSessionSubscriptionToken: symbol | undefined;
+// #671: the current session listener's way to reopen a refused own-brief listen.
+let reopenRefusedPressBrief: () => void = () => undefined;
+
+/**
+ * A Press holder who was not connected when the game started is dealt the
+ * brief when their Press console claim reaches the server (#671). That deal
+ * changes nothing the session listener watches, so the accepted claim calls
+ * this: it reopens the current listener's refused own-brief listen once, and
+ * only while its player holds the Press in play. The rules still decide what
+ * that listen may read.
+ */
+export function reopenRoleBriefAfterPressClaim(): void {
+  reopenRefusedPressBrief();
+}
+
+/**
+ * How long a member's current-session read may take before the feed abandons it.
+ * A read answers in well under a second, and a cold start in a few seconds.
+ */
+const MEMBER_SESSION_READ_TIMEOUT_MS = 15_000;
 
 /** Keep the local snapshot current while Firestore handles reconnect/cache replay. */
 export function subscribeSessionState(
@@ -4079,11 +4114,13 @@ export function subscribeSessionState(
   let startPrivateLoyaltyListener: () => void = () => undefined;
   let unsubscribeAwayMissionHands: Unsubscribe[] = [];
   let awayMissionHandListenerGeneration = 0;
-  // Some listeners pass this directly as their error callback, so only the
-  // explicit marker is forwarded; a Firestore error object is not.
+  // Some listeners pass this directly as their error callback. The explicit
+  // marker is forwarded, and so is a rules denial, as 'denied'; any other
+  // Firestore error object is reported without an argument.
   const onError = (failure?: unknown) => {
     if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
     if (failure === 'expected-refusal') handlers.onError('expected-refusal');
+    else if (listenerDenied(failure)) handlers.onError('denied');
     else handlers.onError();
   };
   let sessionConfirmationInFlight = false;
@@ -4212,6 +4249,12 @@ export function subscribeSessionState(
   let memberPlayer: Player | undefined;
   let memberSessionConfirmed = false;
   let pendingMemberDiscovery: PlayerDiscoveryProjection | undefined;
+  // This subscription's newest discovery event, if it was a fresh server
+  // projection for the current actor. A failed member read withdraws the
+  // group's candidate names until the server re-sends them, but the discovery
+  // listener re-sends nothing while it stays connected and the document is
+  // unchanged, so the next accepted read re-sends this one (#666 S2).
+  let lastServerMemberDiscovery: PlayerDiscoveryProjection | undefined;
   const publishPendingMemberDiscovery = () => {
     if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken ||
         !memberSessionConfirmed || memberActorAvailable !== true || !pendingMemberDiscovery) return;
@@ -4225,6 +4268,7 @@ export function subscribeSessionState(
     memberSessionConfirmed = false;
     sessionSnapshotAuthority.confirmedMemberActor = undefined;
     pendingMemberDiscovery = undefined;
+    lastServerMemberDiscovery = undefined;
     memberActorEpoch += 1;
     if (memberPlayer) {
       memberPlayer = { ...memberPlayer, connected: false };
@@ -4287,8 +4331,20 @@ export function subscribeSessionState(
     return () => stopSeats();
   };
   const startMemberSessionFeed = (): Unsubscribe => {
-    const read = (payload: { readonly sessionId: string }) =>
-      callableCommandTransport.call('getCurrentMemberSession', payload);
+    // Reads are serialized, so one that never answers (a phone waking on a dead
+    // connection) would hold back every later read until the Functions SDK gives
+    // up after 70 s. Abandon it sooner; the feed treats that as a failed read and
+    // polls again, and the abandoned reply is never delivered (#666).
+    const read = (payload: { readonly sessionId: string }) => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        callableCommandTransport.call('getCurrentMemberSession', payload),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => reject(new ClientGuardError('The current member read did not answer.')),
+            MEMBER_SESSION_READ_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timeout));
+    };
     let stopped = false;
     let pending = false;
     let wanted = false;
@@ -4347,7 +4403,7 @@ export function subscribeSessionState(
             if (current() && actorEpoch === memberActorEpoch) {
               memberSessionConfirmed = false;
               sessionSnapshotAuthority.confirmedMemberActor = undefined;
-              pendingMemberDiscovery = undefined;
+              pendingMemberDiscovery = lastServerMemberDiscovery;
               handlers.onSessionFreshness?.(false);
               onError();
             }
@@ -4448,6 +4504,13 @@ export function subscribeSessionState(
         currentRoleBriefAssignment === roleBriefRefusedAssignment) return;
     startRoleBriefListener();
   };
+  const reopenForPressClaim = () => {
+    if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken || !handlers.onRoleBrief ||
+        !roleBriefListenerBroken || !roleBriefPlayer || !assignmentHoldsBrief(roleBriefPlayer) ||
+        !pressHolderBriefRoleId(roleBriefPlayer)) return;
+    startRoleBriefListener();
+  };
+  reopenRefusedPressBrief = reopenForPressClaim;
   const deliverSession = (session: GameSession, fromCache = false) => {
     handlers.onSession(session);
     if (fromCache) return;
@@ -4531,6 +4594,7 @@ export function subscribeSessionState(
           if (memberActorAvailable !== true || nextFingerprint !== memberActorFingerprint) {
             if (memberActorFingerprint !== undefined && nextFingerprint !== memberActorFingerprint) {
               pendingMemberDiscovery = undefined;
+              lastServerMemberDiscovery = undefined;
             }
             // A listener the App restarted after a resume inherits the actor an
             // earlier listener confirmed, so the session stays live while this
@@ -4567,7 +4631,7 @@ export function subscribeSessionState(
     }, (error: { readonly code?: string }) => {
       if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
       if (error.code === 'permission-denied' || error.code === 'not-found') revokeMemberActor();
-      onError();
+      onError(error);
     }),
     ...(handlers.onPlayerDiscovery ? [onSnapshot(
       doc(database, `sessions/${sessionId}/playerDiscoveries/${uid}`),
@@ -4581,6 +4645,7 @@ export function subscribeSessionState(
           // event, then deliver after both independent authorities confirm.
           pendingMemberDiscovery = memberActorAvailable === false || snapshot.metadata?.fromCache === true || !snapshot.exists()
             ? undefined : playerDiscoveryProjection(snapshot.data());
+          lastServerMemberDiscovery = pendingMemberDiscovery;
           if (!pendingMemberDiscovery) handlers.onPlayerDiscovery?.(null);
           else publishPendingMemberDiscovery();
           return;
@@ -4595,6 +4660,7 @@ export function subscribeSessionState(
       (error: { readonly code?: string }) => {
         if (!subscribed || currentSessionSubscriptionToken !== subscriptionToken) return;
         pendingMemberDiscovery = undefined;
+        lastServerMemberDiscovery = undefined;
         if (error.code === 'permission-denied' || error.code === 'not-found') {
           handlers.onPlayerDiscovery?.(null);
           return;
@@ -4902,6 +4968,7 @@ export function subscribeSessionState(
   startArbourVisionListener(false);
   return () => {
     subscribed = false;
+    if (reopenRefusedPressBrief === reopenForPressClaim) reopenRefusedPressBrief = () => undefined;
     unsubscribePrivateLoyalty();
     privateLoyaltyListenerGeneration += 1;
     unsubscribeWolfCult();
@@ -5290,8 +5357,10 @@ export function subscribeGmPdfNewsRelayAudits(
   onAudits: (audits: readonly PdfNewsRelayAudit[] | null) => void,
 ): Unsubscribe {
   let subscribed = true;
+  // The rules allow the list only through filters that prove each record is this session's relay record.
   const unsubscribe = onSnapshot(
-    collection(db(), `sessions/${sessionId}/pdfNewsRelayAudits`),
+    query(collection(db(), `sessions/${sessionId}/pdfNewsRelayAudits`),
+      where('type', '==', 'pdf-news-relay-audit'), where('sessionId', '==', sessionId)),
     { includeMetadataChanges: true },
     (snapshot) => {
       if (!subscribed || snapshot.metadata?.fromCache === true) return;

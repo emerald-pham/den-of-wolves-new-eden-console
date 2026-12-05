@@ -27,6 +27,7 @@ const mock = vi.hoisted(() => {
   };
 
   const documents = new Map<string, StoredDocument>();
+  const state = { firestoreSnapshotShape: false };
   const documentId = (path: string) => path.split('/').at(-1) ?? '';
   const directUpdate = vi.fn(async (target: Ref, fields: StoredDocument) => {
     documents.set(target.path, { ...(documents.get(target.path) ?? {}), ...fields });
@@ -39,8 +40,26 @@ const mock = vi.hoisted(() => {
     update: async (fields) => directUpdate(ref(path), fields),
     delete: async () => { documents.delete(path); },
   });
+  /**
+   * Snapshots shaped like the Admin SDK's (#672, after #669's fake): `id`, `ref`, `exists`, `data()` and
+   * `get()` live on the prototype, so a spread copy of one keeps none of them.
+   */
+  class AdminSdkShapedSnapshot {
+    readonly #target: Ref;
+    readonly #fields: StoredDocument | undefined;
+    constructor(target: Ref, fields: StoredDocument | undefined) {
+      this.#target = target;
+      this.#fields = fields;
+    }
+    get id() { return this.#target.id; }
+    get ref() { return this.#target; }
+    get exists() { return this.#fields !== undefined; }
+    data() { return this.#fields; }
+    get(field: string) { return this.#fields?.[field]; }
+  }
   const snapshot = (target: Ref) => {
     const fields = documents.get(target.path);
+    if (state.firestoreSnapshotShape) return new AdminSdkShapedSnapshot(target, fields);
     return {
       exists: fields !== undefined,
       id: target.id,
@@ -48,6 +67,17 @@ const mock = vi.hoisted(() => {
       get: (field: string) => fields?.[field],
       data: () => fields,
     };
+  };
+  /** Like the Admin SDK without `ignoreUndefinedProperties`, refuse to save an `undefined` value. */
+  const refuseUndefined = (value: unknown, field: string): void => {
+    if (!state.firestoreSnapshotShape) return;
+    if (value === undefined) {
+      throw new Error(`Cannot use "undefined" as a Firestore value (found in field "${field}").`);
+    }
+    if (Array.isArray(value)) value.forEach((entry, index) => refuseUndefined(entry, `${field}.${index}`));
+    else if (typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype) {
+      for (const [key, entry] of Object.entries(value)) refuseUndefined(entry, field ? `${field}.${key}` : key);
+    }
   };
   const query = (
     path: string,
@@ -88,9 +118,11 @@ const mock = vi.hoisted(() => {
   const get = vi.fn(async (target: Ref | Query) =>
     'query' in target ? querySnapshot(target) : snapshot(target));
   const update = vi.fn((target: Ref, fields: StoredDocument) => {
+    refuseUndefined(fields, '');
     documents.set(target.path, { ...(documents.get(target.path) ?? {}), ...fields });
   });
   const set = vi.fn((target: Ref, fields: StoredDocument) => {
+    refuseUndefined(fields, '');
     documents.set(target.path, { ...fields });
   });
   const remove = vi.fn((target: Ref) => { documents.delete(target.path); });
@@ -131,6 +163,7 @@ const mock = vi.hoisted(() => {
 
   return {
     documents,
+    state,
     authRevoked: false,
     directUpdate,
     get,
@@ -255,6 +288,7 @@ function request<T extends Record<string, unknown>>(data: T, uid = 'u1') {
 
 beforeEach(() => {
   mock.authRevoked = false;
+  mock.state.firestoreSnapshotShape = false;
   mock.documents.clear();
   mock.directUpdate.mockClear();
   mock.get.mockClear();
@@ -714,6 +748,179 @@ describe('GM instance ownership', () => {
       sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'bridge', responsibility: 'main',
       requestId: 'responsibility-share-target', expectedSetupRevision: 0, mode: 'share',
     }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+
+  // #672: with the Admin SDK's snapshots, the reply's coverage was built from spread copies of the instance
+  // snapshots, which keep no `id`, so the receipt write refused `undefined` and every committed call failed
+  // in production. A GM shares a lane, the call commits, and the reply and both stored receipts name the
+  // real facilitator instances. A player who is not a GM is still refused without any write.
+  it('commits a shared responsibility whose reply and stored receipts name the real instances (Admin SDK-shaped snapshots)', async () => {
+    session({ phase: 'lobby', setupRevision: 0, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    player('u3');
+    instance('bridge', 'u1', { responsibilities: ['main', 'assistant'], responsibility: 'main' });
+    instance('tablet', 'u2', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+    const command = {
+      sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', responsibility: 'main' as const,
+      requestId: 'responsibility-admin-shape', expectedSetupRevision: 0, mode: 'share' as const,
+    };
+    const coverage = { main: ['bridge', 'tablet'], assistant: ['bridge'] };
+
+    await expect(setFacilitatorResponsibility.run(request(command, 'u3'))).rejects.toMatchObject({
+      code: 'permission-denied',
+    });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 0 });
+    expect(read('sessions/s1/commandReceipts/responsibility-admin-shape')).toBeUndefined();
+
+    await expect(setFacilitatorResponsibility.run(request(command))).resolves.toEqual({
+      status: 'committed', requestId: 'responsibility-admin-shape', setupRevision: 1,
+      responsibilities: ['main', 'assistant'], coverage,
+    });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: ['main'] });
+    expect(read('sessions/s1/commandReceipts/responsibility-admin-shape'))
+      .toMatchObject({ result: expect.objectContaining({ coverage }) });
+    expect(read('sessions/s1/gmResponsibilityRequests/responsibility-admin-shape'))
+      .toMatchObject({ reply: expect.objectContaining({ coverage }) });
+
+    await expect(setFacilitatorResponsibility.run(request(command))).resolves.toMatchObject({
+      status: 'replayed', setupRevision: 1, coverage,
+    });
+  });
+
+  // #672 review S2, base-versus-fixed characterization: the casting window is this callable's only phase
+  // gate (the terminal freeze exempts it for that reason). Once setup is locked or play has begun, a GM's
+  // lane change is refused and nothing is written: no lane, no revision, no receipt.
+  it.each([
+    ['configuration is locked', { phase: 'lobby', configurationLocked: true }],
+    ['play has begun', { phase: 'active', configurationLocked: false }],
+  ])('refuses a responsibility change outside the casting window when %s, without writing', async (_label, fields) => {
+    session({ setupRevision: 0, ...fields });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: ['main', 'assistant'], responsibility: 'main' });
+    instance('tablet', 'u2', { responsibilities: [] });
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', responsibility: 'main',
+      requestId: 'responsibility-outside-casting', expectedSetupRevision: 0, mode: 'share',
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'Casting is locked after setup begins.' });
+
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: [] });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 0 });
+    expect(read('sessions/s1/commandReceipts/responsibility-outside-casting')).toBeUndefined();
+    expect(read('sessions/s1/gmResponsibilityRequests/responsibility-outside-casting')).toBeUndefined();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // #672 review S1: a facilitator lane another live GM holds changes hands only through that holder. A GM who
+  // does not hold it cannot share it or hand it to anyone, itself included, and nothing is written.
+  it.each(['share', 'handoff'] as const)('refuses a %s of a lane another live GM holds by a GM who does not hold it, without writing', async (mode) => {
+    session({ phase: 'lobby', setupRevision: 0, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: ['main', 'assistant'], responsibility: 'main' });
+    instance('tablet', 'u2', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'tablet', targetInstanceId: 'tablet', responsibility: 'main',
+      requestId: `responsibility-takeover-${mode}`, expectedSetupRevision: 0, mode,
+    }, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the facilitator holding this lane can share or hand it off.',
+    });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toMatchObject({ responsibilities: ['main', 'assistant'] });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: [] });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 0 });
+    expect(read(`sessions/s1/commandReceipts/responsibility-takeover-${mode}`)).toBeUndefined();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // #672 lane review S1, base-versus-fixed characterization (kills mutant H6, "caller or target holds"): a
+  // non-holder is refused whoever it names as the target, the holder, a third GM, or one of two co-holders.
+  it.each([
+    ['shares a held lane with its holder', 'share', 'bridge', ['main'], []],
+    ['hands a held lane to a third GM', 'handoff', 'wing', ['main'], []],
+    ['hands a co-held lane to one co-holder', 'handoff', 'bridge', ['main'], ['main']],
+  ] as const)('refuses a GM who does not hold the lane and %s, without writing', async (_label, mode, targetInstanceId, bridgeLanes, tabletLanes) => {
+    session({ phase: 'lobby', setupRevision: 2, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    player('u3', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: [...bridgeLanes, 'assistant'] });
+    instance('tablet', 'u2', { responsibilities: [...tabletLanes] });
+    instance('wing', 'u3', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+    mock.update.mockClear();
+    mock.set.mockClear();
+
+    await expect(setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'wing', targetInstanceId, responsibility: 'main',
+      requestId: 'responsibility-non-holder-target', expectedSetupRevision: 2, mode,
+    }, 'u3'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the facilitator holding this lane can share or hand it off.',
+    });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toMatchObject({ responsibilities: [...bridgeLanes, 'assistant'] });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ responsibilities: [...tabletLanes] });
+    expect(read('sessions/s1/gmInstances/wing')).toMatchObject({ responsibilities: [] });
+    expect(read('sessions/s1')).toMatchObject({ setupRevision: 2 });
+    expect(read('sessions/s1/commandReceipts/responsibility-non-holder-target')).toBeUndefined();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  // #672 lane review S2, base-versus-fixed characterization (kills mutant H8, "held by the connected flag"): a
+  // holder whose lease lapsed is not live even while its records still say connected, as when a tablet sleeps
+  // before the sweep runs, so another GM may pick its lane up, matching the console's live list.
+  it('lets a GM pick up a lane whose holder\'s lease lapsed while still marked connected', async () => {
+    session({ phase: 'lobby', setupRevision: 5, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    player('u3', { role: 'gm' });
+    const lapsed = new Date(Date.now() - PRESENCE_LEASE_MS - 5_000).toISOString();
+    instance('bridge', 'u1', { responsibilities: ['assistant'] });
+    instance('tablet', 'u2', { connected: true, lastSeenAt: lapsed, responsibilities: ['main'] });
+    instance('wing', 'u3', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+
+    await expect(setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'wing', targetInstanceId: 'wing', responsibility: 'main',
+      requestId: 'responsibility-lapsed-pickup', expectedSetupRevision: 5, mode: 'share',
+    }, 'u3'))).resolves.toMatchObject({
+      status: 'committed', setupRevision: 6, coverage: { main: ['wing'], assistant: ['bridge'] },
+    });
+    expect(read('sessions/s1/gmInstances/wing')).toMatchObject({ responsibilities: ['main'] });
+  });
+
+  // #672 review S1 and S3: a lane whose holder has left has no live holder, so any live GM may pick it up.
+  // Bridge handed main to Tablet, then Tablet's lease lapsed: Bridge takes main back by sharing it to itself.
+  it('lets a GM pick up a lane whose holder is no longer live', async () => {
+    session({ phase: 'lobby', setupRevision: 3, configurationLocked: false });
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm', connected: false });
+    player('u3', { role: 'gm' });
+    instance('bridge', 'u1', { responsibilities: ['assistant'], responsibility: 'assistant' });
+    instance('tablet', 'u2', { connected: false, responsibilities: ['main'], responsibility: 'main' });
+    instance('wing', 'u3', { responsibilities: [] });
+    mock.state.firestoreSnapshotShape = true;
+
+    const reply = await setFacilitatorResponsibility.run(request({
+      sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'bridge', responsibility: 'main',
+      requestId: 'responsibility-orphan-pickup', expectedSetupRevision: 3, mode: 'share',
+    })) as { status: string; setupRevision: number; responsibilities: string[]; coverage: unknown };
+    expect(reply).toMatchObject({ status: 'committed', setupRevision: 4,
+      coverage: { main: ['bridge'], assistant: ['bridge'] } });
+    expect([...reply.responsibilities].sort()).toEqual(['assistant', 'main']);
+    expect([...read('sessions/s1/gmInstances/bridge')!.responsibilities as string[]].sort()).toEqual(['assistant', 'main']);
   });
 
   it('does not assign an optional lane to a stale GM instance', async () => {

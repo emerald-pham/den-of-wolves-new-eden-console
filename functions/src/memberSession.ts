@@ -1,4 +1,5 @@
 import { fleetGroupRecord } from './fleetGroups';
+import { hasEndedRole } from './endedRole';
 import { publicSmallShipStatesForSession } from './extraShipAdmission';
 import { parseVoyage33MaintenanceState } from './voyage33Maintenance';
 import { parseVoyage33Admission, VOYAGE_33_ID } from './voyageAdmission';
@@ -31,6 +32,8 @@ export interface MemberSessionScope {
   readonly fleetGroupLineageIds?: readonly string[];
   /** #654: a mid-split joiner held for placement, who belongs to no part yet. */
   readonly awaitingPlacement?: boolean;
+  /** #645: the reader's role ended (awaiting a re-role, or a role with no vessel); see `hasEndedRole`. */
+  readonly endedRole?: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -52,6 +55,7 @@ export function memberSessionScope(playerValue: unknown, groupValues: readonly u
     groupId: player.fleetGroupId,
     vesselIds: player.activeConsoleRoleId === 'press-officer' || player.assignedRoleId === 'press-officer'
       ? [] : [...entitled[0].vesselIds],
+    ...(hasEndedRole(player) ? { endedRole: true } : {}),
   };
 }
 
@@ -163,10 +167,14 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
     scope.actorUid && root.pressHolderUid === scope.actorUid && root.pressEnabled !== false &&
     parseShuttleControl({ [snnId]: snn })?.[snnId]?.ownerRoleId === 'press-officer' &&
     record(snn).holderUid === scope.actorUid ? [snnId] : []);
+  // #645 S2: an ended role reads no part ship's docking, so none of its visits either; Press craft stay its own.
   const dockings = (Array.isArray(root.shuttleDockings) ? root.shuttleDockings : [])
-    .filter(entry => (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))) &&
+    .filter(entry => ((scope.endedRole !== true && ships.has(String(record(entry).shipId))) ||
+      pressCraft.has(String(record(entry).shuttleId))) &&
       typeof record(entry).shuttleId === 'string');
-  const craft = new Set([...dockings.map(entry => String(record(entry).shuttleId)), ...(scope.craftIds ?? []), ...pressCraft]);
+  // #645 N6: nor any of the part's craft in flight (holder, owner, cargo), so a launch tells it nothing.
+  const craft = new Set([...dockings.map(entry => String(record(entry).shuttleId)),
+    ...(scope.endedRole === true ? [] : scope.craftIds ?? []), ...pressCraft]);
   for (const [id, retained] of Object.entries(record(root.retainedShuttles))) {
     if (scope.actorUid && record(retained).holderUid === scope.actorUid) craft.add(id);
   }
@@ -234,6 +242,8 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   }
   result.pressClaimed = root.pressClaimed === true || typeof root.pressHolderUid === 'string';
   for (const key of MEMBER_VESSEL_MAP_FIELDS) result[key] = selectedMap(root[key], ships);
+  // #645 R2-S2: a ship's last jump places it on the chart; an ended role reads no part ship's position.
+  if (scope.endedRole === true) result.shipJumpTransitions = {};
   // #620 (table parity C4): a facilitator's public counter-ruling note reaches only the ruled ship's part.
   const rulingNotes = selectedMap(root.shipCounterRulingNotes, ships);
   if (Object.keys(rulingNotes).length > 0) result.shipCounterRulingNotes = rulingNotes;
@@ -292,7 +302,8 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   result.shuttleDockings = dockings;
   result.shuttleVisitLog = (Array.isArray(root.shuttleVisitLog) ? root.shuttleVisitLog : [])
     .filter(entry => craft.has(String(record(entry).shuttleId)) &&
-      (ships.has(String(record(entry).shipId)) || pressCraft.has(String(record(entry).shuttleId))));
+      ((scope.endedRole !== true && ships.has(String(record(entry).shipId))) ||
+        pressCraft.has(String(record(entry).shuttleId))));
   result.confettiUsedShipIds = (Array.isArray(root.confettiUsedShipIds) ? root.confettiUsedShipIds : [])
     .filter(id => ships.has(String(id)) || craft.has(String(id)));
   if (scope.groupId !== 'gm' && scope.awaitingPlacement === true) projectAwaitingPlacement(root, result);

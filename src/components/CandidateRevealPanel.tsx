@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { GameSession, NewEdenCandidateCode, Player } from '@/types/game';
 import CandidatePreparationPanel from './CandidatePreparationPanel';
+import { hasEndedRole } from '../../functions/src/endedRole';
 
 const preparationRequirements: Record<NewEdenCandidateCode, string> = {
   N: 'Repair needs 10 materials, an Engineering Shuttle, and five different Endeavour Research Lab upgrades or science devices with four crosses each. Passage needs 5 Strytium per ship.',
@@ -43,7 +44,7 @@ export default function CandidateRevealPanel({
 }: {
   readonly session: Pick<GameSession, 'phase' | 'currentTurn' | 'currentGroupCandidateReveals'> | null;
   readonly player: Pick<Player, 'role' | 'fleetGroupId'> &
-    Partial<Pick<Player, 'uid' | 'sessionId' | 'candidateDisposition'>> | null;
+    Partial<Pick<Player, 'uid' | 'sessionId' | 'candidateDisposition' | 'replacementRoleId' | 'replacementStatus'>> | null;
   readonly sessionSnapshotFreshness: 'unknown' | 'cache' | 'server';
   readonly observer?: boolean;
 }) {
@@ -59,6 +60,8 @@ export default function CandidateRevealPanel({
   const leftBehind = disposition?.code === 'N' && disposition.outcome === 'left-behind' && player.uid && player.sessionId
     ? <RingLeftBehindNotice sessionId={player.sessionId} uid={player.uid} cycle={disposition.cycle} /> : null;
   if (entitledReveals.length === 0 && !showCycleSixEncouragement) return leftBehind;
+  // #645 R2-S2: an ended role no longer serves a part, so its candidates and plan prompt are not theirs.
+  if (hasEndedRole(player)) return leftBehind;
 
   return (
     <>

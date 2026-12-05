@@ -29,7 +29,7 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
   const connection = useSessionStore((state) => state.connection);
   const sessionSnapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const isGm = useSessionStore(selectIsGm);
-  const [returningToStations, setReturningToStations] = useState(false);
+  const [releasingPress, setReleasingPress] = useState(false);
   const shuttle = SHUTTLECRAFT.find((item) => item.id === shuttleId);
   const activeRoles = session?.activeRoleIds ?? DEFAULT_ACTIVE_ROLE_IDS;
   const captainRole = findConsoleRole(shuttle?.captainRoleId);
@@ -101,14 +101,14 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     return <Navigate to="/console" replace />;
   }
 
-  async function returnPressToIndependentStations(): Promise<void> {
-    if (returningToStations) return;
-    setReturningToStations(true);
+  async function releasePressAndReturn(): Promise<void> {
+    if (releasingPress) return;
+    setReleasingPress(true);
     try {
       await releaseConsoleRole();
       navigate('/console', { replace: true });
     } catch {
-      setReturningToStations(false);
+      setReleasingPress(false);
     }
   }
 
@@ -133,20 +133,19 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     : !isGm && !isPressShuttle
     ? { to: '/console', label: 'Back to role selection' }
     : undefined);
+  // #671: the Press return keeps the Press, so its holder reaches Roles and
+  // the private brief link; giving the Press up is its own, plainly named control.
   const returnTo = isPressShuttle && !isGm
-    ? me.activeConsoleRoleId === shuttle.captainRoleId
-      ? {
-          to: '/console',
-          label: returningToStations ? 'Returning to Independent Stations…' : 'Back to Independent Stations',
-          onClick: () => void returnPressToIndependentStations(),
-          busy: returningToStations,
-        }
-      : {
-          to: '/console',
-          label: 'Back to Independent Stations',
-        }
+    ? { to: '/console', label: 'Back to Independent Stations' }
     : ownerParent;
+  const release = isPressShuttle && !isGm && me.activeConsoleRoleId === shuttle.captainRoleId
+    ? {
+        label: releasingPress ? 'Releasing the Press…' : 'Release the Press',
+        onClick: () => void releasePressAndReturn(),
+        busy: releasingPress,
+      }
+    : undefined;
   return <ShuttleConsoleTemplate shuttle={shuttle} captainName={captainRole?.name ?? 'Captain'}
     canLeave={isGm} docking={docking} fuelled={session.shuttleFuelled?.[shuttle.id] === true}
-    returnTo={returnTo} control={control} permissionedDismantling={permissionedDismantling} />;
+    returnTo={returnTo} release={release} control={control} permissionedDismantling={permissionedDismantling} />;
 }

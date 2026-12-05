@@ -565,7 +565,7 @@ describe('the discovery projection of a member held for placement (#654)', () =>
   });
 
   it('gives a placed late joiner their ship\'s part as before', () => {
-    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-2', replacementRoleId: 'shepherd-captain' }),
+    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-2', replacementRoleId: 'rosal-militia-leader' }),
       withParts({ 'fleet-1': 2, 'fleet-2': 7 }), 4, ['shepherd'], reveals, 'newcomer'))
       .toMatchObject({ groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], pursuitValue: 7, candidateReveals: reveals });
   });
@@ -788,5 +788,48 @@ describe('emergency jump destinations in a member projection (#665)', () => {
     );
     expect(aegis).not.toHaveProperty('emergencyJumpDestinations');
     expect(shepherd).not.toHaveProperty('emergencyJumpDestinations');
+  });
+});
+
+// #645 SP-O1: a berth is a placement trace. While the member's current role has no ship (dead and
+// awaiting a re-role, the Wolf Commander, released, an observer, the Press holder, a joint engineer),
+// their readable projection names no ship and carries no ship's navigation, whatever the berth says.
+it.each([
+  ['awaiting a re-role', { assignedRoleId: 'dione-captain', replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+  ['the Wolf Commander', { assignedRoleId: 'dione-captain', replacementRoleId: 'wolf-commander' }],
+  ['released, with no role', { assignedRoleId: null }],
+  ['an observer', { role: 'gm' }],
+  ['the Press holder', { activeConsoleRoleId: 'press-officer' }],
+  ['a joint engineer', { assignedRoleId: 'joint-engineering-quellon-refinery' }],
+])('publishes no ship from a berth while the member is %s', (_state, fields) => {
+  const projection = playerDiscoveryProjection(player({ fleetGroupId: 'fleet-1', ...fields }), navigation, 5,
+    ['dione', 'shepherd'], undefined, 'alice', 'dione');
+  expect(projection.shipId).toBeUndefined();
+  expect(projection).not.toHaveProperty('currentCoordinate');
+  expect(projection.knownCoordinates).toEqual(['0000']);
+  expect(projection.navigationLogs).toEqual([]);
+});
+
+// #645 R2-S2: New Eden candidates are found by a part of the fleet and shared by talking. An ended
+// role (dead and awaiting a re-role, or the Wolf Commander) no longer serves that part, so their own
+// projection carries no candidates. They keep the pursuit, the vessel ids and the mission craft.
+describe('the discovery projection of an ended role (#645)', () => {
+  const reveals = [{ code: 'P' as const, title: 'Ancient Space Station' }];
+  const withPursuit = { ...navigation, pursuitGroups: { 'fleet-1': 3 } };
+
+  it.each([
+    ['awaiting a re-role', { assignedRoleId: 'dione-captain', replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+    ['the Wolf Commander', { assignedRoleId: 'dione-captain', replacementRoleId: 'wolf-commander', replacementStatus: null }],
+  ])('carries no candidate to a member who is %s', (_state, fields) => {
+    const projection = playerDiscoveryProjection(player({ fleetGroupId: 'fleet-1', ...fields }), withPursuit, 5,
+      ['dione', 'shepherd'], reveals, 'alice', 'dione');
+    expect(projection).not.toHaveProperty('candidateReveals');
+    expect(projection).toMatchObject({ groupId: 'fleet-1', fleetGroupVesselIds: ['dione', 'shepherd'], pursuitValue: 3 });
+  });
+
+  it('keeps the candidates of a member re-roled into a ship role', () => {
+    expect(playerDiscoveryProjection(player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain',
+      replacementRoleId: 'vip-host', replacementStatus: null }), withPursuit, 5, ['dione', 'shepherd'], reveals, 'alice'))
+      .toMatchObject({ shipId: 'dione', candidateReveals: reveals });
   });
 });

@@ -42,6 +42,9 @@ import { isSessionRoute, restoreSessionRoute } from '@/lib/sessionRoute';
 import { deliberateStationChoicePending, isStationPath, resetDeliberateStationChoice } from '@/lib/stationReselect';
 import { shouldLoadAwayMissionDiscardPanel } from '@/lib/awayMissionVisibility';
 import { createSessionListener, playerAuthorityKey, type PendingStationRelease } from '@/lib/sessionListener';
+import { OUTSTANDING_RESUME_RETRY_MS, outstandingResumeRetryDelayMs } from '@/lib/resumeRetryBackoff';
+import { onServerReachability } from '@/lib/serverReachability';
+import { hasEndedRole } from '../functions/src/endedRole';
 
 export { stationRoleFromPath } from '@/lib/sessionListener';
 
@@ -52,7 +55,6 @@ const PRESENCE_HEARTBEAT_INTERVAL_MS = 10_000;
  * this slower pace: ten attempts a minute stays within the server's resume
  * rate limit, unlike the 2 s offline retry.
  */
-const OUTSTANDING_RESUME_RETRY_MS = 6_000;
 const GmConsole = lazy(() => import('@/routes/GmConsole'));
 const RoleBrief = lazy(() => import('@/routes/RoleBrief'));
 const SessionMode = lazy(() => import('@/routes/SessionMode'));
@@ -140,6 +142,9 @@ function AppRoutes() {
   const me = useSessionStore((state) => state.me);
   const requiresLocalDradis = me?.role === 'player' && session?.phase === 'active';
   const localDradisNavigation = useFleetGroupNavigation(requiresLocalDradis);
+  // #645 N8: an ended role gets no plot, so its console DRADIS says why.
+  const dradisPositionsWithheld = requiresLocalDradis && !!me &&
+    hasEndedRole({ replacementStatus: me.replacementStatus, replacementRoleId: me.replacementRoleId });
   const communicationError = useSessionStore((state) => state.communicationError);
   const sessionId = session?.id;
   const sessionClosed = session?.phase === 'closed';
@@ -287,6 +292,7 @@ function AppRoutes() {
         aboard={hasConsoleDradis(location.pathname)}
         viewerId={shipId}
         requireLocalAuthority={requiresLocalDradis}
+        positionsWithheld={dradisPositionsWithheld}
         localNavigation={localDradisNavigation}
         capybaraEnabled={session?.capybaraEnabled !== false}
         dioneEnabled={session?.dioneEnabled !== false}
@@ -463,8 +469,33 @@ function AppRuntime() {
     // not the listeners turn the light green, at the slower
     // OUTSTANDING_RESUME_RETRY_MS pace so a rate-limited resume is not
     // hammered; listener flicker alone does not schedule another resume.
+    // Attempts that go unanswered back that pace off to 16, 32, then 64 s,
+    // because an abandoned resume may still be queued on the shared session
+    // document; a fast failure leaves no call open and keeps the pace. An
+    // accepted resume resets it (#666 bounded-resume review S1).
     let resumeOutstanding = false;
     let lastReconnectAt = 0;
+    let unansweredStreak = 0;
+    let retryPaceMs = OUTSTANDING_RESUME_RETRY_MS;
+    // A silent outage fires no online event, and once it outlasts the presence
+    // lease only a resume restores the view. So the first answer from the
+    // server after it could not be reached (a heartbeat that failed without a
+    // reply, or was still open at the next heartbeat) starts one resume at the
+    // next tick instead of waiting out the backed-off pace, keeping the streak.
+    // Answers while the server stays reachable change nothing, so a server
+    // that answers heartbeats but not resumes keeps the back-off (#666 BF1).
+    // A slow or overloaded server can still look silent (a heartbeat open past
+    // the next tick, or refused with a transient code), so an answer starts at
+    // most one resume per back-off step; the next waits for the paced resume
+    // (#666 BF1 re-check SR1).
+    let serverSilent = false;
+    let resumeOnAnswer = false;
+    let answerResumeSpent = false;
+    const serverAnswered = () => {
+      if (!serverSilent) return;
+      serverSilent = false;
+      if (!answerResumeSpent) resumeOnAnswer = true;
+    };
     // Closed history is read-only (client review finding 2): no presence
     // renewal, no GM reconcile, and no resume once the server returned it.
     const closedHistory = (state: ReturnType<typeof useSessionStore.getState>) =>
@@ -487,16 +518,32 @@ function AppRuntime() {
     };
     const reconnect = async () => {
       lastReconnectAt = Date.now();
+      resumeOnAnswer = false;
       let resumeAccepted = false;
-      await connectAutomatically({ onResumeAccepted: () => {
-        resumeAccepted = true;
-        lastResumeAcceptedAt = Date.now();
-      } });
+      let resumeUnresolved = false;
+      let resumeUnanswered = false;
+      await connectAutomatically({
+        onResumeAccepted: () => {
+          resumeAccepted = true;
+          lastResumeAcceptedAt = Date.now();
+        },
+        onResumeUnresolved: (reason) => {
+          resumeUnresolved = true;
+          resumeUnanswered = reason === 'unanswered';
+        },
+      });
       const state = useSessionStore.getState();
       // An accepted resume ends the retry even if a listener reports a cached
-      // snapshot for a moment as its reply lands.
+      // snapshot for a moment as its reply lands. A resume that failed or went
+      // unanswered stays outstanding even while the listeners keep the view
+      // live: the attempt no longer marks that view offline (#666 S3).
       resumeOutstanding = state.session !== null && !resumeAccepted &&
-        !selectHasLiveServerSnapshot(state);
+        (resumeUnresolved || !selectHasLiveServerSnapshot(state));
+      if (resumeAccepted || state.session === null) {
+        unansweredStreak = 0;
+        answerResumeSpent = false;
+      } else if (resumeUnanswered) unansweredStreak += 1;
+      retryPaceMs = outstandingResumeRetryDelayMs(unansweredStreak, Math.random());
     };
     const stopVersionMonitor = startVersionUpgradeMonitor({
       reconnect: () => run(reconnect),
@@ -514,6 +561,14 @@ function AppRuntime() {
         state.setSessionSnapshotFreshness('cache');
       }
     });
+    const stopServerReachability = onServerReachability((answered) => {
+      if (answered) serverAnswered();
+      else serverSilent = true;
+    });
+    // A live server snapshot after the server could not be reached is an answer too.
+    const stopServerSnapshotWatch = useSessionStore.subscribe((state, previous) => {
+      if (selectHasLiveServerSnapshot(state) && !selectHasLiveServerSnapshot(previous)) serverAnswered();
+    });
     run(reconnect);
 
     // Registered before the retry so a heartbeat tick that coincides with a
@@ -524,6 +579,8 @@ function AppRuntime() {
       const state = useSessionStore.getState();
       if (closedHistory(state)) return;
       if ((state.connection === 'live' || recovering(state)) && state.session && state.me) {
+        // The last heartbeat is still open a full interval later: no reply came.
+        if (pending.has(renewPresence)) serverSilent = true;
         run(renewPresence);
       }
     }, PRESENCE_HEARTBEAT_INTERVAL_MS);
@@ -534,8 +591,16 @@ function AppRuntime() {
       if (state.session) {
         // Closed history the server already returned needs no further resume.
         if (closedHistory(state) && state.sessionSnapshotFreshness === 'server') return;
-        if ((resumeOutstanding || state.connection !== 'live') &&
-            Date.now() - lastReconnectAt >= OUTSTANDING_RESUME_RETRY_MS) run(reconnect);
+        if (!resumeOutstanding && state.connection === 'live') {
+          resumeOnAnswer = false;
+          answerResumeSpent = false;
+        } else if (!pending.has(reconnect)) {
+          const paced = Date.now() - lastReconnectAt >= retryPaceMs;
+          if (paced || resumeOnAnswer) {
+            answerResumeSpent = !paced;
+            run(reconnect);
+          }
+        }
       } else if (state.connection !== 'live') run(reconnect);
     }, CONNECT_RETRY_INTERVAL_MS);
     const reconcileGm = window.setInterval(() => {
@@ -564,6 +629,8 @@ function AppRuntime() {
       stopVersionMonitor();
       stopOfflineAuthorityWatch();
       stopClosedGmClaim();
+      stopServerReachability();
+      stopServerSnapshotWatch();
       window.removeEventListener('offline', markOffline);
       window.removeEventListener('online', reconnectNow);
       document.removeEventListener('visibilitychange', reconnectWhenVisible);

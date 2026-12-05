@@ -1,4 +1,4 @@
-import { ClientGuardError } from './clientGuardError';
+import { ClientGuardError, OUTDATED_PRIVATE_VIEW_MESSAGE } from './clientGuardError';
 import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { captainConsentBasis, commissarConsentBasis, commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
@@ -82,7 +82,7 @@ import type { DiseaseOutbreakDetails, CrisisDeliveryPressure, CrisisKind, Crisis
 import { normalizeShuttleManifest } from '@/data/shuttles';
 import { parseShipActionClosures } from './shipActionClosures';
 import { normalizePressDispatch } from './pressDispatchState';
-import { parseArrestPosseCalculation } from './firestore';
+import { parseArrestPosseCalculation, reopenRoleBriefAfterPressClaim } from './firestore';
 import {
   acceptCallableSessionAuthority,
   sessionSnapshotAuthorityFor,
@@ -110,6 +110,7 @@ import {
   GM_ACCESS_PASSWORD_REFUSED_REASON,
   normalizeCommandError,
 } from './commandErrors';
+import { reportServerReachability } from './serverReachability';
 
 /**
  * The client's whole conversation with Firebase about sessions.
@@ -1623,18 +1624,54 @@ export interface ConnectAttemptOptions {
    * moment, but the resume itself is no longer outstanding.
    */
   readonly onResumeAccepted?: () => void;
+  /**
+   * Called when this attempt for a remembered session failed, or its resume
+   * went unanswered for `RESUME_REPLY_WAIT_MS`, so the resume is still
+   * outstanding even if the listeners have already returned the view live
+   * (#666 S3). Only an accepted resume reclaims the seat and releases the
+   * outbox. `'unanswered'` means the call was abandoned and may still be open
+   * on the server, so the app backs its retry off; `'failed'` leaves no call
+   * open.
+   */
+  readonly onResumeUnresolved?: (reason: ResumeUnresolvedReason) => void;
+}
+
+/**
+ * How long a connect attempt waits for its resume reply before it gives up
+ * on it (#666 S3). The SDK's own deadline is 70 s, and while a resume is out
+ * the app starts no other, the outbox waits and a held "Reconnecting" view
+ * stays held. The member feed gives a stalled read the same 15 s.
+ */
+export const RESUME_REPLY_WAIT_MS = 15_000;
+
+export type ResumeUnresolvedReason = 'failed' | 'unanswered';
+
+/** The resume reply did not arrive within `RESUME_REPLY_WAIT_MS`. */
+class ResumeUnansweredError extends Error {
+  constructor() {
+    super('The server did not answer the resume in time.');
+    this.name = 'ResumeUnansweredError';
+  }
 }
 
 /** App-driven retry triggers honor a server retryAfterSeconds for the same session and Firebase UID. */
-export async function connectAutomatically({ onResumeAccepted }: ConnectAttemptOptions = {}): Promise<void> {
-  if (await connectWithRetryPolicy(true)) onResumeAccepted?.();
+export async function connectAutomatically({
+  onResumeAccepted,
+  onResumeUnresolved,
+}: ConnectAttemptOptions = {}): Promise<void> {
+  const outcome = await connectWithRetryPolicy(true);
+  if (outcome === 'accepted') onResumeAccepted?.();
+  else if (outcome === 'failed' || outcome === 'unanswered') onResumeUnresolved?.(outcome);
 }
 
-async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<boolean> {
+type ConnectOutcome = 'accepted' | ResumeUnresolvedReason | 'ended';
+
+async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<ConnectOutcome> {
   const requestGeneration = ++latestConnectAttemptGeneration;
   let attemptedSessionId: string | undefined;
   let attemptedUid: string | undefined;
   let resumeAccepted = false;
+  let markedConnecting = false;
   try {
     if (!window.navigator.onLine) {
       throw new ClientGuardError('Browser is offline.');
@@ -1651,13 +1688,21 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
       const remainingSeconds = Math.max(1, Math.ceil((hold.retryAtMs - Date.now()) / 1_000));
       store.setConnection('offline');
       setConnectRateLimitWait(remainingSeconds);
-      return false;
+      return 'ended';
     }
     if (store.gmInstance && store.gmInstance.uid === attemptedUid &&
         store.gmInstance.sessionId === store.session?.id) {
       store.setGmRecoveryPending(true);
     }
-    store.setConnection('connecting');
+    // A return to the tab on a live view is still a full, unverified resume,
+    // but the view it resumes was live: say so, so the console can hold that
+    // view instead of tearing it down (#666). An attempt that starts while
+    // another is connecting changes nothing (`setConnection` keeps the state).
+    const beforeAttempt = useSessionStore.getState();
+    store.setConnection('connecting', {
+      resumingLiveView: beforeAttempt.session !== null && selectHasLiveServerSnapshot(beforeAttempt),
+    });
+    markedConnecting = true;
     const rememberedSession = store.session;
     if (rememberedSession) {
       // The persisted projection is useful for the first render, but every
@@ -1666,7 +1711,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
       // from inheriting authority from an earlier connection.
       store.setSessionSnapshotFreshness('cache');
       try {
-        const resumed = await resumeRememberedSession(rememberedSession.id);
+        const resumed = await resumeRememberedSessionWithin(rememberedSession.id, RESUME_REPLY_WAIT_MS);
         if (!resumed && useSessionStore.getState().session?.id === rememberedSession.id) {
           throw new ClientGuardError('The server returned a mismatched session identity.');
         }
@@ -1685,7 +1730,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
     }
     if (!await flushPendingCommands()) {
       store.setConnection('offline');
-      return false;
+      return 'ended';
     }
     if (useSessionStore.getState().gmInstance) {
       try {
@@ -1709,16 +1754,21 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
         latest.setConnection('live');
       }
     }
-    return resumeAccepted;
+    return resumeAccepted ? 'accepted' : 'ended';
   } catch (cause) {
-    if (requestGeneration !== latestConnectAttemptGeneration) return false;
+    if (requestGeneration !== latestConnectAttemptGeneration) return 'ended';
     const store = useSessionStore.getState();
-    store.setConnection('offline');
+    // The listeners may have heard from the server and returned the view live
+    // and server-fresh while this resume was out (#666 S3). That view is
+    // current; a resume that failed or went unanswered does not make it
+    // offline. The caller keeps the resume outstanding instead.
+    if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
       isRateLimitedCommandError(cause) &&
       rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause)
     ) store.setCommunicationError(interception(cause));
-    return false;
+    if (attemptedSessionId === undefined) return 'ended';
+    return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
 }
 
@@ -2587,6 +2637,33 @@ async function resumeRememberedSession(sessionId: string): Promise<'accepted' | 
   return applySession(reply.data, sessionId);
 }
 
+/**
+ * A resume whose reply is awaited for at most `waitMs` (#666 S3). After that
+ * the attempt is abandoned: its late reply is never applied and its late
+ * failure is ignored, so neither can undo a state that is newer by then. The
+ * server may still apply the abandoned resume and advance this player's
+ * connection generation; the player's own snapshot carries that generation to
+ * `me`, where a disconnect reads the generation it is fenced on.
+ */
+async function resumeRememberedSessionWithin(
+  sessionId: string,
+  waitMs: number,
+): Promise<'accepted' | 'stale' | false> {
+  const call = commandCallable<{ sessionId: string }, SessionReply>('resumeSession',
+  );
+  const reply = call({ sessionId });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unanswered = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ResumeUnansweredError()), waitMs);
+  });
+  try {
+    const { data } = await Promise.race([reply, unanswered]);
+    return applySession(data, sessionId);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Confirm the entire setup tuple through one replay-safe authoritative command. */
 export async function confirmSetup(setup: SetupConfirmationInput): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
@@ -3344,15 +3421,25 @@ export async function refreshPresence(
     sessionId: string; activeConsoleRoleId?: string | null; instanceId?: string;
   }, { sessionId: string; stationSelectionRequired?: boolean }>('refreshPresence',
   );
-  const reply = await call({
-    sessionId: session.id,
-    ...(instanceId ? { instanceId } : {}),
-    ...(activeConsoleRoleId === undefined ? {} : { activeConsoleRoleId }),
-  });
+  let reply: Awaited<ReturnType<typeof call>>;
+  try {
+    reply = await call({
+      sessionId: session.id,
+      ...(instanceId ? { instanceId } : {}),
+      ...(activeConsoleRoleId === undefined ? {} : { activeConsoleRoleId }),
+    });
+  } catch (cause) {
+    // A refusal is an answer; only a failure with no reply means the server was not reached (#666 BF1).
+    reportServerReachability(!isTransientCommandError(cause));
+    throw cause;
+  }
+  reportServerReachability(true);
   const stationSelectionRequired = reply.data.stationSelectionRequired === true;
   if (stationSelectionRequired && useSessionStore.getState().session?.id === session.id) {
     requireStationReselection(checkpoint);
   }
+  // An accepted Press claim may have dealt a brief this holder missed at the start (#671).
+  if (activeConsoleRoleId === 'press-officer') reopenRoleBriefAfterPressClaim();
 }
 
 /** What one station entry has already won, carried across its retries. */
@@ -7133,11 +7220,12 @@ export async function getWolfAmnestyView(): Promise<WolfAmnestyView> {
       throw new ClientGuardError('The server returned an invalid private amnesty view.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) {
-      throw new ClientGuardError('The session or player authority changed before this private view arrived.');
+      throw new ClientGuardError(OUTDATED_PRIVATE_VIEW_MESSAGE);
     }
     return view;
   } catch (cause) {
-    useSessionStore.getState().setCommunicationError(interception(cause));
+    // #672 N10: a read the authority has moved past is outdated, not a service failure.
+    if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
   }
 }

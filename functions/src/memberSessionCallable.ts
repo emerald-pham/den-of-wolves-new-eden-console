@@ -300,7 +300,9 @@ export function createCurrentMemberSessionReader({ db, projectSession, now = () 
       // Candidate work commits only while the game is active, and the panel
       // reads its workspace only then; a phase change moves the projection itself.
       const splitScope = fleetSplitScope(groups.docs.map(group => group.data()), scope.groupId);
-      const partCandidates = scope.groupId === 'gm' || awaitingPlacement || session.get('phase') !== 'active' ? undefined
+      // #645 S1: an ended role reads no candidate workspace, so its cursor follows none of the part's sites.
+      const partCandidates = scope.groupId === 'gm' || awaitingPlacement || scope.endedRole === true ||
+        session.get('phase') !== 'active' ? undefined
         : partCandidateCursorInput(await tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)), scope.groupId,
           splitScope.fleetGroupVesselIds);
       // #623: the root's updatedAt is the latest write anywhere in the session,

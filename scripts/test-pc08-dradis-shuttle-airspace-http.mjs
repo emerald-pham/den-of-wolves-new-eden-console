@@ -425,10 +425,16 @@ async function currentDockedSample(expectedCount) {
 }
 
 async function verifyFirstSweepEnlargementDuration() {
-  await playerPage.waitForFunction(() => window.__pc08FirstScaleAnimations?.length > 0,
-    null, { timeout: 30000 });
+  // The app keeps one DRADIS mounted across routes, so a return already acquired
+  // behind the stations page is not acquired again when the console opens. Check
+  // the latest stationary first acquisition whose return is still on the plot,
+  // waiting for one only when none has happened yet.
+  await playerPage.waitForFunction(() =>
+    window.__pc08FirstScaleAnimations?.some(capture => capture.contact.isConnected),
+  null, { timeout: 30000 });
   const first = await playerPage.evaluate(() => {
-    const capture = window.__pc08FirstScaleAnimations[0];
+    const capture = window.__pc08FirstScaleAnimations.findLast(entry => entry.contact.isConnected);
+    window.__pc08FirstScaleCheckedId = capture.id;
     const animation = capture.animation;
     return { capturedAt: capture.capturedAt, duration: animation.effect.getComputedTiming().duration,
       currentTime: Number(animation.currentTime), playState: animation.playState,
@@ -445,7 +451,7 @@ async function verifyFirstSweepEnlargementDuration() {
     await playerPage.waitForTimeout(Math.max(0, first.duration - first.currentTime + 80));
   }
   const completed = await playerPage.evaluate(() => {
-    const capture = window.__pc08FirstScaleAnimations[0];
+    const capture = window.__pc08FirstScaleAnimations.find(entry => entry.id === window.__pc08FirstScaleCheckedId);
     const animation = capture.animation;
     return { currentTime: Number(animation.currentTime), playState: animation.playState,
       contactConnected: capture.contact.isConnected,
@@ -540,6 +546,12 @@ async function inspectRenderedPlot(viewport, motion) {
     ? ['0s', '0s'] : ['14s', '23.8s']);
   const compactZoom = playerPage.getByRole('button', { name: 'Zoom into DRADIS panel', exact: true });
   await compactZoom.waitFor({ state: 'visible' });
+  // A new viewport resizes the corner DRADIS through a short CSS transition.
+  // Measure the settled plot, one frame after its labels follow the final size.
+  await playerPage.waitForFunction(() => document.querySelector('.ship-plot')?.getAnimations()
+    .every(animation => animation.playState !== 'running') ?? false);
+  await playerPage.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const rendered = await plot.evaluate(element => {
     const bounds = element.getBoundingClientRect();
     const fontFamily = getComputedStyle(element.querySelector('.contact-plot__origin')).fontFamily;
@@ -897,10 +909,6 @@ try {
     const motionPreference = await import('/src/lib/motionPreference.ts');
     motionPreference.setMotionOverride('system');
     await document.fonts.ready;
-  });
-  await playerPage.evaluate(() => {
-    window.__pc08FirstScaleAnimations.length = 0;
-    window.__pc08FirstScaleCancellations.length = 0;
   });
   await playerPage.getByRole('link', {
     name: 'AEGIS // Wing Commander // HELD BY YOU', exact: true,

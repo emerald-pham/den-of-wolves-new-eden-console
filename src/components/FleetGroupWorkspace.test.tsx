@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
+import { ClientGuardError } from '@/lib/clientGuardError';
+import { CommandFailure } from '@/lib/commandClient';
 const mocks = vi.hoisted(() => ({ read: vi.fn(), send: vi.fn(), confirm: vi.fn(), readNavigation: vi.fn(), share: vi.fn(), transferTaxi: vi.fn(),
   roster: [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'quellon-engineer' }] }));
 vi.mock('@/lib/fleetGroupService', () => ({ createCurrentFleetGroupActions: () => ({
@@ -153,4 +155,247 @@ it('keeps sharing and taxi controls compact, adjacent to their labels, and tappa
   } finally {
     stylesheet.remove();
   }
+});
+
+// #666: a return to the tab resumes a live view, which marks it connecting from cache until the reply. The
+// panel used to unmount for that round trip (its key held the live state), losing focus and re-reading the
+// notes. It now stays mounted, keeps the draft and the focused field, and holds its commands until the
+// reply; a resume that fails still takes it away as before.
+it('keeps the panel, its draft and the focused note field through a resume of a live view, holding its commands until the reply', async () => {
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  const field = screen.getByLabelText('Note to your fleet group');
+  fireEvent.change(field, { target: { value: 'Stay together.' } });
+  field.focus();
+  const reads = mocks.read.mock.calls.length;
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(screen.getByLabelText('Note to your fleet group')).toBe(field);
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue('Stay together.');
+  expect(screen.getByText('Hold here.')).toBeVisible();
+  const send = screen.getByRole('button', { name: 'Send group note' });
+  expect(send).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(send);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh group notes' }));
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.read.mock.calls.length).toBe(reads);
+
+  // A note sent while the tab was away arrives with the refresh that follows the reply, in place.
+  mocks.read.mockResolvedValue({ groupId: 'fleet-2', messages: [
+    { id: 'r1', actorUid: 'bob', text: 'Hold here.', sentAt: '2026-09-30T10:00:00Z' },
+    { id: 'r3', actorUid: 'bob', text: 'Jump at the bell.', sentAt: '2026-09-30T10:05:00Z' }] });
+  act(() => {
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+  });
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(field).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Send group note' })).not.toHaveAttribute('aria-disabled');
+  expect(await screen.findByText('Jump at the bell.')).toBeVisible();
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue('Stay together.');
+  expect(mocks.read.mock.calls.length).toBe(reads + 1);
+});
+
+it('takes the panel away when a resume of a live view fails and leaves the view offline', async () => {
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBeVisible();
+
+  act(() => { useSessionStore.getState().setConnection('offline'); });
+  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(screen.queryByText('Hold here.')).toBeNull();
+});
+
+it('does not open a panel it never showed live, or for another group, while a resume is still unverified', async () => {
+  seed();
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+  const result = render(<FleetGroupWorkspace />);
+  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(mocks.read).not.toHaveBeenCalled();
+  result.unmount();
+
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+    const me = useSessionStore.getState().me!;
+    useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-3' });
+  });
+  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+});
+
+// #666 review S1: a note sent just before leaving the tab can have its reply land while the panel is held.
+// The server committed it, but the service's post-commit liveness guard throws a client guard error because
+// the view is not live. At base the panel remounted and dropped that error silently; a held panel must drop
+// it too, or it tells the player a committed note was not sent. A server refusal still shows.
+function holdForResume() {
+  act(() => {
+    useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+}
+function endResume() {
+  act(() => {
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+  });
+}
+
+it('does not report a committed note as unsent when its reply lands while the panel is held', async () => {
+  let settle: (error: unknown) => void = () => undefined;
+  mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+
+  holdForResume();
+  mocks.read.mockResolvedValue({ groupId: 'fleet-2', messages: [
+    { id: 'r1', actorUid: 'bob', text: 'Hold here.', sentAt: '2026-09-30T10:00:00Z' },
+    { id: 'r2', actorUid: 'alice', text: 'Stay together.', sentAt: '2026-09-30T10:05:00Z' }] });
+  await act(async () => { settle(new ClientGuardError('Wait for the live server session and current fleet group.')); });
+  endResume();
+
+  expect(await screen.findByText('Stay together.', { selector: 'p, li, span, div' })).toBeVisible();
+  expect(screen.queryByText('Wait for the live server session and current fleet group.')).toBeNull();
+});
+
+// Guard, not red: only the client's own liveness guard is dropped while held. A refusal from the server
+// arriving during the hold is still the player's to see.
+it('still shows a server refusal that arrives while the panel is held', async () => {
+  let settle: (error: unknown) => void = () => undefined;
+  mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+
+  holdForResume();
+  await act(async () => { settle(new CommandFailure({ kind: 'conflict', message: 'Your fleet group changed.' } as never)); });
+  endResume();
+  expect(await screen.findByText('Your fleet group changed.')).toBeVisible();
+});
+
+// #666 re-check RS1: only a held panel drops a client guard. On a live panel the same kind of error, here
+// the service's uncertain-result guard after a transport failure, is the player's to see.
+it('still shows a client guard error on a live panel', async () => {
+  mocks.send.mockRejectedValue(new ClientGuardError(
+    'The group action result is uncertain. Retry the exact action while this live context remains current.'));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+
+  expect(await screen.findByText(
+    'The group action result is uncertain. Retry the exact action while this live context remains current.')).toBeVisible();
+});
+
+// #666 review S2: the in-place re-read after a confirmed resume also re-samples the plot, so a shuttle that
+// departed or docked while the player was away shows. Nothing is sampled while the panel is held.
+it('re-samples the plot once after a held panel\'s resume is confirmed, and not while it is held', async () => {
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  await waitFor(() => expect(mocks.readNavigation).toHaveBeenCalled());
+  const samples = mocks.readNavigation.mock.calls.length;
+
+  holdForResume();
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.readNavigation.mock.calls.length).toBe(samples);
+
+  endResume();
+  await waitFor(() => expect(mocks.readNavigation.mock.calls.length).toBe(samples + 1));
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.readNavigation.mock.calls.length).toBe(samples + 1);
+});
+
+// #645 S3: an ended role (the Wolf Commander, or dead and awaiting a re-role) no longer serves a ship,
+// so the server withholds the part's positions. The panel says so plainly instead of promising a
+// sample that never comes, and it does not ask for one.
+it.each([
+  ['the Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }],
+  ['awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }],
+])('tells a member who is %s why ship positions are not shown, without asking for them', async (_state, fields) => {
+  seed();
+  useSessionStore.setState(state => ({ me: { ...state.me!, ...fields } as never }));
+  render(<FleetGroupWorkspace />);
+
+  const positions = await screen.findByRole('region', { name: 'Ship positions' });
+  expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown. ' +
+    'They return when the facilitator gives you a role aboard a ship.');
+  expect(screen.queryByText(/until a fresh server sample arrives/)).not.toBeInTheDocument();
+  expect(mocks.readNavigation).not.toHaveBeenCalled();
+});
+
+// #645 N7 (ended-role round-2 review): a role can end while the stations panel is open. A re-role
+// to Wolf Commander rewrites the member's discovery projection at the same navigation revision,
+// so only the ended state itself can clear the part's plot already on screen. A death deletes the
+// projection as well. Either way the last plot goes, and the panel says why positions are not shown.
+it.each([
+  ['re-roled to Wolf Commander', { replacementRoleId: 'wolf-commander', replacementStatus: null }, false],
+  ['killed and awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }, true],
+])('clears the part\'s plot already on screen when the member is %s', async (_state, fields, projectionDeleted) => {
+  seed(); const result = render(<FleetGroupWorkspace />);
+  const ships = await screen.findByRole('list', { name: 'Current group ships' });
+  expect(ships).toHaveTextContent('1413');
+
+  act(() => {
+    useSessionStore.setState(state => ({
+      me: { ...state.me!, ...fields } as never,
+      ...(projectionDeleted ? { session: { ...state.session!, playerDiscovery: undefined } as never } : {}),
+    }));
+  });
+  result.rerender(<FleetGroupWorkspace />);
+
+  const positions = await screen.findByRole('region', { name: 'Ship positions' });
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Current group ships' })).toBeNull());
+  expect(positions).not.toHaveTextContent('1413');
+  expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown.');
+});
+
+// #645 review F1: SP-O2 keeps a visitor's discovery projection, which names the host ship they are aboard.
+// Its known coordinates are the host's, and the server records a share as coming from the host. A visitor
+// operates no host ship (645-SP-O2, fail closed), so only a member aboard their own role's ship is offered
+// "Share a scanned system".
+// A live craft captain holds the craft's role as a replacement role over their printed one.
+it.each([
+  ['a taxi passenger aboard the QUELLON', { assignedRoleId: 'wing-commander' }],
+  ['a craft captain whose craft is docked at the QUELLON',
+    { assignedRoleId: 'dione-captain', replacementRoleId: 'gorgoneion-captain', replacementStatus: null }],
+])('does not offer %s the host ship\'s share', async (_member, role) => {
+  seed();
+  useSessionStore.setState(state => ({
+    me: { ...state.me!, ...role } as never,
+    session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
+  }));
+  render(<FleetGroupWorkspace />);
+
+  expect(await screen.findByRole('list', { name: 'Current group ships' })).toHaveTextContent('1413');
+  expect(screen.queryByLabelText('Scanned system to share')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Share scanned system' })).toBeNull();
+});
+it('still offers the share to crew aboard their own role\'s ship', async () => {
+  seed();
+  useSessionStore.setState(state => ({
+    session: { ...state.session!, playerDiscovery: { ...state.session!.playerDiscovery!, shipId: 'quellon' } } as never,
+  }));
+  render(<FleetGroupWorkspace />);
+  expect(await screen.findByLabelText('Scanned system to share')).toBeInTheDocument();
 });

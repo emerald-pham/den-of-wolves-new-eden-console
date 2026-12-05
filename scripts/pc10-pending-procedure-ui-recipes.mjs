@@ -27,6 +27,12 @@ const REPAIR_PANELS = Object.freeze({
 const UNVERIFIABLE_GM_CHOICES = new Set([
   'setFacilitatorResponsibility', 'setGmControlsLocked', 'setCandidatePlanCheckpoint',
 ]);
+const UNVERIFIABLE_GM_CHOICE_REASON = 'requires an explicit live GM-authored choice and a source receipt not safely verifiable by this finite recipe';
+/** An unverifiable choice whose blocker is known more exactly than the shared reason (#672). */
+const UNVERIFIABLE_GM_CHOICE_REASONS = Object.freeze({
+  setFacilitatorResponsibility: 'casting window only, and the on-setup scenario has a single GM, so no lane control mounts; ' +
+    'native coverage in scripts/test-gm-facilitator-responsibility.emulator.mjs',
+});
 const CERTIFIED_GM_RECIPES = new Set(['setGmShipConsoleWriteGrant', 'setShipConsoleLock',
   'setFacilitatorCensusNote', 'authorFacilitatorRuleCall']);
 const SOURCE_ALERT_TYPE_BY_ENDPOINT = Object.freeze({
@@ -2095,7 +2101,7 @@ async function planFor({ spec, surface, actor, state, context, target, gmOperati
     return planPressShuttleTransition({ endpoint, surface, actor, state,
       origin: context.pressShuttleOriginAuthority, context, target });
   }
-  if (UNVERIFIABLE_GM_CHOICES.has(endpoint)) return block('requires an explicit live GM-authored choice and a source receipt not safely verifiable by this finite recipe');
+  if (UNVERIFIABLE_GM_CHOICES.has(endpoint)) return block(UNVERIFIABLE_GM_CHOICE_REASONS[endpoint] ?? UNVERIFIABLE_GM_CHOICE_REASON);
   let originalGm;
   if (CERTIFIED_GM_RECIPES.has(endpoint)) {
     try {
