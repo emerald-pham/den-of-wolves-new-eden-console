@@ -2,9 +2,12 @@
 // The console large-text gate once left one folder per scene in the OS temp
 // folder and filled the disk (1,728 folders, 13.9 GiB on 2026-12-04).
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {readdir} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {withViteCacheServer} from './vite-cache-server.mjs';
 
@@ -49,3 +52,32 @@ test('the cache folder is removed when Vite cannot start', async () => {
   assert.equal(ran, false, 'the scene does not run without a server');
   assert.deepEqual(await foldersWith(prefix), [], 'a cache folder outlived the failed start');
 });
+
+// The nested run reports as an ordinary test run, not as a child of this one.
+const childEnv = {...process.env};
+delete childEnv.NODE_TEST_CONTEXT;
+
+// #617: a browser check whose Vite server cannot start must not leave its cache folder behind.
+// Each check runs from an empty working folder, so `resolve('vite.config.ts')` names a missing
+// config and Vite refuses to start before any browser launches; its OS temp folder is private.
+for (const [script, prefix] of [
+  ['console-notices.browser.test.mjs', 'console-notices-vite-'],
+  ['station-reselect-notice.browser.test.mjs', 'station-reselect-vite-'],
+]) {
+  test(`${script} leaves no cache folder when Vite cannot start`, async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'vite-cache-server-test-nostart-'));
+    try {
+      const emptyCwd = join(scratch, 'cwd');
+      const privateTmp = join(scratch, 'tmp');
+      await Promise.all([mkdir(emptyCwd), mkdir(privateTmp)]);
+      const run = spawnSync(process.execPath, ['--test', fileURLToPath(new URL(script, import.meta.url))], {
+        cwd: emptyCwd, encoding: 'utf8', env: {...childEnv, TMPDIR: privateTmp}, timeout: 60_000,
+      });
+      assert.notEqual(run.status, 0, `${script} should fail without a Vite config:\n${run.stdout}${run.stderr}`);
+      assert.deepEqual((await readdir(privateTmp)).filter((name) => name.startsWith(prefix)), [],
+        `${script} left a cache folder after a failed Vite start`);
+    } finally {
+      await rm(scratch, {recursive: true, force: true});
+    }
+  });
+}

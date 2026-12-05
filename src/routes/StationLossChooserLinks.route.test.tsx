@@ -4,7 +4,7 @@
 // to the chooser (#461 story 8), and a link that is not a station choice still
 // never lets that abandoned route claim a station (#618 item 5).
 // Fixture and evidence class: src/test/stationLossReconnect.ts.
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import App from '@/App';
@@ -117,4 +117,22 @@ it('still sends the abandoned station route back to the chooser after the Brief 
   await waitFor(() => expect(window.location.hash).toBe('#/console'), slow);
   expect(screen.getByRole('alert')).toHaveTextContent(STATION_LOSS_NOTICE);
   expect(claims()).toEqual([]);
+}, 60_000);
+
+// #617: the Brief mounts its lazy away-mission workspace, which watches Auth. On a loaded
+// full-suite run that workspace could load before the test moved on, and the fixture's stub Auth
+// then threw and unmounted the app. Here the workspace has loaded and mounted before the test
+// looks, so the Brief must still be on screen.
+it('keeps the Brief open once its lazy away-mission workspace has loaded and mounted', async () => {
+  const user = userEvent.setup();
+  await reloadIntoChooser();
+  useSessionStore.getState().setRoleBrief(scientistBrief);
+  await enterLink(user, 'Open private brief');
+  await waitFor(() => expect(window.location.hash).toBe('#/brief'), slow);
+  await screen.findByRole('heading', { level: 1, name: scientistBrief.roleName }, slow);
+
+  await act(async () => { await import('@/components/AwayMissionLifecycleWorkspace'); });
+
+  expect(screen.getByRole('heading', { level: 1, name: scientistBrief.roleName })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Return to station catalog' })).toBeInTheDocument();
 }, 60_000);

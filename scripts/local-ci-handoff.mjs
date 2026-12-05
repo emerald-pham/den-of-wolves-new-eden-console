@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = '4fbfd681d44dd207290bbf441a50d2c72729eb4eb4c206dcb2d0fbc9228a9627';
+const SUPPORTED_CI_FINGERPRINT = '37f18f947f40d57826fc55a9b5183415b4a5496415bbff47f2b20cec9d44a7f5';
 
 function fail(message) {
   throw new Error(message);
@@ -364,6 +364,7 @@ function buildCohort(profile, platform = process.platform) {
     step('Automerge contracts', process.execPath, ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs']),
     step('Tooling script contracts', process.execPath, [
       '--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs',
+      'scripts/vite-cache-server.test.mjs',
     ]),
   ];
 
