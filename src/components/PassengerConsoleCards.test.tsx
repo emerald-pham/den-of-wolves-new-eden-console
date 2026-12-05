@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import FleetConsoleWorkspace from './FleetConsoleWorkspace';
@@ -117,5 +117,55 @@ describe('a taxi passenger\'s maintenance cycle (#645 round 2)', () => {
     expect(within(cycle).getByRole('button', { name: 'Begin Maintenance Cycle: Cycle 4' })).toBeEnabled();
     expect(within(cycle).queryByText(/Maintenance unavailable/)).not.toBeInTheDocument();
     expect(cycle).toHaveTextContent('No shuttles docked.');
+  });
+});
+
+describe('a taxi passenger\'s command records (#645 round 2)', () => {
+  // The Admiral's directives page said none were published: the record is the AEGIS part's, not in the session.
+  it('says the AEGIS fleet directives are unavailable aboard the Shepherd and offers no publication', () => {
+    seat('admiral', aboard('shepherd'));
+    openConsole('aegis', 'admiral');
+    fireEvent.click(screen.getByRole('button', { name: 'Fleet directives' }));
+
+    const directives = screen.getByRole('region', { name: 'Admiral policy and defence coordination' });
+    expect(within(directives).getByText(`Fleet directives unavailable ${away('AEGIS')}`)).toBeVisible();
+    expect(directives).not.toHaveTextContent('No fleet directives published');
+    for (const field of within(directives).getAllByRole('textbox')) expect(field).toBeDisabled();
+  });
+
+  // The P.D.F. Colonel's escort wing read four of four fighters, not launched and no losses: printed defaults.
+  it('says the PDF Escort Fighter Wing readings are unavailable aboard the Shepherd', () => {
+    seat('refinery-124-pdf-colonel', aboard('shepherd'));
+    openConsole('refinery-124', 'refinery-124-pdf-colonel');
+
+    const wing = screen.getByRole('region', { name: 'PDF Escort Fighter Wing' });
+    for (const label of ['Fighters remaining', 'Launch state', 'Medium Range', 'Short Range', 'Wing losses']) {
+      expect(reading(wing, label)).toBe('Unavailable');
+    }
+    expect(within(wing).getByText(`Escort wing unavailable ${away('Refinery 124')}`)).toBeVisible();
+  });
+
+  // The President's ledger read 0 of 8 political capital, no crisis and no ship to visit: the Dione's records.
+  it('says the President\'s Dione ledger, visits and record are unavailable aboard the Shepherd', () => {
+    seat('dione-president', aboard('shepherd'));
+    openConsole('dione', 'dione-president');
+
+    const ledger = screen.getByRole('region', { name: 'Political capital ledger' });
+    expect(within(ledger).getByText(`Political capital unavailable ${away('Dione')}`)).toBeVisible();
+    expect(ledger).not.toHaveTextContent(/\d+ \/ 8|No resolved crisis|No political capital activity/);
+    const visit = screen.getByRole('region', { name: 'Presidential visit' });
+    expect(within(visit).getByText(`Presidential visit unavailable ${away('Dione')}`)).toBeVisible();
+    expect(visit).not.toHaveTextContent('No active ship has unrest to reduce.');
+    const workspace = screen.getByRole('region', { name: 'President workspace' });
+    expect(workspace).not.toHaveTextContent('No President actions recorded');
+    expect(within(workspace).getByRole('textbox', { name: 'Decision record' })).toBeDisabled();
+  });
+
+  it('keeps the President\'s ledger for a President aboard the Dione', () => {
+    seat('dione-president', aboard('dione', 'fleet-1'));
+    openConsole('dione', 'dione-president');
+
+    expect(screen.getByRole('region', { name: 'Political capital ledger' })).toHaveTextContent('0 / 8');
+    expect(screen.queryByText(/unavailable aboard the/)).not.toBeInTheDocument();
   });
 });
