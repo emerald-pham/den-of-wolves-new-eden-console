@@ -117,6 +117,7 @@ import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
+import { fleetGroupPartName } from '@/lib/fleetPartName';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage } from '@/lib/commandClient';
 // #596: support is named as the Battle Sheet names it when its operator assigns the hits.
@@ -3051,7 +3052,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     >
                       <option value="">Select a fleet group</option>
                       {wolfThreatGroupIds.map((groupId) => (
-                        <option key={groupId} value={groupId}>{groupId}</option>
+                        <option key={groupId} value={groupId}>
+                          {fleetGroupPartName(groupId, session.shipFleetGroupIds, session.activeVesselIds)}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -5212,7 +5215,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <div>
                     <dt>Scheduled pressure</dt>
                     <dd>
-                      {wolfActionReceipt.coordinate} // {wolfActionReceipt.groupId} // eligible after
+                      {wolfActionReceipt.coordinate} // {fleetGroupPartName(wolfActionReceipt.groupId,
+                        session?.shipFleetGroupIds, session?.activeVesselIds)} // eligible after
                       {' '}cycle {wolfActionReceipt.dueCycle} starts
                     </dd>
                   </div>
