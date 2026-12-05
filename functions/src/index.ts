@@ -28843,12 +28843,15 @@ async function readWolfLapsedOperatorUids(
  * #596 (596-A3, 0.5.97): every player a boarding choice could wait for whose presence the server
  * ended after the 45 s lease lapsed, read in the caller's transaction. A seated role holder counts
  * once the presence sweep opened their seat (596-A2); a replacement-role holder has no seat, so once
- * the sweep marked them disconnected (Leave clears the replacement role, and Kick is handled apart).
- * A missing seat record names no one. It includes the Battle Sheet operator's lapsed holders.
+ * the sweep marked them disconnected. Leave clears the replacement role; Kick also marks them
+ * disconnected, so a kicked holder counts as lapsed too and their line reads as a lost fleet link
+ * (review N7). A missing seat record names no one. It includes the Battle Sheet operator's lapsed holders.
  */
 /**
  * #596 (596-A3): a replacement-role holder (Wolf Commander, Rosal Militia Leader) has no seat, so they
- * lapse once the presence sweep marked them disconnected. Leave clears the role instead.
+ * lapse once the presence sweep (or a facilitator's Kick) marked them disconnected. Leave clears the
+ * role instead. A callable can act in the seconds between the sweep and the reconcile it triggers;
+ * a holder who returns inside that window can find their stage open again (596-A3, review N9).
  */
 function isLapsedReplacementHolder(player: DocumentSnapshot | undefined): boolean {
   return !!player && player.get('role') === 'player' && typeof player.get('replacementRoleId') === 'string' &&
