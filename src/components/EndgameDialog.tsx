@@ -4,6 +4,7 @@ import type { CandidateDebriefPathStep, GameSession, SessionDebriefSnapshot } fr
 import { beginSessionDebrief, closeSession } from '@/lib/sessionService';
 import { parseSessionDebrief } from '@/lib/sessionDebriefParser';
 import FocusDialog from './FocusDialog';
+import { fleetGroupPartName } from '@/lib/fleetPartName';
 import './EndgameDialog.css';
 
 function endgameCopy(session: GameSession): string {
@@ -44,9 +45,6 @@ function readableId(value: string): string {
   return phrase ? `${phrase[0]!.toUpperCase()}${phrase.slice(1)}` : phrase;
 }
 
-function readableGroupId(value: string): string {
-  return readableId(value).replace(/\b[a-z]\b/g, letter => letter.toUpperCase());
-}
 
 function gmOnly(entry: { readonly audience?: 'members' | 'gm' }): string {
   return entry.audience === 'gm' ? ' (GM only)' : '';
@@ -71,7 +69,10 @@ const CANDIDATE_DESTINATIONS: Readonly<Record<NonNullable<SessionDebriefSnapshot
   N: 'Ancient Jump Ring', O: 'Deep Nebula', P: 'New Eden Station',
 };
 
-function CandidateSummary({ snapshot }: { readonly snapshot: SessionDebriefSnapshot }) {
+function CandidateSummary({ snapshot, session }: {
+  readonly snapshot: SessionDebriefSnapshot;
+  readonly session: Pick<GameSession, 'shipFleetGroupIds' | 'activeVesselIds'>;
+}) {
   const candidate = snapshot.candidate;
   if (!candidate) return null;
   const destination = CANDIDATE_DESTINATIONS[candidate.code];
@@ -81,7 +82,9 @@ function CandidateSummary({ snapshot }: { readonly snapshot: SessionDebriefSnaps
       <h3>{destination} route</h3>
       {candidate.groups.map((group, index) => (
         <article className="endgame-debrief__group" key={group.groupId ?? `entitled-group-${index}`}>
-          <h4>{group.groupId ? `Group ${readableGroupId(group.groupId)}` : 'Your fleet'}</h4>
+          {/* #645: the facilitator reads each part by its ships, never by its group id. */}
+          <h4>{group.groupId
+            ? fleetGroupPartName(group.groupId, session.shipFleetGroupIds, session.activeVesselIds) : 'Your fleet'}</h4>
           <section aria-label="Candidate requirements">
             <h5>Requirements</h5>
             {group.requirements.length > 0 ? (
@@ -230,7 +233,7 @@ export default function EndgameDialog() {
           </p>}
           {snapshot && <>
             <p className="endgame-debrief__result">Server result // {readableId(snapshot.result)} // Cycle {snapshot.cycle}</p>
-            <CandidateSummary snapshot={snapshot} />
+            <CandidateSummary snapshot={snapshot} session={session} />
             <SurvivorSummary snapshot={snapshot} />
           </>}
           {canBegin && <button className="cic-action-button cic-action-button--confirm" type="button"
