@@ -1,5 +1,5 @@
-import { beforeEach, expect, it } from 'vitest';
-import type { Firestore, DocumentSnapshot } from 'firebase-admin/firestore';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { Timestamp, type Firestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
 const pausedAt = '2026-10-03T01:00:00.000Z';
@@ -118,4 +118,38 @@ it('admits the caller before it reads the connected members, so a refused caller
     {path:'sessions/s1/players/u1',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
     {path:'sessions/s1/players/u2',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
   ]);
+});
+it('decides presence for the members read on the clock the admission uses: stale by age reads no member, fresh when read clears (#666 N1)', async () => {
+  // Presence is a Firestore Timestamp in production; the lease is 45 s. The clock is faked so the members read can take time.
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    vi.setSystemTime(Date.parse('2026-10-03T01:10:00.000Z'));
+    let queryMs = 0;
+    const memberQueries: unknown[] = [];
+    const members = createTurnInterstitialHandler({db,
+      requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
+      serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z'),
+      connectedMemberRecords:async(tx:unknown)=>{memberQueries.push(tx);vi.setSystemTime(Date.now()+queryMs);
+        return ['sessions/s1/players/u1','sessions/s1/players/u9'];}} as unknown as Parameters<typeof createTurnInterstitialHandler>[0]);
+    // Last seen 46 s ago: refused as stale before any other member's record is read.
+    docs['sessions/s1/players/u9'] = {connected:true,lastSeenAt:Timestamp.fromMillis(Date.now()-46_000)};
+    await expect(members(request({requestId:'probe'},'u9'))).rejects.toMatchObject({code:'permission-denied',
+      message:'Reconnect before clearing the cycle briefing.',details:{commandError:'unauthorized',admissionDenial:'stale-presence'}});
+    expect(memberQueries).toEqual([]);
+    expect(writes).toEqual([]);
+    // Last seen 44 s ago when the clear reads it; the members read then takes 2 s. The clear is admitted on the same clock and marks the members.
+    vi.setSystemTime(Date.parse('2026-10-03T01:10:00.000Z'));
+    docs['sessions/s1/players/u9'] = {connected:true,lastSeenAt:Timestamp.fromMillis(Date.now()-44_000)};
+    queryMs = 2_000;
+    const result = await members(request({},'u9'));
+    expect(result.status).toBe('cleared');
+    expect(result.turnPhase.teamPhaseEndsAt).toBe('2026-10-03T01:15:00.000Z');
+    expect(memberQueries).toHaveLength(1);
+    expect(writes.filter(w=>w.path.startsWith('sessions/s1/players/'))).toEqual([
+      {path:'sessions/s1/players/u1',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+      {path:'sessions/s1/players/u9',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
