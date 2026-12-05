@@ -119,6 +119,8 @@ export async function retryInFreshProcesses({ label, maxAttempts, directory, run
           try { miss = JSON.parse(await readFile(missPath, 'utf8')); } catch { throw error; }
           throw new DicePreconditionMiss(miss.precondition, miss.dice);
         }
+        const recorded = await readFile(missPath, 'utf8').then(() => true, () => false);
+        if (recorded) throw new Error(`${label}: attempt ${attempt} recorded a dice precondition miss but exited 0.`);
       },
       onMiss: ({ attempt, precondition }) => console.log(`[dice] ${label}: attempt ${attempt} of ${maxAttempts}, ` +
         `precondition not met (${precondition}); starting a fresh attempt.`),
