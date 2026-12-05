@@ -47,7 +47,8 @@ vi.mock('node:crypto', async (importOriginal) => ({ ...await importOriginal(), .
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => testState.db,
   FieldValue: { serverTimestamp: () => 'server-time', delete: () => 'field-delete' },
-  Timestamp: { now: () => ({ toMillis: () => Date.now() }) } }));
+  // A class, so presence checks can tell a stored lease (`instanceof Timestamp`) from a stale value.
+  Timestamp: class MockTimestamp { static now() { return { toMillis: () => Date.now() }; } } }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },

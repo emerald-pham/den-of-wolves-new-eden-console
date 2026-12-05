@@ -49,7 +49,8 @@ vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => mock.db,
   FieldValue: { serverTimestamp: () => 'server-time' },
-  Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
+  // A class, so presence checks can tell a stored lease (`instanceof Timestamp`) from a stale value.
+  Timestamp: class MockTimestamp { static now() { return { toMillis: () => Date.now() }; } },
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
