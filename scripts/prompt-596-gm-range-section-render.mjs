@@ -244,6 +244,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-gm-range-section-render'
       decisionSummary: { ...summary, battleSheetOperator: 'executive-officer',
         range: { range: 'short-range', status: 'pending', actors: [{ uid: eo.localId, connected: false }],
           actionCount: 0, reason: 'automatic-progress-pending' } },
+      // The 0.5.97 server names the support-only wait beside the summary (#596 review S3).
+      decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' },
       rangeSupportChoices: { 'short-range': { highwall: used('highwall') } },
       fighterRangeChoices: { 'short-range': { 'fighter-wing-alpha': { type: 'wolf-fighter-range-action-choice',
         status: 'committed', sourceId: 'fighter-wing-alpha', range: 'short-range', turn: real.turn, attackId,
@@ -273,6 +275,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-gm-range-section-render'
     await driver.stateRef.update({
       currentStep: 'boarding',
       decisionSummary: summary,
+      decisionSummaryRangeReason: null,
       rangeDecisions: {
         'long-range': { status: 'committed', range: 'long-range', actorUid: eo.localId, actorRoleId: 'executive-officer',
           requestId: randomUUID(), actionIds: ['aegis-missile-launchers-long'], weaponActionIds: ['aegis-missile-launchers-long'],
