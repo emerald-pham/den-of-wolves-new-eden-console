@@ -6098,3 +6098,79 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #645 (0.5.97 typography review M1): a passenger, berthed on the Shepherd in another part of the
+// fleet, sees their own ship's jump drive say its controls are unavailable aboard the Shepherd.
+// At 320 px with 200% text that notice split "UNAVAILABL / E" in both engines. Checked on the
+// AEGIS Admiral console at 320 and 390 px with 200% text: the notice is shown and keeps whole words.
+const PASSENGER_BERTH = {groupId: 'fleet-2', fleetGroupVesselIds: ['shepherd'], shipId: 'shepherd', currentCoordinate: '1413',
+  knownCoordinates: ['0000', '1413'], knownSystems: {'system-01': '0000', 'system-02': '1413'}, pursuitDistance: 1,
+  pursuitValue: 3, navigationLogs: [], revision: 4};
+const PASSENGER_ADMIRAL = (() => {
+  const state = preparedSession('admiral');
+  Object.assign(state.session, {currentTurn: 4, chartId: 'A', fleetPartitionRevision: 2,
+    activeRoleIds: [...new Set([...state.session.activeRoleIds, 'shepherd-captain'])],
+    activeVesselIds: [...new Set([...state.session.activeVesselIds, 'refinery-124'])]});
+  state.me.fleetGroupId = 'fleet-2';
+  return {name: 'passenger-admiral', route: '/ships/aegis/roles/admiral', state, ready: '.app-header',
+    live: {session: {playerDiscovery: PASSENGER_BERTH}}};
+})();
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones with 200% text, a passenger's jump-drive notice keeps whole words (#645, #617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        await withConsolePage(PASSENGER_ADMIRAL, viewport, async (page) => {
+          await applyLiveState(page, PASSENGER_ADMIRAL.live);
+          const at = `${engineName} ${viewport.width}px`;
+          const notice = page.locator('.jump-drive__notice.jump-drive__away').first();
+          try { await notice.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the passenger jump-drive notice is not shown`); return;
+          }
+          await notice.scrollIntoViewIfNeeded();
+          await notice.screenshot({path: `${EVIDENCE}/passenger-jump-notice-${engineName}-${viewport.width}-root32.png`});
+          const splits = unhyphenatedSplits(await measureWordBreaks(page, '.jump-drive__away', '.jump-drive'));
+          problems.push(...splits.map((entry) => `${at}: ${shownSplit(entry)}`));
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.97 typography review S1): at 320 px with 200% text the election and President
+// office titles stopped at 6.5vw, their default-text size there, so each title read smaller
+// than the eyebrow above it. On a 320 px phone with 200% text each title is at least the
+// eyebrow's size and keeps PRESIDENTIAL and PRESIDENT'S whole; at default text on 320 and
+// 390 px phones each title keeps its 1.3rem (20.8px).
+const OFFICE_TITLES = [
+  {target: ELECTION_OFFICE, header: '.election-office__header'},
+  {target: PRESIDENT_PAGES[0], header: '.president-office__header'},
+];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, the election and President office titles grow with 200% text to at least the eyebrow's size, keep whole words, and keep 1.3rem at default text (#617)`,
+    async () => {
+      const problems = [];
+      for (const {target, header} of OFFICE_TITLES) {
+        for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [PHONE, '16px']]) {
+          await withConsolePage({...target, ready: `${header} h1`}, viewport, async (page) => {
+            const at = `${engineName} ${target.name} ${viewport.width}px root ${rootFontSize}`;
+            const sizes = await page.evaluate((selector) => {
+              const size = (element) => parseFloat(getComputedStyle(element).fontSize);
+              const box = document.querySelector(selector);
+              return {title: size(box.querySelector('h1')), eyebrow: size(box.querySelector('.eyebrow'))};
+            }, header);
+            if (rootFontSize === '32px') {
+              await page.locator(`${header} h1`).screenshot({path: `${EVIDENCE}/office-title-${target.name}-${engineName}-${viewport.width}-root32.png`});
+              if (sizes.title + 0.05 < sizes.eyebrow) problems.push(`${at}: the title is ${sizes.title}px, under the eyebrow's ${sizes.eyebrow}px`);
+              problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h1', header)).map((entry) => `${at}: ${shownSplit(entry)}`));
+            } else if (Math.abs(sizes.title - 20.8) > 0.05) {
+              problems.push(`${at}: the title is ${sizes.title}px at default text, not 20.8px`);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}

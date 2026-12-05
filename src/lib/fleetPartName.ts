@@ -19,6 +19,12 @@ export function fleetPartHeading(partShipIds: readonly string[] | undefined): st
     : `Your part of the fleet: ${fleetPartShipNames(partShipIds)}`;
 }
 
+/** Ships in the catalog's order, then any the catalog does not know, as given. */
+function inCatalogOrder(shipIds: readonly string[]): readonly string[] {
+  return [...SHIPS.map((ship) => ship.id).filter((id) => shipIds.includes(id)),
+    ...shipIds.filter((id) => !SHIPS.some((ship) => ship.id === id))];
+}
+
 type FleetGroupPart = { readonly kind: 'whole' } | { readonly kind: 'unknown' }
   | { readonly kind: 'ships'; readonly shipIds: readonly string[] };
 
@@ -32,8 +38,7 @@ function fleetGroupPart(
   const part = inPlay.filter((shipId) => shipFleetGroupIds?.[shipId] === groupId);
   if (part.length === 0) return { kind: 'unknown' };
   if (part.length === inPlay.length) return { kind: 'whole' };
-  return { kind: 'ships', shipIds: [...SHIPS.map((ship) => ship.id).filter((id) => part.includes(id)),
-    ...part.filter((id) => !SHIPS.some((ship) => ship.id === id))] };
+  return { kind: 'ships', shipIds: inCatalogOrder(part) };
 }
 
 /**
@@ -82,4 +87,15 @@ export function fleetGroupReaderName(
   if (!part) return 'The whole fleet';
   if (groupId !== reader.fleetGroupId || part.length === 0) return 'Another part of the fleet';
   return `Your part of the fleet: ${fleetPartShipNames(part)}`;
+}
+
+/**
+ * The facilitator's name for a part given its ships (#672): "Part with AEGIS and Dione" in the
+ * catalog's ship order, "Whole fleet" when the part holds every ship in play, and "Part of the
+ * fleet" when it holds none.
+ */
+export function fleetPartNameFromShips(partShipIds: readonly string[], wholeFleet: boolean): string {
+  if (partShipIds.length === 0) return 'Part of the fleet';
+  if (wholeFleet) return 'Whole fleet';
+  return `Part with ${fleetPartShipNames(inCatalogOrder(partShipIds))}`;
 }

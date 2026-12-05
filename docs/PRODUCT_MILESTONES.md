@@ -1906,3 +1906,44 @@ rollback, the #672 relay and #666 notes), the test history and the native
 rerun-or-waiver record are in the
 [0.5.96 execution record](RELEASE_0_5_96_EXECUTION_RECORD.md). Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
+
+### Release 0.5.97 candidate — 2026-12-05
+
+Version 0.5.97 is built as one integration branch
+(`integration/release-0597-20261205`) on the live 0.5.96 release. It ships:
+
+- A Wolf attack no longer stalls on a lapsed Admiral or Executive Officer:
+  locked dice can be released and the boarding rerolls and Enriched Warheads
+  go on (the boarding wait, moved from 0.5.96). A boarding or targeting no
+  longer waits for any lapsed player, and every player and the GM read which
+  choice was lost (a rules change: `lapseResults` on the member attack view);
+  a lapsed crew defends with every available team, provisional pending the
+  owner. The GM console names a range waiting for support hits (#596).
+- Wolf attack screens, the DRADIS and the GM lines show local clock times and
+  name ships and steps instead of ids (#617).
+- Consoles for a ship the player is not aboard say what is unavailable and
+  why; a taxied player sees the ship they are aboard and is berthed home at a
+  rejoin; split-fleet part checks on the craft repairs, the Fighter Ace, the
+  sibling shuttle actions and the P.D.F. Escort Wing and Maliades launches
+  (#645).
+- The cycle briefing clear admits its caller before it reads the members
+  (#666, the 0.5.96 security review's N1).
+- Large text on phones across the consoles, the President and election
+  offices, the changelog, `/brief`, the ration table and the GM instances
+  module, and the relay record names parts by their ships (#617, #672).
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+The lanes' independent risk reviews and the passenger parity check are
+recorded with their approved heads. The release security review is APPROVED
+WITH NOTES on `f12710aaf`. The release typography review found two items
+(CHANGES REQUIRED on `eeacb8666`), both fixed test-first; its verdict is
+pending the reviewer's delta check. Per-lane heads, the deploy and rollback notes (the #596
+rules floor, the #645 Functions-only refusals and old-tab behaviour, the #666
+rollback), the test history and the native rerun-or-waiver record are in the
+[0.5.97 execution record](RELEASE_0_5_97_EXECUTION_RECORD.md). The local CI
+mirror passed; in the native record, four runners failed their one rerun on
+dice or timing and are stopped for the coordinator's decision. The typography
+review judged the #617 live large-text failure flaky and not caused by this
+release. Exact-commit
+CI, deployment and gameplay on the live site are not yet verified.

@@ -153,3 +153,105 @@ it('decides presence for the members read on the clock the admission uses: stale
     vi.useRealTimers();
   }
 });
+it('reads the connected members only for a clear that will commit, so an admitted member refused after admission reads and locks no member record (#666)', async () => {
+  // The connected-members query is the clear's only collection read; it records each transaction that runs it.
+  const memberQueries: unknown[] = [];
+  const members = createTurnInterstitialHandler({db,
+    requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
+    serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z'),
+    connectedMemberRecords:async(tx:unknown)=>{memberQueries.push(tx);return ['sessions/s1/players/u1','sessions/s1/players/u2'];}} as unknown as Parameters<typeof createTurnInterstitialHandler>[0]);
+  const refusal = async (pending: Promise<unknown>) => {
+    try { await pending; } catch (error) {
+      const e = error as {code?: unknown; message?: unknown; details?: unknown};
+      return {code:e.code,message:e.message,details:e.details};
+    }
+    throw new Error('The clear was not refused.');
+  };
+  const briefingChanged = {code:'failed-precondition',message:'The cycle briefing changed.',details:{commandError:'stale-revision'}};
+  // Each state leaves the named hold held, and the caller (u1) is a connected, unkicked member the receipt admits.
+  const refused: Array<readonly [string, (d: typeof docs) => void, Record<string,unknown>, Record<string,unknown>]> = [
+    ['a stale expectedPausedAt for the held cycle', () => {}, {expectedPausedAt:'2026-10-03T01:00:01.000Z'}, briefingChanged],
+    ['a game not in play while its hold reads held', d => { d['sessions/s1']!.phase = 'debrief'; }, {},
+      {code:'failed-precondition',message:'Inactive',details:undefined}],
+    ['a cycle that moved on while its old hold still reads held', d => {
+      d['sessions/s1']!.currentTurn = 3; d['sessions/s1']!.turnPhase = {...original,turn:3}; }, {}, briefingChanged],
+    ['a missing session document', d => { delete d['sessions/s1']; }, {},
+      {code:'not-found',message:'No such session.',details:undefined}],
+    ['a request id bound to another member while the hold is held', d => {
+      d['sessions/s1/commandReceipts/clear1'] = {fingerprint:{action:'clear-turn-interstitial',sessionId:'s1',requestId:'clear1',
+        actorUid:'u2',instanceId:null,expectedRevision:2,payload:{pausedAt}},result:{status:'cleared'},createdAt:'server-time'}; }, {},
+      {code:'permission-denied',message:'This cycle briefing clear request belongs to a different actor.',details:{commandError:'unauthorized'}}],
+    ['a clock not paused for this briefing', d => {
+      d['sessions/s1']!.turnPhase = {...original,timerPause:{...original.timerPause,reason:'empty-session'}}; }, {},
+      {code:'failed-precondition',message:'Clear the current briefing before resuming the clock.',details:{commandError:'stale-revision'}}],
+  ];
+  const start = structuredClone(docs);
+  for (const [state, arrange, overrides, expected] of refused) {
+    docs = structuredClone(start); arrange(docs); const before = structuredClone(docs);
+    memberQueries.length = 0; writes = [];
+    // The refusal is the one the handler gave before this change, with or without the members dependency wired.
+    expect.soft(await refusal(handler(request(overrides))), state).toEqual(expected);
+    expect.soft(await refusal(members(request(overrides))), state).toEqual(expected);
+    expect.soft(memberQueries, state).toEqual([]);
+    expect.soft(writes, state).toEqual([]);
+    expect.soft(docs, state).toEqual(before);
+  }
+  // The same member's current clear of the held briefing still reads the members once, in its own transaction, and marks them.
+  docs = structuredClone(start); memberQueries.length = 0; writes = [];
+  expect(await members(request())).toEqual({status:'cleared',cycle:2,pausedAt,turnPhase:{turn:2,teamPhaseEndsAt:'2026-10-03T01:15:00.000Z',
+    openAirspaceEndsAt:'2026-10-03T01:30:00.000Z',airspace:{state:'restricted',tickerActive:true,pressAccess:false}}});
+  expect(memberQueries).toHaveLength(1);
+  expect(writes.filter(w=>w.path.startsWith('sessions/s1/players/'))).toEqual([
+    {path:'sessions/s1/players/u1',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+    {path:'sessions/s1/players/u2',data:{cycleBriefingCleared:{cycle:2,pausedAt}}},
+  ]);
+});
+it('lets every kind of admitted member clear the held briefing, marking each connected member once, and an exact retry reads no member (#666)', async () => {
+  // The clear's actor row is the active-member path: any connected, unkicked member with fresh (or no) presence, whatever its role.
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    const at = Date.parse('2026-10-03T01:10:00.000Z');
+    const fresh = () => Timestamp.fromMillis(at - 5_000);
+    const clearers: Array<readonly [string, Record<string,unknown>]> = [
+      ['a seated player', {role:'player',connected:true,lastSeenAt:fresh()}],
+      ['a legacy record with no presence', {role:'player',connected:true}],
+      ['a player whose kickedAt is null', {role:'player',connected:true,lastSeenAt:fresh(),kickedAt:null}],
+      ['a GM', {role:'gm',connected:true,lastSeenAt:fresh()}],
+      ['an observer', {role:'observer',connected:true,lastSeenAt:fresh()}],
+      ['a member awaiting a re-role', {role:'player',connected:true,lastSeenAt:fresh(),replacementRoleId:null,replacementStatus:'awaiting-re-role'}],
+      ['a member mid re-role', {role:'player',connected:true,lastSeenAt:fresh(),replacementRoleId:'dione-president',replacementStatus:'pending'}],
+      ['the Wolf Commander', {role:'player',connected:true,lastSeenAt:fresh(),replacementRoleId:'wolf-commander',replacementStatus:'active'}],
+      ['a split-fleet member in the other part', {role:'player',connected:true,lastSeenAt:fresh(),fleetGroupId:'fleet-2'}],
+      ['an escaping member', {role:'player',connected:true,lastSeenAt:fresh(),escapeState:{status:'pending'}}],
+      ['a console holder', {role:'player',connected:true,lastSeenAt:fresh(),activeConsoleRoleId:'dione-president'}],
+    ];
+    const memberQueries: unknown[] = [];
+    const members = createTurnInterstitialHandler({db,
+      requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
+      serverTimestamp:()=> 'server-time',now:()=>at,
+      connectedMemberRecords:async(tx:unknown)=>{memberQueries.push(tx);
+        return Object.keys(docs).filter(p=>p.startsWith('sessions/s1/players/')&&docs[p]!.connected===true);}} as unknown as Parameters<typeof createTurnInterstitialHandler>[0]);
+    const cleared = {status:'cleared',cycle:2,pausedAt,turnPhase:{turn:2,teamPhaseEndsAt:'2026-10-03T01:15:00.000Z',
+      openAirspaceEndsAt:'2026-10-03T01:30:00.000Z',airspace:{state:'restricted',tickerActive:true,pressAccess:false}}};
+    const start = structuredClone(docs);
+    for (const [who, record] of clearers) {
+      vi.setSystemTime(at);
+      docs = {...structuredClone(start),'sessions/s1/players/u9':record}; writes = []; memberQueries.length = 0;
+      expect.soft(await members(request({requestId:'probe'},'u9')), who).toEqual(cleared);
+      expect.soft(memberQueries, who).toHaveLength(1);
+      expect.soft(writes.filter(w=>w.path.startsWith('sessions/s1/players/')), who).toEqual(
+        ['u1','u2','u9'].map(uid=>({path:`sessions/s1/players/${uid}`,data:{cycleBriefingCleared:{cycle:2,pausedAt}}})));
+      // The same request again replays the clear: no write and no member read.
+      writes = [];
+      expect.soft(await members(request({requestId:'probe'},'u9')), who).toEqual(cleared);
+      expect.soft(writes, who).toEqual([]);
+      expect.soft(memberQueries, who).toHaveLength(1);
+      // Another member's clear of the now-cleared hold answers with that clear: no write and no member read.
+      expect.soft(await members(request({requestId:'second'},'u1')), who).toEqual(cleared);
+      expect.soft(writes, who).toEqual([]);
+      expect.soft(memberQueries, who).toHaveLength(1);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
