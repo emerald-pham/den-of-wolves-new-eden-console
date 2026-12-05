@@ -864,7 +864,7 @@ it.each([false, true])('preserves semantic system colors with damage=%s and vary
       if (last) article.querySelector('dl')!.append(condition);
       for (const label of article.querySelectorAll('dt')) {
         expect(getComputedStyle(label).color).toBe(
-          label.textContent === 'If Damaged' ? 'var(--cic-danger)' : 'var(--cic-amber)',
+          label.textContent === 'If Damaged' ? 'var(--cic-danger-text)' : 'var(--cic-amber)',
         );
         expect(getComputedStyle(label).fontSize).toBe('0.75rem');
       }

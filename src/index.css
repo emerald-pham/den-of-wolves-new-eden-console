@@ -6224,6 +6224,22 @@ body {
   margin-top: 0.45rem;
 }
 
+/* Enlarged text on phones (ticket 617): the list's insets and the bullet indent stop at their
+   default-text size, and entry text stops at 6vw, so the changelog's longest words
+   (RESPONSIBILITIES, FACILITATOR'S,) fit a 320px phone at 200% text and the bounded list
+   never scrolls sideways. Each min() equals its rem value at the default text size. */
+@media (max-width: 42rem) {
+  .settings-changelog__entries { padding-inline: min(0.75rem, 12px); }
+  .settings-changelog__progress {
+    margin-inline: max(-0.75rem, -12px);
+    padding-inline: min(0.75rem, 12px);
+  }
+  .settings-changelog__entry ul {
+    padding-left: min(1.15rem, 18.4px);
+    font-size: min(0.8rem, 6vw);
+  }
+}
+
 .landing__motion-status {
   margin: -0.4rem 0 0;
   color: var(--cic-muted);
@@ -6650,8 +6666,8 @@ body {
 .aegis-craft[data-damaged='true'] .aegis-system__condition dd { color: var(--cic-danger); }
 .aegis-system dt:first-child { color: var(--cic-amber); }
 .aegis-craft dt:first-child { color: var(--cic-amber); }
-.aegis-system .aegis-system__damaged-rule dt { color: var(--cic-danger); }
-.aegis-craft .aegis-system__damaged-rule dt { color: var(--cic-danger); }
+.aegis-system .aegis-system__damaged-rule dt { color: var(--cic-danger-text); }
+.aegis-craft .aegis-system__damaged-rule dt { color: var(--cic-danger-text); }
 .aegis-craft--starlight { grid-column: 1 / -1; }
 
 .aegis-maintenance { padding: 0.75rem; }
@@ -6682,7 +6698,20 @@ body {
   text-transform: uppercase;
 }
 
-.aegis-ration-table { margin-top: 0.75rem; overflow-x: auto; }
+/* Where enlarged text makes the table wider than its frame (ticket 617), a cyan glow marks
+   each edge with columns scrolled out of sight: phones hide their scrollbars until touched.
+   The void covers scroll with the table, so a glow fades as its edge column comes into view. */
+.aegis-ration-table {
+  margin-top: 0.75rem;
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, var(--cic-void) 40%, transparent) left center / 1.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--cic-void) 40%, transparent) right center / 1.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
+      left center / 0.75rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
+      right center / 0.75rem 100% no-repeat scroll;
+}
 .aegis-ration-table table {
   width: 100%;
   min-width: 30rem;
@@ -6845,6 +6874,13 @@ body {
   html:has(.ship-console--gameplay) {
     /* em, not rem, as on phones (WebKit resolves rem here at the default size). */
     scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + 3em + 0.5em);
+  }
+
+  /* Here the header scrolls away, so the brief's Back control needs no margin to clear it:
+     with enlarged text that margin and the control no longer fit below the ticker, and
+     focus left the control cut off at the bottom of the view (ticket 617). */
+  html:has(.app-top-flow:not(:empty)) .role-brief-screen .session-mode__back {
+    scroll-margin-block-start: 0;
   }
 
   /* Let the composed ship status and maintenance document scroll while the
@@ -8322,6 +8358,27 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   html:has(.app-top-flow:not(:empty)) .ship-console,
   html:has(.app-top-flow:not(:empty)) .ship-console:not(.shuttle-console) {
     padding-top: 1rem;
+  }
+}
+/* A replacement station shares the screen with the compact DRADIS (ticket 617). On a desktop
+   it keeps its place, and its right gutter grows only as far as the plot fixed at the top
+   right reaches into it; where enlarged text then leaves its workspace narrower than 35rem,
+   the workspace header takes one column, as it does on phones. On phones and short screens,
+   where the plot scrolls with the page, the station starts below the plot, as a ship's role
+   list does, unless a top-of-route notice has already cleared it. */
+@media (min-width: 42.01rem) and (min-height: 42.01rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .replacement-role-workspace {
+    padding-right: max(clamp(1rem, 5vw, 3rem), calc(var(--ship-plot-widget-size) +
+      max(0.75rem, env(safe-area-inset-right)) + 0.75rem - (100% - min(68rem, 100%)) / 2));
+  }
+}
+@container console-workspace (width < 35rem) {
+  .replacement-role-workspace .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 42rem), (max-height: 42rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']):not(:has(.app-top-flow:not(:empty))) .replacement-role-workspace {
+    align-content: start;
+    padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 1rem);
   }
 }
 /* In short landscape the wrapped status header can fill most of the screen, so while a
