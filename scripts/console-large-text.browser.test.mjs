@@ -6080,3 +6080,37 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 President office lane): with 200% text the office header's intro
+// paragraph and the visit section's "Ship to visit" label kept the full body size (32px), larger
+// than the President workspace's own labels and paragraphs. "Ship to visit" reads as the
+// workspace's other field labels do at every size, and on phones the intro is no larger than the
+// workspace's own paragraphs.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones and a wide desktop at default and 200% text, the President office's intro and "Ship to visit" label read at the workspace's own sizes (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE, DESKTOP]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(PRESIDENT_PAGES[0], viewport, async (page) => {
+            const sizes = await page.evaluate(() => {
+              const size = (selector) => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
+              return {intro: size('.president-office__header p:last-child'), visit: size('.president-workspace__visit > label'),
+                field: size('.president-workspace form > label'), paragraph: size('.president-workspace > header > p:last-child')};
+            });
+            if (Math.abs(sizes.visit - sizes.field) > 0.1) {
+              problems.push(`${at}: "Ship to visit" reads ${sizes.visit}px, the workspace's field labels ${sizes.field}px`);
+            }
+            if (viewport.width < DESKTOP.width && sizes.intro > sizes.paragraph + 0.1) {
+              problems.push(`${at}: the office intro reads ${sizes.intro}px, larger than the workspace's ${sizes.paragraph}px paragraphs`);
+            }
+            if (viewport.width === NARROW_PHONE.width) {
+              await page.screenshot({path: `${EVIDENCE}/president-office-sizes-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
