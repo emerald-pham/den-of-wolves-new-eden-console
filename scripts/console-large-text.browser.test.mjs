@@ -5910,3 +5910,28 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): at 320 px with 200% text the replacement
+// station kept its full desktop gutters, page and panel, so its workspace was about 180 px wide
+// and its title, telemetry labels and notes split mid-word ("COMMANDE / R", "ASSIGNME / NT").
+// On 320 and 390 px phones at default and 200% text the station keeps whole words.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the replacement station keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(WOLF_COMMANDER_STATION, viewport, async (page) => {
+            await page.locator('.replacement-role-workspace .console-workspace').scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/replacement-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.replacement-role-workspace'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
