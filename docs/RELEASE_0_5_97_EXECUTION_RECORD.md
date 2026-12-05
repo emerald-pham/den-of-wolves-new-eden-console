@@ -98,7 +98,9 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
 | `94c13e665` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.97 candidate — 2026-12-05" |
 | `83b2fb907` | render baseline v28 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
 | `d70c4b5b6` | test only: the PC10.3 attack reconnect runner reads each committed result's stored server time from its `<time dateTime>`, now that `9389473df` (#617) shows clock times; see [Release validation](#release-validation). Its independent "not a weakening" review is pending |
-| this commit | docs only: this record's release validation, proof gaps and follow-ups |
+| `eeacb8666` | docs only: this record's release validation, proof gaps and follow-ups |
+| `a1a7a591f` | comments and docs only: the release security review's M1, the 645-AS-O4 shuttle paraphrase and five docked-ship comments reworded so no seven-word source run remains |
+| this commit | docs only: the release security review's S1 (how a rollback keeps the 0.5.97 rules), its review row and the history-purge owner decision |
 
 The version bump left the CI fingerprint unchanged (`npm run ci:fingerprint`:
 `37f18f94…`, recorded in the harness lane and kept by `04c7a626c`). No test
@@ -179,7 +181,7 @@ by recomputing it on the merged tree.
 | #645 P.D.F. Escort Wing and Maliades launch | `2b7673eaf` | APPROVED; S1–S3, N1–N5 | Round 3 **APPROVED `7613e2b55`**: S1 and N3 pinned in `7613e2b55` (M3a, M3b, M1f, M1e, M4-pdf killed); S2 red `d7c129f1e`, fix `b8dd6ef34` (the views check the berth before the host's mutiny or closure); S3 the native-proof list in the handback. N1 is an owner question (the berth rule against the part rule within a part); N2 is the old-tab note below. New R3-N1 (deploy wording, below), R3-N2 (an equivalent order mutant) |
 | #666 briefing clear admission | `d8b987223` | APPROVED; S1, S2, N1–N5 | S1 pinned in `7c86872ff` (M4a, M4b, M4c killed), test only, no re-check; S2 the native-proof list, with the reviewer's reruns of the #666 runner (Chromium and WebKit) and `test-pc07-clock-http`. N2 (a stale `expectedPausedAt` still reads the members) and N4 (a table test over admitted clearers) are follow-ups |
 | #645 passenger parity check (`parity-645-passenger-controls.md`) | `5b7441ea1` | PARITY for build, exchange, maintenance, confetti, red alert, directive, Highwall mining, the station President, the P.D.F. pass and the Fighter Ace permission; CLIENT-STRICTER: mismatch 1 (the elected President, a regression from `8efe5ded7`), mismatch 2 (the P.D.F. Escort Wing launch, a server gap); one aside (the VIP Host reroll, client less strict) | No server change needed before the passenger lane merged. Mismatch 1: passenger round 3, red `544bb4472`, fix `a7ea547bd`. The aside: round 3, red `f0a1eefd1`, fix `eb4ee5ca6`. Mismatch 2 became the escort launch lane (P.D.F. red `2ea182419`, fix `c6ced5532`; the same gap in Maliades, red `0cee78e14`, fix `2b7673eaf`), and passenger round 4 makes both launch panels follow the owner's berth (red `011850599`, fix `424a26475`). Its owner question (an away elected President's record entries reach the Dione's part) stays with the owner |
-| Release security review (`origin/main..` release head) | — | pending | — |
+| Release security review (`origin/main..` release head; `release-security-review-0597.md`) | `eeacb8666` | CHANGES REQUIRED; M1, S1, N1–N8 | M1 (six runs of 7 or more words from the private library, in 645-AS-O4 and five docked-ship comments) reworded in `a1a7a591f`, with 0 runs over `origin/main..` afterwards; S1 (how a rollback keeps the 0.5.97 rules) recorded under [Deploy window and rollback](#deploy-window-and-rollback), item 3. The final verdict follows the reviewer's delta check of the new head. N6 found the PC10.3 attack reconnect runner fix `d70c4b5b6` not a weakening |
 | Release typography review (built candidate against live 0.5.96) | — | pending | — |
 | PC10.3 attack reconnect runner fix ("not a weakening") | `d70c4b5b6` | pending | — |
 
@@ -201,7 +203,8 @@ on the exact head.
 1. **Prefer deploying between games.**
 2. **Rollback floor.** 0.5.96, `main` `45feeba39` (Deploy run 47529891480:
    rules, Functions in 4 batches, then Hosting). The deploy order is rules, then
-   Functions in batches, then Hosting.
+   Functions in batches, then Hosting. A rollback to 0.5.96 is a revert of the
+   release merge on `main` that keeps the 0.5.97 rules, as item 3 sets out.
 3. **#596 boarding lapse (rules change).** The member attack view's `hasOnly`
    list gains `lapseResults`, a list of 1 to 4 lines (`e63058425`). Rules ship
    first, so every member reads the widened view before new Functions write it.
@@ -212,7 +215,26 @@ on the exact head.
    No callable reply shape changed, so play continues. **Never roll the rules
    back below `e63058425` while an audience document may hold `lapseResults`**;
    the rules comment says so. A rollback to 0.5.96 therefore keeps the 0.5.97
-   rules and rolls back Functions and Hosting only. After a Functions rollback,
+   rules and rolls back Functions and Hosting only:
+   - **Code.** A plain revert also reverts `firestore.rules`, and Deploy then
+     selects the rules (`scripts/deployment-targets.mjs:32`, `:131`) and deploys
+     them before anything else (`scripts/deploy-firebase-surfaces.mjs:28`). So
+     revert the release merge and, in the same commit, restore `firestore.rules`
+     and `tests/rules/firestore.rules.test.ts` from the 0.5.97 merge:
+     `git revert -m 1 <merge> --no-commit`, then
+     `git checkout <merge> -- firestore.rules tests/rules/firestore.rules.test.ts`,
+     then commit. Deploy then selects only Functions and Hosting.
+   - **Deploy.** Never use an owner's manual all-surfaces dispatch
+     (`.github/workflows/deploy.yml:28-32`) while `firestore.rules` is at 0.5.96
+     and any attack view may hold `lapseResults`.
+   - **If the 0.5.96 rules go live anyway,** members are denied any attack view
+     that holds `lapseResults`. 0.5.96 Functions cannot re-project an attack
+     whose results hold a targetless or Targeting lapse line, so that view keeps
+     `lapseResults` until the next attack replaces it. Nothing is exposed (the
+     rules fail closed), but members lose the attack view in the middle of the
+     attack.
+
+   After a Functions rollback,
    written records stay valid for the old code, with two limits: members keep the
    last valid view of an attack in progress that already holds a targetless or
    Targeting line, and a GM tab can show the support-only reason for a range the
@@ -596,6 +618,11 @@ Queued for 0.5.98, not built here:
 - S5 (the Wolf Commander's vessel maps and group notes).
 - 645-R2-S2, 645-SP-O2 and 671-A1.
 - The private-source run left in the history of `1114ef281`.
+- Whether to purge the 0.5.97 security review's M1 runs from pushed history:
+  `release/0.5.97-fixes`, both integration branches (`release-0597-20261205`
+  and `release-0598-20261205`) and lane branches such as `ticket/645-aboard-ship`
+  and `ticket/596-gm-range-section`. The 0.5.98 integration must pick up the
+  rewording when it merges `main`.
 - The PDF purge.
 
 ## Render baseline v28
