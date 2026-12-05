@@ -80,7 +80,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
     commander: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing',
     relocation: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation',
     militia: 'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them',
-    defence: 'No Security Teams defended; the crew aboard lost their fleet link before choosing',
+    defence: 'All 4 available Security Teams defended; the crew aboard lost their fleet link before choosing',
+    warheads: 'Enriched Warheads unused; the Executive Officer lost their fleet link before choosing them',
+    commandAndControl: 'Command and Control unused; the Executive Officer lost their fleet link before choosing it',
     aegis: 'AEGIS boarding reroll unavailable; the Executive Officer lost their fleet link before choosing it',
   };
   let app, browsers = {}, sessions = [];
@@ -306,6 +308,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       currentStep: 'boarding',
       decisionSummary: summary,
       memberResults: [...(real.memberResults ?? []),
+        line('targeting', 'targeting-lapse-enriched-warheads', null, 'AEGIS Battle Sheet', LINES.warheads),
+        line('targeting', 'targeting-lapse-command-and-control', null, 'AEGIS Battle Sheet', LINES.commandAndControl),
         line('targeting', 'targeting-lapse-commander-rerolls', null, 'Wolf Commander', LINES.rerolls),
         line('boarding', 'boarding-lapse-commander', null, 'Wolf Commander', LINES.commander),
         line('boarding', 'boarding-lapse-pallas-relocation', 'aegis', 'Pallas', LINES.relocation),
@@ -315,7 +319,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
     });
     for (const engine of ['chromium', 'webkit']) {
       const page = gms[engine].page;
-      for (const [view, selector, expected] of [['gm-targeting-lapse', TARGETING_LOST, [LINES.rerolls]],
+      for (const [view, selector, expected] of [['gm-targeting-lapse', TARGETING_LOST,
+        [LINES.warheads, LINES.commandAndControl, LINES.rerolls]],
         ['gm-boarding-lapse', BOARDING_LOST, [LINES.commander, LINES.relocation, LINES.militia, LINES.defence, LINES.aegis]]]) {
         if (check(`${view}-${engine}`, await soonOnPage(async () => {
           const text = await page.locator(selector).innerText();
