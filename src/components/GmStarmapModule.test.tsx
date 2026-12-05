@@ -302,3 +302,41 @@ it('follows authoritative chart changes instead of keeping a local overlay selec
   expect(screen.getByText('Chart B // labelled overlay')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /system 6798.*active wolf fortress/i })).toBeInTheDocument();
 });
+
+// #645: the facilitator reads each part of a split fleet by its ships, never by its
+// internal group id, in its heading, its region name or its notes list.
+it('names each fleet group card by its ships instead of its group id', async () => {
+  const splitSession = {
+    ...session,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipGalacticCoordinates: { aegis: '5143', dione: '6798', shepherd: '6798' },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 4, 'fleet-2': 7 },
+    fleetPartitionRevision: 1,
+  } as unknown as GameSession;
+  useSessionStore.getState().reset();
+  onTestFinished(() => useSessionStore.getState().reset());
+  useSessionStore.setState({ session: splitSession,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'bridge', sessionId: 's1', uid: 'gm' } as never,
+    connection: 'live', sessionSnapshotFreshness: 'server' });
+  const transport = createInMemoryCommandTransport(() => ({ parts: [
+    { groupId: 'fleet-1', shipIds: ['aegis'], messages: [
+      { id: 'n1', actorUid: 'wing', text: 'AEGIS holds at the jump point.', sentAt: '2026-09-30T10:00:00.000Z' }] },
+    { groupId: 'fleet-2', shipIds: ['dione', 'shepherd'], messages: [
+      { id: 'n2', actorUid: 'captain', text: 'Dione needs water.', sentAt: '2026-09-30T10:01:00.000Z' }] },
+  ] }));
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmStarmapModule session={splitSession} />
+  </CommandClientContext.Provider>);
+
+  const status = screen.getByRole('region', { name: 'GM fleet group status' });
+  const first = within(status).getByRole('region', { name: 'Part with AEGIS status' });
+  const second = within(status).getByRole('region', { name: 'Part with Dione and Shepherd status' });
+  expect(within(first).getByRole('heading', { level: 4 })).toHaveTextContent('Part with AEGIS');
+  expect(within(second).getByRole('heading', { level: 4 })).toHaveTextContent('Part with Dione and Shepherd');
+  expect(await within(second).findByRole('list', { name: 'Part with Dione and Shepherd group notes' })).toBeVisible();
+  expect(status).not.toHaveTextContent(/fleet-\d/i);
+  const names = [...status.querySelectorAll('[aria-label]')].map((element) => element.getAttribute('aria-label'));
+  expect(names.filter((name) => /fleet-\d/i.test(name ?? ''))).toEqual([]);
+});
