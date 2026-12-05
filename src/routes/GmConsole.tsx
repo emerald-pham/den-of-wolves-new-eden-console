@@ -3395,7 +3395,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 if (weapons.length === 0) return null;
                 return <section className="gm-event-alert" aria-label="AEGIS weapons at each range">
                   <p>AEGIS weapons // committed</p>
-                  <ul>
+                  <ul className="gm-event-alert__ranges">
                     {weapons.map(({ range, effect }, index) => {
                       const label = range.replace('-range', ' range');
                       return <li key={`${range}-${index}`}>{label.charAt(0).toUpperCase() + label.slice(1)} // {effect}</li>;
