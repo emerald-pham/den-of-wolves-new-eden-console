@@ -19,9 +19,8 @@ import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import { awaitsFleetPlacement } from '@/lib/fleetPart';
 import { pressHolderBriefRoleId } from '@/lib/pressHolderBrief';
 import EscapeRepairNotice from '@/components/EscapeRepairNotice';
+import HeldPressPage, { HeldPressCard } from '@/routes/HeldPressPage';
 
-/** The server's own refusal while a member waits to be placed (#654). */
-const PRESS_HELD_REASON = 'Press opens once the facilitator places you in your part of the fleet.';
 /** Why a member held for placement during a split fleet sees no part's broadcasts (#654). */
 const HELD_FOR_PLACEMENT_STATUS = 'The fleet is split. The facilitator will place you with a ship and give you a role. ' +
   'Until then you hear no part\u2019s broadcasts.';
@@ -96,22 +95,7 @@ export default function SessionMode({ mode }: { mode: ConsoleMode }) {
   if (mode === 'press') {
     // #645 (from #654): a member held for placement cannot take the Press; typing its route shows the same
     // closed card as the role screen, with the reason, rather than a console the server would refuse.
-    if (awaitsFleetPlacement(session, me)) {
-      return (
-        <main className="session-mode">
-          <div className="session-mode__panel cic-frame">
-            <Link className="session-mode__back cic-text-button" to="/console">
-              Back to stations
-            </Link>
-            <p className="eyebrow">{session.name}</p>
-            <h1 className="role-select__title">Press</h1>
-            <div className="role-select__grid">
-              <HeldPressCard />
-            </div>
-          </div>
-        </main>
-      );
-    }
+    if (awaitsFleetPlacement(session, me)) return <HeldPressPage sessionName={session.name} />;
     return <ShuttleConsole shuttleId="snn-press-shuttle" />;
   }
 
@@ -128,26 +112,6 @@ export default function SessionMode({ mode }: { mode: ConsoleMode }) {
         </p>
       </div>
     </main>
-  );
-}
-
-/** The Press card while the member waits to be placed in a part of a split fleet (#654). */
-function HeldPressCard() {
-  return (
-    <button
-      type="button"
-      className="role-card role-card--held cic-frame"
-      disabled
-      aria-label="Press Officer"
-      aria-describedby="press-held-reason"
-    >
-      <span className="role-card__name">Press Officer</span>
-      <span className="role-card__description">
-        SNN // Unaffiliated Independent Press Shuttle
-      </span>
-      <span className="role-card__reason" id="press-held-reason">{PRESS_HELD_REASON}</span>
-      <span className="role-card__status">AWAITING PLACEMENT</span>
-    </button>
   );
 }
 

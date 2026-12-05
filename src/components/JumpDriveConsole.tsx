@@ -16,6 +16,7 @@ import { useConsoleAccess } from '@/lib/consoleAccess';
 import { DemoJumpUnavailableToast } from './DemoJumpUnavailableToast';
 import EmergencyDestinationList from './EmergencyDestinationList';
 import type { EmergencyJumpDestination } from '@/types/game';
+import { awayFromConsoleShip, useVisitedShipAboard } from '@/lib/aboardShip';
 
 interface Props {
   readonly shipId: string;
@@ -71,7 +72,29 @@ function replyNotice(reply: JumpShipReply, blind: boolean): string {
   return 'JUMP ABORTED // DRIVE INTEGRITY FAILURE';
 }
 
-export default function JumpDriveConsole({
+/**
+ * #645 review N1: a taxi passenger's console ship is in another part of the fleet. Its coordinate, charge and
+ * fuel are not in their session, and the server refuses its jump, so the card offers no jump from a default
+ * coordinate: it says the controls are unavailable where they stand and what brings them back.
+ */
+export default function JumpDriveConsole(props: Props) {
+  const visited = useVisitedShipAboard(props.shipId);
+  if (!visited) return <JumpDriveControls {...props} />;
+  return (
+    <section className="jump-drive" aria-label={`${props.shipName} Jump Drive control`}>
+      <header className="jump-drive__header">
+        <div>
+          <p className="jump-drive__eyebrow">FTL navigation // coordinate lock</p>
+          <h4>Jump Drive control</h4>
+        </div>
+        <strong className="jump-drive__mode">UNAVAILABLE</strong>
+      </header>
+      <p className="jump-drive__notice jump-drive__away">Jump controls unavailable {awayFromConsoleShip(visited, props.shipName)}</p>
+    </section>
+  );
+}
+
+function JumpDriveControls({
   shipId,
   shipName,
   currentCoordinate,

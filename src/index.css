@@ -1632,6 +1632,27 @@ body {
   border-style: dashed;
 }
 
+/* A held card shrinks with its panel; a word longer than a 320px phone at 200% text wraps inside the card
+   rather than overhanging the panel (issue 645, review N8). */
+.role-card--held {
+  min-width: 0;
+}
+
+.role-card--held > span {
+  overflow-wrap: anywhere;
+}
+
+/* The held Press page gives its card the width at 200% text on a phone, as the escape screen does: its gutters
+   and panel padding stop at their default-text size (issue 645, review N8). */
+.session-mode.held-press {
+  padding-inline: clamp(min(1rem, 16px), 5vw, 3rem);
+}
+
+.session-mode.held-press .session-mode__panel {
+  min-width: 0;
+  padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
+}
+
 .role-card--held .role-card__name {
   color: var(--muted);
 }
@@ -4044,6 +4065,9 @@ body {
 .jump-drive__notice,
 .jump-drive__lockout { margin: 0; color: var(--cic-amber); }
 .jump-drive__lockout { color: var(--cic-danger); }
+/* The passenger's away notice is the card's whole reading, so it takes the console's reading size, not the
+   eyebrow's (issue 645, review N1). */
+.jump-drive__notice.jump-drive__away { font-size: 0.78rem; letter-spacing: 0.04em; line-height: 1.5; }
 
 .pursuit-emergency-window {
   display: grid;
@@ -5719,7 +5743,9 @@ body {
 
 @media (max-width: 60rem) {
   .ship-role-select .session-mode__panel {
-    grid-template-columns: 1fr;
+    /* One column no wider than the panel: at 200% text on a 320px phone the role cards' minimum no longer
+       widens it, so the header stays inside the panel (issue 645, review N8). */
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .ship-role-select__intro {
@@ -5835,7 +5861,15 @@ body {
       var(--console-plot-top) + 1rem +
       var(--ship-plot-widget-size) + 1rem
     );
-    padding-right: max(clamp(1rem, 5vw, 3rem), env(safe-area-inset-right));
+    /* Enlarged text gets the width on a phone, as the escape screen does: the gutters and the panel padding
+       stop at their default-text size, so a role name such as WING COMMANDER stays inside its card at 200%
+       text on a 320px phone (issue 645, review N8). */
+    padding-left: max(clamp(min(1rem, 16px), 4vw, 3rem), env(safe-area-inset-left));
+    padding-right: max(clamp(min(1rem, 16px), 5vw, 3rem), env(safe-area-inset-right));
+  }
+
+  .ship-role-select .session-mode__panel {
+    padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
   }
 
   .ship-role-select .role-card {

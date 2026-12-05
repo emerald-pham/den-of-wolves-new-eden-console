@@ -16,6 +16,7 @@ import { normalizeCommandError } from '@/lib/commandErrors';
 import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { isSupportedShipPopulation, shipRationSchedule } from '@/data/shipPopulation';
 import VipHostMaintenanceRerollControl from './VipHostMaintenanceRerollControl';
+import { awayFromConsoleShip, useVisitedShipAboard } from '@/lib/aboardShip';
 
 export type SystemTiming = 1 | 5 | 6 | 7 | 'ftl' | 'combat' | 'passive';
 
@@ -105,6 +106,8 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
     setFoodLevel(0); setWaterLevel(0); setConsoles([]); setRefuels({}); setProductionScrap({});
     setProductionOreAmount({}); setError(''); setDamageNotices([]);
   }, [shipId, step]);
+  // #645 review N1: a taxi passenger's console ship is in another part; its stores are not in their session.
+  const visited = useVisitedShipAboard(shipId);
   const damage = shipState ? shipState.damage : session?.shipDamage?.[shipId];
   const resources = shipState ? shipState.resources : session?.shipResources?.[shipId];
   const maintenanceDamageDraw = cycle?.damageDrawId
@@ -307,7 +310,9 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
             </>}
             {step === 6 && productionSystems.length > 0 && <fieldset disabled={blocked} className="maintenance-controls">
               <legend>{name} production consoles</legend>
-              <p>Resolve or explicitly skip charged production consoles before shuttle bay refuelling. Live stores: {resources
+              <p>Resolve or explicitly skip charged production consoles before shuttle bay refuelling. Live stores: {visited
+                ? `unavailable ${awayFromConsoleShip(visited, name)}`
+                : resources
                 ? `${resources.food} food // ${resources.water} water // ${resources.materials} materials // ${resources.ore} ore // ${resources.fuel} fuel${shipId === 'capybara' ? ` // ${resources.scrap ?? 0} Scrap` : ''}`
                 : 'awaiting live resource state'}.</p>
               {productionSystems.map(system => <div key={system.id}>
@@ -344,7 +349,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                     onChange={event => setProductionOreAmount(previous => ({
                       ...previous, [system.id]: Number(event.target.value),
                     }))} />
-                  {' '}of {Math.min(resources?.ore ?? 0, upgrades.includes(system.id) ? 15 : 10)} available
+                  {!visited && <>{' '}of {Math.min(resources?.ore ?? 0, upgrades.includes(system.id) ? 15 : 10)} available</>}
                 </label>}
                 <button className="cic-action-button" disabled={productionDisabled(system.id)}
                   onClick={() => void execute('production', productionChoices(system.id))}>
