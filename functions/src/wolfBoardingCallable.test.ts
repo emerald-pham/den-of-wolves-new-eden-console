@@ -1914,8 +1914,12 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
   it('defends with every available Security Team when every crew member of the boarded ship had their seat opened by the server', async () => {
     completeBoardingFixture();
     await skipCommanderAndRelocation();
+    // #596 re-check RC-N3: the inventory change advances AEGIS's vessel revision, as a crew commit does (#623).
+    const revisionBefore = Number((fields(sessionPath).vesselActionRevisions as Fields | undefined)?.aegis ?? 0);
     lapse('xo-1', 'executive-officer');
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(Number((fields(sessionPath).vesselActionRevisions as Fields | undefined)?.aegis))
+      .toBeGreaterThan(revisionBefore);
     expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: {
       type: 'wolf-boarding-defence-choice', status: 'defaulted', reason: 'crew-lapsed', targetShipId: 'aegis',
       securityTeams: 4, availableBefore: 4, actorUid: 'server', actorRoleId: 'server', lapsedUids: ['xo-1'],
