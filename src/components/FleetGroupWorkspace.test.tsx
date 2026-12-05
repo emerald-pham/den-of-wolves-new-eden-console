@@ -74,9 +74,9 @@ it('names each retired mission arrival and why in the facilitator partition noti
   seed('gm'); render(<FleetGroupWorkspace />);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
   const notice = await screen.findByText(/Current ship positions confirmed/);
-  expect(notice).toHaveTextContent(/fleet-2 away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there/);
+  expect(notice).toHaveTextContent(/Away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the SHEPHERD, was retired: a part of the fleet already holds an arrival there/);
   expect(notice).toHaveTextContent(/pending Boa choice moved to the kept arrival/);
-  expect(notice).toHaveTextContent(/fleet-4 away mission arrival at 8378 \(Unstable Star\), from the QUELLON, was retired: fleet group fleet-3 already started this system’s away mission/);
+  expect(notice).toHaveTextContent(/Away mission arrival at 8378 \(Unstable Star\), from the QUELLON, was retired: a part of the fleet already started this system’s away mission/);
   expect(notice).toHaveTextContent(/pending Boa choice was cleared/);
 });
 
@@ -96,9 +96,9 @@ it('credits the part that started the mission when a lineage retirement is named
   seed('gm'); render(<FleetGroupWorkspace />);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
   const notice = await screen.findByText(/Current ship positions confirmed/);
-  expect(notice).toHaveTextContent(/at 6837 \(Abandoned Explorer Outpost\), from the AEGIS, was retired: fleet group fleet-2 already started this system’s away mission, so no second one is dealt\./);
-  expect(notice).toHaveTextContent(/only while Boa is with fleet group fleet-1 at this system/);
-  expect(notice).toHaveTextContent(/at 8378 \(Unstable Star\), from the AEGIS, was retired: fleet group fleet-2 already started this system’s away mission, so no second one is dealt this cycle\./);
+  expect(notice).toHaveTextContent(/at 6837 \(Abandoned Explorer Outpost\), from the AEGIS, was retired: a part of the fleet already started this system’s away mission, so no second one is dealt\./);
+  expect(notice).toHaveTextContent(/only while Boa is with a part of the fleet at this system/);
+  expect(notice).toHaveTextContent(/at 8378 \(Unstable Star\), from the AEGIS, was retired: a part of the fleet already started this system’s away mission, so no second one is dealt this cycle\./);
 });
 
 it('shares only a known coordinate to selected ships from the fresh current-group projection', async () => {

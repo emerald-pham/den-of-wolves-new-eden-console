@@ -16,7 +16,7 @@ it('keeps group-note controls usable when optional navigation and taxi data are 
   expect(commits).toBeLessThanOrEqual(3);
 });
 
-// Table parity (A3): members read their part by its ships; the facilitator keeps the group id.
+// Table parity (A3): members read their part by its ships; the facilitator reads the group's readable name (#645).
 it('names the member\'s part by its ships instead of the internal group id', () => {
   const navigation = { sampledAt: '2026-12-03T10:00:00.000Z', transits: [],
     ships: [{ shipId: 'aegis', coordinate: '5143' }, { shipId: 'dione', coordinate: '5143' }] };
@@ -29,9 +29,9 @@ it('names the member\'s part by its ships instead of the internal group id', () 
   expect(panel).not.toHaveTextContent('fleet-2');
   unmount();
 
-  render(<FleetGroupPanel groupId="fleet-2" actorUid="gm" notes={[]} draft="" busy={false} notice=""
+  render(<FleetGroupPanel groupId="fleet-2" groupName="Whole fleet" actorUid="gm" notes={[]} draft="" busy={false} notice=""
     onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
-  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // fleet-2');
+  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Whole fleet');
 });
 
 // #655 N2: a member held for placement belongs to no part, so the heading names
