@@ -6682,7 +6682,20 @@ body {
   text-transform: uppercase;
 }
 
-.aegis-ration-table { margin-top: 0.75rem; overflow-x: auto; }
+/* Where enlarged text makes the table wider than its frame (ticket 617), a cyan glow marks
+   each edge with columns scrolled out of sight: phones hide their scrollbars until touched.
+   The void covers scroll with the table, so a glow fades as its edge column comes into view. */
+.aegis-ration-table {
+  margin-top: 0.75rem;
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, var(--cic-void) 40%, transparent) left center / 1.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--cic-void) 40%, transparent) right center / 1.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
+      left center / 0.75rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
+      right center / 0.75rem 100% no-repeat scroll;
+}
 .aegis-ration-table table {
   width: 100%;
   min-width: 30rem;
