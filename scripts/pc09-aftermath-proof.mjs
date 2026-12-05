@@ -354,7 +354,6 @@ export async function runPc09AftermathProof(f, { directory, finalState, actorAll
   const committed = {};
   const doctorBefore = structuredClone(sessionBefore);
   const currentAttack = () => f.db.doc(`sessions/${f.sessionId}/wolfAttackState/current`).get();
-  let liveState = finalState;
 
   if (requested.has('doctor')) {
     const actorState = await f.db.doc(`sessions/${f.sessionId}/players/${actorAllocations.doctor.localId}`).get();
@@ -377,7 +376,6 @@ export async function runPc09AftermathProof(f, { directory, finalState, actorAll
     const expectedSecond = doctorBefore.shipResources[selectedDoctorShips[1]];
     assert.equal(afterFirst.shipResources[selectedDoctorShips[1]].food, expectedSecond.food - 3);
     assert.equal(afterFirst.shipResources[selectedDoctorShips[1]].water, expectedSecond.water - 3);
-    liveState = (await currentAttack()).data();
     committed.doctor = { selectedShipIds: [...selectedDoctorShips], freeFirstTarget: true,
       additionalTargetFoodSpent: 3, additionalTargetWaterSpent: 3, exactReplayNoDoubleSpend: true };
     checks.doctorTwoShipMitigationAndPrintedCost = true;
