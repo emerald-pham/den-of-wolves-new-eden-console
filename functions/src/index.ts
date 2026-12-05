@@ -30160,7 +30160,7 @@ function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: Doc
  * its holder's fleet link lapsed. Member attack views and the GM console read it from the results.
  */
 function wolfBoardingLapseResult(
-  skip: WolfBoardingLapsedSkip | Readonly<{ kind: 'defence'; targetShipId: string }>,
+  skip: WolfBoardingLapsedSkip | Readonly<{ kind: 'defence'; targetShipId: string; securityTeams: number }>,
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
   serverTime: string,
 ): Record<string, unknown> {
@@ -30182,8 +30182,11 @@ function wolfBoardingLapseResult(
               // No lead happened, so the line names no target (#596).
               ? ['boarding-lapse-commander', null, 'Wolf Commander',
                 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing']
-              : ['boarding-lapse-defence', skip.targetShipId, 'Security Teams',
-                'No Security Teams defended; the crew aboard lost their fleet link before choosing'];
+              // #596 review S2: every available team defended in the crew's place.
+              : ['boarding-lapse-defence', skip.targetShipId, 'Security Teams', (skip.securityTeams === 0
+                ? 'No Security Teams defended' : `All ${skip.securityTeams} available Security ` +
+                  `Team${skip.securityTeams === 1 ? '' : 's'} defended`) +
+                '; the crew aboard lost their fleet link before choosing'];
   return { status: 'committed', range: 'boarding', sourceId, targetId, bearing: null, contactReference, effect,
     outcome: {}, serverTime };
 }
@@ -30339,11 +30342,39 @@ async function reconcileWolfAttackBoardingSteps(
     try { availableSecurityTeams = wolfBoardingSecurityTeams(session, stage.target); } catch { return; }
     const requestId = `wolf-no-boarding-defence-${stage.target}-${currentTurn}`;
     const nextRevision = currentRevision + 1;
-    // #596 (596-A3): the crew aboard whose presence lapsed, so the table can read why nobody defended.
+    // #596 (596-A3): the crew aboard whose presence lapsed, so the table can read who defended and why.
     const lapsedCrew = boardingSnapshot.lapsedCrewByTarget[stage.target];
-    const lapsed = lapsedCrew ? { lapsedUids: [...lapsedCrew] } : {};
-    if (lapsedCrew) deferred.lapseResults.push(wolfBoardingLapseResult({ kind: 'defence', targetShipId: stage.target },
-      boardingSnapshot.battleSheetOperator, new Date().toISOString()));
+    if (lapsedCrew) {
+      // #596 review S2 (provisional, pending the owner's ruling): the ship's Security Teams defend it, as a
+      // facilitator would roll them for an absent crew, so every available team defends, committed as a
+      // crew commit would be: out of the ship's inventory, into the locked defence.
+      const defaultRequestId = `wolf-boarding-defence-crew-lapsed-${stage.target}-${currentTurn}`;
+      const committedAt = new Date().toISOString();
+      deferred.lapseResults.push(wolfBoardingLapseResult({ kind: 'defence', targetShipId: stage.target,
+        securityTeams: availableSecurityTeams }, boardingSnapshot.battleSheetOperator, committedAt));
+      tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
+        [`shipResources.${stage.target}.securityTeams`]: 0, updatedAt: FieldValue.serverTimestamp() }));
+      tx.update(stateRef, {
+        revision: nextRevision,
+        boardingDefenceChoices: {
+          ...choices,
+          [stage.target]: {
+            type: 'wolf-boarding-defence-choice', status: 'defaulted', reason: 'crew-lapsed',
+            targetShipId: stage.target, turn: currentTurn, revision: nextRevision, actorUid: 'server',
+            actorRoleId: 'server', requestId: defaultRequestId, securityTeams: availableSecurityTeams,
+            availableBefore: availableSecurityTeams, committedAt, lapsedUids: [...lapsedCrew],
+          },
+        },
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(db.doc(`${stateRef.path}/audit/${defaultRequestId}`), {
+        type: 'wolf-boarding-defence-defaulted', turn: currentTurn, revision: nextRevision,
+        actorUid: 'server', requestId: defaultRequestId, targetShipId: stage.target, reason: 'crew-lapsed',
+        securityTeams: availableSecurityTeams, availableBefore: availableSecurityTeams, availableAfter: 0,
+        lapsedUids: [...lapsedCrew], deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
+      });
+      return;
+    }
     tx.update(stateRef, {
       revision: nextRevision,
       boardingDefenceChoices: {
@@ -30353,7 +30384,7 @@ async function reconcileWolfAttackBoardingSteps(
           reason: 'no-current-crew-actor', targetShipId: stage.target,
           turn: currentTurn, revision: nextRevision, actorUid: 'server', actorRoleId: 'server',
           requestId, securityTeams: 0, availableBefore: availableSecurityTeams,
-          committedAt: new Date().toISOString(), ...lapsed,
+          committedAt: new Date().toISOString(),
         },
       },
       updatedAt: FieldValue.serverTimestamp(),
@@ -30361,7 +30392,7 @@ async function reconcileWolfAttackBoardingSteps(
     tx.set(db.doc(`${stateRef.path}/audit/${requestId}`), {
       type: 'wolf-boarding-defence-unavailable', turn: currentTurn, revision: nextRevision,
       actorUid: 'server', requestId, targetShipId: stage.target,
-      reason: 'no-current-crew-actor', securityTeams: 0, availableSecurityTeams, ...lapsed,
+      reason: 'no-current-crew-actor', securityTeams: 0, availableSecurityTeams,
       deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
     });
     return;
