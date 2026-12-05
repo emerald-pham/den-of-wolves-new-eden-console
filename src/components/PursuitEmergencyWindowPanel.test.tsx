@@ -78,3 +78,13 @@ it('says when no one aboard a caught ship can jump it (#665 N5)', () => {
     .toHaveTextContent('No crew aboard // take its console or end the pursuit-limit run.');
   expect(screen.getByRole('group', { name: 'AEGIS at pursuit 10' })).not.toHaveTextContent(/no crew aboard/i);
 });
+
+// #645: the facilitator reads each at-risk part by its ships, never by its group id.
+it('names each at-risk part by its ships instead of its group id', () => {
+  render(<PursuitEmergencyWindowPanel active window={windowState}
+    shipFleetGroupIds={{ aegis: 'fleet-1', dione: 'fleet-2', shepherd: 'fleet-3', quellon: 'fleet-3' }}
+    activeVesselIds={['aegis', 'dione', 'shepherd', 'quellon']} />);
+  const panel = screen.getByRole('region', { name: /pursuit emergency decision/i });
+  expect(panel).toHaveTextContent('At-risk groups // Part with AEGIS // Part with Shepherd and Quellon');
+  expect(panel).not.toHaveTextContent(/fleet-\d/i);
+});
