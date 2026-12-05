@@ -5270,6 +5270,17 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// P1: the second GM's card. Beside its Kick button the card's details kept about 60 px on a 320 px
+// phone, so its lane labels split ("MAIN FACILITA / TOR // AVAILABL / E"), and in short landscape at
+// 200% text the Kick button was cut off.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, another GM's card and its Kick button keep whole words and stay on screen (#617)`,
+    async () => {
+      const problems = await gmPhoneTextProblems(engineName, GM_LANES, '.gm-instance:nth-child(2)');
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // The real app shell from the Vite dev server, for scenes whose server data reaches the console by
 // a listener the built app cannot be given offline (#617, 0.5.97). The session is put through the
 // client's own reconciliation, as the #645 plot-views harness does; the fleet plot is served
