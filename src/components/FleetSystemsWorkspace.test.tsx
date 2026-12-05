@@ -461,12 +461,24 @@ describe('a taxi passenger\'s console cards (#645 N1)', () => {
     expect(production).not.toHaveTextContent(/\d+ food/);
   });
 
+  // The same step's refinery fields counted the ore available from those printed stores.
+  it('counts no ore available to refine from the printed stores for a passenger', () => {
+    seat('refinery-124-engineer', aboard('shepherd'));
+    openConsole('refinery-124', 'refinery-124-engineer');
+
+    const production = screen.getByRole('group', { name: 'Refinery 124 production consoles' });
+    expect(within(production).getByRole('spinbutton', { name: 'Fuel Refinery ore to refine' }).closest('label'))
+      .not.toHaveTextContent(/available/);
+  });
+
   it('keeps the live stores for crew aboard the Refinery 124', () => {
     seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
     openConsole('refinery-124', 'refinery-124-engineer');
 
-    expect(screen.getByRole('group', { name: 'Refinery 124 production consoles' }))
-      .toHaveTextContent('Live stores: 9 food // 4 water // 0 materials // 12 ore // 5 fuel.');
+    const production = screen.getByRole('group', { name: 'Refinery 124 production consoles' });
+    expect(production).toHaveTextContent('Live stores: 9 food // 4 water // 0 materials // 12 ore // 5 fuel.');
+    expect(within(production).getByRole('spinbutton', { name: 'Fuel Refinery ore to refine' }).closest('label'))
+      .toHaveTextContent('of 10 available');
   });
 
   it('keeps the condition readings for crew aboard the console ship', () => {
