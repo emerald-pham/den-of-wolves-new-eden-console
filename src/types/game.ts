@@ -688,6 +688,11 @@ export interface WolfAttackDeclarationState {
   readonly decisionSummary?: WolfAttackDecisionSummary;
   /** #611: why an automatic attack step is held, while it is the current revision. */
   readonly resolutionBlocker?: WolfAttackResolutionBlocker;
+  /**
+   * #596 (range-wait review N3): committed support at the current range whose
+   * hits the Battle Sheet operator assigns, because it has no fixed target.
+   */
+  readonly rangeSupportAssignments?: readonly WolfRangeAssignedSupportSourceId[];
   readonly memberResults?: readonly unknown[];
   /**
    * #596 (596-A3): boarding locked AEGIS defence dice and no AEGIS reroll is
@@ -695,6 +700,10 @@ export interface WolfAttackDeclarationState {
    */
   readonly pendingAegisBoardingReroll?: Readonly<{ lockedDice: number }>;
 }
+
+/** Support whose range hits the AEGIS Battle Sheet operator assigns (#596). */
+export type WolfRangeAssignedSupportSourceId = 'highwall' | 'gorgoneion-missile-array' | 'aegis-alpha-wing' |
+  'aegis-bravo-wing' | 'pdf-escort-wing';
 
 export interface WolfAttackResolutionBlocker {
   readonly revision: number;

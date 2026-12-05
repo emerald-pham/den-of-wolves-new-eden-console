@@ -119,6 +119,8 @@ import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } fro
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage } from '@/lib/commandClient';
+// #596: support is named as the Battle Sheet names it when its operator assigns the hits.
+import { rangeWeaponLabel } from '@/lib/wolfContactCopy';
 import {
   resetSessionWaiver,
   SESSION_WAIVER_RESET_EVENT,
@@ -3277,12 +3279,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
-              {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat. */}
+              {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat:
+                  to choose the AEGIS weapons, or (range-wait review N3) with none to fire, to assign the hits of
+                  support that has no fixed target. */}
               {wolfAttackState?.status === 'declared' &&
                 wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
                 wolfAttackState.decisionSummary.range.status === 'pending' &&
-                wolfAttackState.decisionSummary.range.reason === undefined &&
-                (wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
+                (((wolfAttackState.decisionSummary.range.actionCount ?? 0) > 0 &&
+                  wolfAttackState.decisionSummary.range.reason === undefined) ||
+                  (wolfAttackState.decisionSummary.range.actionCount === 0 &&
+                    wolfAttackState.decisionSummary.range.reason === 'automatic-progress-pending' &&
+                    (wolfAttackState.rangeSupportAssignments?.length ?? 0) > 0)) &&
                 wolfAttackState.decisionSummary.range.actors.length > 0 &&
                 wolfAttackState.decisionSummary.range.actors.every((actor) => !actor.connected) && (() => {
                 const summary = wolfAttackState.decisionSummary;
@@ -3291,14 +3298,31 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
                   return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
                 });
+                const support = (summary.range?.actionCount ?? 0) > 0 ? [] : (wolfAttackState.rangeSupportAssignments ?? [])
+                  .map((sourceId) => `the ${rangeWeaponLabel(sourceId)}`);
                 return <section className="gm-event-alert" aria-label="Range waiting for an offline operator">
                   <p>Range waiting // {summary.range?.range.replace('-range', ' range')}</p>
                   <p>{names.join(' and ')}, the {operator}, holds the AEGIS Battle Sheet and is offline.</p>
-                  <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
-                    its AEGIS weapons.</p>
-                  {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
-                  <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
-                    on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
+                  {support.length === 0 ? <>
+                    <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
+                      its AEGIS weapons.</p>
+                    {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
+                    <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
+                      on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
+                  </> : <>
+                    <p>{`No AEGIS weapon fires at this range. The range waits for them to assign the hits of ${
+                      support.length === 1 ? support[0] : `${support.slice(0, -1).join(', ')} and ${support.at(-1)}`}.`}</p>
+                    <p>The range waits while the server still holds their seat, so a short drop never takes the choice
+                      of targets from them.</p>
+                    {/* Once the seat opens, an Admiral at the AEGIS console takes the Battle Sheet (#628); with
+                        nobody to operate it, the server assigns the support hits itself. */}
+                    <p>{summary.battleSheetOperator === 'admiral'
+                      ? 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
+                        'those hits itself, and the range goes on.'
+                      : 'If they do not reconnect, the server releases their seat within about a minute. An Admiral ' +
+                        'at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
+                        'range goes on.'}</p>
+                  </>}
                 </section>;
               })()}
               {/* #596 (596-A3): boarding waits for the AEGIS reroll of the operator who holds the seat (R2). */}
