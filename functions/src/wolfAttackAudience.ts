@@ -157,12 +157,24 @@ function targetlessSupportResult(value: Record<string, unknown>): boolean {
     record(value.outcome) && Object.keys(value.outcome).length === 1 && value.outcome.damage === 0;
 }
 
+/** #596 (596-A3): a choice lost to a lapse before it named a target has no target to publish. */
+const TARGETLESS_LAPSE_SOURCES: Readonly<Record<string, string>> = {
+  'boarding-lapse-commander': 'Wolf Commander',
+};
+
+function targetlessLapseResult(value: Record<string, unknown>): boolean {
+  return typeof value.sourceId === 'string' && Object.hasOwn(TARGETLESS_LAPSE_SOURCES, value.sourceId) &&
+    value.range === 'boarding' && value.targetId === null && value.bearing === null &&
+    value.contactReference === TARGETLESS_LAPSE_SOURCES[value.sourceId] &&
+    record(value.outcome) && Object.keys(value.outcome).length === 0;
+}
+
 function resultProjection(value: unknown): WolfAttackMemberResult | undefined {
   const range = record(value) ? canonicalRange(value.range) : undefined;
   if (!record(value) || value.status !== 'committed' || range === undefined ||
       typeof value.sourceId !== 'string' || value.sourceId.length < 1 || value.sourceId.length > 128 ||
       !((typeof value.targetId === 'string' && value.targetId.length >= 1 && value.targetId.length <= 128) ||
-        targetlessSupportResult(value)) ||
+        targetlessSupportResult(value) || targetlessLapseResult(value)) ||
       !(value.bearing === null || (typeof value.bearing === 'number' && Number.isFinite(value.bearing) &&
         value.bearing >= 0 && value.bearing < 360)) ||
       typeof value.contactReference !== 'string' || value.contactReference.length < 1 ||

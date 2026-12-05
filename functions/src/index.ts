@@ -30123,7 +30123,6 @@ function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: Doc
 function wolfBoardingLapseResult(
   skip: WolfBoardingLapsedSkip | Readonly<{ kind: 'defence'; targetShipId: string }>,
   battleSheetOperator: AegisBattleSheetOperatorRoleId,
-  firstTarget: string,
   serverTime: string,
 ): Record<string, unknown> {
   const craft = (id: 'pallas' | 'chepu') => id === 'pallas' ? 'Pallas' : 'Chepu';
@@ -30141,7 +30140,8 @@ function wolfBoardingLapseResult(
             ? ['boarding-lapse-militia', skip.targetShipId, 'Rosal Militia Leader',
               'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them']
             : skip.kind === 'commander'
-              ? ['boarding-lapse-commander', firstTarget, 'Wolf Commander',
+              // No lead happened, so the line names no target (#596).
+              ? ['boarding-lapse-commander', null, 'Wolf Commander',
                 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing']
               : ['boarding-lapse-defence', skip.targetShipId, 'Security Teams',
                 'No Security Teams defended; the crew aboard lost their fleet link before choosing'];
@@ -30227,7 +30227,7 @@ async function reconcileWolfAttackBoardingSteps(
   // this run as not taken, so the holder's return never reopens it after a later step acted. It is
   // written after the last read; other writes in this run set the same revision.
   const lapseResults = (serverTime: string) => boardingSnapshot.lapsedSkips.map((skip) => wolfBoardingLapseResult(
-    skip, boardingSnapshot.battleSheetOperator, protocol.attackedTargets[0]?.target ?? 'aegis', serverTime));
+    skip, boardingSnapshot.battleSheetOperator, serverTime));
   deferred.lapsedSkips = (onState) => {
     if (boardingSnapshot.lapsedSkips.length === 0 && deferred.lapseResults.length === 0) return;
     const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
@@ -30304,7 +30304,7 @@ async function reconcileWolfAttackBoardingSteps(
     const lapsedCrew = boardingSnapshot.lapsedCrewByTarget[stage.target];
     const lapsed = lapsedCrew ? { lapsedUids: [...lapsedCrew] } : {};
     if (lapsedCrew) deferred.lapseResults.push(wolfBoardingLapseResult({ kind: 'defence', targetShipId: stage.target },
-      boardingSnapshot.battleSheetOperator, stage.target, new Date().toISOString()));
+      boardingSnapshot.battleSheetOperator, new Date().toISOString()));
     tx.update(stateRef, {
       revision: nextRevision,
       boardingDefenceChoices: {
