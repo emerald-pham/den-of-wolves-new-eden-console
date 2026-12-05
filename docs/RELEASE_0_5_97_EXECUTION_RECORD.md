@@ -94,7 +94,8 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
 | `30cb11e0c` | `src/changelog.ts`: the 0.5.97 entry (9 lines and the progress line, built from the lanes' latest proposed lines as the brief selects them); the 0.5.96 entry is frozen under its version. Copy consistency passed; the version, progress, header and changelog display tests passed 127/127 |
 | `d2584a61b` | `scripts/local-ci-handoff.mjs`: the local CI cohort's "Tooling script contracts" step runs `scripts/vite-cache-server.test.mjs` again. The harness lane added it in `ee9f9c5f2`; the main merge `04c7a626c` dropped it while resolving the fingerprint conflict, so the CI handoff contract failed 2 of 84 (`0c2f898ef`'s pins). It passes 84/84 after; `ci.yml` already ran the file, and the fingerprint `37f18f94…` is unchanged |
 | `9c0ed54b7` | docs only: the 0.5.96 record's corrections from the 0.5.96 release security review's final glance (N4 rollback duration, N1 and N2 wording, the reviews row) |
-| this commit | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.97 candidate — 2026-12-05" |
+| `94c13e665` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.97 candidate — 2026-12-05" |
+| this commit | render baseline v28 (`config/render-performance-baseline.json`, `docs/RENDER_PERFORMANCE_BASELINES.md`, this record) |
 
 The version bump left the CI fingerprint unchanged (`npm run ci:fingerprint`:
 `37f18f94…`, recorded in the harness lane and kept by `04c7a626c`). No test
@@ -562,6 +563,21 @@ Queued for 0.5.98, not built here:
 - 645-R2-S2, 645-SP-O2 and 671-A1.
 - The private-source run left in the history of `1114ef281`.
 - The PDF purge.
+
+## Render baseline v28
+
+The P637 landing gzip ceiling rises from 500,060 (v27) to 503,484 bytes. The
+release head `94c13e665`, built with `VITE_CASTING_ENABLED=1`, measures
+501,511 gzip bytes locally (1,844,724 raw, 35 chunks, largest 345,924). That
+is 1,451 bytes over v27 before the CI host's gap, and the CI host gzips about
+473 bytes larger (v25), so CI would measure about 501,984. The ceiling is the
+local figure plus 473 plus the usual 1,500-byte margin. The growth since
+0.5.96 (498,087 locally) is the lanes' own landing-graph client code (the new
+`passengerBerth`, `clockTime` and step-label modules, the passenger, aboard
+ship and attack-time views, the #596 lapse lines) and the nine new changelog
+lines. The raw ceiling (now 5,734 bytes clear) and every timing budget are
+unchanged; see `docs/RENDER_PERFORMANCE_BASELINES.md`. If CI still fails on
+gzip, recalibrate on the CI-host figure from the failing assertion, plus 1,500.
 
 ## Release validation
 
