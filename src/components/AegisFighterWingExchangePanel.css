@@ -30,7 +30,9 @@
 .aegis-wing-exchange__form label {
   display: grid;
   gap: 0.35rem;
-  min-width: 10rem;
+  /* Never wider than the form: at 200% text on a phone, 10rem would set the Wing Commander's
+     craft column past the console's edge (ticket 617). */
+  min-width: min(10rem, 100%);
   color: var(--cic-amber);
   font-size: 0.75rem;
   letter-spacing: 0.08em;
@@ -67,6 +69,17 @@
 
 .aegis-wing-exchange__result {
   color: var(--cic-cyan-hot);
+}
+
+/* On a phone at 200% text the exchange keeps inside the Wing Commander's console (ticket 617): its
+   inset stops at its default-text size, and its closed choice (ALPHA TO BRAVO) stops growing at
+   5.5vw, where it still reads in full. Each min() equals its rem value at the default root. */
+@media (max-width: 42rem) {
+  .aegis-wing-exchange { padding: min(1rem, 16px); }
+  .aegis-wing-exchange__form select {
+    padding-inline: min(0.7rem, 11.2px);
+    font-size: min(0.875rem, 5.5vw);
+  }
 }
 
 @media (max-width: 38rem) {

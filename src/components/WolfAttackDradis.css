@@ -224,3 +224,43 @@
     padding-block: 0.5rem;
   }
 }
+
+/* The zoomed readout at enlarged text (ticket 617). These container queries are in rem, so at the
+   default text size they apply only on a plot narrower or shorter than 320px, and default text is
+   unchanged. The readout's text stops growing at 6% of the plot's width (as the facilitator
+   console's phone text stops at 6vw), so its header keeps to a few lines and its readings keep room.
+   On a narrow plot it starts below the galactic coordinates (up to three lines) and ends above the
+   orientation compass, which stops at its 152px default-text size on phones. */
+@container ship-plot (width < 20rem) {
+  .ship-plot[data-expanded='true'] .ship-plot__attack-readout {
+    top: calc(max(4.7rem, env(safe-area-inset-top)) + 2.42rem);
+  }
+
+  .ship-plot[data-expanded='true'] .wolf-attack-dradis {
+    max-height: calc(100cqb - max(4.7rem, env(safe-area-inset-top)) - 2.42rem
+      - max(0.75rem, env(safe-area-inset-bottom)) - 140px - 0.5rem);
+  }
+
+  .ship-plot[data-expanded='true'] .wolf-attack-dradis,
+  .ship-plot[data-expanded='true'] .wolf-attack-dradis__identity h2 {
+    font-size: min(0.875rem, 6cqi);
+  }
+}
+
+/* On a short plot (landscape phones) it hangs below Close DRADIS on the right, down to the bottom
+   inset, and its text stops growing at 4.5% of the plot's height. */
+@container ship-plot (height < 20rem) and (width >= 20rem) {
+  .ship-plot[data-expanded='true'] .ship-plot__attack-readout {
+    top: calc(max(0.75rem, env(safe-area-inset-top)) + max(44px, 2.15rem + 2px) + 0.5rem);
+  }
+
+  .ship-plot[data-expanded='true'] .wolf-attack-dradis {
+    max-height: calc(100cqb - max(0.75rem, env(safe-area-inset-top)) - max(44px, 2.15rem + 2px) - 0.5rem
+      - max(0.75rem, env(safe-area-inset-bottom)));
+  }
+
+  .ship-plot[data-expanded='true'] .wolf-attack-dradis,
+  .ship-plot[data-expanded='true'] .wolf-attack-dradis__identity h2 {
+    font-size: min(0.875rem, 4.5cqb);
+  }
+}
