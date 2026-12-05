@@ -1,5 +1,7 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { ACTION_ADMISSION } from './actionAdmission';
+import { admitActor } from './actor';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
@@ -62,8 +64,12 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
       actorUid:uid,instanceId:null,expectedRevision:cycle,payload:{pausedAt}};
     return deps.db.runTransaction(async tx => {
       const [session,player,hold] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef)]);
+      const now = new Date();
       // Only a clear of a still-held briefing can mark members; a replay or a later clear reads no member record.
-      const members = hold.get('status') === 'held' ? await deps.connectedMemberRecords?.(tx,sessionId) ?? [] : [];
+      // The caller's own record must pass the declared actor path first, so a caller the receipt will refuse
+      // (a non-member, a kicked, disconnected or stale member) reads and locks no other member's record (#666 N1).
+      const admitted = ACTION_ADMISSION.clearTurnAdvanceInterstitial.actor.some(path => admitActor(path,{uid,player,now}).admitted);
+      const members = admitted && hold.get('status') === 'held' ? await deps.connectedMemberRecords?.(tx,sessionId) ?? [] : [];
       if (!session.exists) throw new HttpsError('not-found','No such session.');
       const phase = turnPhaseState(session.get('turnPhase'));
       const storedEntity = session.get('turnState');
@@ -76,7 +82,7 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
       const { reply } = await runCommandReceipt(tx, deps.db, {
         admission: {
           action: 'clearTurnAdvanceInterstitial',
-          actor: { uid, player, now: new Date() },
+          actor: { uid, player, now },
           denialWording: RECONNECT_WORDING,
           // Before the receipt, as before: the game must be in play and the
           // request must name the current cycle's held briefing, so a retry

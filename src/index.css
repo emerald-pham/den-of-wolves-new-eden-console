@@ -8478,6 +8478,29 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-console .gm-wolf-decisions { padding: min(0.8rem, 12.8px); font-size: min(0.875rem, 4.5vw); }
 }
 
+/* GM instances on a phone at 200% text (ticket 617, 0.5.96 typography review S2): the card's inset
+   stops at its default-text size, and its labels (FACILITATOR // AVAILABLE) and lane buttons (Pick
+   up, Share, Hand off, Drop … FACILITATOR) stop at 4.4vw, where FACILITATOR still fits a 320px phone
+   in SF Mono. 4.4vw is above both rem sizes on a 320px phone, so default text is unchanged. */
+@media (max-width: 42rem) {
+  .gm-instance { padding: min(1rem, 16px); }
+  .gm-instance span { font-size: min(0.68rem, 4.4vw); }
+  .gm-instance button { font-size: min(0.72rem, 4.4vw); }
+}
+
+/* Another GM's card (ticket 617, 0.5.96 typography review P1): its Kick button moves below the card's
+   details when both no longer fit one row, so the details keep at least 15rem instead of about 60px
+   beside it, and the button is never cut off in short landscape at 200% text. On a phone the button
+   takes the full width, and a 17-letter name (FEATHERSTONEHAUGH) stays whole in the card title at
+   4.4vw (below its 1rem default on phones under about 364px, where it does not fit at 1rem) and in
+   the button at 3.6vw (0.72rem on a 320px phone) with tighter letter spacing. */
+.gm-instance { flex-wrap: wrap; }
+.gm-instance > div { flex: 1 1 15rem; min-width: 0; }
+@media (max-width: 42rem) {
+  .gm-instance strong { font-size: min(1em, 4.4vw); }
+  .gm-instance > button { flex: 1 1 100%; font-size: min(0.72rem, 3.6vw); letter-spacing: 0.06em; }
+}
+
 /* Ticket 617 (the gaps the first 617 lane recorded): at 200% text on phones. As above,
    nested gutters stop at their default-text size and text stops at a vw size where
    its longest word still fits in SF Mono; each vw value is at least the rem size on

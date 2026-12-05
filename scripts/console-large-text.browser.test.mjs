@@ -3098,8 +3098,10 @@ const LIVE_STATE_HELPERS = `window.__liveState = {
     for (const fiber of this.fibers()) { if (typeof fiber.type !== 'function') continue;
       for (const hook of this.stateHooks(fiber)) { const state = hook.queue.lastRenderedState;
         if (state && typeof state === 'object' && 'wolfAttackState' in state && 'arrestPosseCalculationGeneration' in state) {
-          if (state.wolfAttackState !== value.wolfAttackState || state.status !== 'live') hook.queue.dispatch({...state, status: 'live',
+          if (state.wolfAttackState !== value.wolfAttackState || state.status !== 'live'
+            || (value.instances && state.instances !== value.instances)) hook.queue.dispatch({...state, status: 'live',
             loading: false, wolfAttackState: value.wolfAttackState, allPlayers: value.allPlayers ?? state.allPlayers,
+            ...(value.instances ? {instances: value.instances} : {}),
             connectedPlayers: (value.allPlayers ?? []).filter((player) => player.connected)});
           return true; } } }
     return false;
@@ -5574,6 +5576,94 @@ for (const engineName of ['chromium', 'webkit']) {
           }
         }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
       }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.97, from the 0.5.96 typography review): facilitator text on phones. Each scene is the
+// real /gm route with its live state, measured at 320 and 390 px phones, a wide desktop and short
+// landscape, at default and 200% text: inside `within`, no word splits except after a hyphen or a
+// slash, nothing reaches past the screen or a box that clips it, nothing overlaps, and every button
+// keeps a 44 px touch target.
+const GM_PHONE_TEXT_VIEWS = [NARROW_PHONE, PHONE, DESKTOP, SHORT_LANDSCAPE]
+  .flatMap((viewport) => ['16px', '32px'].map((rootFontSize) => [viewport, rootFontSize]));
+
+async function gmPhoneTextProblems(engineName, scene, within, {views = GM_PHONE_TEXT_VIEWS} = {}) {
+  const problems = [];
+  for (const [viewport, rootFontSize] of views) {
+    const at = `${engineName} ${scene.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+    await withConsolePage(scene, viewport, async (page) => {
+      await applyLiveState(page, scene.live);
+      const region = page.locator(within).first();
+      if (!await region.waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
+        problems.push(`${at}: ${within} is not shown`);
+        return;
+      }
+      await region.scrollIntoViewIfNeeded();
+      await region.screenshot({path: `${EVIDENCE}/gm-phone-text-${scene.name}-${engineName}-${viewport.width}x${viewport.height}`
+        + `-root${parseInt(rootFontSize, 10)}.png`}).catch(() => {});
+      const split = unhyphenatedSplits(await measureWordBreaks(page, `${GM_BODY},${GM_LABELS}`, within))
+        .filter(({word, breaks}) => breaks.some((at) => word[at - 1] !== '/'));
+      const smallTargets = await page.evaluate((within) => [...document.querySelectorAll(`${within} button`)]
+        .filter((button) => button.checkVisibility())
+        .map((button) => [button.textContent.trim().replace(/\s+/g, ' '), button.getBoundingClientRect()])
+        .filter(([, box]) => box.width < 43.5 || box.height < 43.5)
+        .map(([name, box]) => `button "${name}" is ${Math.round(box.width)}x${Math.round(box.height)}px, under 44px`), within);
+      problems.push(...[...split.map(shownSplit), ...await measureRegionFit(page, within), ...smallTargets]
+        .map((problem) => `${at}: ${problem}`));
+    }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+  }
+  return problems;
+}
+
+// S1: the AEGIS weapons line in the server's own words. On a 320 px phone at default text WebKit
+// split "unavailabl / e;" and Chromium started a line with ";".
+const GM_WEAPONS_RESULTS = [
+  ['long-range', 'AEGIS Long Range weapons unavailable; the Admiral lost their fleet link before choosing them'],
+  ['medium-range', 'AEGIS Medium Range weapons unavailable; the Executive Officer left the AEGIS console before choosing them'],
+].map(([range, effect]) => ({status: 'committed', range, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
+  contactReference: 'AEGIS weapons', effect, outcome: {damage: 0}, serverTime: STAMP}));
+const GM_WEAPONS = gmState('gm-weapons', [], {live: {feed: {allPlayers: LONG_NAME_PLAYERS,
+  wolfAttackState: wolfAttack('short-range', {decisionSummary: decisionSummary(), memberResults: GM_WEAPONS_RESULTS})}}});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, the facilitator's AEGIS weapons line keeps whole words (#617)`,
+    async () => {
+      const problems = await gmPhoneTextProblems(engineName, GM_WEAPONS, 'section[aria-label="AEGIS weapons at each range"]');
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// S2 and P1: the GM instances module. A lane nobody holds offers Pick up; the facilitator holding
+// both lanes, with a second GM joined, offers Share, Hand off and Drop for each. At 200% text on 320
+// and 390 px phones "Pick up main facilitator" split "FACILI / TATOR", as its siblings and the card's
+// lane labels did.
+const gmInstance = (id, name, deviceLabel, responsibilities) => ({id, sessionId: 'console-text',
+  uid: id === 'bridge' ? UID : `gm-${id}`, name, deviceLabel, claimedAt: STAMP, responsibilities});
+const gmInstancesScene = (name, instances) => gmState(name, [], {live: {feed: {wolfAttackState: null,
+  allPlayers: LONG_NAME_PLAYERS, instances}, states: [SABOTAGE_ALERTS_READY]}});
+const GM_PICKUP = gmInstancesScene('gm-pickup', [gmInstance('bridge', 'Bridge', 'Tablet // Facilitator table', ['assistant'])]);
+const GM_LANES = gmInstancesScene('gm-lanes', [gmInstance('bridge', 'Bridge', 'Tablet // Facilitator table', ['main', 'assistant']),
+  gmInstance('tablet', 'Assistant facilitator Featherstonehaugh', 'Phone // Back of the room', [])]);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, this GM's card and its Pick up, Share, Hand off and Drop buttons keep whole words (#617)`,
+    async () => {
+      const problems = [
+        ...await gmPhoneTextProblems(engineName, GM_PICKUP, '.gm-instance:first-child'),
+        ...await gmPhoneTextProblems(engineName, GM_LANES, '.gm-instance:first-child'),
+      ];
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// P1: the second GM's card. Beside its Kick button the card's details kept about 60 px on a 320 px
+// phone, so its lane labels split ("MAIN FACILITA / TOR // AVAILABL / E"), and in short landscape at
+// 200% text the Kick button was cut off.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, another GM's card and its Kick button keep whole words and stay on screen (#617)`,
+    async () => {
+      const problems = await gmPhoneTextProblems(engineName, GM_LANES, '.gm-instance:nth-child(2)');
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }

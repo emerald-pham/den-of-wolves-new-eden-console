@@ -11,7 +11,7 @@ The versioned budgets live in
 | Surface | Budget |
 | --- | ---: |
 | Complete application JavaScript, raw | 1,850,458 bytes |
-| Complete application JavaScript, gzip | 497,937 bytes |
+| Complete application JavaScript, gzip | 500,060 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -434,3 +434,26 @@ render-update and mobile-frame budgets are unchanged (local p95: landing
 startup 135.92 ms, route startup 148.68 ms, DRADIS update 33.9 ms, attack
 update 35.1 ms, mission hand update 35 ms, mobile frame 33.3 ms with no long
 frames).
+
+Baseline version 27 raises only the landing gzip JavaScript ceiling, from
+497,937 to 500,060 bytes, for the 0.5.96 release. The release head
+`37eeb62ad` (application code identical to `c072f65a4`), built locally with
+`VITE_CASTING_ENABLED=1` as CI builds (Node 22.12 on macOS), measures 498,087
+gzip bytes and 1,833,733 raw bytes across 34 landing chunks (largest chunk
+342,729 bytes); an earlier build at `6e8b02374`, before one changelog line was
+reworded, measured 498,090. That is 150 bytes over version 26 locally, and the
+CI host gzips the same bundle about 473 bytes larger (version 25). The growth,
+about 2,120 bytes since 0.5.95's 495,964, is the 0.5.96 lanes' own client code
+in the landing graph (#666's read limits, Reconnecting state and bounded
+resume in the session service, store and `App`; #645's role-following
+navigation and withheld-part views; #672's facilitator lanes and quiet
+re-reads; #669's per-part candidate reveals; #596's attack parser and range
+wait section; #671's Press return) and the twelve new changelog lines, not an
+import mistake. The new ceiling is the local figure plus 473 bytes for the CI
+host plus the usual 1,500-byte margin. If CI still fails on gzip, the next
+calibration takes the CI-host figure from the failing assertion, plus 1,500.
+The raw ceiling stays at 1,850,458 bytes, 16,725 bytes clear, and the largest
+chunk, startup, render-update and mobile-frame budgets are unchanged (local
+p95 on the passing version 27 run: landing startup 121.5 ms, route startup
+134.44 ms, DRADIS update 35 ms, attack update 35.1 ms, mission hand update
+34.8 ms, mobile frame 16.7 ms with no long frames).

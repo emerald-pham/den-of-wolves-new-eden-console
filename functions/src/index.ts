@@ -38335,9 +38335,12 @@ export const getDioneMaliadesLaunch = onCall<{ sessionId?: unknown }>(async requ
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   requireDioneEngineer(player);
+  // #645: as the pass does, only an Engineer aboard the Dione, in the part the attack targets, reads the launch.
+  // Before the host checks (risk review S2): an away owner must not learn the host's mutiny or closure.
+  const group = await db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`).get();
+  requireWolfFighterLaunchCurrentBerth(player, uid, group, 'maliades', state);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'dione');
-  requireWolfAttackDefenderShip(state, 'dione');
   return dioneMaliadesLaunchView(sessionId, session, state);
 });
 
@@ -38388,8 +38391,13 @@ export const launchDioneMaliades = onCall<{
         action: 'launchDioneMaliades',
         actor: coreConsoleActor(uid, player, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        // #648: then the Dione must be in the attacked part of a split fleet.
-        authorize: () => { requireConsoleCrewSettled(player); requireWolfAttackDefenderShip(state, 'dione'); },
+        // #645: as the pass does, the Engineer must be aboard the Dione in their current part, and
+        // (#648) the Dione must be in the attacked part of a split fleet. Read before any write.
+        authorize: async () => {
+          requireConsoleCrewSettled(player);
+          const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          requireWolfFighterLaunchCurrentBerth(player, uid, group, 'maliades', state);
+        },
         preconditions: () => {
           requireUsableShip(session, 'dione');
           requireActiveGameplayPhase(session);
@@ -38657,9 +38665,12 @@ export const getPdfEscortWingLaunch = onCall<{ sessionId?: unknown }>(async requ
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   requirePdfColonel(player);
+  // #645: as the pass does, only a Colonel aboard Refinery 124, in the part the attack targets, reads the launch.
+  // Before the host checks (risk review S2): an away owner must not learn the host's mutiny or closure.
+  const group = await db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`).get();
+  requireWolfFighterLaunchCurrentBerth(player, uid, group, 'pdf-escort-fighter-wing', attack);
   requireActiveGameplayPhase(session);
   requireUsableShip(session, 'refinery-124');
-  requireWolfAttackDefenderShip(attack, 'refinery-124');
   return pdfEscortWingLaunchView(sessionId, session, attack, wing);
 });
 
@@ -38711,8 +38722,13 @@ export const launchPdfEscortWing = onCall<{
         action: 'launchPdfEscortWing',
         actor: coreConsoleActor(uid, player, 'refinery-124-pdf-colonel'),
         denialWording: consoleHolderDenials('The active P.D.F. Colonel console is required.'),
-        // #648: then Refinery 124 must be in the attacked part of a split fleet.
-        authorize: () => { requireConsoleCrewSettled(player); requireWolfAttackDefenderShip(attack, 'refinery-124'); },
+        // #645: as the pass does, the Colonel must be aboard Refinery 124 in their current part, and
+        // (#648) Refinery 124 must be in the attacked part of a split fleet. Read before any write.
+        authorize: async () => {
+          requireConsoleCrewSettled(player);
+          const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          requireWolfFighterLaunchCurrentBerth(player, uid, group, 'pdf-escort-fighter-wing', attack);
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
           requireUsableShip(session, 'refinery-124');

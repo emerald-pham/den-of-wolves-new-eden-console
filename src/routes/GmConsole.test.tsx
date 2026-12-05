@@ -1437,7 +1437,7 @@ it('shows the facilitator the P.D.F. news relay record and still returns to role
   renderConsole();
 
   const record = await screen.findByRole('region', { name: 'P.D.F. news relay record' });
-  expect(await within(record).findByText(/cycle 2 \/\/ P\.D\.F\. Colonel \/\/ fleet-1 \/\/ Raiders sighted/i)).toBeVisible();
+  expect(await within(record).findByText(/cycle 2 \/\/ P\.D\.F\. Colonel \/\/ Part of the fleet \/\/ Raiders sighted/i)).toBeVisible();
   expect(record).toHaveTextContent(/not handed to the press/i);
   await user.click(screen.getByRole('link', { name: /back to role selection/i }));
   expect(screen.getByText('Role selection route')).toBeInTheDocument();
