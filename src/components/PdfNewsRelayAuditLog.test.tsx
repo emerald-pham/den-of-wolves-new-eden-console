@@ -16,7 +16,7 @@ it('shows the facilitator each P.D.F. relay with its time, Colonel role, group, 
   act(() => push([{ requestId: 'relay-1', actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-2', cycle: 4,
     text: 'Raiders sighted near the refinery.', handedToPress: true, createdAt: '2026-11-05T20:00:00.000Z' }]));
   const entry = within(log).getByRole('listitem');
-  expect(entry).toHaveTextContent(/cycle 4 \/\/ P\.D\.F\. Colonel \/\/ fleet-2/i);
+  expect(entry).toHaveTextContent(/cycle 4 \/\/ P\.D\.F\. Colonel \/\/ Part of the fleet \/\/ Raiders/i);
   expect(entry).toHaveTextContent('Raiders sighted near the refinery.');
   expect(entry).toHaveTextContent(/handed to the Press/i);
   expect(within(entry).getByText((_, element) => element?.tagName === 'TIME')).toHaveAttribute('datetime', '2026-11-05T20:00:00.000Z');
