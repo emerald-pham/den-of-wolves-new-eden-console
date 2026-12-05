@@ -744,3 +744,82 @@ it.each([
     await expect(launch()).rejects.toMatchObject(AWAY_FROM_HOST);
     await expect(view()).rejects.toMatchObject(AWAY_FROM_HOST);
   });
+
+// #645 (risk review S1, N3): coverage the launches lacked. Each test pins one check the head already makes.
+const PENDING_RE_ROLE = { code: 'failed-precondition', message: 'A GM must assign your new role before you can take another ship action.' };
+
+/** Move one member into another part, berthed on the given ship, as a scout taxi stores it. */
+function taxiMember(uid: string, groupId: string, shipId: string): void {
+  for (const path of [...testState.documents.keys()].filter((key) => key.startsWith('sessions/s1/fleetGroups/'))) {
+    const group = read(path);
+    const memberShipIds = Object.fromEntries(Object.entries((group.memberShipIds ?? {}) as Fields)
+      .filter(([member]) => member !== uid));
+    const memberUids = (group.memberUids as string[]).filter((member) => member !== uid);
+    put(path, path.endsWith(`/${groupId}`)
+      ? { ...group, memberUids: [...memberUids, uid], memberShipIds: { ...memberShipIds, [uid]: shipId } }
+      : { ...group, memberUids, memberShipIds });
+  }
+  put(`sessions/s1/players/${uid}`, { ...read(`sessions/s1/players/${uid}`), fleetGroupId: groupId });
+}
+
+it.each([
+  ['P.D.F. Escort Wing', 'colonel-1', 'dione', () => {
+    pdfColonelAtTargeting('refinery-124');
+    splitFleet(['refinery-124', ...ATTACKED_SHIPS]);
+  }, () => pdfLaunch('replay-after-taxi-pdf')],
+  ['Maliades', 'engineer-1', 'refinery-124', () => {
+    dioneEngineerAtTargeting('dione');
+    splitFleet(['dione', ...ATTACKED_SHIPS]);
+  }, () => maliadesLaunch('replay-after-taxi-maliades')],
+] as const)('does not replay a committed %s launch to its owner once taxied to the other part (#645)',
+  async (_craft, uid, awayShipId, arrange, launch) => {
+    arrange();
+    await expect(launch()).resolves.toMatchObject({ status: 'committed', launched: true });
+    taxiMember(uid, 'fleet-2', awayShipId);
+    const saved = structuredClone([...testState.documents]);
+    await expect(launch()).rejects.toMatchObject(AWAY_FROM_HOST);
+    expect([...testState.documents]).toEqual(saved);
+  });
+
+it.each([
+  ['P.D.F. Escort Wing', () => pdfColonelAtTargeting('refinery-124'), () => pdfLaunchView(),
+    () => pdfLaunch('spared-host-pdf')],
+  ['Maliades', () => dioneEngineerAtTargeting('dione'), () => maliadesLaunchView(),
+    () => maliadesLaunch('spared-host-maliades')],
+] as const)('refuses the %s launch and its view to an owner aboard a host the attack spares (#648, #645)',
+  async (_craft, arrange, view, launch) => {
+    arrange();
+    splitFleet();
+    const saved = structuredClone([...testState.documents]);
+    await expect(view()).rejects.toMatchObject(SPARED_DEFENDER);
+    await expect(launch()).rejects.toMatchObject(SPARED_DEFENDER);
+    expect([...testState.documents]).toEqual(saved);
+  });
+
+it.each([
+  ['aboard their host', 'refinery-124', 'dione'],
+  ['away from their host', 'dione', 'refinery-124'],
+] as const)('refuses both launches to an owner awaiting a re-role, %s, with the re-role refusal (#645)',
+  async (_label, colonelShipId, engineerShipId) => {
+    pdfColonelAtTargeting(colonelShipId);
+    put('sessions/s1/players/colonel-1', { ...read('sessions/s1/players/colonel-1'), replacementStatus: 'awaiting-re-role' });
+    const savedPdf = structuredClone([...testState.documents]);
+    await expect(pdfLaunch('re-role-pdf')).rejects.toMatchObject(PENDING_RE_ROLE);
+    expect([...testState.documents]).toEqual(savedPdf);
+    dioneEngineerAtTargeting(engineerShipId);
+    put('sessions/s1/players/engineer-1', { ...read('sessions/s1/players/engineer-1'), replacementStatus: 'awaiting-re-role' });
+    const savedMaliades = structuredClone([...testState.documents]);
+    await expect(maliadesLaunch('re-role-maliades')).rejects.toMatchObject(PENDING_RE_ROLE);
+    expect([...testState.documents]).toEqual(savedMaliades);
+  });
+
+it('still answers a Fighter Ace away from Refinery 124 with the P.D.F. Colonel console refusal (#645)', async () => {
+  pdfColonelAtTargeting('refinery-124');
+  berth('ace-1', 'admiral', 'dione', { seatId: null, activeConsoleRoleId: null,
+    replacementRoleId: 'pdf-fighter-ace', replacementStatus: null });
+  const saved = structuredClone([...testState.documents]);
+  const consoleRefusal = { code: 'permission-denied', message: 'The active P.D.F. Colonel console is required.' };
+  await expect(pdfLaunchView('ace-1')).rejects.toMatchObject(consoleRefusal);
+  await expect(pdfLaunch('ace-away-pdf-launch', 'ace-1')).rejects.toMatchObject(consoleRefusal);
+  expect([...testState.documents]).toEqual(saved);
+});
