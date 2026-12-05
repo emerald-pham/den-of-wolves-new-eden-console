@@ -462,6 +462,8 @@ export function projectWolfAttackMemberView(input: Readonly<{
   // #596: a targetless or Targeting lapse line goes beside the results, where older tabs drop it.
   const projectedResults = allResults.filter((_result, index) => !targetlessLapseResult(results[index] as Record<string, unknown>));
   const lapseResults = allResults.filter((_result, index) => targetlessLapseResult(results[index] as Record<string, unknown>));
+  // #596 review M1: one line per source, as `firestore.rules` bounds the list members may read.
+  if (!distinctLapseSources(lapseResults)) throw new Error('A committed Wolf attack audience result is malformed.');
   const contacts = projectContacts(state, state.currentStep as WolfAttackPublicStep);
   const lockedDice = projectLockedDice(state);
   let remainingThreatCount: number | undefined;
@@ -565,7 +567,12 @@ export function isWolfAttackMemberView(value: unknown): value is WolfAttackMembe
       !targetlessLapseResult(result as Record<string, unknown>)) &&
     (!Object.hasOwn(value, 'lapseResults') || (Array.isArray(value.lapseResults) && value.lapseResults.length > 0 &&
       value.lapseResults.every(result => exactPublicResult(result) &&
-        targetlessLapseResult(result as Record<string, unknown>))));
+        targetlessLapseResult(result as Record<string, unknown>)) && distinctLapseSources(value.lapseResults)));
+}
+
+/** #596 review M1: at most one lapse line per source, so the list stays within the rules' bound. */
+function distinctLapseSources(lines: readonly unknown[]): boolean {
+  return new Set(lines.map((line) => record(line) ? line.sourceId : undefined)).size === lines.length;
 }
 
 function exactPublicResult(result: unknown): boolean {
