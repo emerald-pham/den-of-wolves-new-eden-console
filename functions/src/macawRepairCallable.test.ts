@@ -390,6 +390,18 @@ describe('a Macaw repair checks the holder\'s own part of a split fleet (#645)',
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 
+  // Craft-part-check review N2: the part check reads the authoritative dock, never the client's
+  // expectedHostShipId. A request naming a ship in the holder's part is refused for the real dock.
+  it('refuses a Macaw docked with the other part even when the request names a host in the holder\'s part', async () => {
+    splitFleet('aegis', 'fleet-1', [
+      { id: 'fleet-1', vesselIds: ['capybara', 'shepherd'], memberUids: ['holder'], memberShipIds: { holder: 'capybara' } },
+      { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['crew-2'], memberShipIds: { 'crew-2': 'aegis' } },
+    ]);
+    await expect(repairConsolesFromMacaw.run(request({ ...aegisRepair, requestId: 'spoofed-host', expectedHostShipId: 'shepherd' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: SHUTTLE_AWAY });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
   it('commits once a scout taxi carries the holder back aboard Capybara, and not before', async () => {
     const before: FleetGroupRecord[] = [
       { id: 'fleet-1', vesselIds: ['capybara', 'aegis'], memberUids: ['crew-1'], memberShipIds: { 'crew-1': 'capybara' } },
