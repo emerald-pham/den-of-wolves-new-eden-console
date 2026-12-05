@@ -2959,6 +2959,67 @@ describe('App', () => {
     expect(window.location.hash).toBe('#/press');
   });
 
+  // #645 (plot-views re-check O4): a console with no ship of its own used to centre its DRADIS on a default
+  // ship (the AEGIS, or the Dione for the Press) and name it. It now marks no ship and says why.
+  describe('a console DRADIS with no ship under it (#645 O4)', () => {
+    const undocked = { ...session, shuttleDockings: [] };
+
+    it.each([
+      ['an undocked shuttle', '#/shuttles/starlight', 'Starlight'],
+      ['the undocked Press shuttle', '#/press', 'SNN Press Shuttle'],
+    ] as const)('says %s is not docked, and names no default ship', async (_label, route, shuttleName) => {
+      const user = userEvent.setup();
+      window.location.hash = route;
+      useSessionStore.getState().setIdentity(undocked, player);
+      useSessionStore.getState().setMode('console');
+      useSessionStore.getState().setLastRoute(route.slice(1));
+
+      const { container } = render(<App />);
+
+      expect(await screen.findByText('No local fix. This shuttle is not docked.')).toBeInTheDocument();
+      expect(container.querySelector('.contact-plot__origin')).toBeNull();
+      expect(container.querySelectorAll('.contact-plot__tag')).toHaveLength(0);
+      await user.click(screen.getByRole('button', { name: /zoom into dradis panel/i }));
+      expect(screen.getByText(`Local fix unavailable. The ${shuttleName} is not docked with a ship.`)).toBeInTheDocument();
+      expect(screen.queryByText(/GALACTIC COORDINATES/)).not.toBeInTheDocument();
+    });
+
+    it('says the union console has no ship of its own, and names no default ship', async () => {
+      const user = userEvent.setup();
+      const roleId = 'joint-engineering-shepherd-icebreaker';
+      window.location.hash = `#/union/roles/${roleId}`;
+      useSessionStore.getState().setIdentity(session, {
+        ...player, role: 'player', assignedRoleId: roleId, seatId: roleId, activeConsoleRoleId: roleId,
+      });
+      useSessionStore.getState().setMode('console');
+      useSessionStore.getState().setLastRoute(`/union/roles/${roleId}`);
+
+      const { container } = render(<App />);
+
+      expect(await screen.findByRole('heading', { name: 'Joint Engineering Union' })).toBeInTheDocument();
+      expect(screen.getByText('No local fix. This console has no ship.')).toBeInTheDocument();
+      expect(container.querySelector('.contact-plot__origin')).toBeNull();
+      await user.click(screen.getByRole('button', { name: /zoom into dradis panel/i }));
+      expect(screen.getByText('Local fix unavailable. The Joint Engineering Union console has no ship of its own.'))
+        .toBeInTheDocument();
+    });
+
+    it('mounts no console DRADIS for a held late joiner on the Press route', async () => {
+      window.location.hash = '#/press';
+      useSessionStore.getState().setIdentity({
+        ...undocked, phase: 'active', pressEnabled: true, fleetPartitionRevision: 2, broadcastAudience: { vesselIds: [] },
+      }, { ...player, role: 'player', assignedRoleId: null, seatId: null, activeConsoleRoleId: null });
+      useSessionStore.getState().setMode('console');
+      useSessionStore.getState().setLastRoute('/press');
+
+      const { container } = render(<App />);
+
+      expect(await screen.findByRole('button', { name: /press officer/i })).toBeDisabled();
+      expect(container.querySelector('.ship-plot')).toHaveAttribute('data-aboard', 'false');
+      expect(screen.queryByRole('button', { name: /zoom into dradis panel/i })).not.toBeInTheDocument();
+    });
+  });
+
   it('keeps the Press console aboard SNN while centering DRADIS on its docked host', async () => {
     window.location.hash = '#/press';
     useSessionStore.getState().setIdentity({
