@@ -347,3 +347,26 @@ describe('Wolf contact cards and locked faces for the attacked part (#659)', () 
     expect(board).not.toHaveTextContent(/attacking|undefined/i);
   });
 });
+
+// #617: players read the Wolf attack times as clock times, the way the app shows other clock
+// times, not as raw ISO timestamps that split mid-token on a narrow phone. Each <time> keeps
+// the ISO instant in `dateTime` for machines.
+describe('Wolf attack times (#617)', () => {
+  const isoInstant = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+  const clockTime = /^\d{1,2}[:.]\d{2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?$/u;
+
+  it.each([
+    ['declared', 'boarding', 'Current deadline'],
+    ['resolved', 'resolved', 'Resolution committed'],
+  ] as const)('shows the %s deadline and each committed time as a clock time', (status, currentStep, label) => {
+    const { container } = render(<WolfAttackStatusView view={{ ...view, status, currentStep }} />);
+    const region = screen.getByRole('region', { name: 'Wolf attack status' });
+    expect(region).toHaveTextContent(label);
+    expect(region.textContent).not.toMatch(isoInstant);
+    const times = [...container.querySelectorAll('time')];
+    expect(times.map((time) => time.dateTime).sort()).toEqual([
+      '2026-10-04T09:58:00.000Z', '2026-10-04T09:59:00.000Z', '2026-10-04T09:59:00.000Z',
+      '2026-10-04T09:59:00.000Z', '2026-10-04T10:00:00.000Z']);
+    for (const time of times) expect(time.textContent).toMatch(clockTime);
+  });
+});
