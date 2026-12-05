@@ -6712,6 +6712,7 @@ body {
     radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
       right center / 0.75rem 100% no-repeat scroll;
 }
+.aegis-ration-table:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
 .aegis-ration-table table {
   width: 100%;
   min-width: 30rem;

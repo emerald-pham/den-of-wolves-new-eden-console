@@ -33,6 +33,7 @@ import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { wolfAttackHoldsFleet } from '@/lib/wolfAttackFleetHold';
 import AdmiralDirectiveWorkspace from './AdmiralDirectives';
 import AegisFighterWingExchangePanel from './AegisFighterWingExchangePanel';
+import { RationTableFrame } from './RationTableFrame';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
 import { systemCondition, useAwayFromConsoleShip, useVisitedShipAboard } from '@/lib/aboardShip';
 
@@ -425,7 +426,7 @@ export function AegisMaintenanceSystems({ galacticCoordinate, fuel, damage, dama
           consoleLocked={consoleLocked ?? false}
           integrityLockedUntil={jumpState?.integrityLockedUntil} />}
         rations={<>
-          <div className="aegis-ration-table">
+          <RationTableFrame label="AEGIS ration schedule">
             <table aria-label="AEGIS ration schedule">
               <thead>
                 <tr><th>Ration</th><th>None</th><th>Minimal</th><th>Short</th><th>Normal</th></tr>
@@ -436,7 +437,7 @@ export function AegisMaintenanceSystems({ galacticCoordinate, fuel, damage, dama
                 <tr><th>Bonus</th>{console.rations.bonuses.map((value) => <td key={value}>+{value}</td>)}</tr>
               </tbody>
             </table>
-          </div>
+          </RationTableFrame>
         </>} />
   );
 }
