@@ -103,6 +103,7 @@ import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWin
 import { initialMaliadesState, launchMaliades } from './maliadesState';
 import { projectPdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { recommendedRoleIds } from './roleConfiguration';
+import { planFleetTaxiTransfer } from './fleetGroupOperations';
 
 const targeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => 0);
 
@@ -3500,6 +3501,64 @@ it('refuses Fighter Ace permission from a console a scout taxi carried into anot
     code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/),
   });
   expect([...testState.documents]).toEqual(saved);
+});
+
+// #645 (from #647): the Fighter Ace permission checks the Wing Commander's own part of a split
+// fleet directly, for the source ship and for the Fighter Ace who would fly the fighter.
+const ACE_AWAY = 'The Fighter Ace is with another part of the fleet. Only an Ace in your part can fly your fighters.';
+function splitAceFleet(otherPart: Fields): void {
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, fleetPartitionRevision: 1 });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  const otherVessels = otherPart.vesselIds as string[];
+  const otherMembers = otherPart.memberUids as string[];
+  const vesselIds = (group.vesselIds as string[]).filter((shipId) => !otherVessels.includes(shipId));
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, vesselIds,
+    memberUids: (group.memberUids as string[]).filter((uid) => !otherMembers.includes(uid)),
+    memberShipIds: Object.fromEntries(Object.entries(group.memberShipIds as Record<string, string>)
+      .filter(([uid]) => !otherMembers.includes(uid))) });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', ...otherPart });
+  for (const uid of otherMembers) {
+    const player = testState.documents.get(`sessions/s1/players/${uid}`);
+    if (player) put(`sessions/s1/players/${uid}`, { ...player, fleetGroupId: 'fleet-2' });
+  }
+}
+
+it('lets the Wing Commander grant Fighter Ace permission to an Ace in the same part of a split fleet (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['icebreaker'], memberUids: [] });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).resolves.toMatchObject({
+    status: 'committed', sourceId: 'fighter-wing-alpha', actorRoleId: 'wing-commander',
+  });
+});
+
+it('refuses, in the crew\'s words, Fighter Ace permission for an Ace aboard Refinery 124 in the other part of a split fleet (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['refinery-124'], memberUids: ['ace-current', 'colonel-1'],
+    memberShipIds: { 'ace-current': 'refinery-124', 'colonel-1': 'refinery-124' } });
+  const saved = structuredClone([...testState.documents]);
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
+    code: 'permission-denied', message: ACE_AWAY,
+  });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('grants Fighter Ace permission once a scout taxi carries the Ace aboard Refinery 124 in the Wing Commander\'s part, and not before (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  splitAceFleet({ vesselIds: ['shepherd'], memberUids: ['ace-current', 'pilot'],
+    memberShipIds: { 'ace-current': 'shepherd', pilot: 'shepherd' } });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).rejects.toMatchObject({
+    code: 'permission-denied', message: ACE_AWAY,
+  });
+  const groups = ['fleet-1', 'fleet-2'].map((id) => testState.documents.get(`sessions/s1/fleetGroups/${id}`)!) as never[];
+  const taxi = planFleetTaxiTransfer({ actorUid: 'pilot', groups, sourceGroupId: 'fleet-2', targetGroupId: 'fleet-1',
+    anchorShipId: 'shepherd', targetShipId: 'refinery-124', payload: { kind: 'players', playerUids: ['ace-current'] },
+    passengers: [{ uid: 'ace-current', groupId: 'fleet-2', hostShipId: 'shepherd', connected: true }] });
+  for (const group of taxi.groups) put(`sessions/s1/fleetGroups/${group.id}`, { ...group });
+  put('sessions/s1/players/ace-current', { ...testState.documents.get('sessions/s1/players/ace-current')!,
+    fleetGroupId: taxi.targetGroupId });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer))).resolves.toMatchObject({
+    status: 'committed', sourceId: 'fighter-wing-alpha',
+  });
 });
 
 it('refuses a further Wing Commander Ace permission once the Ace has acted in this attack', async () => {

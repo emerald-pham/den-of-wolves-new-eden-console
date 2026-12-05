@@ -399,6 +399,8 @@ import {
 import { planFleetTaxiTransfer, planKnownSystemSharing, type FleetTaxiPayload } from './fleetGroupOperations';
 import {
   FLEET_PART_CONSOLE_REFUSAL,
+  FLEET_PART_FIGHTER_ACE_REFUSAL,
+  FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
   admitFleetPart,
   readFleetParts,
   requireFleetPartAdmitted,
@@ -9878,6 +9880,10 @@ export const repairConsolesFromPhilia = onCall<{
           requireConsoleCrewSettled(actor);
           // #647: the Dione Engineer console works only from Dione's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the ship the Philia is docked with is checked against the holder's own part,
+          // not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'philia') }, FLEET_PART_SHUTTLE_REPAIR_REFUSAL);
         },
         // The repair revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
@@ -10098,6 +10104,10 @@ export const repairConsolesFromMacaw = onCall<{
           requireConsoleCrewSettled(actor);
           // #647: the Capybara Captain console, and Capybara's Scrap, stay in Capybara's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['capybara'] }, FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the ship the Macaw is docked with is checked against the holder's own part,
+          // not only through the holder's group record.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), 'macaw') }, FLEET_PART_SHUTTLE_REPAIR_REFUSAL);
         },
         revision: unstoredStaleRevision(assessed),
       },
@@ -16111,6 +16121,11 @@ export const grantPdfFighterAcePermission = onCall<{
           // #647: the source officer's console works only from its ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid },
             { shipIds: [sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis'] }, FLEET_PART_CONSOLE_REFUSAL);
+          // #645: and the one current Fighter Ace is checked against the officer's own part, not only
+          // through the Ace's berth and group record.
+          const aceOwners = currentPdfFighterAceOwners(players.docs);
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid },
+            { playerUids: aceOwners.length === 1 ? [aceOwners[0]!.id] : [] }, FLEET_PART_FIGHTER_ACE_REFUSAL);
         },
         preconditions: () => {
           requireActiveGameplayPhase(session);

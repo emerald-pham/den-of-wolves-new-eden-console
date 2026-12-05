@@ -21,7 +21,9 @@
 
 .pdf-news-relay-log__list time {
   color: var(--cic-amber);
-  font-size: 0.75rem;
+  /* Six sevenths of the relay text (0.75 / 0.875) where the facilitator console stops phone text
+     at 6vw, so the label is never larger than the relay it labels (ticket 672, N8). */
+  font-size: min(0.75rem, calc(6vw * 6 / 7));
   letter-spacing: 0.08em;
 }
 

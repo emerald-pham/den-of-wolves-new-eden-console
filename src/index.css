@@ -795,8 +795,13 @@ body {
 
 .session-readouts {
   display: flex;
+  /* The connected count wraps below the session code where enlarged text leaves no room beside
+     it, so the right-aligned header never pushes the code off the left edge (ticket 617). */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: stretch;
   gap: 0.6rem;
+  max-width: 100%;
 }
 
 .settings-dialog > .session-readouts {
@@ -5977,6 +5982,19 @@ body {
     min-height: 0;
   }
 
+  /* Pinned, the banner owns the band above it and beside it: scrolled content never shows
+     around its edges (ticket 617). */
+  .fleet-broadcast::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
+    right: calc(-1 * max(0.75rem, env(safe-area-inset-right)));
+    bottom: 0;
+    left: calc(-1 * max(0.75rem, env(safe-area-inset-left)));
+    background: var(--cic-void);
+  }
+
   .fleet-broadcast__ticker {
     min-height: 0;
     max-height: 12rem;
@@ -6797,6 +6815,20 @@ body {
     min-height: 0;
   }
 
+  /* Pinned, the banner owns the band above it and beside it: scrolled content never shows
+     around its edges (ticket 617). */
+  html:has(.app-top-flow:not(:empty)) .fleet-broadcast::before,
+  html:has(.ship-console--gameplay) .fleet-broadcast::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
+    right: calc(-1 * max(0.75rem, env(safe-area-inset-right)));
+    bottom: 0;
+    left: calc(-1 * max(0.75rem, env(safe-area-inset-left)));
+    background: var(--cic-void);
+  }
+
   html:has(.app-top-flow:not(:empty)) .fleet-broadcast__ticker,
   html:has(.ship-console--gameplay) .fleet-broadcast__ticker {
     min-height: 0;
@@ -6887,6 +6919,7 @@ body {
   .aegis-craft,
   .aegis-doctrine,
   .jump-drive { padding: min(0.8rem, 12.8px); }
+  .aegis-craft-grid { padding: min(0.75rem, 12px); }
   .jump-drive__digit-bank { grid-template-columns: repeat(4, minmax(min(2.6rem, 44px), 1fr)); }
 }
 

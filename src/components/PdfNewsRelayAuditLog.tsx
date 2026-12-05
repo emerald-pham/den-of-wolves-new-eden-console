@@ -43,7 +43,9 @@ export default function PdfNewsRelayAuditLog({ sessionId, subscribe = defaultSub
       {audits === null && <p className="pdf-news-relay-log__empty" role="status">
         The relay record is unavailable // reconnect the facilitator console.
       </p>}
-      {(audits === undefined || audits?.length === 0) &&
+      {/* Until the record arrives nothing is known, so it never reads as "no relay" (#672 N3). */}
+      {audits === undefined && <p className="pdf-news-relay-log__empty" role="status">Checking the relay record…</p>}
+      {audits?.length === 0 &&
         <p className="pdf-news-relay-log__empty">No P.D.F. Colonel relay has been sent.</p>}
       {audits && audits.length > 0 && <ul className="pdf-news-relay-log__list" aria-label="P.D.F. news relays">
         {audits.map((audit) => <li key={audit.requestId}>

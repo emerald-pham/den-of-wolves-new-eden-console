@@ -41,6 +41,18 @@ export const FLEET_PART_TARGET_REFUSAL =
 export const FLEET_PART_CONSOLE_REFUSAL =
   'Your console’s ship is with another part of the fleet. Take a scout taxi back aboard to use it.';
 
+/**
+ * The player-facing refusal for a shuttle repair whose shuttle is docked with a
+ * ship in another part (#645). The holder cannot reach the shuttle, and its
+ * console's ship stays in the holder's part, so the repair waits for a rejoin.
+ */
+export const FLEET_PART_SHUTTLE_REPAIR_REFUSAL =
+  'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
+
+/** The player-facing refusal for a Fighter Ace permission while the Ace is in another part (#645). */
+export const FLEET_PART_FIGHTER_ACE_REFUSAL =
+  'The Fighter Ace is with another part of the fleet. Only an Ace in your part can fly your fighters.';
+
 export function admitFleetPart(
   groups: readonly FleetGroupRecord[] | undefined,
   anchor: FleetPartAnchor,
