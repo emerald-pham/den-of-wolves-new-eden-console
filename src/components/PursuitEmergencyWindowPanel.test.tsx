@@ -33,7 +33,7 @@ it('offers the source-authorized emergency to the at-risk groups or explicitly e
   render(<PursuitEmergencyWindowPanel active window={windowState} />);
 
   expect(screen.getByRole('region', { name: /pursuit emergency decision/i }))
-    .toHaveTextContent(/FLEET-1.*FLEET-3/i);
+    .toHaveTextContent('At-risk groups // Part of the fleet // Part of the fleet');
   expect(screen.getByText(/waiting for facilitator decision/i)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: /offer emergency jump/i }));
   expect(advanceTurn).toHaveBeenCalledWith(expect.objectContaining({
