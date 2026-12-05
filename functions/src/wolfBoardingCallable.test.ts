@@ -1963,7 +1963,7 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     lapse('xo-1', 'executive-officer');
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     expect(lapseLines(attackPath)).toEqual([
-      { sourceId: 'boarding-lapse-commander', targetId: 'aegis',
+      { sourceId: 'boarding-lapse-commander', targetId: null,
         effect: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing' },
       { sourceId: 'boarding-lapse-pallas-relocation', targetId: 'aegis',
         effect: 'Pallas stayed docked; its holder lost their fleet link before choosing a relocation' },
@@ -1975,6 +1975,16 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     expect(lapseLines(attackPath).at(-1)).toEqual({ sourceId: 'boarding-lapse-militia', targetId: 'aegis',
       effect: 'Rosal Militia Leader dice unused; the Militia Leader lost their fleet link before choosing them' });
+  });
+
+  it('names no target for a Commander lead that never happened, and every member reads the line', async () => {
+    completeBoardingFixture();
+    lapse('commander-1');
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const line = { sourceId: 'boarding-lapse-commander', targetId: null,
+      effect: 'Wolf Commander did not lead the boarding; the Commander lost their fleet link before choosing' };
+    expect(lapseLines(attackPath)).toEqual([line]);
+    expect(lapseLines(`${sessionPath}/wolfAttackAudience/current`, 'results')).toEqual([line]);
   });
 
   it('tells the table that nobody defended a ship whose crew all lost their fleet link', async () => {
