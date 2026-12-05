@@ -142,8 +142,8 @@ it('reads the lost Commander choices sent beside the results, in attack order', 
     lapseResults: [line('targeting', 'targeting-lapse-commander-rerolls', null, 'Wolf Commander', rerolls),
       line('boarding', 'boarding-lapse-commander', null, 'Wolf Commander', lead)] }} />);
   const items = within(screen.getByRole('list', { name: 'Committed attack results' })).getAllByRole('listitem');
-  // Each line ends with its committed time.
-  expect(items.map((item) => item.textContent?.replace(/Committed \S+$/, ''))).toEqual([`Targeting${rerolls}`,
+  // Each line ends with its committed time, which may be several words ("9:58:00 AM").
+  expect(items.map((item) => item.textContent?.replace(/Committed .+$/, ''))).toEqual([`Targeting${rerolls}`,
     `Boarding${lead}`, `Boarding${relocation}`]);
 });
 
