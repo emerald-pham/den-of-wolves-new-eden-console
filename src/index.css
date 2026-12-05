@@ -8324,6 +8324,21 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     padding-top: 1rem;
   }
 }
+/* A replacement station shares the screen with the compact DRADIS (ticket 617): on a desktop
+   it stays centred and narrows only where it would reach under the plot fixed at the top
+   right; on phones and short screens, where the plot scrolls with the page, it starts below
+   the plot, as a ship's role list does, unless a top-of-route notice has already cleared it. */
+@media (min-width: 42.01rem) and (min-height: 42.01rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .replacement-role-workspace {
+    width: min(68rem, 100% - 2 * (var(--ship-plot-widget-size) + max(0.75rem, env(safe-area-inset-right)) + 0.75rem));
+  }
+}
+@media (max-width: 42rem), (max-height: 42rem) {
+  html:has(.ship-plot[data-aboard='true'][data-expanded='false']):not(:has(.app-top-flow:not(:empty))) .replacement-role-workspace {
+    align-content: start;
+    padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 1rem);
+  }
+}
 /* In short landscape the wrapped status header can fill most of the screen, so while a
    top-of-route notice is showing the header scrolls away with the page and the fleet
    ticker stays pinned: see the short landscape ship console rule above. */
