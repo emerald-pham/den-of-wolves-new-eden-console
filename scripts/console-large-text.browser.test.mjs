@@ -6296,3 +6296,16 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.98, from the 0.5.97 typography review Q2): on the facilitator console at 200% text the
+// starmap's fleet group header set its overline and title side by side, so on a 320px phone they
+// split as "SERVER / -OWNED", "PROJEC / TION" and "Fl / ee / t" ("PROJECTI / ON" at 390px), and
+// the note under them as "communicatio / ns". The fleet group header and note keep whole words.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the facilitator's fleet group header and note keep whole words (#617)`,
+    async () => {
+      const problems = await gmPhoneTextProblems(engineName, GM_LANES, '.gm-starmap__groups',
+        {views: [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px']]});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
