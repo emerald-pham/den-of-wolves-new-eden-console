@@ -6167,7 +6167,7 @@ for (const engineName of ['chromium', 'webkit']) {
           await applyLiveState(page, {});
           const note = page.locator('.fleet-group-workspace textarea').first();
           await note.waitFor({state: 'visible', timeout: 15_000});
-          const panel = page.locator('.fleet-group-workspace').filter({has: note}).first();
+          const panel = page.locator('section.fleet-group-workspace', {has: page.locator('textarea')}).last();
           const readings = await panel.evaluate((element) => [['text', element.innerText],
             ...[element, ...element.querySelectorAll('[aria-label], [title]')].flatMap((node) => ['aria-label', 'title']
               .map((name) => [name, node.getAttribute(name)]).filter(([, value]) => value))]);
