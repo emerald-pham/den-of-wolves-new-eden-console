@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deadlineTimeLeft, serverNowAtLeast } from './deadlineTimeLeft';
+import { deadlineTimeLeft, serverInstantFrom, serverNowAtLeast } from './deadlineTimeLeft';
 
 // #617 attack-status follow-up 1: a Wolf attack deadline also says how long is left, in words a
 // player reads at a glance next to the controls. The clock is injected, so these read fixed instants.
@@ -55,5 +55,22 @@ describe('serverNowAtLeast', () => {
 
   it('ignores a reference it cannot read', () => {
     expect(serverNowAtLeast(received, { serverTime: 'nope', receivedAtMs: received })).toBe(received);
+  });
+});
+
+// The facilitator's attack state carries no server time; the session root's server-written
+// `updatedAt` is its reference. It arrives as a Firestore Timestamp (or an ISO string in fixtures).
+describe('serverInstantFrom', () => {
+  it('reads a Firestore-style timestamp or an ISO string as an ISO instant', () => {
+    expect(serverInstantFrom({ toMillis: () => Date.parse('2026-10-04T10:02:00.000Z') })).toBe('2026-10-04T10:02:00.000Z');
+    expect(serverInstantFrom('2026-10-04T10:02:00.000Z')).toBe('2026-10-04T10:02:00.000Z');
+  });
+
+  it('gives no reference for anything else', () => {
+    expect(serverInstantFrom(undefined)).toBeUndefined();
+    expect(serverInstantFrom(null)).toBeUndefined();
+    expect(serverInstantFrom('not an instant')).toBeUndefined();
+    expect(serverInstantFrom({ toMillis: () => Number.NaN })).toBeUndefined();
+    expect(serverInstantFrom({ seconds: 1 })).toBeUndefined();
   });
 });
