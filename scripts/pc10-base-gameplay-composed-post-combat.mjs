@@ -24,6 +24,7 @@ import { BASE_MISSION_ROLE_PRIORITY, assessLiveBaseAction, baseShipForRole, base
 import { assertBasePostCombatActorIdentity, observeBasePostCombatActor } from './pc10-base-post-combat-actor-observation.mjs';
 import { assertWolfChoiceActor } from './pc10-combat-choice-readiness.mjs';
 import { readActionState } from './pc10-pending-procedure-ui-recipes.mjs';
+import { printedShipName } from './pc10-printed-ship-names.mjs';
 
 const BASE_CORE_MOVEMENT_SHUTTLE_ID = 'endeavour';
 const BASE_CORE_MOVEMENT_ROLE_ID = 'shepherd-scientist';
@@ -641,8 +642,8 @@ export async function runBaseGameplay(context, integration) {
       if (allowed.length !== 1) continue;
       if (await selector.count() === 1) await selector.selectOption(opportunity.id);
       // #645: the source ship reads by its printed name, and the transition id is no longer shown.
-      const expectedPaint = new RegExp(`^Newly reached ${opportunity.siteCode} location from [^()]+\\.$`);
-      const painted = panel.getByText(expectedPaint);
+      const expectedPaint = `Newly reached ${opportunity.siteCode} location from ${printedShipName(opportunity.sourceShipId)}.`;
+      const painted = panel.getByText(expectedPaint, { exact: true });
       if (await painted.count() !== 1) continue;
       await painted.waitFor({ state: 'visible', timeout: 10_000 });
       const mountedParticipantLabels = await mountedMissionParticipantLabels(panel);

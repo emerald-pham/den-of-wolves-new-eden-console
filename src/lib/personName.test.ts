@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { personName, roleTitle, vesselName } from './personName';
 import type { Seat } from '@/types/game';
+import { ALL_VESSEL_DEFINITIONS } from '@/data/ships';
+import { PRINTED_SHIP_NAMES } from '../../scripts/pc10-printed-ship-names.mjs';
 
 // #645 F2: people, roles and ships are named the way the table names them,
 // never by an account uid, a role id or a lower-case ship id.
@@ -38,4 +40,9 @@ it('calls the reader "you", and never shows a uid the reader cannot name', () =>
   expect(personName('me', { readerUid: 'me', seats: [seat('dione-engineer', 'me')] })).toBe('you');
   expect(personName('Xy7fUid', { seats: [] })).toBe('another crew member');
   expect(personName('Xy7fUid', { players: [{ uid: 'Xy7fUid', displayName: '' }] })).toBe('Player');
+});
+
+// The proof runners pin player copy with this table, so it must name every vessel as the product does.
+it('gives the proof runners the printed name the product shows for every vessel', () => {
+  expect(PRINTED_SHIP_NAMES).toEqual(Object.fromEntries(ALL_VESSEL_DEFINITIONS.map((vessel) => [vessel.id, vesselName(vessel.id)])));
 });
