@@ -74,3 +74,21 @@ it('shows the facilitator the group\'s readable name and never its group id', ()
   expect(screen.getByRole('checkbox', { name: 'All ships in this fleet group' })).toBeInTheDocument();
   expect(panel).not.toHaveTextContent(/fleet-\d/i);
 });
+
+// #645 F3: member copy never says "fleet group" (docs/PLAYER_COPY_LEXICON.md); the note
+// controls say where a note goes in the lexicon's words. Facilitator controls may keep "fleet group".
+it('labels a member\'s note controls by their part or the whole fleet, never "fleet group"', () => {
+  const { unmount } = render(<FleetGroupPanel groupId="fleet-2" actorUid="player-1" notes={[]} draft="Hold here"
+    busy={false} notice="" partShipIds={['aegis', 'dione']} onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
+  const split = screen.getByRole('region', { name: 'Fleet communication' });
+  expect(screen.getByRole('textbox', { name: 'Note to your part of the fleet' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send note' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Refresh notes' })).toBeEnabled();
+  expect(split.outerHTML).not.toMatch(/fleet group|group note/i);
+  unmount();
+
+  render(<FleetGroupPanel groupId="fleet-1" actorUid="player-1" notes={[]} draft="" busy={false} notice=""
+    partShipIds={null} onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
+  expect(screen.getByRole('textbox', { name: 'Note to the whole fleet' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'Fleet communication' }).outerHTML).not.toMatch(/fleet group|group note/i);
+});
