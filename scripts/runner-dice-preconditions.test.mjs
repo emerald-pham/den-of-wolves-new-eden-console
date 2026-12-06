@@ -67,5 +67,5 @@ test('full rations lost only to the Storage halving the dice dealt are a miss; a
   assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
     resources: { food: 4, water: 20 }, rations }), false, 'Stores already short before the halving are a failure.');
   assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
-    resources: { food: 20, water: 7 }, rations }), true, 'Water halved below the ration counts too.');
+    resources: { food: 20, water: 6 }, rations }), true, 'Water halved below the ration counts too.');
 });
