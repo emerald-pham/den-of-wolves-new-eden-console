@@ -28,7 +28,7 @@ for priority purposes.
 ## Split fleet audiences
 
 While the fleet is split (more than one fleet group), every part has a separate
-pursuit score and players in different parts may not talk to each other (Facilitator's
+pursuit score and players in different parts may not communicate with each other (Facilitator's
 Guide, split fleet). The ticker therefore runs **one stream per part**. Each
 part's stream is produced by exactly the same pool, priority and handoff rules
 as an unsplit fleet, fed only the messages that part may receive, so every rule
