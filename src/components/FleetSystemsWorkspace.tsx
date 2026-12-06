@@ -21,6 +21,7 @@ import { AegisMaintenanceSystems } from './AegisConsoleWorkspace';
 import { RationTableFrame } from './RationTableFrame';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
 import { systemCondition, useVisitedShipAboard } from '@/lib/aboardShip';
+import { shipRoleName } from '@/lib/inlineRoleName';
 
 // Split only explicit rule headings; phrases such as “damaged jumps” stay intact.
 function systemEffectRows(effect: string) {
@@ -215,7 +216,7 @@ export default function FleetSystemsWorkspace({
         consoleLocked={consoleLocked}
       />}
       {procedures.length > 0 && <section className="console-workspace__section"
-      aria-label={`${ship.name} ${role.name} role procedures`}>
+      aria-label={`${shipRoleName(ship.name, role.name)} role procedures`}>
       <h3>Role procedures</h3>
       <div className="aegis-system-grid">{procedures.map(procedure => <article className="aegis-system cic-frame" key={procedure.name}>
         <h3>{procedure.name}</h3><p>{procedure.effect}</p>
