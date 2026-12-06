@@ -569,21 +569,28 @@ async function listenForConsoleSweepPings() {
 // One turn of the slower sweep is 23.8 s, so a working corner instrument pings a
 // stationary return well within 24 s of the console opening.
 const CONSOLE_SWEEP_PING_WITHIN_MS = 24000;
+// #530 N1: the plot morphs into the corner over 200 ms, so only a ping after it has
+// settled counts; one during the morph cannot prove the corner instrument detects.
+const CONSOLE_SWEEP_PING_AFTER_MS = 250;
 
 async function verifyConsoleSweepPing() {
-  await playerPage.waitForFunction(withinMs => {
+  const window_ = { withinMs: CONSOLE_SWEEP_PING_WITHIN_MS, afterMs: CONSOLE_SWEEP_PING_AFTER_MS };
+  await playerPage.waitForFunction(({ withinMs, afterMs }) => {
     const record = window.__pc08ConsoleSweep;
     const deadline = record.enteredAt + withinMs;
-    return record.pings.some(ping => ping.inPlot && ping.at <= deadline) || performance.now() > deadline;
-  }, CONSOLE_SWEEP_PING_WITHIN_MS, { timeout: CONSOLE_SWEEP_PING_WITHIN_MS + 10000, polling: 100 });
-  const result = await playerPage.evaluate(withinMs => {
+    return record.pings.some(ping => ping.inPlot && ping.at >= record.enteredAt + afterMs && ping.at <= deadline) ||
+      performance.now() > deadline;
+  }, window_, { timeout: CONSOLE_SWEEP_PING_WITHIN_MS + 10000, polling: 100 });
+  const result = await playerPage.evaluate(({ withinMs, afterMs }) => {
     const record = window.__pc08ConsoleSweep;
-    const ping = record.pings.find(entry => entry.inPlot && entry.at <= record.enteredAt + withinMs);
-    return { withinMs, pingCount: record.pings.length,
+    const ping = record.pings.find(entry => entry.inPlot && entry.at >= record.enteredAt + afterMs &&
+      entry.at <= record.enteredAt + withinMs);
+    return { withinMs, afterMs, pingCount: record.pings.length,
+      pingsDuringMorph: record.pings.filter(entry => entry.at < record.enteredAt + afterMs).length,
       firstPing: ping ? { afterEntryMs: Math.round(ping.at - record.enteredAt), label: ping.label } : null };
-  }, CONSOLE_SWEEP_PING_WITHIN_MS);
-  assert.ok(result.firstPing, 'The console corner DRADIS must ping a stationary return within ' +
-    `${CONSOLE_SWEEP_PING_WITHIN_MS} ms of opening: ` + JSON.stringify(result));
+  }, window_);
+  assert.ok(result.firstPing, 'The console corner DRADIS must ping a stationary return between ' +
+    `${CONSOLE_SWEEP_PING_AFTER_MS} ms and ${CONSOLE_SWEEP_PING_WITHIN_MS} ms after opening: ` + JSON.stringify(result));
   return result;
 }
 
