@@ -4808,6 +4808,37 @@ it('denies Press airspace unlock while Press is disabled without writing', async
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+// #679: the stored airspace stays lifted after the deadline until the cycle
+// advances, so the server's own clock refuses a Press unlock that arrives late.
+it.each([
+  ['exactly at the airspace deadline', '2026-09-06T12:30:00.000Z'],
+  ['after the airspace deadline, before the cycle advances', '2026-09-06T12:31:00.000Z'],
+])('refuses a Press unlock that arrives %s without writing', async (_label, now) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(now));
+  mock.role = 'player';
+  mock.activeConsoleRoleId = 'admiral';
+  mock.turnPhase = {
+    turn: 1,
+    teamPhaseEndsAt: '2026-09-06T12:10:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:30:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+
+  await expect(unlockPressAirspace.run(request({ sessionId: 's1' }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'The airspace window has closed. Wait for the next cycle.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+
+  mock.activeConsoleRoleId = 'dione-captain';
+  await expect(unlockPressAirspace.run(request({ sessionId: 's1' }))).rejects
+    .toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('allows an entitled player travel-lock action without the obsolete Turn 0 gate', async () => {
   mock.role = 'player';
   mock.activeConsoleRoleId = 'admiral';
