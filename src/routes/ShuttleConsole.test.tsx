@@ -2627,7 +2627,7 @@ it('lets a fuelled service-shuttle holder add one host charge during Coordinatio
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -2679,7 +2679,7 @@ it('shows normalised copy, not server text, when a service recharge is rejected'
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -2723,7 +2723,7 @@ it('preserves a service recharge selection and waits for current revisions befor
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2801,7 +2801,7 @@ it('retains the original request for exact replay after an uncertain result and 
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2847,7 +2847,7 @@ it('retains the original request for exact replay after an uncertain result and 
     ...current, currentTurn: 3,
     turnPhase: {
       turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'restricted', tickerActive: false, pressAccess: false },
     },
     maintenanceCycles: { 'refinery-124': {
@@ -2884,7 +2884,7 @@ it.each([
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2915,7 +2915,7 @@ it.each([
       ...current, currentTurn: 3,
       turnPhase: {
         turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
       },
       maintenanceCycles: { 'refinery-124': {
@@ -2947,7 +2947,7 @@ it('offers the exact recharge replay after an unclassified failure, whose outcom
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2978,7 +2978,7 @@ it('offers the exact recharge replay after an unclassified failure, whose outcom
       ...current, currentTurn: 3,
       turnPhase: {
         turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
       },
       maintenanceCycles: { 'refinery-124': {
@@ -3022,7 +3022,7 @@ it.each([
     activeRoleIds: ['quellon-engineer'], activeVesselIds: ['quellon'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],

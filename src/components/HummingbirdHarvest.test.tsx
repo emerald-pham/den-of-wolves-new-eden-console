@@ -78,7 +78,7 @@ beforeEach(() => {
       turnPhase: {
         turn: 2,
         teamPhaseEndsAt: '2026-09-12T00:05:00.000Z',
-        openAirspaceEndsAt: '2026-09-12T00:20:00.000Z',
+        openAirspaceEndsAt: '2099-09-12T00:20:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
       },
       createdAt: '2026-09-12T00:00:00.000Z', updatedAt: '2026-09-12T00:00:00.000Z',
@@ -150,7 +150,7 @@ it('does not expose or retry a pending roll after its cycle advances', () => {
     turnPhase: {
       turn: 3,
       teamPhaseEndsAt: '2026-09-12T01:05:00.000Z',
-      openAirspaceEndsAt: '2026-09-12T01:20:00.000Z',
+      openAirspaceEndsAt: '2099-09-12T01:20:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
     },
   });
