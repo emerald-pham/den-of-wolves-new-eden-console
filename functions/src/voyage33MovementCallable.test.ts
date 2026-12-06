@@ -496,3 +496,46 @@ it('advances the vessel action revision of the Voyage 33-0 host only when its ju
   await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
   expect(db.documents.get(sessionPath)?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
 });
+
+// #679: the airspace state stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so the server's own clock must close the jump.
+describe('jumpVoyage33 closes with the Coordination deadline on the server clock (#679)', () => {
+  const liftedUntil = (openAirspaceEndsAt: string) => ({
+    turnPhase: { ...phase('lifted'), teamPhaseEndsAt: '2026-09-30T14:40:00.000Z', openAirspaceEndsAt },
+  });
+
+  it.each([
+    ['exactly at the deadline', '2026-09-30T15:00:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-30T14:59:59.000Z'],
+  ])('refuses a jump that arrives %s without any write', async (_label, openAirspaceEndsAt) => {
+    const { db, callables } = seed(liftedUntil(openAirspaceEndsAt));
+    const before = structuredClone(db.documents.get(sessionPath));
+    await expect(callables.jumpVoyage33(request(jumpRequest))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Voyage 33-0 jumps are only available during Coordination Phase.',
+    });
+    expect(db.documents.get(sessionPath)).toEqual(before);
+    expect(db.documents.has(movementPath)).toBe(false);
+    expect(db.documents.has('sessions/s1/commandReceipts/jump-1')).toBe(false);
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('still refuses another actor first after the deadline', async () => {
+    const { db, callables } = seed(liftedUntil('2026-09-30T14:59:59.000Z'));
+    await expect(callables.jumpVoyage33(request(jumpRequest, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Active ship authority required.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('commits the same jump inside the server transaction one millisecond before the deadline', async () => {
+    const { db, callables, requireShipCounterAuthority } = seed(liftedUntil('2026-09-30T15:00:00.001Z'));
+    await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
+    expect(requireShipCounterAuthority).toHaveBeenCalledWith(
+      expect.objectContaining({ get: expect.any(Function), update: expect.any(Function) }),
+      's1', 'u1', 'aegis', undefined,
+    );
+    expect(db.documents.get(movementPath)).toMatchObject({ movementState: { coordinate: '5143', revision: 1 } });
+    expect(db.documents.get(sessionPath)).toMatchObject({ shipResources: { aegis: { fuel: 1 } } });
+  });
+});
