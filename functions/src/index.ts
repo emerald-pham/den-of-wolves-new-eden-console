@@ -30338,13 +30338,40 @@ function recordWolfAttackHold(
 /** #596 review M2: the message of a boarding hold whose stored choices do not read as one defence. */
 const WOLF_BOARDING_CHOICES_UNREADABLE =
   'The committed boarding choices cannot be read as one defence, so boarding cannot continue.';
-/** #596 review M2: the facilitator's remedy for a boarding hold on a record. */
-const WOLF_BOARDING_RECORD_REMEDY = 'Correct the record named above, then use Re-check attack. If it cannot be ' +
-  'corrected, settle this boarding at the table from the boarding dice.';
+/**
+ * #596 round 3 (review N2): the remedy for a boarding hold on a stored record no facilitator control can correct
+ * (a craft's cargo count, the committed defence, the locked dice). No callable settles or cancels a held boarding,
+ * so the remedy says the attack stays held rather than promising the app moves on after a table settlement.
+ */
+const WOLF_BOARDING_RECORD_REMEDY = 'No facilitator control in the app corrects this record, so this attack stays ' +
+  'held at boarding until the record named above is repaired; then use Re-check attack.';
+
+/** #596 round 3 (review N2): the remedy for a boarding hold on a ship's Security Teams, which the facilitator sets. */
+function wolfBoardingShipTeamsRemedy(shipName: string): string {
+  return `Set the ${shipName}'s Security Teams with the facilitator resource controls, then use Re-check attack.`;
+}
+
+/** #596 round 3 (review N2): a boarding hold on a named record, carrying the facilitator's remedy for it. */
+class WolfBoardingRecordHold extends Error {
+  constructor(message: string, readonly remedy: string) {
+    super(message);
+  }
+}
 
 /** A boarding hold's error, with a plain message when the refusal carried none. */
 function wolfBoardingHoldError(error: unknown): Error {
   return error instanceof Error && error.message ? error : new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
+}
+
+/** #596 round 3 (review N2): the remedy a boarding hold's error carries, else the stored-record remedy. */
+function wolfBoardingHoldRemedy(error: unknown): string {
+  return error instanceof WolfBoardingRecordHold ? error.remedy : WOLF_BOARDING_RECORD_REMEDY;
+}
+
+/** #596 round 3 (review N2): the hold for a craft whose Security Teams cargo record cannot be read. */
+function wolfBoardingCraftRecordHold(shuttleId: string, verb: 'continue' | 'finish'): WolfBoardingRecordHold {
+  return new WolfBoardingRecordHold(`The ${craftLabelForRefusal(shuttleId)} Security Teams record cannot be read, so ` +
+    `boarding cannot ${verb}.`, WOLF_BOARDING_RECORD_REMEDY);
 }
 
 /** #624: the visible hold, cause and remedy for a boarding read that failed on a record. */
@@ -30643,7 +30670,7 @@ async function reconcileWolfAttackBoardingSteps(
     } catch (error) {
       // #596 review M2: a boarding that cannot lock its dice shows the facilitator why.
       recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
-        remedy: WOLF_BOARDING_RECORD_REMEDY });
+        remedy: wolfBoardingHoldRemedy(error) });
       return;
     }
     const nextRevision = currentRevision + 1;
@@ -30677,7 +30704,7 @@ async function reconcileWolfAttackBoardingSteps(
   } catch (error) {
     // #596 review M2: a boarding that cannot be resolved from its locked dice shows the facilitator why.
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
-      remedy: WOLF_BOARDING_RECORD_REMEDY });
+      remedy: wolfBoardingHoldRemedy(error) });
     return;
   }
   if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
@@ -30860,7 +30887,7 @@ async function reconcileWolfAttackBoardingSteps(
       const shipName = wolfBoardingShipName(target);
       if (!Number.isSafeInteger(available) || (available as number) < 0) {
         holdLedgers(new Error(`The current ${shipName} Security Teams record cannot be read, so boarding cannot ` +
-          'finish.'), WOLF_BOARDING_RECORD_REMEDY);
+          'finish.'), `${wolfBoardingShipTeamsRemedy(shipName)} The dice already drawn are kept.`);
         return;
       }
       // The teams this defence can lose: the ship's own, whether committed or kept aboard, and the committed
@@ -30893,7 +30920,13 @@ async function reconcileWolfAttackBoardingSteps(
       const shipHeldBack = Math.min(available as number, split.shipAvailableBefore - split.shipSecurityTeams);
       try {
         const craftIds = Object.keys(split.craftSecurityTeams).sort();
-        for (const shuttleId of craftIds) craftLedgers[shuttleId] = wolfBoardingCraftSecurityTeams(session, shuttleId);
+        for (const shuttleId of craftIds) {
+          try {
+            craftLedgers[shuttleId] = wolfBoardingCraftSecurityTeams(session, shuttleId);
+          } catch {
+            throw wolfBoardingCraftRecordHold(shuttleId, 'finish');
+          }
+        }
         losses = boardingTeamLossesByHolder({
           holders: [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: shipHeldBack },
             ...craftIds.map((shuttleId) => ({ holder: shuttleId, committed: split.craftSecurityTeams[shuttleId]!,
@@ -30901,7 +30934,7 @@ async function reconcileWolfAttackBoardingSteps(
           rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0, securityCasualties: casualties,
         });
       } catch (error) {
-        holdLedgers(wolfBoardingHoldError(error), WOLF_BOARDING_RECORD_REMEDY);
+        holdLedgers(wolfBoardingHoldError(error), wolfBoardingHoldRemedy(error));
         return;
       }
       nextResources[target] = (available as number) + split.shipSecurityTeams - losses.ship!;
@@ -37625,8 +37658,22 @@ function requireWolfBoardingChoiceLedgers(
     throw new Error(`The ${wolfBoardingShipName(target)} boarding defence record does not add up, so boarding ` +
       'cannot continue.');
   }
-  wolfBoardingSecurityTeams(session, target);
-  if (split) for (const shuttleId of Object.keys(split.craftSecurityTeams)) wolfBoardingCraftSecurityTeams(session, shuttleId);
+  // #596 round 3 (review N2): each unreadable ledger holds under its own name, with its own remedy.
+  const shipName = wolfBoardingShipName(target);
+  try {
+    wolfBoardingSecurityTeams(session, target);
+  } catch {
+    throw new WolfBoardingRecordHold(`The current ${shipName} Security Teams record cannot be read, so boarding ` +
+      'cannot continue.', wolfBoardingShipTeamsRemedy(shipName));
+  }
+  if (!split) return;
+  for (const shuttleId of Object.keys(split.craftSecurityTeams)) {
+    try {
+      wolfBoardingCraftSecurityTeams(session, shuttleId);
+    } catch {
+      throw wolfBoardingCraftRecordHold(shuttleId, 'continue');
+    }
+  }
 }
 
 /**
