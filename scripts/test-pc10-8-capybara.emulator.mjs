@@ -58,6 +58,7 @@ import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } 
 import { planFuelFerry } from './pc10-runner-table-choices.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss,
   retryInFreshProcesses } from './dice-precondition-retry.mjs';
+import { secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
 
 const script = 'node scripts/test-pc10-8-capybara.emulator.mjs';
 const DEV_CLOCK = process.env.CAPY_DEV_CLOCK === '1';
@@ -1096,11 +1097,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       // Jump Drive cycle-2 maintenance skipped because it was damaged. When that alone keeps every
       // ship back (in STAYS the Capybara stays by choice), this attempt is a dice miss and the parent
       // starts a fresh session; any other reason still fails the assertion below.
-      const skippedJumpDrive = new Set(cycleTwoMaintenance
-        .filter(({ skippedDamaged }) => skippedDamaged?.includes('jump-drive')).map(({ shipId }) => shipId));
-      const combatBlocked = ({ shipId, reason }) => reason === 'destroyed' || reason === 'jump-drive-damaged' ||
-        (reason === 'jump-drive-uncharged' && skippedJumpDrive.has(shipId));
-      if (ships.length === 0 && stayed.every((row) => combatBlocked(row) || (CAPYBARA_STAYS && row.shipId === 'capybara'))) {
+      if (secondJumpBlockedByCombatAlone({ ships, stayed, cycleTwoMaintenance, capybaraStays: CAPYBARA_STAYS })) {
         throw new DicePreconditionMiss('the attacks leave at least one ship able to make the second jump', {
           stayed, attacks: attacks.map(({ cycle, attackId, fleetDamage }) => ({ cycle, attackId, fleetDamage })) });
       }
