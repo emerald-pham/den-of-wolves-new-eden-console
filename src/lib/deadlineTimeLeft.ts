@@ -41,3 +41,18 @@ export function serverNowAtLeast(localNowMs: number, reference?: ServerTimeRefer
   if (!Number.isFinite(serverMs)) return localNowMs;
   return Math.max(localNowMs, serverMs + (localNowMs - reference.receivedAtMs));
 }
+
+/**
+ * A server-written time as an ISO instant: a Firestore Timestamp (anything with `toMillis`) or an
+ * ISO string. The facilitator's attack state has no server time, so the session root's
+ * `updatedAt` is its reference.
+ */
+export function serverInstantFrom(value: unknown): string | undefined {
+  let ms = Number.NaN;
+  if (typeof value === 'string') ms = Date.parse(value);
+  else if (typeof value === 'object' && value !== null && 'toMillis' in value && typeof value.toMillis === 'function') {
+    const millis: unknown = value.toMillis();
+    if (typeof millis === 'number') ms = millis;
+  }
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
