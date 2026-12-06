@@ -131,3 +131,30 @@ it('still sends the exact retry of an uncertain Additional Labour order after th
   await waitFor(() => expect(transport.calls).toHaveLength(2));
   expect(transport.calls[1]!.payload.requestId).toBe(transport.calls[0]!.payload.requestId);
 });
+
+// #679 round 5 (review R4-S1): only an order whose outcome is unknown keeps its retry after the
+// deadline. Once the server confirms a refusal, the order is settled and the closed window applies.
+it('closes the Additional Labour retry once the server confirms its refusal after the Coordination window closes (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  });
+  renderPanel();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');
+  await user.click(screen.getByRole('button', { name: /use additional labour/i }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+
+  act(() => closeLabourCoordination());
+  transport.handle(() => {
+    throw Object.assign(new Error('raw refusal'), { code: 'functions/failed-precondition' });
+  });
+  await user.click(screen.getByRole('button', { name: 'Retry same order' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+
+  const use = await screen.findByRole('button', { name: /use additional labour/i });
+  expect(use).toBeDisabled();
+  expect(use).toHaveAccessibleDescription(LABOUR_CLOSED);
+  await user.click(use);
+  expect(transport.calls).toHaveLength(2);
+});
