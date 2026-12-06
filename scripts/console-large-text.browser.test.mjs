@@ -3116,6 +3116,25 @@ const LIVE_STATE_HELPERS = `window.__liveState = {
       else if (state !== value) hook.queue.dispatch(value); }
     return found;
   },
+  // A named state hook in the one component whose source holds every \`match\` string. \`layout\`
+  // lists the component's leading state hooks in order, each with the kinds its value may hold
+  // ('null|object', 'array', 'string', 'boolean'). An added, removed or reordered hook, or no
+  // or several matching components, is reported instead of guessed at.
+  namedState({match, layout, name, value}) {
+    const kind = (state) => state === null ? 'null' : Array.isArray(state) ? 'array' : typeof state;
+    const components = [...this.fibers()].filter((fiber) => typeof fiber.type === 'function'
+      && match.every((text) => this.source(fiber).includes(text)));
+    if (components.length !== 1) return \`\${components.length} components match \${JSON.stringify(match)}\`;
+    const hooks = this.stateHooks(components[0]);
+    const kinds = hooks.slice(0, layout.length).map((hook) => kind(hook.queue.lastRenderedState));
+    if (hooks.length < layout.length || layout.some(([, allowed], at) => !allowed.split('|').includes(kinds[at]))) {
+      return \`\${JSON.stringify(match)} state hooks hold \${JSON.stringify(kinds)}, not \${JSON.stringify(layout)}\`;
+    }
+    const at = layout.findIndex(([entry]) => entry === name);
+    if (at < 0 || layout.findLastIndex(([entry]) => entry === name) !== at) return \`no single hook named \${name}\`;
+    if (hooks[at].queue.lastRenderedState !== value) hooks[at].queue.dispatch(value);
+    return true;
+  },
 };`;
 
 async function applyLiveState(page, spec) {
@@ -3141,7 +3160,7 @@ async function applyLiveState(page, spec) {
       if (spec.gmAwayMissionHandPointers && JSON.stringify(state.gmAwayMissionHandPointers) !==
         JSON.stringify(spec.gmAwayMissionHandPointers)) state.setGmAwayMissionHandPointers(spec.gmAwayMissionHandPointers);
       if (spec.feed) result.feed = live.feed(spec.feed);
-      if (spec.states) result.states = spec.states.map((entry) => live.componentState(entry));
+      if (spec.states) result.states = spec.states.map((entry) => entry.layout ? live.namedState(entry) : live.componentState(entry));
     };
     apply();
     clearInterval(window.__liveStateKeeper);
@@ -3153,7 +3172,10 @@ async function applyLiveState(page, spec) {
   }, spec);
   assert.ok(applied.store, 'the app\'s session store was found');
   if (spec.feed) assert.ok(applied.feed, 'the facilitator feed was found');
-  if (spec.states) assert.ok(applied.states.every(Boolean), 'each panel state was found');
+  if (spec.states) {
+    const unapplied = applied.states.filter((state) => state !== true);
+    assert.deepEqual(unapplied, [], `each panel state was found: ${unapplied.join('; ')}`);
+  }
 }
 
 const LIVE_ROLES = ['admiral', 'executive-officer', 'dione-captain', 'quellon-captain', 'refinery-124-captain',
@@ -4003,23 +4025,46 @@ const GM_WOLF_BOARDING = gmState('gm-wolf-boarding', ['.gm-wolf-decisions'], {li
 
 // The fleet has split across two systems, the facilitator's group notes hold player text, and the
 // last confirmation retired a second arrival that carried a pending Boa choice.
-const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/true';
+// The workspace's notes key: session, facilitator uid, group, facilitator instance, held for
+// placement, ended role, shown.
+const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/false/true';
+// FleetGroupWorkspace's leading state hooks, in order; the facilitator roster hook arrived with #645.
+const FLEET_WORKSPACE_HOOKS = {match: ['Fleet notes could not be loaded.'], layout: [['loaded', 'null|object'],
+  ['loadedNavigation', 'null|object'], ['connectedPlayers', 'array'], ['facilitatorRoster', 'array'], ['draft', 'string'],
+  ['notice', 'string'], ['busy', 'boolean']]};
 const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'section[aria-label="Fleet partition warning"]'], {
   navigation: {shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '0733', quellon: '0733', 'refinery-124': '0412'},
     playerDiscovery: {...EMERGENCY_DISCOVERY, currentCoordinate: '0412', knownCoordinates: ['0412', '0733']}},
   live: {states: [SABOTAGE_ALERTS_READY,
-    {match: ['Fleet notes could not be loaded.'], index: 0, value: {key: FLEET_KEY, notes: [
+    {...FLEET_WORKSPACE_HOOKS, name: 'loaded', value: {key: FLEET_KEY, notes: [
       {id: 'note-1', actorUid: 'p-dione', sentAt: STAMP,
         text: 'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.'},
       {id: 'note-2', actorUid: 'console-text-player', sentAt: STAMP,
         text: 'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.'}]}},
-    // The workspace's state hooks run loaded, loadedNavigation, connectedPlayers, facilitatorRoster
-    // (#645, which names a note's author), draft, then notice: the notice is the sixth.
-    {match: ['Fleet notes could not be loaded.'], index: 5, value:'Current ship positions confirmed. Colocated groups merge '
+    {...FLEET_WORKSPACE_HOOKS, name: 'notice', value: 'Current ship positions confirmed. Colocated groups merge '
       + 'automatically and keep the highest prior pursuit score. Fleet group fleet-2 away mission arrival at 0733 (Derelict '
       + 'Freighter Graveyard), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there, so the '
       + 'regrouped fleet keeps one away mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the '
-      + 'kept arrival.'}]}});
+      + 'kept arrival.'}]},
+  // Both notes must be on screen before the panel is measured: an injection that stops landing
+  // would otherwise leave an emptier panel that passes.
+  present: [['.fleet-group-workspace ul[aria-label="Fleet notes"] li > p', [
+    'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.',
+    'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.']]]});
+
+// The live-state content a scene declares in `present` that is not on the page as declared.
+async function missingSceneContent(page, scene) {
+  const missing = [];
+  for (const [selector, expected] of scene.present ?? []) {
+    await page.locator(selector).first().waitFor({state: 'attached', timeout: 5_000}).catch(() => {});
+    const texts = await page.locator(selector).evaluateAll((nodes) =>
+      nodes.map((node) => node.textContent.replace(/\s+/g, ' ').trim()));
+    if (JSON.stringify(texts) !== JSON.stringify(expected)) {
+      missing.push(`${selector} reads ${JSON.stringify(texts)}, not ${JSON.stringify(expected)}`);
+    }
+  }
+  return missing;
+}
 
 // A tied presidential ballot waiting on the facilitator, with population-weighted tallies.
 const ELECTION = {type: 'presidential-election', revision: 4, state: 'tie-pending',
@@ -4171,6 +4216,7 @@ async function gmStateProblems(engine, engineName, sfMonoWidth, scenes = GM_STAT
       await withConsolePage(scene, viewport, async (page) => {
         const where = `${engineName} ${scene.name} ${viewport.width}px`;
         await applyLiveState(page, scene.live);
+        problems.push(...(await missingSceneContent(page, scene)).map((problem) => `${where}: ${problem}`));
         const regions = scene.dialog ? [scene.dialog] : [];
         for (const region of [...regions, ...scene.regions]) {
           if (region === scene.dialog || !scene.dialog) {
@@ -6619,6 +6665,7 @@ for (const engineName of ['chromium', 'webkit']) {
           await withConsolePage(view.scene, viewport, async (page) => {
             await applyLiveState(page, view.scene.live);
             if (view.scene.name === '645-gm-starmap-parts') assert.ok(await page.evaluate(STARMAP_PART_NOTES));
+            problems.push(...(await missingSceneContent(page, view.scene)).map((problem) => `${at}: ${problem}`));
             const region = page.locator(view.region).first();
             await region.waitFor({state: 'visible', timeout: 15_000});
             for (const [selector, expected] of view.expect) {
