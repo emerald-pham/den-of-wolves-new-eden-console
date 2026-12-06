@@ -8039,6 +8039,12 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* #645 review S2: the other Wolf agent's self-chosen name may have no spaces. `anywhere` (not
+   `break-word`) also lowers the line's minimum width, which the card's grid sizes itself by. */
+.role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent {
+  overflow-wrap: anywhere;
+}
+
 .gm-arbour-vision .gm-player-roster__hint,
 .gm-arbour-vision .gm-player-roster__note {
   font-size: 14px;

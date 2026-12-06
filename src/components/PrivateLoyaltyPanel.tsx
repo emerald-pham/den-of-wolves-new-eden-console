@@ -423,7 +423,7 @@ export default function PrivateLoyaltyPanel() {
             <h3 id="wolf-cult-intelligence-title">Wolf Cult intelligence</h3>
             <p>Active Wolf fortress // {currentWolfCultIntelligence.fortressCoordinate}</p>
             <p>Abandoned supplies // {currentWolfCultIntelligence.suppliesCoordinate}</p>
-            <p>Other Wolf agent // {wolfCultAgentLabel(currentWolfCultIntelligence)}</p>
+            <p className="role-brief__wolf-cult-agent">Other Wolf agent // {wolfCultAgentLabel(currentWolfCultIntelligence)}</p>
             <p>Code word // {currentWolfCultIntelligence.codeWord}</p>
           </section>
         )}
