@@ -6682,6 +6682,8 @@ body {
 }
 
 .aegis-system dt { font-size: 0.75rem; }
+/* Ticket 617: a craft card's labels are amber System reference labels, at the 0.75rem floor. */
+.aegis-craft dt { font-size: 0.75rem; }
 .aegis-system dd { font-size: 0.875rem; line-height: 1.55; overflow-wrap: anywhere; }
 
 .aegis-system dl,
