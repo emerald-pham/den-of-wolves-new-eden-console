@@ -26,7 +26,8 @@ export function deadlineTimeLeft(
   const remainingMs = deadlineMs - nowMs;
   if (remainingMs <= 0) return DEADLINE_REACHED_TEXT;
   const minutes = Math.floor(remainingMs / 60_000);
-  return minutes < 1 ? 'under a minute left' : `${minutes} min left`;
+  // A no-break space keeps the number and its unit on one line at narrow widths and large text.
+  return minutes < 1 ? 'under a minute left' : `${minutes}\u00a0min left`;
 }
 
 /**
