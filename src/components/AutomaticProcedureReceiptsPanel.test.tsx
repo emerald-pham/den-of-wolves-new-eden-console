@@ -126,3 +126,31 @@ it('says which audience has nothing yet when only rulings have arrived (#115)', 
   expect(within(screen.getByRole('region', { name: 'Facilitator rulings' }))
     .getByRole('article', { name: /Ship unrest adjustment/ })).toBeInTheDocument();
 });
+
+// #645 round 2: a receipt's choice and committed result read as the facilitator's printed labels:
+// ships and consoles by their printed names, people by name and role, yes or no; never a raw key or id.
+it('prints each choice and committed result by its printed names, never by raw keys or ids', () => {
+  const holderUid = '08pgaaRmydGHjeJQndyxdOvRmnvO';
+  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm players={[{ uid: holderUid, displayName: 'Alice',
+    assignedRoleId: 'icebreaker-engineer' }]} />);
+  const publish = mocks.subscribeGmActionAuditDetails.mock.calls[0]![1] as
+    (details: readonly GmActionAuditDetail[]) => void;
+  act(() => publish([{
+    ...repair,
+    result: { status: 'committed', systemIds: ['reactor', 'storage'], materialsRemaining: 1, holderUid,
+      card: { card: '10♥', systemId: 'jump-drive' }, destroyed: false },
+  }]));
+
+  const receipt = screen.getByRole('article', { name: /Blacksmith repair/ });
+  const choice = within(receipt).getByRole('group', { name: 'Choice' });
+  expect(within(choice).getByText('host ship').nextElementSibling?.textContent).toBe('Icebreaker');
+  expect(within(choice).getByText('systems').nextElementSibling?.textContent).toBe('Reactor, Storage');
+  const result = within(receipt).getByRole('group', { name: 'Committed result' });
+  expect(within(result).getByText('systems').nextElementSibling?.textContent).toBe('Reactor, Storage');
+  expect(within(result).getByText('materials remaining').nextElementSibling?.textContent).toBe('1');
+  expect(within(result).getByText('holder').nextElementSibling?.textContent).toBe('Alice (Icebreaker Engineer)');
+  expect(within(result).getByText('card').nextElementSibling?.textContent).toBe('card: 10♥; system: Jump Drive');
+  expect(within(result).getByText('destroyed').nextElementSibling?.textContent).toBe('no');
+  expect(receipt).not.toHaveTextContent(/[a-z]+(?:Id|Ids|Uid|Remaining)\b|icebreaker|reactor|jump-drive/);
+  expect(receipt).not.toHaveTextContent(holderUid);
+});
