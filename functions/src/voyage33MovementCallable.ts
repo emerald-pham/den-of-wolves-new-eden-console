@@ -4,6 +4,7 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { decideActionAuthorization, phaseFromTurnPhase } from './actionMetadata';
 import { resolveJumpAttempt, type JumpAttemptResult } from './jumpDrive';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { navigationState, navigationStateDocumentPath } from './navigationProjection';
 import { neighborsForCoordinate } from './starChartGraph';
 import { isResourceShipId, type ShipResourceInventory } from './resources';
@@ -781,6 +782,9 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
       // gates, as dockVoyage33 does, so a caller without it learns none of them.
       await requireMovementActor(dependencies, tx, parsed.sessionId, uid, hostShipId, parsed.instanceId);
       requireAdmission(session, parsed.sessionId);
+      // #679 round 14: the Voyage is never eligible for the pursuit emergency jump, so its jump
+      // is an ordinary crew jump and pauses with the fleet; an exact replay returned above.
+      requirePursuitEmergencyWindowAbsent(session);
       const currentTurn = requireLiveSessionPhase(session, 'coordination');
       requireBeforeCoordinationDeadline(session, operationTime);
       const maintenance = maintenanceStateFromSession(session);
