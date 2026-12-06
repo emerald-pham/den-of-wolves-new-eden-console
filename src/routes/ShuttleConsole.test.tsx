@@ -3572,6 +3572,40 @@ it('completes a reached transit automatically and exposes the server-confirmed d
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle arrived at Icebreaker.');
 });
 
+// 0.5.99 (617-A1 extension): shuttle transit reads the same server-time floor as the attack
+// deadline. The session's server-written time already passed the arrival instant, so a device clock
+// ten minutes behind does not hold the arrival back; the server still decides whether it arrives.
+it('asks the server to complete arrival once the server-time floor passes it, though this device clock runs behind', async () => {
+  const deviceNow = Date.now();
+  const arrivesAt = new Date(deviceNow + 10 * 60_000).toISOString();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    updatedAt: new Date(deviceNow + 10 * 60_000 + 5_000).toISOString(),
+    activeRoleIds: ['wing-commander', 'icebreaker-miner'],
+    activeVesselIds: ['aegis', 'icebreaker'], shuttleDockings: [],
+    shuttleControl: {
+      starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1',
+        holderUid: 'u1', revision: 3,
+      },
+    },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  vi.mocked(subscribeShuttleDeparture).mockImplementation((_sessionId, _shuttleId, onDeparture) => {
+    onDeparture({ ...reachedTransit('u1'), departedAt: new Date(deviceNow + 9 * 60_000).toISOString(), arrivesAt });
+    return vi.fn();
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledWith({ sessionId: 's1',
+    shuttleId: 'starlight', transitRequestId: 'transit-arrived', expectedControlRevision: 3 }));
+});
+
 it.each(['success', 'error'] as const)(
   'ignores a deferred old-session automatic arrival %s and lets the new identity arrive', async (outcome) => {
     const oldResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
