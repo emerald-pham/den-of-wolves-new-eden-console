@@ -6,6 +6,7 @@ import { createCandidateAttempt, executeCandidateAttempt, readCandidateWorkspace
   selectCandidateEdition, type CandidateAttempt, type CandidateEdition, type CandidatePathView, type CandidateWorkspace } from '@/lib/candidateService';
 import './CandidatePreparationPanel.css';
 import { fleetGroupPartName } from '@/lib/fleetPartName';
+import { vesselName } from '@/lib/personName';
 
 function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, grantedShipId }: {
   path: CandidatePathView; revision: number; groupId: string; edition: CandidateEdition; busy: boolean;
@@ -49,10 +50,10 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
     </>}
     {path.code === 'N' && path.repaired && ship && <button className="cic-action-button" type="button"
       disabled={shipBlocked || !!ship.blocker} onClick={() => submit({ ...base, action: 'ring-passage', shipId: ship.shipId })}>
-      Cross Ring // {ship.shipId} // five fuel</button>}
+      Cross Ring // {vesselName(ship.shipId)} // five fuel</button>}
     {path.code === 'N' && path.canSabotage && <div className="candidate-preparation__intervention">
       <p>Opposite-side GM choice. Ships still awaiting passage will remain behind: {path.ships
-        .filter(candidate => candidate.result !== 'crossed').map(candidate => candidate.shipId).join(', ') || 'none'}.</p>
+        .filter(candidate => candidate.result !== 'crossed').map(candidate => vesselName(candidate.shipId)).join(', ') || 'none'}.</p>
       <button className="cic-action-button" type="button" disabled={busy}
         onClick={() => submit({ ...base, action: 'sabotage-ring' })}>Sabotage Ring from the far side</button>
     </div>}

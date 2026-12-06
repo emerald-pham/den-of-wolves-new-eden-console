@@ -5,6 +5,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import type { MemberNebulaLoss } from '@/types/game';
 import EscapeRepairNotice from '@/components/EscapeRepairNotice';
+import { vesselName } from '@/lib/personName';
 
 /**
  * What the crew's open Deep Nebula die did (613-A-parity): the face, the
@@ -34,7 +35,7 @@ export default function EscapeState() {
   const { escapeState } = me;
   const totalFleetLoss = session.phase === 'failure' &&
     session.gameOutcome?.cause === 'total-fleet-loss';
-  const shipName = escapeState.shipId.toUpperCase();
+  const shipName = vesselName(escapeState.shipId);
   // A ship lost in the Deep Nebula went with all hands: there was nothing to flee.
   const nebulaLoss = shipActionClosureFor(session, escapeState.shipId)?.reason === 'lost-in-nebula'
     ? shipActionClosureFor(session, escapeState.shipId) : undefined;

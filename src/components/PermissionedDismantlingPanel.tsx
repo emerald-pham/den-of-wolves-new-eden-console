@@ -13,6 +13,7 @@ import {
   type PermissionedDismantlingInbox,
   type ScrapDismantlingInbox,
 } from '@/lib/permissionedDismantlingService';
+import { vesselName } from '@/lib/personName';
 import './PermissionedDismantlingPanel.css';
 
 type CraftId = DismantlingProposalCommand['craftId'];
@@ -184,6 +185,9 @@ function ProposerPanel(props: ProposerProps) {
   const eligibleSystems = props.targetSystems.filter((system) => !damaged.has(system.id));
   const disabled = !props.canAct || props.connection !== 'live' || !targetShipId || eligibleSystems.length === 0 || busy;
   const copy = dismantlingCopy(props.craftId);
+  // #645: the proposer reads the target console by its printed name, never its id.
+  const consoleName = (consoleId: string) =>
+    props.targetSystems.find((system) => system.id === consoleId)?.name ?? 'the requested console';
   const scrapReward = copy.reward?.resource === 'scrap';
 
   async function submitProposal(): Promise<void> {
@@ -215,7 +219,7 @@ function ProposerPanel(props: ProposerProps) {
         setFeedback('The current shuttle control changed. Refresh before making a new request.');
       } else {
         setReplyStatus('submitted');
-        setFeedback(`Request sent at target revision ${result.targetRevision}; waiting for the ${selectedCommand.targetShipId} player.`);
+        setFeedback(`Request sent at target revision ${result.targetRevision}; waiting for the ${vesselName(selectedCommand.targetShipId)} player.`);
       }
     } catch (error) {
       setFeedback(errorMessage(error));
@@ -309,7 +313,7 @@ function ProposerPanel(props: ProposerProps) {
           )}
         </div>
         {inbox?.status === 'pending' && <p className="permissioned-dismantling__status" role="status">
-          Awaiting the {targetShipId} player’s approval for {inbox.targetConsoleId} // target revision {inbox.targetRevision}.
+          Awaiting the {vesselName(targetShipId)} player’s approval for {consoleName(inbox.targetConsoleId)} // target revision {inbox.targetRevision}.
         </p>}
         {inbox?.status === 'consented' && <p className="permissioned-dismantling__status" role="status">
           Consent received from the target ship // apply this exact request to finish it.

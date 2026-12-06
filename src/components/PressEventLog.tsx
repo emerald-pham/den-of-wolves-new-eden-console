@@ -3,6 +3,7 @@ import { subscribePressLog } from '@/lib/pressLogService';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import type { PressLogEntry } from '@/lib/pressLogState';
 import { useSessionStore } from '@/store/useSessionStore';
+import { vesselName } from '@/lib/personName';
 
 function count(value: number): string {
   return new Intl.NumberFormat('en-US').format(value);
@@ -10,13 +11,13 @@ function count(value: number): string {
 
 function entryCopy(entry: PressLogEntry): string {
   if (entry.type === 'survivor-change') {
-    return `${entry.vesselId.toUpperCase()} // SURVIVORS ${count(entry.fromPopulation)} → ${count(entry.toPopulation)} // ${entry.cause.replaceAll('-', ' ')}`;
+    return `${vesselName(entry.vesselId).toUpperCase()} // SURVIVORS ${count(entry.fromPopulation)} → ${count(entry.toPopulation)} // ${entry.cause.replaceAll('-', ' ')}`;
   }
   if (entry.type === 'survivor-transfer') {
-    return `SHUTTLE EVACUATION // ${count(entry.amount)} SURVIVORS FROM ${entry.sourceShipId.toUpperCase()} TO ${entry.destinationShipId.toUpperCase()}`;
+    return `SHUTTLE EVACUATION // ${count(entry.amount)} SURVIVORS FROM ${vesselName(entry.sourceShipId).toUpperCase()} TO ${vesselName(entry.destinationShipId).toUpperCase()}`;
   }
   if (entry.type === 'commissar-purge') {
-    return `COMMISSAR PURGE // ${entry.shipId.toUpperCase()} // ${count(entry.survivorsRemoved)} SURVIVORS REMOVED // UNREST ${entry.unrestBefore} → ${entry.unrestAfter}`;
+    return `COMMISSAR PURGE // ${vesselName(entry.shipId).toUpperCase()} // ${count(entry.survivorsRemoved)} SURVIVORS REMOVED // UNREST ${entry.unrestBefore} → ${entry.unrestAfter}`;
   }
   if (entry.type === 'pdf-news-relay') {
     return `P.D.F. COLONEL // NEWS HAND-OFF // ${entry.text}`;
