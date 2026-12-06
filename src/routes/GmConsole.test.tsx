@@ -21,6 +21,7 @@ import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import GmConsole from './GmConsole';
+import { replacementRoleFor } from '@/data/replacementRoles';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
   `system-${String(index + 1).padStart(2, '0')}`, system.coordinate,
@@ -1033,6 +1034,30 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
 });
 
+// #645 round 3: the history line uses " // ", so a printed role that carries it reads with a comma.
+it('names a base small-ship Capybara Captain in the Wolf suspicion history without repeating the separator', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
+    onHistory([{
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-2', cycle: 4,
+      actorUid: 'u2', actorRoleId: 'capybara-small-captain',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      disclosure: 'Facilitator disclosure.',
+      auditId: 'wolf-supply-sabotage-wolf-supply-2',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }]);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
+  expect(history).toHaveTextContent(/^Wolf suspicion \/\/ private historyCycle 4 \/\/ .+ \/\/ Capybara Captain, base small ship8 \+ 2/);
+});
+
 it('renders and saves facilitator notes and hydrates the hidden Wolf assignment', async () => {
   const user = userEvent.setup();
   useSessionStore.getState().setGmInstance(local);
@@ -2017,6 +2042,29 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   expect(within(panel).getByRole('region', { name: 'Decision attribution' }).querySelector('time')).toHaveAttribute(
     'datetime', '2026-09-20T17:01:00.000Z',
   );
+});
+
+// #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
+it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+    activeRoleIds: ['admiral'], expansion: 'base', capybaraEnabled: true,
+    smallShipStates: {
+      'capybara-small': {
+        id: 'capybara-small', hostShipId: 'aegis', dockingRevision: 1,
+        population: 2_000, unrest: 0, cycle: { step: 0, revision: 0, results: {}, charges: [] },
+      },
+    },
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const capybaraVessel = replacementRoleFor('capybara-small-captain')!.vesselName;
+  expect(within(panel).getByRole('option', { name: `Capybara Captain, base small ship // ${capybaraVessel}` }))
+    .toBeInTheDocument();
 });
 
 it('renders charged base Capybara production controls in the live GM console', async () => {

@@ -37,7 +37,7 @@ import { ApproachingVesselResponseWorkspaceView } from '@/components/Approaching
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';
 import { normalizeDisplayName } from '@/lib/displayName';
-import { personName, roleTitle, vesselName } from '@/lib/personName';
+import { inlineRoleName, inlineRoleTitle, personName, roleTitle, vesselName } from '@/lib/personName';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 import { nextGmClockUpdate } from '@/lib/gmClock';
 import { sessionServerNow, useSessionServerClock } from '@/lib/useServerClock';
@@ -3959,7 +3959,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             />
           </Suspense>
           <Suspense fallback={<p role="status">Opening automatic procedure receipts…</p>}>
-            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} players={allPlayers} facilitators={instances} />
+            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} players={allPlayers} facilitators={instances}
+              shipFleetGroupIds={session?.shipFleetGroupIds} activeVesselIds={session?.activeVesselIds} />
           </Suspense>
           <GmScoutRevealController />
           <SameTableTradeBaselineWorkspace players={allPlayers} />
@@ -4937,7 +4938,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     onChange={(event) => setReplacementRoleId(event.target.value)}
                   >
                     {replacementRoles.map((role) => (
-                      <option key={role.id} value={role.id}>{role.name} // {role.vesselName}</option>
+                      <option key={role.id} value={role.id}>{inlineRoleName(role.name)} // {role.vesselName}</option>
                     ))}
                   </select>
                   <button
@@ -5322,7 +5323,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 {wolfSuspicionHistory.map((entry) => (
                   <li key={entry.requestId}>
                     <p className="gm-wolf-action-receipt__context">
-                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {roleTitle(entry.actorRoleId) ?? 'role unavailable'}
+                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {inlineRoleTitle(entry.actorRoleId) ?? 'role unavailable'}
                     </p>
                     <p>
                       {entry.oldSuspicion} + {entry.increment} = {entry.newSuspicion}; d6 {entry.roll}; total {entry.total}; {WOLF_CLUE_TIER_LABELS[entry.clueTier]}.

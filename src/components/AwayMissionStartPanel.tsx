@@ -14,7 +14,7 @@ import {
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { fleetGroupPartName } from '@/lib/fleetPartName';
 import { normalizeDisplayName } from '@/lib/displayName';
-import { personName, roleTitle, vesselName } from '@/lib/personName';
+import { inlineRoleTitle, personName, vesselName } from '@/lib/personName';
 import { turnLimitForSession, turnPhaseState, turnStateForPhaseContext } from '@/lib/turnPhase';
 import type {
   AwayMissionStartSnapshot,
@@ -175,7 +175,7 @@ function isStaleReply(
 function participantLabel(players: readonly Player[], uid: string, roleId: string | undefined): string {
   const player = players.find((candidate) => candidate.uid === uid);
   const name = player ? normalizeDisplayName(player.displayName) : undefined;
-  const role = roleTitle(roleId);
+  const role = inlineRoleTitle(roleId);
   return name && role ? `${name} (${role})` : name ?? role ?? 'another crew member';
 }
 
@@ -477,7 +477,7 @@ export default function AwayMissionStartPanel({
                     checked={selectedUids.includes(player.uid)}
                     onChange={(event) => toggleParticipant(player.uid, event.currentTarget.checked)}
                   />
-                  {normalizeDisplayName(player.displayName)} // {roleTitle(roleId) ?? 'role unavailable'}
+                  {normalizeDisplayName(player.displayName)} // {inlineRoleTitle(roleId) ?? 'role unavailable'}
                 </label>
               ))}
               <label className="away-mission-start-panel__leader">
@@ -491,7 +491,7 @@ export default function AwayMissionStartPanel({
                   <option value="">Choose one selected participant</option>
                   {selectedParticipants.map(({ player, roleId }) => (
                     <option key={player.uid} value={player.uid}>
-                      {normalizeDisplayName(player.displayName)} // {roleTitle(roleId) ?? 'role unavailable'}
+                      {normalizeDisplayName(player.displayName)} // {inlineRoleTitle(roleId) ?? 'role unavailable'}
                     </option>
                   ))}
                 </select>

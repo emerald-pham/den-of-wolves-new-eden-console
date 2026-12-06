@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { personName, roleTitle, vesselName } from './personName';
+import { inlineRoleName, inlineRoleTitle, personName, roleTitle, vesselName } from './personName';
 import type { Seat } from '@/types/game';
 import { ALL_VESSEL_DEFINITIONS } from '@/data/ships';
 import { PRINTED_SHIP_NAMES } from '../../scripts/pc10-printed-ship-names.mjs';
@@ -69,4 +69,18 @@ it('names a replacement role by its ship where it has one', () => {
   expect(roleTitle('gorgoneion-captain')).toBe('Gorgoneion Captain');
   expect(personName('Xy7fUid', { players: [{ uid: 'Xy7fUid', displayName: 'Alice',
     assignedRoleId: 'dione-engineer', replacementRoleId: 'doctor' }] })).toBe('Alice (Quellon Doctor)');
+});
+
+// #645 round 3: one printed role name carries the UI's own " // " separator, so a role printed inside a
+// line that uses it reads with a comma; roleTitle itself stays as printed.
+it('keeps the UI separator out of a role printed inside a line, and leaves roleTitle as printed', () => {
+  expect(roleTitle('capybara-small-captain')).toBe('Capybara Captain // base small ship');
+  expect(inlineRoleTitle('capybara-small-captain')).toBe('Capybara Captain, base small ship');
+  expect(inlineRoleTitle('dione-engineer')).toBe('Dione Engineer');
+  expect(inlineRoleTitle(null)).toBeUndefined();
+  expect(inlineRoleName('Capybara Captain // base small ship')).toBe('Capybara Captain, base small ship');
+  expect(personName('bea', { players: [{ uid: 'bea', displayName: 'Bea', replacementRoleId: 'capybara-small-captain' }] }))
+    .toBe('Bea (Capybara Captain, base small ship)');
+  expect(personName('bea', { seats: [{ id: 'capybara-small-captain', roleId: 'capybara-small-captain', holderUid: 'bea' } as Seat] }))
+    .toBe('Capybara Captain, base small ship');
 });

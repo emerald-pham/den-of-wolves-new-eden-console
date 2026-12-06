@@ -9,7 +9,7 @@ import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { AwayMissionHand, AwayMissionHandPointer } from '@/types/game';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { fleetGroupReaderName } from '@/lib/fleetPartName';
-import { personName, roleTitle } from '@/lib/personName';
+import { inlineRoleTitle, personName } from '@/lib/personName';
 
 /**
  * #645 F2: a mission reads by where it is, never by its internal id: "system L" by its printed
@@ -82,7 +82,7 @@ export function AwayMissionParticipantPanel({
                 {fleetGroupReaderName(pointer.groupId, session, { isGm: false, fleetGroupId: me?.fleetGroupId })} // {pointer.chart} // {pointer.coordinate}
                 {pointer.sourceCycle === undefined ? '' : ` // cycle ${pointer.sourceCycle}`}
                 {' '}// Mission Leader // {pointer.missionLeaderUid === me?.uid ? 'you'
-                  : roleTitle(pointer.missionLeaderRoleId) ?? personName(pointer.missionLeaderUid, { seats })}
+                  : inlineRoleTitle(pointer.missionLeaderRoleId) ?? personName(pointer.missionLeaderUid, { seats })}
               </p>
             )}
             {pointer.phase === 'awaiting-card-selection' && (
