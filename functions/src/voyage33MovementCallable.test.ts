@@ -661,6 +661,15 @@ describe('jumpVoyage33 pauses with the fleet for a pursuit emergency (#679)', ()
     expect(db.writes).toHaveLength(0);
   });
 
+  it('still gives the admission refusal first when the Voyage is off the roster during the pause', async () => {
+    const { db, callables } = seed({ admittedVesselIds: [] });
+    openWindow(db, 'awaiting-gm-decision');
+    await expect(callables.jumpVoyage33(request(jumpRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Voyage 33-0 admission is missing from the current session roster.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
   it('still refuses another actor first while the fleet is paused, writing nothing', async () => {
     const { db, callables } = seed();
     openWindow(db, 'awaiting-gm-decision');
