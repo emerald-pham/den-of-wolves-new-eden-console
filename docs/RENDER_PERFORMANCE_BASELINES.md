@@ -10,8 +10,8 @@ The versioned budgets live in
 
 | Surface | Budget |
 | --- | ---: |
-| Complete application JavaScript, raw | 1,850,458 bytes |
-| Complete application JavaScript, gzip | 503,484 bytes |
+| Complete application JavaScript, raw | 1,856,482 bytes |
+| Complete application JavaScript, gzip | 507,998 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -476,3 +476,22 @@ fails on gzip, the next calibration takes the CI-host figure from the failing
 assertion, plus 1,500. The raw ceiling stays at 1,850,458 bytes, now 5,734
 bytes clear, and the largest chunk, startup, render-update and mobile-frame
 budgets are unchanged.
+
+Baseline version 29 raises the landing gzip JavaScript ceiling from 503,484 to
+507,998 bytes and the raw ceiling from 1,850,458 to 1,856,482 bytes, for the
+0.5.99 release. The release head `936bc54ce`, built locally with
+`VITE_CASTING_ENABLED=1` as CI builds (Node 22.12 on macOS), measures 506,025
+gzip bytes and 1,854,982 raw bytes across 37 landing chunks (largest chunk
+345,481 bytes): 2,541 gzip and 4,524 raw bytes over version 28 locally. Since
+0.5.98's local 502,893 gzip and 1,848,435 raw bytes, that is 3,132 gzip and
+6,547 raw bytes, the 0.5.99 lanes' own client code in the landing graph: the
+two new landing chunks `phaseWindow` (#679's closed-window client gates) and
+`useServerClock` (#617's server-time clock), the closed-window notices and
+plain-language copy (#679, #681), printed names in facilitator records (#645),
+not an import mistake. The new gzip ceiling is
+the local figure plus 473 bytes for the CI host plus the usual 1,500-byte
+margin. The raw ceiling, unchanged since version 20, is the local figure plus
+the same 1,500-byte margin; raw bytes do not differ on the CI host. If CI still
+fails on gzip, the next calibration takes the CI-host figure from the failing
+assertion, plus 1,500. The largest chunk, startup, render-update and
+mobile-frame budgets are unchanged.
