@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hostDestroyedByAttack, secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
+import { fullRationsLostToStorageDamage, hostDestroyedByAttack, secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
 
 // #530 review F1: the native runners' miss-or-failure decisions, as pure functions.
 
@@ -50,4 +50,22 @@ test('a host is destroyed only when the session records it destroyed', () => {
   assert.equal(hostDestroyedByAttack(shipDamage, 'aegis'), false);
   assert.equal(hostDestroyedByAttack(shipDamage, 'quellon'), false, 'An unread host is a failure for the claims to report, not a miss.');
   assert.equal(hostDestroyedByAttack(undefined, 'dione'), false);
+});
+
+// PC09 composed r3 attempt 8 (0.5.98 lane run): the attack drew the AEGIS Storage card, and
+// next-Team maintenance halves stores before the printed full rations.
+test('full rations lost only to the Storage halving the dice dealt are a miss; any other shortfall is a failure', () => {
+  const rations = { food: 6, water: 4 };
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage', 'construction-bay'],
+    resources: { food: 10, water: 20 }, rations }), true, 'Ten food covers six, but the halving leaves five.');
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
+    resources: { food: 11, water: 20 }, rations }), false, 'Eleven food loses five and still covers six.');
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
+    resources: { food: 12, water: 8 }, rations }), false, 'Halved stores that still cover full rations are no miss.');
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['construction-bay'],
+    resources: { food: 5, water: 20 }, rations }), false, 'Short stores without Storage damage are a failure.');
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
+    resources: { food: 4, water: 20 }, rations }), false, 'Stores already short before the halving are a failure.');
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
+    resources: { food: 20, water: 7 }, rations }), true, 'Water halved below the ration counts too.');
 });
