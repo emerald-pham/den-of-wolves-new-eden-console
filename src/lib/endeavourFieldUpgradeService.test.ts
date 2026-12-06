@@ -191,7 +191,7 @@ it('rejects mismatched research snapshots, foreign targets, duplicate targets, a
   })).toThrow(/research pricing changed/i);
   expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'dione', systemId: 'reactor' }],
-  })).toThrow(/current fleet group/i);
+  })).toThrow('Choose target consoles from ships travelling with you.');
   expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [
       { shipId: 'shepherd', systemId: 'reactor' }, { shipId: 'shepherd', systemId: 'reactor' },
