@@ -61,6 +61,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_schedule: stri
 import {
   adjustShipResource,
   advanceWolfAttackLifecycle,
+  applyShipCounterSteps,
   commitWolfBoardingDefenceChoice,
   commitWolfBoardingSpecialChoice,
   getBoardingSecurityTeamLocations,
@@ -2821,6 +2822,7 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     // The released hold's record stays behind at its older revision, as for any lifted hold.
     const state = fields(attackPath);
     expect(state).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ securityCasualties: 3 }] } });
+    expect((state.resolutionBlocker as Fields).revision).toBeLessThan(state.revision as number);
     expect(entropy.randomInt.mock.calls.length).toBe(draws);
     // The kept-back AEGIS team falls to the front line; the second team added back survives.
     expect(shipTeams('aegis')).toBe(1);
@@ -2946,5 +2948,73 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       message: expect.stringContaining('The AEGIS boarding defence record does not add up'),
       remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
     expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+  });
+
+  // #596 round 4 (review R3-S1), from the reviewer's R3-UI-LOCK and R3-UI-FINAL rows: the ship-record remedy, driven
+  // through applyShipCounterSteps, the callable the GM console's Fleet resource controls send.
+  let consoleRequest = 0;
+  const consoleTeamSteps = (...steps: Array<1 | -1>) => applyShipCounterSteps.run(request({ sessionId: 's1',
+    instanceId: 'gm-instance', shipId: 'aegis', counter: 'resource', resourceId: 'securityTeams', steps,
+    requestId: `console-team-steps-${++consoleRequest}`,
+    expectedRevision: ((fields(sessionPath).vesselActionRevisions as Fields | undefined)?.aegis as number | undefined) ?? 0 },
+  'gm-1') as Parameters<typeof applyShipCounterSteps.run>[0]);
+  const shipRecordRemedy = 'Set the AEGIS\'s Security Teams with the facilitator resource controls, then use Re-check attack.';
+
+  it('holds on an unreadable AEGIS record before the dice lock until the console\'s resource controls set it, then Re-check attack releases', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    unreadableTeams('aegis');
+    await lifecycle();
+    const held = fields(attackPath);
+    expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { revision: held.revision,
+      message: 'The current AEGIS Security Teams record cannot be read, so boarding cannot continue.',
+      remedy: shipRecordRemedy } });
+    await expect(recheck(held.revision as number)).resolves.toMatchObject({ status: 'held' });
+
+    await consoleTeamSteps(1, 1);
+    expect(shipTeams('aegis')).toBe(2);
+    await expect(recheck(held.revision as number)).resolves.toMatchObject({ status: 'released' });
+    await lifecycle();
+
+    expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+  });
+
+  it('holds on an unreadable AEGIS record while finishing a held draw until the console\'s resource controls set it, keeping the dice drawn', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    aegisOwnTeams(2);
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ securityTeams: 1, craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    await militiaRisk(3);
+    nextDice(1, 1, 1, 1, 1);
+    await lifecycle();
+    await passBoardingRerolls();
+    aegisOwnTeams(0);
+    await lifecycle();
+    const shortfall = fields(attackPath);
+    expect(shortfall).toMatchObject({ status: 'declared',
+      resolutionBlocker: { remedy: expect.stringContaining('Add at least 1 Security Team back to the AEGIS') } });
+    const receipt = (shortfall.heldFinalization as Fields).receipt;
+    const draws = entropy.randomInt.mock.calls.length;
+    unreadableTeams('aegis');
+    await expect(recheck(shortfall.revision as number)).resolves.toMatchObject({ status: 'held' });
+    const held = fields(attackPath);
+    expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { revision: held.revision,
+      message: 'The current AEGIS Security Teams record cannot be read, so boarding cannot finish.',
+      remedy: `${shipRecordRemedy} The dice already drawn are kept.` } });
+
+    await consoleTeamSteps(1);
+    expect(shipTeams('aegis')).toBe(1);
+    await expect(recheck(held.revision as number)).resolves.toMatchObject({ status: 'released' });
+
+    const done = fields(attackPath);
+    expect(done).toMatchObject({ status: 'resolved' });
+    expect(done.calculationReceipt).toEqual(receipt);
+    expect(entropy.randomInt.mock.calls.length).toBe(draws);
+    // A released hold's record stays behind at an older revision, so no current hold shows.
+    expect((done.resolutionBlocker as Fields).revision).toBeLessThan(done.revision as number);
+    expect(shipTeams('aegis')).toBe(0);
+    expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
   });
 });

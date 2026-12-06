@@ -6,15 +6,22 @@ import { FLEET_SHIP_NAMES } from './shipConfetti';
  * A boarded ship may defend with its own teams and with the teams of craft docked at it. Each committed
  * team keeps its holder: the committed teams roll in holder order (the ship's own first, then each craft
  * in the order given), one or two dice per team, and a team whose dice show a 1 is lost from its holder.
- * Front-line dice (the Rosal Militia Leader's) belong to no committed team, so their losses come off the
- * ship's own teams first and then each craft in order, never more than a holder still has.
+ * Front-line dice (the Rosal Militia Leader's) belong to no committed team, so their losses come off each
+ * holder in order, never more than that holder has at the front line: its committed teams that survived their
+ * own dice, plus its `heldBack` teams. The front line is fixed when the crew commits (596-A8, round 3): the
+ * ship's `heldBack` is the teams it kept aboard at the commit, bounded by its current ledger, so teams the
+ * facilitator adds afterwards are never at risk; a craft's is 0, so its kept-back teams are never at risk.
  */
 export interface BoardingTeamHolder {
   /** `ship` for the boarded ship's own ledger, otherwise the docked craft's id. */
   readonly holder: string;
   /** Teams this holder committed to the defence. */
   readonly committed: number;
-  /** Teams this holder still has outside the defence. */
+  /**
+   * Uncommitted teams that stand at the Militia front line. For the ship: the teams it kept aboard when the
+   * crew committed, bounded by its current ledger (teams added after the commit are not counted). For a
+   * docked craft: 0, since its kept-back teams stay out of the fight (596-A8).
+   */
   readonly heldBack: number;
 }
 
