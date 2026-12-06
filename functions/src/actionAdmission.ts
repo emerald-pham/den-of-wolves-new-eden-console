@@ -1551,7 +1551,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedMovementRevision', 'expectedDockingRevision'],
     callSite: 'Same host-ship console authority as dock (role not checked on the non-GM path); ' +
       'Coordination phase; Voyage must still be docked with the selected host.' +
-      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 14).',
     ownReceipt: 'Its domain receipt in voyage33MovementRequests answers every retry and must agree with its ' +
       'shared command marker: a domain receipt without its marker is refused, and the marker\'s stored ' +
       'reply must equal the domain reply. A stored stale reply also stages the movement header. The ' +
