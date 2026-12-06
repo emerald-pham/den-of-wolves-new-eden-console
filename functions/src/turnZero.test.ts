@@ -2,9 +2,11 @@ import { expect, it } from 'vitest';
 import {
   extendActiveTurnPhase,
   isTurnPhaseTimerActive,
+  openAirspaceDeadlinePassed,
   pauseActiveTurnPhase,
   resumePausedTurnPhase,
   startTurnPhase,
+  teamPhaseDeadlinePassed,
   turnStateForPhase,
   turnStateState,
   updateTurnStateForPhase,
@@ -141,4 +143,33 @@ it('rejects an incomplete or impossible turn entity without inventing a fallback
     startedAt: '2026-09-07T12:10:00.000Z',
     endsAt: '2026-09-07T12:30:00.000Z',
   })).toBeUndefined();
+});
+
+// #679: one helper decides both window deadlines for every timed callable. Each
+// case below protects a different branch of it.
+it.each([
+  ['1 ms before the open deadline', Date.parse('2026-09-07T12:19:59.999Z'), false],
+  ['exactly at the open deadline', Date.parse('2026-09-07T12:20:00.000Z'), true],
+])('decides the open deadline with no hold %s (#679)', (_label, now, passed) => {
+  expect(openAirspaceDeadlinePassed(phase, now)).toBe(passed);
+});
+
+it.each([
+  ['1 ms before the Team deadline', Date.parse('2026-09-07T12:04:59.999Z'), false],
+  ['exactly at the Team deadline', Date.parse('2026-09-07T12:05:00.000Z'), true],
+])('decides the Team deadline with no hold %s (#679)', (_label, now, passed) => {
+  expect(teamPhaseDeadlinePassed(phase, now)).toBe(passed);
+});
+
+it.each([
+  ['an open-window hold with time left keeps the open window', 'open', 60_000, false, true],
+  ['an open-window hold with no time left has passed the open deadline', 'open', 0, true, true],
+  ['a Team-window hold with time left keeps both windows', 'restricted', 60_000, false, false],
+  ['a Team-window hold with no time left has passed only the Team deadline', 'restricted', 0, false, true],
+] as const)('decides a held clock by the window it holds: %s (#679)', (_label, window, remainingMs, openPassed, teamPassed) => {
+  // Long after both stored deadlines: a held clock must ignore them.
+  const held = { ...phase, timerPause: { window, remainingMs, pausedAt: '2026-09-07T12:01:00.000Z' } };
+  const now = Date.parse('2026-09-07T13:00:00.000Z');
+  expect(openAirspaceDeadlinePassed(held, now)).toBe(openPassed);
+  expect(teamPhaseDeadlinePassed(held, now)).toBe(teamPassed);
 });
