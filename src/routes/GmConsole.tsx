@@ -5407,7 +5407,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     <div className="gm-wolf-cult-intelligence__delivered" role="group" aria-label="Delivered Wolf intel">
                       <p>Active Wolf fortress // {gmWolfCultIntelligence.fortressCoordinate}</p>
                       <p>Abandoned supplies // {gmWolfCultIntelligence.suppliesCoordinate}</p>
-                      <p>Other Wolf agent // {playerName(gmWolfCultIntelligence.agentUid)}</p>
+                      <p>Other Wolf agent, as named now // {playerName(gmWolfCultIntelligence.agentUid)}</p>
                       <p>Code word // {gmWolfCultIntelligence.codeWord}</p>
                     </div>
                   )}
