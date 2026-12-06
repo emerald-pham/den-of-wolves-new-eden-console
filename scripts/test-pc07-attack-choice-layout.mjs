@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 const directory = process.env.PC07_CHOICE_EVIDENCE_DIR;
 assert.ok(directory, 'An external evidence directory is required.');
@@ -37,7 +38,7 @@ onAssignTargets={targets=>setResult('Prepared targets: '+targets[0].contactIds.j
 <WolfBoardingDefencePanelView view={{type:'wolf-boarding-defence-choice-view',sessionId:'prepared',turn:1,revision:6,targetShipId:'aegis',
 boardingParties:2,availableSecurityTeams:3,choiceStatus:'pending',deadlineAt:deadline}} onChoose={teams=>setResult('Prepared defence: '+teams)}/>
 </main>};createRoot(document.getElementById('root')!).render(<Scene/>);`);
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' });
+  const server = await createServer({ server: { host: '127.0.0.1', port: await freeLoopbackPort() }, logLevel: 'silent' });
   let browser;
   const cases = [];
   try {

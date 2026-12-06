@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 const mockService = `
 const evidence = window.pc06KeyboardEvidence = { created: [], calls: [] };
@@ -24,7 +25,7 @@ export async function jumpShip(attempt) {
 `;
 
 test('real Jump Drive completes native keyboard power, denial and exact retry in local transport fixtures', async () => {
-  const server = await createServer({ server: {host:'127.0.0.1',port:0}, logLevel:'silent', plugins:[{
+  const server = await createServer({ server: {host:'127.0.0.1',port:await freeLoopbackPort()}, logLevel:'silent', plugins:[{
     name:'pc06-keyboard-local-service', enforce:'pre',
     resolveId(id) { return id === '@/lib/sessionService' || /\/src\/lib\/sessionService(?:\.ts)?$/.test(id) ? '\0pc06-keyboard-service' : null; },
     load(id) { return id === '\0pc06-keyboard-service' ? mockService : null; },
