@@ -2477,7 +2477,17 @@ it('rejects observer authority even if a prior console role remains stored', asy
   await expect(runMaintenance.run(request(data))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.update).not.toHaveBeenCalled();
 });
+// #679: a player's Team action reads the Team deadline and fails closed without a
+// whole phase clock, so player-path maintenance fixtures carry a far-future one.
+function wholeTeamClock(): void {
+  mock.turnPhase = {
+    turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+}
+
 it('allows a ship officer and assigned joint engineer, but denies another ship', async () => {
+  wholeTeamClock();
   mock.activeRoleIds = recommendedRoleIds(14);
   mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
     ? { exists: false, get: () => undefined }
@@ -2528,6 +2538,7 @@ it('refuses a role console whose ship a scout taxi left in another part of a spl
 });
 
 it('keeps the same role console working in a fleet that never split (#647 control)', async () => {
+  wholeTeamClock();
   taxiedAdmiralMaintenance(false);
   await expect(runMaintenance.run(request({ ...data, instanceId: undefined, requestId: 'maintenance-unsplit-console' })))
     .resolves.toMatchObject({ step: 1 });
@@ -2570,6 +2581,7 @@ it('refuses Joint Engineering maintenance on its paired ship in another part of 
 });
 
 it('keeps Joint Engineering maintenance on the paired ship in its own part of a split fleet (#647 control)', async () => {
+  wholeTeamClock();
   jointEngineerInQuellonPart();
   await expect(runMaintenance.run(request({ ...data, shipId: 'quellon', instanceId: undefined,
     consoleRoleId: 'joint-engineering-quellon-refinery', requestId: 'joint-own-ship' })))
@@ -2589,6 +2601,7 @@ it('refuses the Dione VIP Host carried by a scout taxi to another part of a spli
 });
 
 it('accepts the paired Joint Engineering console identity for its maintenance workspace', async () => {
+  wholeTeamClock();
   mock.activeRoleIds = recommendedRoleIds(14);
   mock.get.mockImplementation(async (path: string) => path.includes('/maintenanceRequests/')
     ? { exists: false, get: () => undefined }
@@ -4866,6 +4879,7 @@ it('denies turn advancement without an active GM instance', async () => {
   }))).rejects.toMatchObject({ code: 'permission-denied' });
 });
 it('checks the viewed console against the live crew before maintenance writes', async () => {
+  wholeTeamClock();
   let full = false;
   mock.get.mockImplementation(async (path: string) => {
     if (path.includes('/maintenanceRequests/')) return { exists: false, get: () => undefined };

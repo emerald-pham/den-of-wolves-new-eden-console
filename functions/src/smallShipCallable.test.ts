@@ -356,7 +356,15 @@ it('commits the Jump Drive and Repair Drones together in one authorized GM react
   });
 });
 
+// #679: a player's Team action reads the Team deadline and fails closed without a
+// whole phase clock, so player-path maintenance fixtures carry a far-future one.
+const wholeTeamClock = () => ({
+  turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+  airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+});
+
 it('binds small-ship maintenance to the live craft Captain instead of a host console', async () => {
+  mock.session.turnPhase = wholeTeamClock();
   mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
   mock.role = 'player';
   mock.replacementRoleId = 'gorgoneion-captain';
@@ -1048,6 +1056,7 @@ describe('small-craft Captain consoles in a split fleet (#647)', () => {
   });
 
   it('keeps small-ship maintenance working for a Captain in the craft\'s own part', async () => {
+    mock.session.turnPhase = wholeTeamClock();
     mock.replacementRoleId = 'gorgoneion-captain';
     mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
     splitWithCaptainAt('aegis');

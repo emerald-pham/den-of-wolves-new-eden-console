@@ -50,7 +50,7 @@ beforeEach(() => {
   mock.players = [];
   mock.session = {
     activeVesselIds: ['aegis'], activeRoleIds: ['admiral', 'wing-commander'], phase: 'active', currentTurn: 1,
-    turnPhase: { turn: 1, airspace: { state: 'restricted' } }, maintenanceCycles: { aegis: teamCycle() },
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } }, maintenanceCycles: { aegis: teamCycle() },
     shipUpgrades: { aegis: [] }, shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 2, securityTeams: 9 } },
     shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
     fighterWingCounts: { 'fighter-wing-alpha': { count: 3, revision: 0 }, 'fighter-wing-bravo': { count: 4, revision: 0 } },
@@ -147,7 +147,7 @@ it('rejects other consoles and disconnected Wing Commanders but permits a live G
 it('rejects coordination phase, damage, depleted materials, and capacity', async () => {
   mock.session.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
   await expect(buildFighter.run(request(base))).rejects.toMatchObject({ code: 'failed-precondition' });
-  mock.session.turnPhase = { turn: 1, airspace: { state: 'restricted' } };
+  mock.session.turnPhase = { turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } };
   mock.session.shipDamage = { aegis: { damagedSystemIds: ['construction-bay'], destroyed: false } };
   await expect(buildFighter.run(request({ ...base, requestId: 'build-damaged' }))).rejects.toMatchObject({ code: 'failed-precondition' });
   mock.session.shipDamage = { aegis: { damagedSystemIds: [], destroyed: true } };

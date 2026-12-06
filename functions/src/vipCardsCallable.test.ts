@@ -117,7 +117,7 @@ beforeEach(() => {
   sessionFields.phase = 'active';
   sessionFields.currentTurn = 1;
   sessionFields.turnPhase = {
-    turn: 1, airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
   };
   sessionFields.shipDamage = {};
   sessionFields.shipUnrest = { dione: 0 };
@@ -219,7 +219,7 @@ describe('rerollVipUnrest', () => {
     sessionFields.turnPhase = { turn: 1, airspace: { state: 'lifted', tickerActive: true } };
     await expect(rerollVipUnrest.run(request(command, 'alice'))).rejects.toMatchObject({ code: 'failed-precondition' });
     setupReroll();
-    sessionFields.turnPhase = { turn: 1, airspace: { state: 'restricted', tickerActive: true } };
+    sessionFields.turnPhase = { turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } };
     (sessionFields.maintenanceCycles as Record<string, Record<string, unknown>>).dione!.results = { '4': 'Riot resolved' };
     await expect(rerollVipUnrest.run(request(command, 'alice'))).rejects.toMatchObject({ code: 'failed-precondition' });
     setupReroll('gm1');
