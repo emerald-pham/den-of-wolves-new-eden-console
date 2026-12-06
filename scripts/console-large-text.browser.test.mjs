@@ -7439,3 +7439,60 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.99 round 6): WebKit lays out a native select at its own height and replaces the author
+// min-height, so a select styled with min-height: 44px stood 20-23 px tall in Safari, under the
+// touch floor (the facilitator's small-ship Host ship select, 20 px at default text). Every visible
+// single-line select on the console pages, facilitator scenes and harness panels this gate reaches
+// is at least 44 px tall, in Chromium and WebKit, on a 320 px phone at default and 200% text, at
+// 1440x900 and in 844x390 landscape. Each named target must show at least one select.
+const SELECT_SWEEP_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '16px']];
+const selectSweepTargets = () => [...PAGES.filter((target) => target.ready.includes('select')), SMALL_SHIP_GM, GM_ELECTION,
+  GM_WOLF_PREPARATION, GM_CONSOLE, GM_AWAY];
+const SELECT_SWEEP_HARNESS = [['battle-sheet', '#aegis-cnc-title'],
+  ['boa-support', (page) => page.getByRole('combobox', {name: 'Boa target', exact: true})]];
+
+const shortSelects = (page) => page.evaluate(() => {
+  const found = [];
+  for (const select of document.querySelectorAll('select')) {
+    if (select.multiple || select.size > 1) continue;
+    const box = select.getBoundingClientRect();
+    if (box.width <= 2 || select.getClientRects().length === 0 || getComputedStyle(select).visibility !== 'visible') continue;
+    const name = select.getAttribute('aria-label') || select.labels?.[0]?.textContent.trim().slice(0, 40) || select.id || select.name;
+    found.push({name, height: Math.round(box.height * 10) / 10});
+  }
+  return found;
+});
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, every visible select the gate reaches is at least 44 px tall on a 320 px phone at default and 200% text, at 1440x900 and in 844x390 landscape (#617)`,
+    async () => {
+      const problems = [];
+      const seen = new Map();
+      const record = (label, at, selects) => {
+        seen.set(label, (seen.get(label) ?? 0) + selects.length);
+        problems.push(...selects.filter(({height}) => height < 44 - 0.5)
+          .map(({name, height}) => `${label} ${at}: select "${name}" is ${height}px tall, under 44px`));
+      };
+      for (const target of selectSweepTargets()) {
+        for (const [viewport, rootFontSize] of SELECT_SWEEP_CASES) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(target, viewport, async (page) => {
+            if (target.live) await applyLiveState(page, target.live);
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            record(target.name, at, await shortSelects(page));
+          }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      }
+      for (const [scene, ready] of SELECT_SWEEP_HARNESS) {
+        for (const [viewport, rootFontSize] of SELECT_SWEEP_CASES) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withHarnessPanel(scene, viewport, ready, async (page) => {
+            record(scene, at, await shortSelects(page));
+          }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      }
+      for (const [label, count] of seen) if (count === 0) problems.push(`${label}: no visible select was shown to measure`);
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
