@@ -89,6 +89,91 @@ export function attackDiceMisses({ rows, sessionBefore, damageTotal }) {
   return misses;
 }
 
+/**
+ * Which requested aftermath branches cannot run, and why (#530). A blocker carries
+ * `precondition: 'attack-dice'` only when the attack's own receipt lacks that branch's
+ * outcome (`attackDiceMisses`) and the dice reason is the one reported; docking, windows,
+ * stores, actors and driver wiring are never dice, so they always fail the run.
+ * Pure: the caller passes the session read, the clock and the fighter slot count.
+ */
+export function ordinaryBranchBlockers({ requested: requestedBranches, rows, sessionBefore, damageTotal, actorAllocations = {},
+  now, nextTeamTransition, fighterSlots }) {
+  const requested = new Set(requestedBranches);
+  const turn = sessionBefore.currentTurn;
+  const blockers = [];
+  // A blocker whose branch the attack's dice starved is a precondition miss a fresh session may meet (#530).
+  const diceMisses = new Set(attackDiceMisses({ rows, sessionBefore, damageTotal }));
+  const blocker = (branch, reason) => blockers.push({ branch, reason });
+  const diceBlocker = (branch, reason) => blockers.push({ branch, reason,
+    ...(diceMisses.has(branch) ? { precondition: 'attack-dice' } : {}) });
+  const casualtyCandidates = rows.filter((row) => row.draws.some((draw) => draw.casualty) &&
+    row.state.destroyed === false && sessionBefore.shipDamage?.[row.target]?.destroyed !== true);
+  const doctorCandidates = casualtyCandidates.filter((row) => {
+    const resources = sessionBefore.shipResources?.[row.target];
+    return isRecord(resources) && Number.isSafeInteger(resources.food) && resources.food >= 0 &&
+      Number.isSafeInteger(resources.water) && resources.water >= 0;
+  });
+  const freeDoctorShip = doctorCandidates[0];
+  const additionalDoctorShip = doctorCandidates.find((row) => row.target !== freeDoctorShip?.target &&
+    sessionBefore.shipResources[row.target].food >= 3 && sessionBefore.shipResources[row.target].water >= 3);
+  const selectedDoctorShips = [freeDoctorShip, additionalDoctorShip].filter(Boolean).map(({ target }) => target);
+  if (requested.has('doctor') && (selectedDoctorShips.length < 2 ||
+      !isRecord(actorAllocations.doctor))) {
+    diceBlocker('doctor', selectedDoctorShips.length < 2
+      ? `needs two distinct live damaged ships with printed casualties and at least 3 food plus 3 water in the additional ship's stores; found ${selectedDoctorShips.length}`
+      : 'a connected current Doctor actor is required');
+  }
+  const warriorState = sessionBefore.smallShipStates?.warrior;
+  const warriorReady = isRecord(warriorState) && warriorState.hostShipId &&
+    sessionBefore.activeVesselIds?.includes(warriorState.hostShipId) &&
+    warriorState.cycle?.turn === turn && warriorState.cycle?.charges?.includes('salvage-drones') &&
+    Number.isSafeInteger(warriorState.unrest) && warriorState.unrest < 8 &&
+    warriorState.mutiny?.status !== 'active' && damageTotal > 0;
+  if (requested.has('warrior-salvage') && (!warriorReady || !isRecord(actorAllocations.warrior))) {
+    diceBlocker('warrior-salvage', !damageTotal
+      ? 'the attack has no positive server-recorded Wolf damage points to salvage'
+      : 'needs a connected Warrior Captain, normal Warrior admission/docking, current-cycle Salvage Drones charge, and no mutiny');
+  }
+  const scrapTargets = currentQualifyingScrapTargets(rows, sessionBefore.shuttleDockings ?? []);
+  if (requested.has('macaw-scrap') && (!scrapTargets.macaw || !isRecord(actorAllocations.macaw))) {
+    diceBlocker('macaw-scrap', 'needs one nondestroyed ship with at least 3 committed damage, uniquely docked to the connected Macaw holder');
+  }
+  if (requested.has('boa-scrap') && (!scrapTargets.boa || !isRecord(actorAllocations.boa))) {
+    diceBlocker('boa-scrap', 'needs a second distinct nondestroyed ship with at least 3 committed damage, uniquely docked to the connected Boa Recycler');
+  }
+  const repairHostShipId = actorAllocations.repairHostShipId ?? scrapTargets.macaw;
+  const repairHostDamage = typeof repairHostShipId === 'string' ? sessionBefore.shipDamage?.[repairHostShipId] : undefined;
+  const macawDocksAtRepairHost = (sessionBefore.shuttleDockings ?? []).filter((row) =>
+    isRecord(row) && row.shuttleId === 'macaw' && row.shipId === repairHostShipId).length === 1;
+  const capybaraScrap = sessionBefore.shipResources?.capybara?.scrap;
+  const phase = sessionBefore.turnPhase;
+  const repairWindowOpen = isRecord(phase) && isRecord(phase.airspace) && phase.airspace.state === 'lifted' &&
+    typeof phase.openAirspaceEndsAt === 'string' && Date.parse(phase.openAirspaceEndsAt) > now;
+  if (requested.has('macaw-repair') && (!isRecord(actorAllocations.macaw) || !repairHostDamage ||
+      repairHostDamage.destroyed === true || !Array.isArray(repairHostDamage.damagedSystemIds) ||
+      repairHostDamage.damagedSystemIds.length === 0 || !macawDocksAtRepairHost ||
+      !Number.isSafeInteger(capybaraScrap) || capybaraScrap < 1 || !repairWindowOpen)) {
+    diceBlocker('macaw-repair', 'needs an intact damaged host, Macaw uniquely docked there, one Capybara Scrap, and a live Coordination window');
+  }
+  for (const [branch, actor] of [['press-publication', actorAllocations.press],
+    ['member-audience', actorAllocations.wingCommander]]) {
+    if (requested.has(branch) && !isRecord(actor)) blocker(branch, 'a connected, Rules-entitled actor is required');
+  }
+  if (requested.has('press-publication') && !rows.some((row) => row.population !== row.populationBefore)) {
+    diceBlocker('press-publication', 'the attack must produce an actual survivor-count change');
+  }
+  if (requested.has('fighter-build')) {
+    if (!isRecord(actorAllocations.wingCommander)) blocker('fighter-build', 'a connected current Wing Commander is required');
+    if (!nextTeamTransition) {
+      blocker('fighter-build', 'the root driver must supply its ordinary next-Team transition and charged AEGIS maintenance callback');
+    } else {
+      const capacityBlocker = fighterBuildCapacityBlocker(fighterSlots);
+      if (capacityBlocker) blockers.push(capacityBlocker);
+    }
+  }
+  return { blockers, selectedDoctorShips, scrapTargets, repairHostShipId };
+}
+
 /** True when a blocked aftermath failed only on attack-dice preconditions, so a fresh attack may meet them. */
 export function onlyDicePreconditionsMissing(error) {
   return error?.code === 'PC09_ORDINARY_BRANCH_MISSING' && Array.isArray(error.blockers) &&
@@ -280,81 +365,14 @@ export async function runPc09AftermathProof(f, { directory, finalState, actorAll
   const sessionBefore = (await f.session.get()).data();
   assert.ok(sessionBefore?.phase === 'active' && sessionBefore.currentTurn === finalState.turn,
     'Aftermath must be resolved before the ordinary cycle advances.');
-  const blockers = [];
-  // A blocker whose branch the attack's dice starved is a precondition miss a fresh session may meet (#530).
-  const diceMisses = new Set(attackDiceMisses({ rows, sessionBefore, damageTotal }));
-  const blocker = (branch, reason) => blockers.push({ branch, reason });
-  const diceBlocker = (branch, reason) => blockers.push({ branch, reason,
-    ...(diceMisses.has(branch) ? { precondition: 'attack-dice' } : {}) });
-  const casualtyCandidates = rows.filter((row) => row.draws.some((draw) => draw.casualty) &&
-    row.state.destroyed === false && sessionBefore.shipDamage?.[row.target]?.destroyed !== true);
-  const doctorCandidates = casualtyCandidates.filter((row) => {
-    const resources = sessionBefore.shipResources?.[row.target];
-    return isRecord(resources) && Number.isSafeInteger(resources.food) && resources.food >= 0 &&
-      Number.isSafeInteger(resources.water) && resources.water >= 0;
-  });
-  const freeDoctorShip = doctorCandidates[0];
-  const additionalDoctorShip = doctorCandidates.find((row) => row.target !== freeDoctorShip?.target &&
-    sessionBefore.shipResources[row.target].food >= 3 && sessionBefore.shipResources[row.target].water >= 3);
-  const selectedDoctorShips = [freeDoctorShip, additionalDoctorShip].filter(Boolean).map(({ target }) => target);
-  if (requested.has('doctor') && (selectedDoctorShips.length < 2 ||
-      !isRecord(actorAllocations.doctor))) {
-    diceBlocker('doctor', selectedDoctorShips.length < 2
-      ? `needs two distinct live damaged ships with printed casualties and at least 3 food plus 3 water in the additional ship's stores; found ${selectedDoctorShips.length}`
-      : 'a connected current Doctor actor is required');
-  }
-  const warriorState = sessionBefore.smallShipStates?.warrior;
-  const warriorReady = isRecord(warriorState) && warriorState.hostShipId &&
-    sessionBefore.activeVesselIds?.includes(warriorState.hostShipId) &&
-    warriorState.cycle?.turn === finalState.turn && warriorState.cycle?.charges?.includes('salvage-drones') &&
-    Number.isSafeInteger(warriorState.unrest) && warriorState.unrest < 8 &&
-    warriorState.mutiny?.status !== 'active' && damageTotal > 0;
-  if (requested.has('warrior-salvage') && (!warriorReady || !isRecord(actorAllocations.warrior))) {
-    diceBlocker('warrior-salvage', !damageTotal
-      ? 'the attack has no positive server-recorded Wolf damage points to salvage'
-      : 'needs a connected Warrior Captain, normal Warrior admission/docking, current-cycle Salvage Drones charge, and no mutiny');
-  }
-  const scrapTargets = currentQualifyingScrapTargets(rows, sessionBefore.shuttleDockings ?? []);
-  if (requested.has('macaw-scrap') && (!scrapTargets.macaw || !isRecord(actorAllocations.macaw))) {
-    diceBlocker('macaw-scrap', 'needs one nondestroyed ship with at least 3 committed damage, uniquely docked to the connected Macaw holder');
-  }
-  if (requested.has('boa-scrap') && (!scrapTargets.boa || !isRecord(actorAllocations.boa))) {
-    diceBlocker('boa-scrap', 'needs a second distinct nondestroyed ship with at least 3 committed damage, uniquely docked to the connected Boa Recycler');
-  }
-  const repairHostShipId = actorAllocations.repairHostShipId ?? scrapTargets.macaw;
-  const repairHostDamage = typeof repairHostShipId === 'string' ? sessionBefore.shipDamage?.[repairHostShipId] : undefined;
-  const macawDocksAtRepairHost = (sessionBefore.shuttleDockings ?? []).filter((row) =>
-    isRecord(row) && row.shuttleId === 'macaw' && row.shipId === repairHostShipId).length === 1;
-  const capybaraScrap = sessionBefore.shipResources?.capybara?.scrap;
-  const phase = sessionBefore.turnPhase;
-  const repairWindowOpen = isRecord(phase) && isRecord(phase.airspace) && phase.airspace.state === 'lifted' &&
-    typeof phase.openAirspaceEndsAt === 'string' && Date.parse(phase.openAirspaceEndsAt) > Date.now();
-  if (requested.has('macaw-repair') && (!isRecord(actorAllocations.macaw) || !repairHostDamage ||
-      repairHostDamage.destroyed === true || !Array.isArray(repairHostDamage.damagedSystemIds) ||
-      repairHostDamage.damagedSystemIds.length === 0 || !macawDocksAtRepairHost ||
-      !Number.isSafeInteger(capybaraScrap) || capybaraScrap < 1 || !repairWindowOpen)) {
-    diceBlocker('macaw-repair', 'needs an intact damaged host, Macaw uniquely docked there, one Capybara Scrap, and a live Coordination window');
-  }
-  for (const [branch, actor] of [['press-publication', actorAllocations.press],
-    ['member-audience', actorAllocations.wingCommander]]) {
-    if (requested.has(branch) && !isRecord(actor)) blocker(branch, 'a connected, Rules-entitled actor is required');
-  }
-  if (requested.has('press-publication') && !rows.some((row) => row.population !== row.populationBefore)) {
-    diceBlocker('press-publication', 'the attack must produce an actual survivor-count change');
-  }
-  if (requested.has('fighter-build')) {
-    if (!isRecord(actorAllocations.wingCommander)) blocker('fighter-build', 'a connected current Wing Commander is required');
-    if (typeof advanceNextTeam !== 'function') {
-      blocker('fighter-build', 'the root driver must supply its ordinary next-Team transition and charged AEGIS maintenance callback');
-    } else {
-      const { fighterWingCapacity } = createRequire(new URL('../functions/package.json', import.meta.url))('../functions/lib/fighterWings.js');
-      const availableSlots = fighterCapacitySlotsAvailable(sessionBefore.fighterWingCounts,
-        fighterWingCapacity(sessionBefore.shipUpgrades));
-      const requiredSlots = actorAllocations.reserveUiBuild === false ? 1 : 2;
-      const capacityBlocker = fighterBuildCapacityBlocker({ availableSlots, requiredSlots });
-      if (capacityBlocker) blockers.push(capacityBlocker);
-    }
-  }
+  const fighterSlots = requested.has('fighter-build') && typeof advanceNextTeam === 'function' ? (() => {
+    const { fighterWingCapacity } = createRequire(new URL('../functions/package.json', import.meta.url))('../functions/lib/fighterWings.js');
+    return { availableSlots: fighterCapacitySlotsAvailable(sessionBefore.fighterWingCounts,
+      fighterWingCapacity(sessionBefore.shipUpgrades)), requiredSlots: actorAllocations.reserveUiBuild === false ? 1 : 2 };
+  })() : undefined;
+  const { blockers, selectedDoctorShips, scrapTargets, repairHostShipId } = ordinaryBranchBlockers({
+    requested: [...requested], rows, sessionBefore, damageTotal, actorAllocations, now: Date.now(),
+    nextTeamTransition: typeof advanceNextTeam === 'function', fighterSlots });
   const initialGm = await gmStateRead(f, f.gm);
   assert.equal(initialGm.attackId, finalState.attackId, 'The authenticated GM reader must expose this current attack.');
   assert.deepEqual(normalizeFinalizationReceipt(initialGm.calculationReceipt), normalizeFinalizationReceipt(receipt),
