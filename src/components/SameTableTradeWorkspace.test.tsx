@@ -343,3 +343,23 @@ it('keeps the exact retry of an uncertain acceptance open while a pursuit emerge
   const [first, second] = sentCommands('acceptSameTableTradeOffer');
   expect(second).toEqual(first);
 });
+
+// #679 round 14 (review R13-N3): only an unknown outcome keeps the acceptance open during the
+// pause. After a confirmed refusal the server would refuse it again, so it closes.
+it('closes an acceptance after a confirmed refusal while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/failed-precondition' });
+  });
+  renderWorkspace();
+  act(() => publishLiveData());
+  await user.click(screen.getByRole('button', { name: 'Accept exact offer from Bob' }));
+  await screen.findByRole('alert');
+
+  pauseFleet();
+  const accept = screen.getByRole('button', { name: 'Accept exact offer from Bob' });
+  expect(accept).toBeDisabled();
+  expect(accept).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  await user.click(accept);
+  expect(sentCommands('acceptSameTableTradeOffer')).toHaveLength(1);
+});
