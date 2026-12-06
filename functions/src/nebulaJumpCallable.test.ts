@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -1182,5 +1182,72 @@ describe('An ended role reads no part\'s Deep Nebula workspace (#645)', () => {
 
     await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1')))
       .resolves.toMatchObject({ ships: [{ shipId: 'aegis' }, { shipId: 'dione' }] });
+  });
+});
+
+// #679: the stored airspace stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so an ordinary player Nebula jump closes by the server clock.
+describe('attemptNebulaJump closes an ordinary player attempt with the Coordination deadline (#679)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function clockAt(instant: string, timerPause?: Fields): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    patchSession({ turnPhase: {
+      turn: 4, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      ...(timerPause ? { timerPause } : {}),
+    } });
+  }
+
+  function readyToReach(): void {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 4);
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses a player attempt that arrives %s without a roll or write', async (_label, instant) => {
+    readyToReach();
+    clockAt(instant);
+    const before = structuredClone(session());
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+    });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(before);
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+
+  it('still refuses another ship\'s crew first after the deadline (#660 order)', async () => {
+    readyToReach();
+    clockAt('2026-09-06T12:25:00.000Z');
+    await expect(attempt('dione-1')).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('commits a player attempt inside the server transaction a millisecond before the deadline', async () => {
+    readyToReach();
+    clockAt('2026-09-06T12:19:59.999Z');
+    await expect(attempt('admiral-1')).resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
+    expect(session()).toMatchObject({ shipJumpStates: { aegis: { lastJumpTurn: 4 } } });
+  });
+
+  it('keeps a player attempt open while a hold freezes time left past the old deadline', async () => {
+    readyToReach();
+    clockAt('2026-09-06T12:40:00.000Z',
+      { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
+    await expect(attempt('admiral-1')).resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
+  });
+
+  it('leaves the facilitator\'s attempt unchanged after the deadline', async () => {
+    readyToReach();
+    put('sessions/s1/gmInstances/gm-bridge/private/shipConsoleWriteGrant', {
+      type: 'gm-ship-console-write-grant', sessionId: 's1', instanceId: 'gm-bridge', uid: 'gm-1', shipId: 'aegis',
+    });
+    clockAt('2026-09-06T12:25:00.000Z');
+    await expect(attempt('gm-1', { requestId: 'gm-late-nebula', instanceId: 'gm-bridge' }))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
   });
 });
