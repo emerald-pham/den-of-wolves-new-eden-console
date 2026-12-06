@@ -2,6 +2,7 @@ import type { ActionSpec, CommandRequest } from './commandClient';
 import { ClientGuardError } from './clientGuardError';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { turnPhaseState } from './turnPhase';
+import { liftedCoordinationOpen } from './phaseWindow';
 import { useSessionStore } from '@/store/useSessionStore';
 import { CONSOLE_ROLES, findConsoleRole } from '@/data/roles';
 import { SHUTTLECRAFT } from '@/data/shuttles';
@@ -159,9 +160,7 @@ function hasLiveCoordination(session: GameSession): boolean {
   const cycle = session.currentTurn;
   const phase = turnPhaseState(session.turnPhase);
   if (!phase || !Number.isSafeInteger(cycle) || (cycle as number) < 1) return false;
-  const deadline = Date.parse(phase.openAirspaceEndsAt);
-  return session.phase === 'active' && phase.turn === cycle && phase.airspace.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(deadline) && sessionServerNow() < deadline;
+  return session.phase === 'active' && phase.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 /** The current projection, role, group, holder, and dock must still authorize this craft's repair. */

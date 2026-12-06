@@ -59,6 +59,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { repairConsolesFromChacau } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 
 const command = {
   sessionId: 's1', requestId: 'chacau-1', expectedControlRevision: 2,
@@ -432,4 +433,11 @@ describe('a Chacau repair checks the Engineer\'s own part of a split fleet (#645
     await expect(repairConsolesFromChacau.run(request(aegisRepair)))
       .resolves.toMatchObject({ status: 'committed', hostShipId: 'aegis', systemIds: ['reactor'] });
   });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Chacau repair', mock,
+  run: (data, uid) => repairConsolesFromChacau.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

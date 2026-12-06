@@ -19,6 +19,7 @@ import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -105,13 +106,10 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
   const repairOptions = docking
     ? (damage?.damagedSystemIds ?? []).filter((id) => !repairedOnHost.includes(id)) : [];
   const materials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairDeadline = session.turnPhase?.openAirspaceEndsAt
-    ? Date.parse(session.turnPhase.openAirspaceEndsAt) : Number.NaN;
   const turnPhase = session.turnPhase;
   const repairWindowOpen = session.phase === 'active' &&
     (session.currentTurn ?? 0) >= 1 && turnPhase !== undefined && turnPhase.turn === session.currentTurn &&
-    turnPhase.airspace.state === 'lifted' && turnPhase.timerPause === undefined &&
-    Number.isFinite(repairDeadline) && sessionServerNow() < repairDeadline;
+    liftedCoordinationOpen(turnPhase, sessionServerNow());
   const currentControl = session.shuttleControl?.philia;
   const currentDockedHost = currentPhiliaHost(session as GameSession);
   const hostMatchesProjection = Boolean(docking && currentDockedHost === docking.shipId);
