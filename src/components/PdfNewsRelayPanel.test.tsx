@@ -217,3 +217,20 @@ it('lets the composed runner recognise a committed relay and the Colonel\'s own 
     boxes.mockRestore();
   }
 });
+
+// #645 (0.5.99 round 2): the confirmation names the audience the field and button named.
+it('confirms a relay to the whole fleet, or to the Colonel\'s part while the fleet is split', async () => {
+  const user = userEvent.setup();
+  const first = renderPanel();
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Outer marker clear.');
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(/^Relayed to the whole fleet\. Not handed to the Press\.$/);
+  first.unmount();
+
+  seed({ activeVesselIds: ['aegis', 'dione', 'refinery-124', 'shepherd'], fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: ['refinery-124', 'shepherd'] } });
+  renderPanel();
+  await user.type(screen.getByRole('textbox', { name: 'News for your part of the fleet' }), 'Hold here.');
+  await user.click(screen.getByRole('button', { name: 'Relay to your part of the fleet' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(/^Relayed to your part of the fleet\. Not handed to the Press\.$/);
+});
