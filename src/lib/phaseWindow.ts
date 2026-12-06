@@ -32,7 +32,7 @@ function windowDeadline(phase: TurnPhase, window: AirspaceWindow): number {
 /** The text beside a control whose window has closed, worded as the server's refusal is. */
 export function phaseWindowClosedNotice(window: AirspaceWindow, subject: string): string {
   return window === 'restricted'
-    ? `Team time ended // ${subject} only available during Team Phase. Wait for the next cycle.`
+    ? `Team Time ended // ${subject} only available during Team Phase. Wait for the next cycle.`
     : `Coordination window closed // ${subject} only available during Coordination Phase. Wait for the next cycle.`;
 }
 

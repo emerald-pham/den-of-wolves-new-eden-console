@@ -12,7 +12,8 @@ import {
 } from '@/lib/smallShipJumpService';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { turnPhaseState } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
@@ -37,11 +38,18 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  // #617 round 4: a small-craft jump closes with the Coordination window on the server clock (#679),
-  // for every actor, though the airspace stays lifted until the cycle advances. A retry keeps its timing.
+  // #617 rounds 4 and 5: a small-craft jump closes with the Coordination window on the server clock
+  // (#679), for every actor, though the airspace stays lifted until the cycle advances. The server
+  // also refuses it during any hold of the shared clock. A retry keeps its timing.
   const turnPhase = useSessionStore((state) => state.session?.turnPhase);
   const hasSession = useSessionStore((state) => state.session !== null);
-  const coordinationClosed = usePhaseWindowClosed(turnPhase, 'open', hasSession && projection?.phase === 'coordination');
+  const gated = hasSession && projection?.phase === 'coordination';
+  const windowClosed = usePhaseWindowClosed(turnPhase, 'open', gated);
+  const clockHeld = gated && turnPhaseState(turnPhase)?.timerPause !== undefined;
+  const jumpClosedNotice = windowClosed
+    ? phaseWindowClosedNotice('open', 'Small-craft jumps are')
+    : clockHeld ? 'Coordination clock paused // Small-craft jumps wait until the facilitator resumes the clock.' : undefined;
+  const coordinationClosed = jumpClosedNotice !== undefined;
 
   const load = useCallback(async () => {
     try {
@@ -196,7 +204,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       onCharge={() => void submitCharge()}
       onRetryCharge={() => { if (pendingCharge) void submitCharge(pendingCharge); }}
       onJump={() => void submitJump()}
-      coordinationClosed={coordinationClosed}
+      jumpClosedNotice={jumpClosedNotice}
       onRetryJump={() => { if (pendingJump) void submitJump(pendingJump); }}
       onRefresh={() => void reload()}
     />

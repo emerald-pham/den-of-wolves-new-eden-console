@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { findConsoleRole } from '@/data/roles';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
@@ -79,6 +79,7 @@ export default function NebulaJumpPanel() {
   // #617 round 4: an ordinary player's long jump closes with the Coordination window on the server
   // clock (#679), though the airspace stays lifted until the cycle advances. A retry keeps its timing.
   const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', visible);
+  const closedNoticeId = useId();
 
   const reload = useCallback(async () => {
     const outcome = await commands.read(nebulaJumpWorkspaceRead());
@@ -142,13 +143,14 @@ export default function NebulaJumpPanel() {
               <span>{resultLine(ship, edition)}</span>
               {ship.shipId === ownShipId && !ship.result && ship.blocker && <span> {ship.blocker}</span>}
               {ship.shipId === ownShipId && ship.canAttempt && ship.revision !== undefined && !retry && coordinationClosed && (
-                <p className="decision-guidance" role="note">{phaseWindowClosedNotice('open', 'Long jumps are')}</p>
+                <p className="decision-guidance" id={closedNoticeId} role="note">{phaseWindowClosedNotice('open', 'Long jumps are')}</p>
               )}
               {ship.shipId === ownShipId && ship.canAttempt && ship.revision !== undefined && !retry && (
                 <button
                   className="cic-action-button"
                   type="button"
                   disabled={busy || coordinationClosed}
+                  aria-describedby={coordinationClosed ? closedNoticeId : undefined}
                   onClick={() => void send({ shipId: ship.shipId, revision: ship.revision! })}
                 >
                   {`Attempt ${shipName(ship.shipId)} long jump // ${ship.fuelCost ?? 0} fuel`}
