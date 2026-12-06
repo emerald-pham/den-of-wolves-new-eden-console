@@ -179,7 +179,7 @@ it.each(['endeavour', 'comms-officer'] as const)(
     expect(controls).toHaveTextContent('One request per cycle.');
     const procedure = within(controls).getByText(entitlementId === 'endeavour'
       ? /any printed system.*unlimited range/i
-      : /within one jump of AEGIS/i);
+      : /no more than one jump from AEGIS/i);
     expect(within(controls).getByLabelText('Printed system coordinate')
       .getAttribute('aria-describedby')?.split(/\s+/)).toContain(procedure.id);
   },

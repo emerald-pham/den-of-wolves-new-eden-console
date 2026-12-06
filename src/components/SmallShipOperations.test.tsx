@@ -322,3 +322,25 @@ it('shows safe fallback copy, never the raw text, for an unexpected engine error
   expect(alert).toHaveTextContent(commandErrorGuidance('unknown'));
   expect(alert).not.toHaveTextContent(/Cannot read properties/);
 });
+
+// #681 round 4: the mutiny lock names the facilitator, like every server mutiny refusal.
+it('tells the crew a mutinous craft waits for the facilitator to install a new captain', () => {
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({
+    ...session,
+    smallShipStates: {
+      ...session.smallShipStates,
+      gorgoneion: {
+        ...session.smallShipStates!.gorgoneion!,
+        unrest: 8,
+        mutiny: { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: 'now' },
+      },
+    },
+  });
+
+  render(<SmallShipOperations />);
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  expect(within(gorgoneion).getByText(
+    'Mutiny lock // ordinary operations remain unavailable until the facilitator installs a new captain.')).toBeVisible();
+  expect(gorgoneion.textContent).not.toMatch(/\bGM\b/);
+});

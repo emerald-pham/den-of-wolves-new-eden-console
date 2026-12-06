@@ -154,7 +154,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'comms-officer': {
     roleName: 'Comms Officer',
     vesselName: 'AEGIS',
-    text: 'Scout one system within one jump of AEGIS each cycle. Keep the fleet up to date on the news and coordinate fleet secrets while protecting the privacy of every player\'s brief.',
+    text: 'Scout one system no more than one jump from AEGIS each cycle. Keep the fleet up to date on the news and coordinate fleet secrets while protecting the privacy of every player\'s brief.',
   },
   'vip-host': {
     roleName: 'VIP Host',
@@ -194,7 +194,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'warrior-captain': {
     roleName: 'Warrior Captain',
     vesselName: 'RSS Warrior',
-    text: 'Gather materials by salvaging after Wolf attacks and on away missions, and use the repair drones to mend consoles on the ship you dock with. Protect the Warrior\'s Rosal survivors and keep Rosal heard.',
+    text: 'Gather materials by salvaging after Wolf attacks and on away missions, where salvage can also bring back food or water. Your repair drones spend six materials to mend up to two consoles on the ship you dock with. Protect the Warrior\'s Rosal survivors and keep Rosal heard.',
   },
   'vulcan-captain': {
     roleName: 'Vulcan Captain',

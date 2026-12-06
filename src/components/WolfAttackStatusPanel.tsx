@@ -116,7 +116,9 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
                 : `${result.range} range`}</strong>
               {releasedHitsLine(result) ? <span>{releasedHitsLine(result)}</span>
                 // #596 (596-A3, review S3): a boarding choice lost because its holder's fleet link lapsed.
-                : result.sourceId.startsWith('boarding-lapse-') || result.sourceId.startsWith('targeting-lapse-')
+                // #596 round 2 (review S4a): a boarding holder's dice and losses, written by the server.
+                : result.sourceId.startsWith('boarding-lapse-') || result.sourceId.startsWith('targeting-lapse-') ||
+                  result.sourceId.startsWith('boarding-holder-')
                   ? <span>{result.effect}</span>
                 // #596: AEGIS's own crew reads why its weapons did or did not fire at this range.
                 : result.sourceId === 'aegis-weapons' ? <>
