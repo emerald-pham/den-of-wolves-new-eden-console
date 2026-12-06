@@ -37,7 +37,7 @@ const CODE_WORD = 'NIGHTFALL_OVER_THE_ABANDONED_SUPPLY_DEPOT';
 const LINES = [
   'Active Wolf fortress // 4454',
   'Abandoned supplies // 1964',
-  'Other Wolf agent // Crew member 2',
+  'Other Wolf agent, as named now // Crew member 2',
   `Code word // ${CODE_WORD}`,
 ];
 const STATUS = 'Current delivery // revision 4 // Crew member 1';

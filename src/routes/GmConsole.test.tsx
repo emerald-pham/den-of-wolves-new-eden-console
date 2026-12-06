@@ -1014,7 +1014,9 @@ it('shows the delivered Wolf Cult facts to the facilitator by name and role, nev
   const delivered = await within(delivery).findByRole('group', { name: 'Delivered Wolf intel' });
   expect(delivered).toHaveTextContent('Active Wolf fortress // 4454');
   expect(delivered).toHaveTextContent('Abandoned supplies // 1964');
-  expect(delivered).toHaveTextContent('Other Wolf agent // Bea (Icebreaker Miner)');
+  // Review R2-N4: the facilitator's projection holds no name, so this line names the agent from today's roster
+  // and says so; the leader's card keeps the name and role as delivered.
+  expect(delivered).toHaveTextContent('Other Wolf agent, as named now // Bea (Icebreaker Miner)');
   expect(delivered).toHaveTextContent('Code word // NIGHTFALL');
   expect(within(delivery).getByRole('option', { name: 'Bea (Icebreaker Miner)' })).toHaveValue('u3');
   expect(within(delivery).getByRole('status')).toHaveTextContent(
