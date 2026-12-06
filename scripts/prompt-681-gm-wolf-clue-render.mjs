@@ -16,7 +16,9 @@
 // The result is decided by the clue's own text (wording, band, roll: no split
 // word, nothing clipped), the page (no sideways scroll), text contrast, and the
 // alert box (on screen with its clue in view, no sideways scroll, no split
-// word, in the hint band and in the band with the shortest instruction).
+// word, in the hint band and in the band with the shortest instruction), and
+// the receipt's labels (no label word split, none outside its cell, and the
+// label size unchanged at wide desktop and short landscape).
 // Whole-panel problems outside those, such as long ids and timestamps, are
 // recorded in evidence.problems and reported separately.
 //
@@ -137,6 +139,28 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
       const rect = element.getBoundingClientRect();
       return rect.width > 0 && rect.right > innerRight + 1;
     }).map((element) => `${element.tagName.toLowerCase()}.${[...element.classList].join('.')} "${element.textContent.trim().slice(0, 30)}" right ${Math.round(element.getBoundingClientRect().right - innerRight)}px`);
+    // Receipt labels (round 6): each label word whole on one line, inside its cell, at what size.
+    const labelSplitWords = [];
+    const labelOverflow = [];
+    const labelFontPx = [];
+    for (const label of target.querySelectorAll('.gm-wolf-action-receipt__grid dt')) {
+      labelFontPx.push(parseFloat(getComputedStyle(label).fontSize));
+      const cell = label.parentElement.getBoundingClientRect();
+      if (label.scrollWidth > label.clientWidth + 1 || label.getBoundingClientRect().right > cell.right + 1) {
+        labelOverflow.push(label.textContent.trim());
+      }
+      const labelWalker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+      for (let node = labelWalker.nextNode(); node; node = labelWalker.nextNode()) {
+        for (const match of node.data.matchAll(/\S+/g)) {
+          const range = document.createRange();
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          const tops = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top)));
+          if (tops.size > 1) labelSplitWords.push(match[0]);
+        }
+      }
+    }
+    const rootFontPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const clue = target.querySelector('.wolf-hacking-alert__clue');
     const clueRect = clue?.getBoundingClientRect();
     const clueInView = clueRect ? clueRect.top >= Math.max(0, box.top) - 1 && clueRect.bottom <= Math.min(innerHeight, box.bottom) + 1 &&
@@ -155,6 +179,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
     }
     const instruction = target.querySelector('.gm-wolf-action-receipt__instruction, .gm-wolf-clue-disclosure__instruction, .wolf-hacking-alert__clue');
     return { problems, splitWords, clueSplitWords, clueClipped, overflowers, clueInView,
+      labelSplitWords, labelOverflow, labelFontPx, rootFontPx,
       targetScrollLeft: target.scrollLeft, targetBox: [Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)],
       minContrast: Math.round(minContrast * 100) / 100, minFontPx,
       fontFamily: instruction ? getComputedStyle(instruction).fontFamily : null,
@@ -357,6 +382,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
         ({ view, engine, viewport, text, splitWords })));
     check('alertControlClueInView', alertViews.filter((view) => view.view === 'gm-wolf-alert-control-none')
       .every((view) => view.clueInView));
+    // Receipt labels (round 6): whole words in every view; unchanged at wide desktop and short landscape.
+    const receiptViews = evidence.views.filter((view) => view.view === 'gm-wolf-receipt');
+    check('receiptLabelsWhole', receiptViews.every((view) => view.labelSplitWords.length === 0),
+      receiptViews.filter((view) => view.labelSplitWords.length).map(({ engine, viewport, text, labelSplitWords }) =>
+        ({ engine, viewport, text, labelSplitWords })));
+    check('receiptLabelsInsideCells', receiptViews.every((view) => view.labelOverflow.length === 0),
+      receiptViews.filter((view) => view.labelOverflow.length).map(({ engine, viewport, text, labelOverflow }) =>
+        ({ engine, viewport, text, labelOverflow })));
+    check('receiptLabelsUnchangedWide', receiptViews.filter((view) => view.viewport !== 'narrow-phone')
+      .every((view) => view.labelFontPx.length > 0 && view.labelFontPx.every((px) => Math.abs(px - view.rootFontPx) < 0.5)),
+    receiptViews.filter((view) => view.viewport !== 'narrow-phone')
+      .map(({ engine, viewport, text, labelFontPx, rootFontPx }) => ({ engine, viewport, text, labelFontPx, rootFontPx })));
     check('textContrast', evidence.views.every((view) => view.minContrast >= 4.5));
     // Whole-panel problems outside the clue's own text (ids, timestamps, labels, the alert's header)
     // are recorded in evidence.problems and reported separately; the clue checks decide the result.
