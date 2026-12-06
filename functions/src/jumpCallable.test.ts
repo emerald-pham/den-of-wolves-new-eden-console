@@ -26,6 +26,8 @@ const mock = vi.hoisted(() => ({
   connected: true,
   currentTurn: 1,
   phase: 'active',
+  // #679: a test may replace the stored phase clock; undefined keeps the default below.
+  turnPhase: undefined as Record<string, unknown> | undefined,
   gameOutcome: undefined as Record<string, unknown> | undefined,
   chartId: 'A',
   chartLocked: true,
@@ -249,6 +251,7 @@ beforeEach(() => {
   mock.connected = true;
   mock.currentTurn = 1;
   mock.phase = 'active';
+  mock.turnPhase = undefined;
   mock.gameOutcome = undefined;
   mock.chartId = 'A';
   mock.chartLocked = true;
@@ -482,7 +485,7 @@ beforeEach(() => {
           activeVesselIds: mock.activeVesselIds,
           currentTurn: mock.currentTurn,
           fleetPartitionRevision: mock.fleetPartitionRevision,
-          turnPhase: {
+          turnPhase: mock.turnPhase ?? {
             turn: mock.currentTurn,
             teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
             openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
@@ -5900,4 +5903,123 @@ it('gives the facilitator each caught ship\'s emergency destinations after a shi
     // (review 9 S1, literal rule), not the part's 9.
     { coordinate: '6964', pursuitValue: 10 },
   ]));
+});
+
+// #679: the stored airspace stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so an ordinary player jump also closes by the
+// server clock. The fixture's deadline is 2026-09-06T12:20:00.000Z.
+describe('jumpShip closes an ordinary player jump with the Coordination deadline (#679)', () => {
+  function aegisPlayer(consoleRoleId = 'admiral'): void {
+    mock.role = 'player';
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.activeConsoleRoleId = consoleRoleId;
+    mock.players = [{ id: 'u1', fields: {
+      role: 'player', connected: true, fleetGroupId: 'fleet-1', activeConsoleRoleId: consoleRoleId,
+    } }];
+  }
+
+  function at(instant: string): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses an ordinary jump that arrives %s before any roll or write', async (_label, instant) => {
+    aegisPlayer();
+    at(instant);
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-jump', destination: '5143' })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('refuses a blind jump that arrives after the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    mock.randomInt.mockReturnValue(0);
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-blind', blind: true })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another ship\'s crew first after the deadline (#660 order)', async () => {
+    aegisPlayer('dione-captain');
+    at('2026-09-06T12:25:00.000Z');
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-wrong-crew', destination: '5143' })))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('commits the same jump inside the server transaction a millisecond before the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:19:59.999Z');
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'last-moment-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped', shipId: 'aegis', destination: '5143' });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      'shipJumpStates.aegis': expect.objectContaining({ lastJumpTurn: 1 }),
+    }));
+    const firstWrite = mock.transactionOperations.findIndex((operation) => operation.kind === 'write');
+    expect(firstWrite).toBeGreaterThan(0);
+    expect(mock.transactionOperations.slice(firstWrite).some((operation) => operation.kind === 'read')).toBe(false);
+  });
+
+  it('keeps an ordinary jump open while an emergency hold freezes time left past the old deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:40:00.000Z');
+    mock.turnPhase = {
+      turn: 1,
+      teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+      openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      timerPause: { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' },
+    };
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'held-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped' });
+  });
+
+  it('leaves the facilitator\'s jump unchanged after the deadline', async () => {
+    at('2026-09-06T12:25:00.000Z');
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-facilitator-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped', shipId: 'aegis' });
+  });
+
+  it('leaves the offered pursuit-10 emergency jump unchanged after the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'late-pursuit-emergency', destination: '5143', emergency: true,
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
+  });
+
+  it('leaves the failure-based emergency jump unchanged after the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'current-failure' } };
+    mock.jumpFailures = {
+      'current-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'current-failure', shipId: 'aegis', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 4,
+      },
+    };
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'late-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
+  });
 });
