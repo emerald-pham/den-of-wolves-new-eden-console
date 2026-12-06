@@ -158,3 +158,9 @@ it.each(['actor', 'session', 'assigned role', 'active console role', 'holder', '
     await expect(pending).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
   },
 );
+
+// #645 round 3: a member's refresh guidance names their place in the fleet, never a fleet group.
+it('asks for the Chacau holder, place in the fleet or dock without saying fleet group', () => {
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: undefined });
+  expect(() => chacauRepairAction(command)).toThrow('The current Chacau holder, place in the fleet, or dock is unavailable.');
+});
