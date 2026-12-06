@@ -2306,7 +2306,7 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
 
     const view = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'));
     const facilitator = await getBoardingSecurityTeamLocations.run(
-      request({ sessionId: 's1', instanceId: 'gm-instance' }, 'gm-1')) as { ships: Fields[] };
+      request({ sessionId: 's1', instanceId: 'gm-instance' }, 'gm-1'));
 
     expect(view).toMatchObject({ type: 'wolf-boarding-defence-choice-view', targetShipId: 'aegis',
       availableSecurityTeams: 4, dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] });
