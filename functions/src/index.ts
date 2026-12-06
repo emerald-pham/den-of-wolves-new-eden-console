@@ -655,6 +655,7 @@ import {
   extendActiveTurnPhase,
   isTurnPhaseTimerActive,
   openAirspaceDeadlinePassed,
+  teamPhaseDeadlinePassed,
   pauseActiveTurnPhase,
   resumePausedTurnPhase,
   startTurnPhase,
@@ -4929,8 +4930,10 @@ function requireActionPhase(
     actorScope,
     turnPhase,
   });
-  if (decision.allowed) return;
-  if (decision.reason === 'unknown-phase') {
+  if (decision.allowed) {
+    // #679: a closed Team window answers as the stored phase's wrong-phase refusal does.
+    if (!playerTeamWindowClosed(action, actorScope, turnPhase)) return;
+  } else if (decision.reason === 'unknown-phase') {
     throw commandError('failed-precondition', 'No current server phase is available.', 'invalid-phase');
   }
   const label = ACTION_METADATA[action].requiredPhase === 'team' ? 'Team' : 'Coordination';
@@ -4939,6 +4942,20 @@ function requireActionPhase(
     `${action} is only available during ${label} Phase.`,
     'invalid-phase',
   );
+}
+
+/**
+ * #679: a player's Team action closes with the Team deadline on the server
+ * clock. The stored airspace stays restricted after that deadline until
+ * something lifts it, and a Coordination Wolf attack locks it restricted on
+ * purpose, so the state alone admits both. Holds are decided as
+ * teamPhaseDeadlinePassed decides them. Facilitator corrections keep their
+ * timing. A phase without a readable clock is closed (fail closed).
+ */
+function playerTeamWindowClosed(action: ActionId, actorScope: ActorScope, turnPhase: unknown): boolean {
+  if (actorScope !== 'player' || ACTION_METADATA[action].requiredPhase !== 'team') return false;
+  const phase = turnPhaseState(turnPhase);
+  return !phase || teamPhaseDeadlinePassed(phase, Date.now());
 }
 
 /**
