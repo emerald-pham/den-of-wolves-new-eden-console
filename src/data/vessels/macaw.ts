@@ -19,7 +19,7 @@ export default defineShuttle({
     {
       name: 'Repair',
       phase: 'Coordination',
-      effect: 'On one ship, repair up to 2 consoles at 1 scrap each, or, with a ship player’s permission, damage consoles instead for 1 scrap each.',
+      effect: 'On one ship, repair up to 2 consoles at 1 scrap each, or, with a ship player’s permission, damage consoles instead to gain 1 scrap each.',
     },
     {
       name: 'Fuelled salvage',

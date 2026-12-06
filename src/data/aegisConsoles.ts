@@ -86,8 +86,8 @@ const ADMIRAL_SYSTEMS: readonly AegisShipSystem[] = [
     station: 'Maintenance // 5',
     timing: 5,
     baseline: 'Charges as many as 5 consoles for this cycle.',
-    upgraded: 'Charge 6 consoles.',
-    damaged: 'Charge 2 consoles.',
+    upgraded: 'Charges as many as 6 consoles.',
+    damaged: 'Charges as many as 2 consoles.',
   },
   {
     id: 'shuttle-bay-zeta',

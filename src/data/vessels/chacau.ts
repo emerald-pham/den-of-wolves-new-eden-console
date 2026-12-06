@@ -19,7 +19,7 @@ export default defineShuttle({
     {
       name: 'Repair',
       phase: 'Coordination',
-      effect: 'On one ship, repair up to 2 consoles at 4 materials each, or, with a ship player’s permission, damage consoles instead for 3 materials each.',
+      effect: 'On one ship, repair up to 2 consoles at 4 materials each, or, with a ship player’s permission, damage consoles instead to gain 3 materials each.',
       // P385 owns permissioned dismantling; P383 exposes only the released repair action.
       surfaceEffect: 'On one ship, repair up to 2 consoles at 4 materials each.',
     },
