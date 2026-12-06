@@ -5603,6 +5603,31 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99 round 5, runner review N3): the facilitator must read each small ship's Host ship
+// select. Its box stayed inside the card, but its shown choice ("Choose an active host", 166 px)
+// was cut off in a 151 px select at 320 px with default text, and at 200% text (332 px) in 183 px
+// at 320 px and 246 px at 390 px, in both engines. Every small-ship card's Host ship select shows
+// its whole chosen text, on one line or wrapped at spaces, on 320 and 390 px phones, at default and
+// 200% text, on wide desktop and in short landscape.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, each facilitator small-ship card's Host ship select shows its whole chosen text on 320 and 390 px phones at default and 200% text, on wide desktop and in short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of SMALL_SHIP_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(SMALL_SHIP_GM, viewport, async (page) => {
+          const capybara = page.locator('.small-ship-operations__card').filter({has: page.locator(':scope > label > select:not([disabled])')}).first();
+          await capybara.scrollIntoViewIfNeeded();
+          await capybara.screenshot({path: `${EVIDENCE}/gm-small-ship-host-choice-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const hosts = await page.locator('.small-ship-operations__card > label > select').count();
+          if (hosts === 0) problems.push(`${at}: no small-ship Host ship select is shown`);
+          problems.push(...(await measureChosenText(page, '.small-ship-operations__card > label')).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.99, from the 0.5.98 typography review): the Wing Commander's Combat doctrine cards
 // are System rules, so their rules text reads at least 0.875rem in bone-white ink (docs/AESTHETICS.md,
 // System reference readability), never 0.6rem (9.6px at default text, 19.2px at 200%) in muted
