@@ -13,6 +13,8 @@ vi.mock('@/lib/fleetGroupService', () => ({ createCurrentFleetGroupActions: () =
 }) }));
 vi.mock('@/lib/firestore', () => ({ subscribeConnectedPlayers: (_sessionId: string, onPlayers: (players: unknown[]) => void) => {
   onPlayers(mocks.roster); return vi.fn();
+}, subscribeSessionPlayers: (_sessionId: string, onPlayers: (players: unknown[]) => void) => {
+  onPlayers(mocks.roster); return vi.fn();
 } }));
 beforeEach(() => {
   useSessionStore.getState().reset();
@@ -412,6 +414,22 @@ it('names the facilitator\'s fleet group by its ships, not its group id', async 
   const panel = screen.getByRole('region', { name: 'Fleet communication' });
   expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with Capybara and Quellon');
   expect(panel).not.toHaveTextContent(/fleet-\d/i);
+});
+
+// #645 round 2: the facilitator reads the whole roster, so a note's author is named by name and
+// role; a member keeps "Another crew member", as they read no roster of the authors.
+it('names a fleet note\'s author by name and role to the facilitator, and keeps a member\'s rule', async () => {
+  mocks.read.mockResolvedValue({ groupId: 'fleet-2', messages: [
+    { id: 'r1', actorUid: 'crew-1', text: 'Hold here.', sentAt: '2026-09-30T10:00:00Z' }] });
+  seed('gm'); const facilitator = render(<FleetGroupWorkspace />);
+  const note = (await screen.findByText('Hold here.')).closest('li')!;
+  await waitFor(() => expect(note).toHaveTextContent(/^Hold here\.Pilot Mira \(Quellon Engineer\) \/\/ /));
+  expect(note).not.toHaveTextContent(/crew member|crew-1/i);
+  facilitator.unmount();
+  seed(); render(<FleetGroupWorkspace />);
+  const memberNote = (await screen.findByText('Hold here.')).closest('li')!;
+  expect(memberNote).toHaveTextContent(/^Hold here\.Another crew member \/\/ /);
+  expect(memberNote).not.toHaveTextContent(/Pilot Mira|crew-1/);
 });
 
 it('names the parts in a retired mission arrival notice by their ships, not their group ids', async () => {
