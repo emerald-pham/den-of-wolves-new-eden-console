@@ -347,8 +347,8 @@ it('names the target ship and console by their printed names while the request w
     targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }, { id: 'storage', name: 'Storage' }]}
     damagedSystemIds={['storage']} connection="live" canAct />);
   const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
-  expect(within(panel).getByText('Awaiting the Dione player’s approval for Reactor // target revision 9.')).toBeVisible();
   await user.selectOptions(within(panel).getByLabelText('Undamaged target console'), 'reactor');
   await user.click(within(panel).getByRole('button', { name: /request target-player permission/i }));
-  expect(await within(panel).findByText(/^Request sent at target revision 9; waiting for the Dione player\.$/)).toBeVisible();
+  expect(await within(panel).findByText('Awaiting the Dione player’s approval for Reactor // target revision 9.')).toBeVisible();
+  expect(within(panel).getByText(/^Request sent at target revision 9; waiting for the Dione player\.$/)).toBeVisible();
 });
