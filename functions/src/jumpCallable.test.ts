@@ -3989,6 +3989,9 @@ describe('Quellon Explorer jump authority', () => {
   }
 
   it('lets the seated Quellon Explorer commit one Quellon jump and replays a retry without a second jump', async () => {
+    // #679: inside the fixture's Coordination window (deadline 12:20), as a player jump now reads it.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
     seatExplorer();
 
     const committed = await jumpShip.run(vesselRequest(explorerCommand));

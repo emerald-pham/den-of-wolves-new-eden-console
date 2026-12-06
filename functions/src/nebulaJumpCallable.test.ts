@@ -461,7 +461,11 @@ describe('Deep Nebula threshold and fleet success (N2.1)', () => {
 function nextCoordinationCycle(): void {
   patchSession({
     currentTurn: 5,
-    turnPhase: { turn: 5, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    // #679: a well-formed phase clock, as the server always stores; an ordinary jump reads its deadline.
+    turnPhase: {
+      turn: 5, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
     maintenanceCycles: {
       aegis: { turn: 5, step: 0, charges: ['jump-drive'], results: {} },
       dione: { turn: 5, step: 0, charges: ['jump-drive'], results: {} },
