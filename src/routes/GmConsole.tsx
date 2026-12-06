@@ -4345,6 +4345,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       redAlertActive={session.fleetRedAlert?.active === true}
                       emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
                       pursuitSiteRule={pursuitSiteRuleForShip(ship.id, session)}
+                      scope={session.shipFleetGroupIds?.[ship.id]
+                        ? fleetGroupPartName(session.shipFleetGroupIds[ship.id]!, session.shipFleetGroupIds,
+                          session.activeVesselIds)
+                        : 'Whole fleet'}
                       {...(session.shipFleetGroupIds?.[ship.id] &&
                         session.pursuitGroups?.[session.shipFleetGroupIds[ship.id]!] !== undefined
                         ? { pursuitValue: session.pursuitGroups[session.shipFleetGroupIds[ship.id]!] }
