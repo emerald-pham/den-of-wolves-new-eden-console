@@ -2,7 +2,9 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
-import { phaseWindowClosedNotice, phaseWindowDeadlinePassed, usePhaseWindowClosed } from './phaseWindow';
+import {
+  liftedCoordinationOpen, phaseWindowClosedNotice, phaseWindowDeadlinePassed, usePhaseWindowClosed,
+} from './phaseWindow';
 
 // #617 round 4: one client mirror of the server's hold-aware window deadline (#679's
 // phaseWindowDeadlinePassed), so a console disables an action the server would refuse as late.
@@ -41,6 +43,38 @@ describe('phaseWindowDeadlinePassed', () => {
     expect(phaseWindowDeadlinePassed(undefined, 'open', now)).toBe(true);
     expect(phaseWindowDeadlinePassed({ state: 'lifted' }, 'restricted', now)).toBe(true);
     expect(phaseWindowDeadlinePassed({ ...phase, openAirspaceEndsAt: 'soon' }, 'open', now)).toBe(true);
+  });
+});
+
+// #679 R7-N3: the shared gate for every timed Coordination console, tested directly. It is open
+// only while airspace is lifted and the server would still take a request: before the deadline,
+// or past it while a hold keeps time left.
+describe('liftedCoordinationOpen', () => {
+  const lifted = { ...phase, airspace: { state: 'lifted' as const, tickerActive: true, pressAccess: true } };
+  const late = at('2026-09-07T13:00:00.000Z');
+  const held = (remainingMs: number) => ({
+    ...lifted, timerPause: { window: 'open' as const, remainingMs, pausedAt: '2026-09-07T12:10:00.000Z' },
+  });
+
+  it('stays closed during Team Phase, even with Coordination time ahead', () => {
+    expect(liftedCoordinationOpen(phase, at('2026-09-07T12:10:00.000Z'))).toBe(false);
+  });
+
+  it('is open in lifted airspace until the Coordination deadline and closes at it', () => {
+    expect(liftedCoordinationOpen(lifted, at('2026-09-07T12:19:59.999Z'))).toBe(true);
+    expect(liftedCoordinationOpen(lifted, at('2026-09-07T12:20:00.000Z'))).toBe(false);
+  });
+
+  it('stays open past the deadline while a hold has time left, and closes once the hold is spent', () => {
+    expect(liftedCoordinationOpen(held(60_000), late)).toBe(true);
+    expect(liftedCoordinationOpen(held(0), late)).toBe(false);
+  });
+
+  it('fails closed on a missing or unreadable phase', () => {
+    expect(liftedCoordinationOpen(undefined, at('2026-09-07T12:10:00.000Z'))).toBe(false);
+    expect(liftedCoordinationOpen({ airspace: { state: 'lifted' } }, at('2026-09-07T12:10:00.000Z'))).toBe(false);
+    expect(liftedCoordinationOpen({ ...lifted, openAirspaceEndsAt: 'soon' }, at('2026-09-07T12:10:00.000Z')))
+      .toBe(false);
   });
 });
 
