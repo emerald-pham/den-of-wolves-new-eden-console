@@ -1744,7 +1744,7 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedTargetRevision'],
     callSite: 'Caller must hold the engineering craft\'s shuttle control with the craft docked at ' +
-      'the target ship in active phase and no pursuit emergency window (#679; a non-Macaw craft is ' +
+      'the target ship in active phase and no pursuit emergency window (#679; every craft is ' +
       'checked after its exact replay); Macaw additionally requires the Capybara Captain console, ' +
       'no pending replacement and a fleet group containing the target and Capybara; non-Macaw ' +
       'crafts do not refuse a pending replacement.',
