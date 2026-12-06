@@ -789,6 +789,137 @@ describe('Macaw deliberate dismantling', () => {
     expect(store.records.get(paths().session)).toMatchObject({ shipResources: { capybara: { scrap: 3 } } });
   });
 
+  /**
+   * #679 round 8: Macaw dismantling follows the same hold-aware Coordination window as the other
+   * timed consoles. A hold with time left keeps it open past the original deadline; a hold with
+   * none left, a passed deadline and an unreadable clock close it. The window check runs after the
+   * receipt replay, so an exact retry of an apply committed in time still replays.
+   */
+  describe('follows the hold-aware Coordination window (#679)', () => {
+    const MINUTE = 60_000;
+
+    /** Records each transaction read and write in call order, before the store stages it. */
+    class OrderedStore extends FakeStore {
+      readonly calls: string[] = [];
+
+      override async runTransaction<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
+        return super.runTransaction((tx) => {
+          const inner = tx as Record<'get' | 'set' | 'create' | 'update', (...args: unknown[]) => unknown>;
+          const record = (kind: 'get' | 'set' | 'create' | 'update') => (...args: unknown[]) => {
+            this.calls.push(kind);
+            return inner[kind](...args);
+          };
+          return work({ get: record('get'), set: record('set'), create: record('create'), update: record('update') });
+        });
+      }
+    }
+
+    function windowStore(): OrderedStore {
+      const store = new OrderedStore();
+      for (const [path, fields] of macawStore().records) store.records.set(path, structuredClone(fields));
+      return store;
+    }
+    function phaseOf(store: FakeStore): Fields {
+      return store.records.get(paths().session)!.turnPhase as Fields;
+    }
+    function deadlineOf(store: FakeStore): number {
+      return Date.parse(phaseOf(store).openAirspaceEndsAt as string);
+    }
+    function heldWith(store: FakeStore, remainingMs: number): Fields {
+      return { window: 'open', remainingMs, pausedAt: new Date(deadlineOf(store) - 5 * MINUTE).toISOString() };
+    }
+    function setPhase(store: FakeStore, change: (phase: Fields) => Fields): void {
+      store.records.get(paths().session)!.turnPhase = change({ ...phaseOf(store) });
+    }
+    function applyAt(store: FakeStore, instant: number) {
+      return createPermissionedDismantlingCallables({ ...dependencies(store), now: () => new Date(instant) })
+        .applyPermissionedDismantling;
+    }
+    function expectNothingApplied(store: FakeStore, writes: number): void {
+      expect(store.committedWrites).toHaveLength(writes);
+      expect(store.records.has(paths().applyReceipt)).toBe(false);
+      expect(store.records.get(paths().consent)).toMatchObject({ status: 'granted' });
+      expect(store.records.get(paths().session)).toMatchObject({ shipResources: { capybara: { scrap: 3 } } });
+    }
+
+    it('applies a consented request while a hold keeps time left past the original deadline, reading before writing', async () => {
+      const store = windowStore();
+      await proposeAndConsent(store);
+      setPhase(store, (phase) => ({ ...phase, timerPause: heldWith(store, 5 * MINUTE) }));
+      store.calls.length = 0;
+
+      await expect(applyAt(store, deadlineOf(store) + 10 * MINUTE)(applyRequest()))
+        .resolves.toMatchObject({ status: 'applied', scrapGain: 1, scrapAfter: 4 });
+      const firstWrite = store.calls.findIndex((kind) => kind !== 'get');
+      expect(firstWrite).toBeGreaterThan(0);
+      expect(store.calls.slice(firstWrite)).not.toContain('get');
+    });
+
+    it('refuses a consented request once the held window has no time left, keeping the consent unused', async () => {
+      const store = windowStore();
+      await proposeAndConsent(store);
+      setPhase(store, (phase) => ({ ...phase, timerPause: heldWith(store, 0) }));
+      const writes = store.committedWrites.length;
+
+      await expect(applyAt(store, deadlineOf(store) - 10 * MINUTE)(applyRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expectNothingApplied(store, writes);
+    });
+
+    it.each([
+      ['exactly at the deadline', 0],
+      ['after the deadline, before the cycle advances', 5 * MINUTE],
+    ])('refuses a consented request %s with no hold, keeping the consent unused', async (_label, after) => {
+      const store = windowStore();
+      await proposeAndConsent(store);
+      const writes = store.committedWrites.length;
+
+      await expect(applyAt(store, deadlineOf(store) + after)(applyRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expectNothingApplied(store, writes);
+    });
+
+    it.each([
+      ['an unparseable deadline', (phase: Fields): Fields => ({ ...phase, openAirspaceEndsAt: 'not-a-timestamp' })],
+      ['a held window with no readable time left', (phase: Fields): Fields => ({
+        ...phase, timerPause: { window: 'open', pausedAt: new Date(NOW - 5 * MINUTE).toISOString() },
+      })],
+    ])('refuses a consented request when the clock is unreadable (%s), keeping the consent unused', async (_label, unreadable) => {
+      const store = windowStore();
+      await proposeAndConsent(store);
+      const instant = deadlineOf(store) - 10 * MINUTE;
+      setPhase(store, unreadable);
+      const writes = store.committedWrites.length;
+
+      await expect(applyAt(store, instant)(applyRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expectNothingApplied(store, writes);
+    });
+
+    it('replays an apply committed a millisecond before the deadline exactly after it passes', async () => {
+      const store = windowStore();
+      await proposeAndConsent(store);
+      const deadline = deadlineOf(store);
+
+      await expect(applyAt(store, deadline - 1)(applyRequest())).resolves.toMatchObject({ status: 'applied' });
+      const writes = store.committedWrites.length;
+      await expect(applyAt(store, deadline + 5 * MINUTE)(applyRequest()))
+        .resolves.toMatchObject({ status: 'replayed', scrapAfter: 4 });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+
+    it('still refuses anyone but the holder while a hold keeps time left, keeping the consent unused', async () => {
+      const store = windowStore();
+      await proposeAndConsent(store);
+      setPhase(store, (phase) => ({ ...phase, timerPause: heldWith(store, 5 * MINUTE) }));
+      const writes = store.committedWrites.length;
+
+      await expect(applyAt(store, deadlineOf(store) + 10 * MINUTE)({ ...applyRequest(), auth: { uid: 'recycler' } }))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expectNothingApplied(store, writes);
+    });
+  });
+
   /** Matches repairConsolesFromMacaw: current group holds the target and the Capybara, no pursuit pause. */
   it.each([
     ['a target outside the holder’s fleet group', (store: FakeStore) => {

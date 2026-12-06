@@ -18,6 +18,7 @@ import {
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -70,13 +71,11 @@ export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
   const visibleSystemIds = [...repairOptions, ...staleSelectedIds];
   const selectionIsCurrent = systemIds.length >= 1 && systemIds.every((id) => repairOptions.includes(id));
   const materials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairDeadline = session.turnPhase?.openAirspaceEndsAt
-    ? Date.parse(session.turnPhase.openAirspaceEndsAt) : Number.NaN;
   const turnPhase = session.turnPhase;
+  // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
   const repairWindowOpen = session.phase === 'active' && currentCycle >= 1 &&
     turnPhase !== undefined && turnPhase.turn === currentCycle &&
-    turnPhase.airspace.state === 'lifted' && turnPhase.timerPause === undefined &&
-    Number.isFinite(repairDeadline) && sessionServerNow() < repairDeadline;
+    liftedCoordinationOpen(turnPhase, sessionServerNow());
   const authorityBinding: AllyRepairAuthorityBinding = {
     sessionId: session.id,
     uid: me.uid,

@@ -14,6 +14,9 @@ import {
   type ScrapDismantlingInbox,
 } from '@/lib/permissionedDismantlingService';
 import { shipSystemName, vesselName } from '@/lib/personName';
+import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { useSessionStore } from '@/store/useSessionStore';
 import './PermissionedDismantlingPanel.css';
 
 type CraftId = DismantlingProposalCommand['craftId'];
@@ -189,6 +192,17 @@ function ProposerPanel(props: ProposerProps) {
   const consoleName = (consoleId: string) =>
     props.targetSystems.find((system) => system.id === consoleId)?.name ?? 'the requested console';
   const scrapReward = copy.reward?.resource === 'scrap';
+  // #679: Macaw dismantles only in a live Coordination window, as the server decides it: a hold
+  // with time left keeps it open; a spent hold, a passed deadline or an unreadable clock closes it.
+  const applyTimed = props.craftId === 'macaw';
+  const session = useSessionStore((state) => state.session);
+  const turnPhase = session?.turnPhase;
+  const deadlinePassed = usePhaseWindowClosed(turnPhase, 'open', applyTimed);
+  const cycle = session?.currentTurn;
+  const applyWindowOpen = !applyTimed || (!deadlinePassed && typeof cycle === 'number' &&
+    Number.isSafeInteger(cycle) && cycle >= 1 && turnPhase?.turn === cycle &&
+    liftedCoordinationOpen(turnPhase, sessionServerNow()));
+  const applyClosedNotice = applyWindowOpen ? null : phaseWindowClosedNotice('open', 'Macaw dismantling is');
 
   async function submitProposal(): Promise<void> {
     if (disabled) return;
@@ -229,7 +243,7 @@ function ProposerPanel(props: ProposerProps) {
   }
 
   async function applyConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'consented' || !props.canAct || busy) return;
+    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || busy) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -302,7 +316,8 @@ function ProposerPanel(props: ProposerProps) {
           ) : null}
           {inbox?.status === 'consented' && (
             <button className="cic-action-button" type="button" onClick={() => void applyConsent()}
-              disabled={!props.canAct || busy}>
+              aria-describedby={applyClosedNotice ? `${id}-apply-window` : undefined}
+              disabled={!props.canAct || !applyWindowOpen || busy}>
               {busy ? 'Applying approved dismantling…' : 'Apply consented dismantling'}
             </button>
           )}
@@ -318,6 +333,11 @@ function ProposerPanel(props: ProposerProps) {
         {inbox?.status === 'consented' && <p className="permissioned-dismantling__status" role="status">
           Consent received from the target ship // apply this exact request to finish it.
         </p>}
+        {inbox?.status === 'consented' && applyClosedNotice && (
+          <p className="permissioned-dismantling__guidance" id={`${id}-apply-window`} role="status">
+            {applyClosedNotice}
+          </p>
+        )}
         {inbox?.status === 'revoked' && <p className="permissioned-dismantling__status" role="alert">
           The target player revoked consent. The damage and resource stores are unchanged.
         </p>}
