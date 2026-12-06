@@ -24073,7 +24073,10 @@ export const attemptNebulaJump = onCall<{
         }),
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
-          requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+          requireActionPhase(session, 'jump', actorScope);
+          // #679: the stored airspace stays lifted past the deadline until the cycle advances.
+          if (actorScope === 'player') requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
           // An arrived or lost ship hears its retained result from the step below.
           requireUsableShip(session, shipId, ['reached-new-eden', 'lost-in-nebula']);
         },
