@@ -207,10 +207,17 @@ function ProposerPanel(props: ProposerProps) {
   const turnPhase = session?.turnPhase;
   const deadlinePassed = usePhaseWindowClosed(turnPhase, 'open', applyTimed);
   const cycle = session?.currentTurn;
-  const applyWindowOpen = !applyTimed || (!deadlinePassed && typeof cycle === 'number' &&
-    Number.isSafeInteger(cycle) && cycle >= 1 && turnPhase?.turn === cycle &&
+  const cycleCurrent = typeof cycle === 'number' && Number.isSafeInteger(cycle) && cycle >= 1 &&
+    turnPhase?.turn === cycle;
+  const applyWindowOpen = !applyTimed || (!deadlinePassed && cycleCurrent &&
     liftedCoordinationOpen(turnPhase, sessionServerNow()));
-  const applyClosedNotice = applyWindowOpen ? null : phaseWindowClosedNotice('open', 'Macaw dismantling is');
+  // #679 R89-S1: in Team Phase, or while a Wolf attack keeps Coordination restricted, the window is
+  // still ahead in this cycle, and the consent carries the cycle, so the note says when it opens.
+  const applyWindowAhead = applyTimed && !applyWindowOpen && !deadlinePassed && cycleCurrent &&
+    turnPhase?.airspace.state === 'restricted';
+  const applyClosedNotice = applyWindowOpen ? null : applyWindowAhead
+    ? 'Macaw dismantling opens during Coordination Phase.'
+    : phaseWindowClosedNotice('open', 'Macaw dismantling is');
 
   async function submitProposal(): Promise<void> {
     if (requestDisabled) return;
