@@ -1216,7 +1216,11 @@ wherever its two columns' minimums, gap and padding no longer fit (the page is
 an inline-size container); its title stops growing where its longest word still
 ends before the role cards. The replacement station's page and panel gutters
 stop at their default-text size on phones, as the escape screen's do, and a
-console section heading (ASSIGNED SHUTTLECRAFT) stops at 8vw. A sentence a
+console section heading (ASSIGNED SHUTTLECRAFT) stops at 8vw. A ship-system
+card's sentence stops at 6.5vw, so a word keeps its full stop on its line, and
+the role brief's title stops at 12vw, so its longest word never widens the brief
+past a phone screen. In short landscape the starmap instrument strip's readings
+stop at 2vw, so its three columns keep whole words. A sentence a
 player must read, such as where a passenger stands, is never set in a 0.56rem
 caption: it takes the 0.78rem away-notice size. On phones the header's rank
 badge wraps instead of running off the left edge. In short landscape, wherever
