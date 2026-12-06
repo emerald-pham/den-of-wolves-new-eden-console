@@ -43,7 +43,7 @@ export function personName(
   if (readable.readerUid && uid === readable.readerUid) return 'you';
   const seat = readable.seats?.find((candidate) => candidate.holderUid === uid);
   const player = readable.players?.find((candidate) => candidate.uid === uid);
-  const role = roleTitle(player?.assignedRoleId ?? player?.replacementRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
+  const role = roleTitle(player?.replacementRoleId ?? player?.assignedRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
   if (player) {
     const name = normalizeDisplayName(player.displayName);
     return role ? `${name} (${role})` : name;
