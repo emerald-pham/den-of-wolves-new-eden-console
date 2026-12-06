@@ -30888,11 +30888,14 @@ async function reconcileWolfAttackBoardingSteps(
       // are never at risk.
       let losses: Readonly<Record<string, number>>;
       const craftLedgers: Record<string, number> = {};
+      // #596 round 3 (review R2-S1): only the ship's teams the crew kept aboard at the commit stand at the front line;
+      // teams added to the ship afterwards were not aboard when the defence was set.
+      const shipHeldBack = Math.min(available as number, split.shipAvailableBefore - split.shipSecurityTeams);
       try {
         const craftIds = Object.keys(split.craftSecurityTeams).sort();
         for (const shuttleId of craftIds) craftLedgers[shuttleId] = wolfBoardingCraftSecurityTeams(session, shuttleId);
         losses = boardingTeamLossesByHolder({
-          holders: [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: available as number },
+          holders: [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: shipHeldBack },
             ...craftIds.map((shuttleId) => ({ holder: shuttleId, committed: split.craftSecurityTeams[shuttleId]!,
               heldBack: 0 }))],
           rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0, securityCasualties: casualties,
@@ -30907,7 +30910,7 @@ async function reconcileWolfAttackBoardingSteps(
       }
       // #596 round 2 (review S4a): with craft teams in the defence, the table reads each holder's dice and losses.
       if (Object.keys(split.craftSecurityTeams).length > 0) {
-        const holders = [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: available as number },
+        const holders = [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: shipHeldBack },
           ...Object.keys(split.craftSecurityTeams).sort().map((shuttleId) => ({ holder: shuttleId,
             committed: split.craftSecurityTeams[shuttleId]!, heldBack: 0 }))];
         const dice = { holders, rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0 };
