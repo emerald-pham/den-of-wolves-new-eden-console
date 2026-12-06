@@ -486,6 +486,23 @@ it('leaves a Cult card that names someone else untouched by a captain swap', asy
   expect(mock.update).not.toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/wolfCultIntelligence/cult' }), expect.anything());
 });
 
+// Review R2-N2: the facilitator's record and the holder's card are written together, so they disagree only with
+// legacy or damaged data; the card's own agent and holder are checked before its role is moved.
+it.each([
+  ['names another agent', { agentUid: 'elsewhere' }],
+  ['belongs to another holder', { recipientUid: 'someone-else' }],
+] as const)('leaves a Cult card alone when the facilitator record names the moved agent but the card %s', async (_label, drift) => {
+  seedCultCard('new', 'dione-engineer');
+  mock.documents.set('sessions/s1/wolfCultIntelligence/cult', {
+    ...mock.documents.get('sessions/s1/wolfCultIntelligence/cult'), ...drift,
+  });
+  const card = structuredClone(mock.documents.get('sessions/s1/wolfCultIntelligence/cult'));
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/cult')).toEqual(card);
+});
+
 it.each([
   ['the outgoing Captain, now awaiting a new role', 'old', null],
   ['the incoming Captain', 'new', 'gorgoneion-captain'],
