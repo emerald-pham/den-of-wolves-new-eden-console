@@ -9,6 +9,7 @@ import { endeavourScientistAdmissionWording, requireShepherdGroupMember } from '
 import { endeavourResearchTrack } from './endeavourResearch';
 import { requireEndeavourScienceDeviceBuilt } from './endeavourScienceDevices';
 import { parseWolfAgentDetectorState, reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { readFleetParts, requireFleetPartAdmitted } from './fleetPartAdmission';
 import { detectorReportedWolf } from './pc09SpecialistMechanics';
 import { turnPhaseState } from './turnZero';
@@ -171,6 +172,9 @@ export const runWolfAgentDetectorTest = onCall<{
           tx, session, actor, sessionId: command.sessionId, uid, expectedCycle: command.expectedCycle,
         }),
         preconditions: () => {
+          // #679 round 13: a Detector test pauses with the fleet for a pursuit emergency, as the
+          // other Endeavour writers do. A replay skips this, so a test committed before still replays.
+          requirePursuitEmergencyWindowAbsent(session);
           try {
             requireEndeavourScienceDeviceBuilt(construction.exists ? construction.data() : undefined, 'wolf-agent-detector');
           } catch (cause) {
