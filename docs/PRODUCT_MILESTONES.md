@@ -1947,3 +1947,36 @@ dice or timing and are stopped for the coordinator's decision. The typography
 review judged the #617 live large-text failure flaky and not caused by this
 release. Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
+
+### Release 0.5.98 candidate — 2026-12-05
+
+Version 0.5.98 is built as one integration branch
+(`integration/release-0598-20261205`) on the live 0.5.97 release. It ships:
+
+- Printed names: away missions, mission cards and facilitator records name
+  people, ships and missions by their printed names, fleet messages speak of
+  your part of the fleet or the whole fleet, and the facilitator reads each
+  fleet group by its ships (#645).
+- The Wolf Cult leader's card names the other Wolf agent by name and role,
+  written by the server at delivery; a mutiny keeps the card's role current;
+  the facilitator's form shows and prefills the intel last delivered; scout
+  taxi notes name their ship (#645, assumption 645-WC-A1, provisional).
+- Every Wolf attack deadline shows the time left (#617, assumption 617-A1,
+  provisional).
+- Large-text follow-ups across the consoles, and the 0.5.97 typography
+  review's Q1–Q3 and N1 (#617).
+- The P.D.F. relay record keeps the ships its part held when the relay was
+  sent (#672).
+- Not player-facing: the briefing clear reads the members only for a clear
+  that commits (#666); runner reliability with bounded dice retries and
+  `proofs:affected` listing the HTTP runners (#530, #657); tooling hygiene.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+The lanes' independent risk reviews and the runner reliability "not a
+weakening" review are recorded with their approved heads; the release security
+and typography reviews are pending. Per-lane heads, the deploy and rollback
+notes (the #645 Wolf Cult re-send, the #672 record shapes, the #666 callable),
+the test history and the native rerun-or-waiver record are in the
+[0.5.98 execution record](RELEASE_0_5_98_EXECUTION_RECORD.md). Exact-commit
+CI, deployment and gameplay on the live site are not yet verified.
