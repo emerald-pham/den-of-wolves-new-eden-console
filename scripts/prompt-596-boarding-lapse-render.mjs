@@ -132,6 +132,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       }
     }
     if (splitWords.length) problems.push(`words split across lines: ${splitWords.join(' ')}`);
+    // #617 round 2: a deadline's time left keeps its number and unit ("9 min") on one line.
+    for (const left of target.querySelectorAll('.deadline-time-left')) {
+      const node = left.firstChild;
+      const match = node?.nodeType === Node.TEXT_NODE ? /^\d+\s+min\b/.exec(node.data) : null;
+      if (!match) continue;
+      const range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, match[0].length);
+      const tops = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top)));
+      if (tops.size > 1) problems.push(`time left "${match[0].replace(/\s+/g, ' ')}" wraps between its number and unit`);
+    }
     let minContrast = Infinity, minFontPx = Infinity, columnPx = Infinity;
     for (const element of target.querySelectorAll('p, li, span, strong')) {
       const rect = element.getBoundingClientRect();
