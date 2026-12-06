@@ -198,7 +198,8 @@ it('closes the mission-support apply with the fleet pause reason while a pursuit
   await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
   const apply = within(panel).getByRole('button', { name: 'Apply deck support' });
   expect(apply).toBeDisabled();
-  expect(apply).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  // The apply keeps its effect help; the pause line joins it.
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
   expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
   fireEvent.click(apply);
   expect(callsTo('applyGorgoneionMissionSupport')).toEqual([]);
@@ -241,7 +242,8 @@ it('closes a changed partition after an uncertain apply while a pursuit emergenc
   fireEvent.click(within(within(panel).getByRole('group', { name: 'Card 2 — Ace of hearts' })).getByLabelText('Move to bottom'));
   const apply = within(panel).getByRole('button', { name: 'Apply deck support' });
   expect(apply).toBeDisabled();
-  expect(apply).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  // The apply keeps its effect help; the pause line joins it.
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
   fireEvent.click(apply);
   expect(callsTo('applyGorgoneionMissionSupport')).toHaveLength(1);
 });

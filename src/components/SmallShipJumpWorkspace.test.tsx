@@ -347,7 +347,8 @@ describe('Small Ship Jump Drive workspace during a pursuit emergency (#679)', ()
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Known destination' }), '5143');
     const execute = screen.getByRole('button', { name: 'Execute jump' });
     expect(execute).toBeDisabled();
-    expect(execute).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+    // The jump keeps its effect help; the pause line joins it.
+    expect(execute).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
     expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
     await user.click(execute);
     expect(jumps()).toEqual([]);
