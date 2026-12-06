@@ -12,7 +12,7 @@ it('keeps group-note controls usable when optional navigation and taxi data are 
     <FleetGroupPanel groupId="fleet-2" actorUid="player-1" notes={[]} draft="A local note"
       busy={false} notice="" onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />
   </Profiler>)).not.toThrow();
-  expect(screen.getByRole('button', { name: 'Send group note' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Send note' })).toBeEnabled();
   expect(commits).toBeLessThanOrEqual(3);
 });
 
@@ -23,7 +23,7 @@ it('names the member\'s part by its ships instead of the internal group id', () 
   const { unmount } = render(<FleetGroupPanel groupId="fleet-2" actorUid="player-1" notes={[]} draft="" busy={false}
     notice="" partShipIds={['aegis', 'dione']} navigation={navigation as never} scannedCoordinates={['6798']} canShare
     onShare={vi.fn()} onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
-  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  const panel = screen.getByRole('region', { name: 'Fleet communication' });
   expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Your part of the fleet: AEGIS and Dione');
   expect(screen.getByRole('checkbox', { name: 'All ships in your part of the fleet' })).toBeInTheDocument();
   expect(panel).not.toHaveTextContent('fleet-2');
@@ -49,7 +49,7 @@ it('tells a member held for placement they are waiting for a place instead of na
 it('describes the notes and positions in the words of the reader\'s part name', () => {
   const { unmount } = render(<FleetGroupPanel groupId="fleet-2" actorUid="player-1" notes={[]} draft="" busy={false}
     notice="" partShipIds={['aegis', 'dione']} onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
-  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  const panel = screen.getByRole('region', { name: 'Fleet communication' });
   expect(panel).toHaveTextContent('Notes and announcements here stay with your part of the fleet.');
   expect(panel).not.toHaveTextContent('stay with this fleet');
   expect(screen.getByRole('region', { name: 'Ship positions' })).toBeInTheDocument();
@@ -57,7 +57,7 @@ it('describes the notes and positions in the words of the reader\'s part name', 
 
   render(<FleetGroupPanel groupId="fleet-2" actorUid="gm" notes={[]} draft="" busy={false} notice=""
     onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
-  expect(screen.getByRole('region', { name: 'Fleet group communication' }))
+  expect(screen.getByRole('region', { name: 'Fleet communication' }))
     .toHaveTextContent('Notes and announcements here stay with this fleet group.');
 });
 
@@ -69,7 +69,7 @@ it('shows the facilitator the group\'s readable name and never its group id', ()
   render(<FleetGroupPanel groupId="fleet-2" groupName="Part with AEGIS and Dione" actorUid="gm" notes={[]} draft=""
     busy={false} notice="" navigation={navigation as never} scannedCoordinates={['6798']} canShare onShare={vi.fn()}
     onDraft={vi.fn()} onSend={vi.fn()} onRefresh={vi.fn()} />);
-  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  const panel = screen.getByRole('region', { name: 'Fleet communication' });
   expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with AEGIS and Dione');
   expect(screen.getByRole('checkbox', { name: 'All ships in this fleet group' })).toBeInTheDocument();
   expect(panel).not.toHaveTextContent(/fleet-\d/i);
