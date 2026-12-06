@@ -435,3 +435,18 @@ it('names the parts in a retired mission arrival notice by their ships, not thei
     'the part with Capybara and Quellon already started this system’s away mission, so no second one is dealt this cycle.');
   expect(notice).not.toHaveTextContent(/fleet-\d|fleet group/i);
 });
+
+// #645 round 3: a member's note notices speak of notes and the fleet, never of a group.
+it('tells a member their note was sent, or that fleet notes could not be loaded, without saying group', async () => {
+  seed(); const { unmount } = render(<FleetGroupWorkspace />);
+  expect(await screen.findByText('Hold here.')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
+  expect(await screen.findByText('Note sent.')).toBeVisible();
+  unmount();
+
+  mocks.read.mockReset().mockRejectedValue(new Error('roster shard unavailable'));
+  render(<FleetGroupWorkspace />);
+  expect(await screen.findByText('Fleet notes could not be loaded.')).toBeVisible();
+  expect(screen.queryByText(/group note/i)).toBeNull();
+});
