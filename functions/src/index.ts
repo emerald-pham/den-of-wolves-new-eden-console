@@ -4874,13 +4874,22 @@ function requireTurnOneForGameplay(session: DocumentSnapshot): void {
   }
 }
 
+const AIRSPACE_WINDOW_CLOSED_WORDING = 'The airspace window has closed. Wait for the next cycle.';
+
 function requireLiveAirspaceWindow(phase: ActiveTurnPhase): void {
   if (phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
-    throw commandError(
-      'failed-precondition',
-      'The airspace window has closed. Wait for the next cycle.',
-      'invalid-phase',
-    );
+    throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
+  }
+}
+
+/**
+ * #679: whatever the stored airspace state, which stays lifted after the
+ * deadline until the facilitator advances the cycle, the window closes by the
+ * server clock. A missing or malformed deadline fails closed.
+ */
+function requireBeforeAirspaceDeadline(phase: ActiveTurnPhase): void {
+  if (!(Date.now() < Date.parse(phase.openAirspaceEndsAt))) {
+    throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
   }
 }
 
@@ -41194,7 +41203,7 @@ export const unlockPressAirspace = onCall<{ sessionId?: unknown; instanceId?: un
         'invalid-phase',
       );
     }
-    requireLiveAirspaceWindow(phase);
+    requireBeforeAirspaceDeadline(phase);
     // A late command can be the first live request after the team deadline.
     // Heal the shared clock before evaluating a restriction-only exception.
     if (

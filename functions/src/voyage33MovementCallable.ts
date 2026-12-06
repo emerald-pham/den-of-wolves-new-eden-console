@@ -269,6 +269,17 @@ function requireLiveSessionPhase(
   return currentTurn;
 }
 
+/**
+ * #679: the stored airspace stays lifted after the Coordination deadline until
+ * the facilitator advances the cycle, so a jump also closes by the server clock.
+ */
+function requireBeforeCoordinationDeadline(session: { get(field: string): unknown }, now: Date): void {
+  const deadline = Date.parse(turnPhaseState(session.get('turnPhase'))?.openAirspaceEndsAt ?? '');
+  if (!(now.getTime() < deadline)) {
+    precondition('Voyage 33-0 jumps are only available during Coordination Phase.');
+  }
+}
+
 function requireActiveCoreRoster(value: unknown): readonly string[] {
   if (!Array.isArray(value) || value.length === 0 || new Set(value).size !== value.length ||
       value.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId))) {
@@ -748,6 +759,7 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
       await requireMovementActor(dependencies, tx, parsed.sessionId, uid, hostShipId, parsed.instanceId);
       requireAdmission(session, parsed.sessionId);
       const currentTurn = requireLiveSessionPhase(session, 'coordination');
+      requireBeforeCoordinationDeadline(session, operationTime);
       const maintenance = maintenanceStateFromSession(session);
       const movementStorage = resolveMovementStorage(session, movementSnapshot);
       const movement = movementStorage.movementState;
