@@ -177,7 +177,7 @@ describe('fleet system reference workspaces', () => {
     renderWorkspace(<FleetSystemsWorkspace ship={ship} role={ship.roles[0]!} fuel={3}
       galacticCoordinate="0000" shipState={shipState} />);
 
-    expect(screen.getByRole('region', { name: 'Capybara Capybara Captain console' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Capybara Captain console' })).toBeVisible();
     expect(screen.getByText(/ration schedule unavailable.*off the printed track/i)).toBeVisible();
   });
 
