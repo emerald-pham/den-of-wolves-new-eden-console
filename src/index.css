@@ -8087,6 +8087,17 @@ body {
   .role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent { font-size: min(0.85rem, 5.5vw); }
 }
 
+/* Ticket 617: the form's "Cult leader //" and status lines read at the delivered facts' size,
+   not the roster-note size (0.66rem); a long name wraps. With enlarged text on a phone they stop
+   where the delivered facts do (6vw). */
+.gm-wolf-cult-intelligence__form > .gm-player-roster__note {
+  font: 0.875rem/1.45 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+@container gm-console (width < 15rem) {
+  .gm-console .gm-wolf-cult-intelligence__form > .gm-player-roster__note { font-size: min(0.875rem, 6vw); }
+}
+
 .gm-arbour-vision .gm-player-roster__hint,
 .gm-arbour-vision .gm-player-roster__note {
   font-size: 14px;
