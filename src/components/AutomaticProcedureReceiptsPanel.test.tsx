@@ -149,7 +149,7 @@ it('prints each choice and committed result by its printed names, never by raw k
   expect(within(result).getByText('systems').nextElementSibling?.textContent).toBe('Reactor, Storage');
   expect(within(result).getByText('materials remaining').nextElementSibling?.textContent).toBe('1');
   expect(within(result).getByText('holder').nextElementSibling?.textContent).toBe('Alice (Icebreaker Engineer)');
-  expect(within(result).getByText('card').nextElementSibling?.textContent).toBe('card: 10♥; system: Jump Drive');
+  expect(within(result).getByText('card').nextElementSibling?.textContent).toBe('10♥ on Jump Drive');
   expect(within(result).getByText('destroyed').nextElementSibling?.textContent).toBe('no');
   expect(receipt).not.toHaveTextContent(/[a-z]+(?:Id|Ids|Uid|Remaining)\b|icebreaker|reactor|jump-drive/);
   expect(receipt).not.toHaveTextContent(holderUid);

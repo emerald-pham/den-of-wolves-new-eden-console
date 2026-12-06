@@ -366,7 +366,7 @@ it('offers the base small-ship Capybara Captain only when the base variant is av
     isGm
   />);
 
-  expect(screen.getByRole('checkbox', { name: 'Base Capybara Captain // Capybara Captain // base small ship' }))
+  expect(screen.getByRole('checkbox', { name: 'Base Capybara Captain // Capybara Captain, base small ship' }))
     .toBeInTheDocument();
 });
 
