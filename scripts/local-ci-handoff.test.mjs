@@ -230,6 +230,7 @@ test('a complete local cohort hands off the exact tested SHA through the ordinar
     { label: 'Tooling script contracts', program: process.execPath, args: ['--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs', 'scripts/vite-cache-server.test.mjs'], env: {} },
     { label: 'Validate runtime threat model', program: 'npm', args: ['run', 'security:threat-model'], env: {} },
     { label: 'Lint', program: 'npm', args: ['run', 'lint'], env: {} },
+    { label: 'Lint scripts', program: 'npm', args: ['run', 'lint:scripts'], env: {} },
     { label: 'Unit tests', program: 'npm', args: ['run', 'test:unit'], env: {} },
     { label: 'Install Playwright Chromium for proof-tool browser smoke', program: 'npx', args: chromiumInstallArgs, env: {} },
     { label: 'Fleetwide Red Alert selector browser smoke', program: 'npm', args: ['run', 'test:proof-redalert-browser'], env: {} },
@@ -273,6 +274,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       'Validate runtime threat model',
       'Install locked Functions dependencies',
       'Lint',
+      'Lint scripts',
       'Functions tests',
       'Build functions',
       'PC10.1 native emulator proofs',
@@ -284,6 +286,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       ...common,
       'Validate runtime threat model',
       'Lint',
+      'Lint scripts',
       'Firestore security-rule tests',
     ]);
   });
@@ -293,6 +296,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       'Validate runtime threat model',
       'Install locked Functions dependencies',
       'Lint',
+      'Lint scripts',
       'Unit tests',
       'Build web',
       'Check built site-access gate',
@@ -334,6 +338,25 @@ test('every verification and local handoff runs the tooling script node tests', 
     assert.equal(local.program, process.execPath);
     assert.deepEqual(local.args, ['--test', ...TOOLING_SCRIPT_TESTS]);
   }
+});
+
+// #617: the scripts lint runs wherever the application lint runs, in CI and in the handoff.
+test('every verification and local handoff lints the scripts right after the application lint', () => {
+  const ci = load(readFileSync(join(sourceRoot, '.github/workflows/ci.yml'), 'utf8'));
+  const steps = ci.jobs.verify.steps;
+  const lint = steps.findIndex((step) => step.name === 'Lint');
+  const scripts = steps.findIndex((step) => step.name === 'Lint scripts');
+  assert.ok(lint >= 0, 'ci.yml verify runs a Lint step');
+  assert.equal(scripts, lint + 1, 'ci.yml verify runs a Lint scripts step right after Lint');
+  assert.equal(steps[scripts].run, 'npm run lint:scripts');
+  assert.equal(steps[scripts].if, steps[lint].if, 'the scripts lint follows the same change scope as Lint');
+
+  for (const files of [['functions/src/index.ts'], ['scripts/local-storage.mjs'], ['src/index.css']]) {
+    const labels = buildCohort(classifyRiskGates(files), 'darwin').map(({ label }) => label);
+    assert.equal(labels.indexOf('Lint scripts'), labels.indexOf('Lint') + 1, `the handoff lints the scripts for ${files}`);
+  }
+  assert.equal(buildCohort(classifyRiskGates(['docs/IMPLEMENTATION_PLAN.md']), 'darwin')
+    .some(({ label }) => label === 'Lint scripts'), false, 'documentation-only changes lint nothing');
 });
 
 test('a failed or cancelled required stage blocks handoff', async (t) => {
