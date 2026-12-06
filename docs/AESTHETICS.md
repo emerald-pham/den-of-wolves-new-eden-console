@@ -1166,8 +1166,9 @@ MAINTENANCE CYCLE) do the same with default-size padding, and its notes and
 system effects stop at 7.5vw. A short value beside a long label, such as the
 pursuit tracker's map depth (START SYSTEM), breaks only where a word cannot fit
 its line, so the label wraps first. Outside the console frame, the permissioned
-dismantling panel's gutter stops at its default-text size and its heading stops
-at 8.5vw, and a ship's capacity warning wraps under its value (an end-column
+dismantling panel's gutter stops at its default-text size, its heading stops
+at 8.5vw, its rules, notes and field label stop at 7.5vw and its actions take
+the maintenance action size, so Coordination and PERMISSION stay whole; a ship's capacity warning wraps under its value (an end-column
 warning keeps to the right edge, so its touch area and tooltip stay on screen).
 The escape screen's gutters also stop at their default-text size and its title
 stops at 10vw, and in the AEGIS console the jump drive title, its coordinate

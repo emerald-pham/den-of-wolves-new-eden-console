@@ -33,7 +33,8 @@
 .permissioned-dismantling__feedback,
 .permissioned-dismantling__guidance {
   line-height: 1.5;
-  overflow-wrap: anywhere;
+  /* Words stay whole; only a token longer than a whole line may break (ticket 617). */
+  overflow-wrap: break-word;
 }
 
 .permissioned-dismantling__request {
@@ -61,6 +62,8 @@
   color: var(--cic-ink);
   background: var(--cic-panel);
   font: inherit;
+  /* WebKit otherwise counts a long chosen console as panel width (as ticket 643). */
+  overflow: hidden;
 }
 
 .permissioned-dismantling__field option:disabled {
@@ -103,11 +106,22 @@
 
 /* Enlarged text on phones: the panel gutter stops at its default-text size and
    the uppercase heading stops growing where PERMISSIONED still fits a 320px
-   phone, so the panel never widens the page. Both equal their default-text
-   values on phones, so default text is unchanged. */
+   phone, so the panel never widens the page. Its rules, notes and field label
+   stop at 7.5vw, where a 12-letter word (Coordination) still fits a 320px phone
+   in the widest monospace face, and its actions take the maintenance action
+   size and padding, so PERMISSION stays whole (ticket 617). Every cap is above
+   its default-text size on phones, so default text is unchanged. */
 @media (max-width: 42rem) {
   .permissioned-dismantling { padding: min(1rem, 16px); }
   .permissioned-dismantling h3 { font-size: min(1.05rem, 8.5vw); }
+  .permissioned-dismantling p:not(.permissioned-dismantling__eyebrow, .permissioned-dismantling__connection) {
+    font-size: min(1rem, 7.5vw);
+  }
+  .permissioned-dismantling__field { font-size: min(0.9rem, 7.5vw); }
+  .permissioned-dismantling .cic-action-button {
+    padding-inline: min(1rem, 16px);
+    font-size: min(0.72rem, 6vw);
+  }
 }
 
 @media (max-height: 30rem) and (orientation: landscape) {
