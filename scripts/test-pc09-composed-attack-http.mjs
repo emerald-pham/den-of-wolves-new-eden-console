@@ -861,6 +861,30 @@ try {
     s.activeConsoleRoleId === 'wing-commander' && s.connection === 'live' && s.freshness === 'server');
   const beforeUiBuild = (await f.session.get()).data();
   const beforeUiCount = Object.values(beforeUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0);
+  // #530: the console sends the AEGIS revision from its own live snapshot, and the server answers
+  // an older one `stale` (the console says the build was not committed). Click only once this
+  // browser has caught up with the aftermath build and next-Team maintenance, as a player would
+  // see the current strength first, and keep the callable's reply and the console's notice.
+  const browserAegis = () => wingBrowser.page.evaluate(async moduleUrl => {
+    const { useSessionStore } = await import(moduleUrl);
+    const session = useSessionStore.getState().session;
+    return { aegisRevision: session?.vesselActionRevisions?.aegis ?? 0, fighterWingCounts: session?.fighterWingCounts ?? null };
+  }, wingBrowser.moduleUrls().storeModuleUrl).then(({ aegisRevision, fighterWingCounts }) => ({ aegisRevision, wings: wingRows(fighterWingCounts) }));
+  const wingRows = counts => Object.entries(counts ?? {}).map(([wingId, { count, revision }]) => [wingId, count, revision ?? 0]).sort();
+  const serverAegis = { aegisRevision: beforeUiBuild.vesselActionRevisions?.aegis ?? 0, wings: wingRows(beforeUiBuild.fighterWingCounts) };
+  const catchUpDeadline = Date.now() + 30_000;
+  let shownAegis = await browserAegis();
+  while (Date.now() < catchUpDeadline && JSON.stringify(shownAegis) !== JSON.stringify(serverAegis)) {
+    await delay(250);
+    shownAegis = await browserAegis();
+  }
+  assert.deepEqual(shownAegis, serverAegis, 'The Wing Commander console shows the current AEGIS revision and wing strength before building.');
+  const uiBuild = { browserAegisBeforeClick: shownAegis, replies: [], notice: null };
+  const recordBuildReply = async response => {
+    if (!new URL(response.url()).pathname.endsWith('/buildFighter') || response.request().method() !== 'POST') return;
+    uiBuild.replies.push({ http: response.status(), result: (await response.json().catch(() => null))?.result ?? null });
+  };
+  wingBrowser.page.on('response', recordBuildReply);
   await wingBrowser.page.getByRole('button', {name: /Build 1 fighter.*1 material/i}).and(wingBrowser.page.locator(':enabled')).first().click();
   const uiDeadline = Date.now() + 30_000;
   let afterUiBuild;
@@ -869,7 +893,11 @@ try {
     if (Object.values(afterUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0) === beforeUiCount + 1) break;
     await delay(250);
   }
-  assert.equal(Object.values(afterUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0), beforeUiCount + 1);
+  wingBrowser.page.off('response', recordBuildReply);
+  uiBuild.notice = await wingBrowser.page.getByRole('status').filter({ hasText: /Last build/i }).first()
+    .textContent({ timeout: 2_000 }).catch(() => null);
+  assert.equal(Object.values(afterUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0), beforeUiCount + 1,
+    `The Wing Commander UI build commits one fighter: ${JSON.stringify(uiBuild)}`);
   assert.equal(afterUiBuild.shipResources.aegis.materials, beforeUiBuild.shipResources.aegis.materials - 1);
   await wingBrowser.assertGeometry();
   assert.deepEqual(wingBrowser.errors, []);
@@ -884,7 +912,7 @@ try {
       'explicitly deferred first window and ordinary early cycle advance',
       'explicit optional Wolf/Intel loyalty mode', 'current authenticated fixture resource allocation before printed full rations',
       ...(boarding.some(item => item.kind === 'commander-ruling') ? ['explicit incomplete Commander consequence ruling'] : [])],
-    checks, actions, setupResourceAllocations, ranges, boarding, audience, preparationInputs: { shipIds, targetAssignments: [] }, targetlessResultCount: targetlessResults.length,
+    checks, actions, setupResourceAllocations, ranges, boarding, audience, uiBuild, preparationInputs: { shipIds, targetAssignments: [] }, targetlessResultCount: targetlessResults.length,
     sessionStoreModuleUrl, firestoreModuleUrl, browserErrors, sessionNetwork, aceBrowserErrors: aceBrowser.errors,
     pressBrowserErrors: pressBrowser.errors, heartbeatFailures: f.heartbeatFailures,
     identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2)}\n`);
