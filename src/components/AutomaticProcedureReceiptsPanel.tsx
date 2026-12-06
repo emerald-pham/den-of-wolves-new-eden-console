@@ -4,16 +4,22 @@ import { subscribeGmActionAuditDetails, type GmActionAuditDetail } from '@/lib/f
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { ActionAuditDetailValue } from '../../functions/src/actionAudit';
 import { personName, roleTitle, shipSystemName, vesselName, type NamedPlayer } from '@/lib/personName';
-import { findVessel } from '@/data/ships';
+import { ALL_VESSEL_DEFINITIONS, findVessel } from '@/data/ships';
 import { SHUTTLECRAFT } from '@/data/shuttles';
+import { RESOURCE_DEFINITIONS } from '@/data/resources';
+import { FIGHTER_WING_IDS, fighterWingCallsign } from '@/data/aegisConsoles';
+import { fleetGroupPartName } from '@/lib/fleetPartName';
 
 interface Props {
   readonly sessionId: string | undefined;
   readonly isGm: boolean;
   /** #645: the facilitator's roster, so a receipt names its actor; the uid is never shown. */
   readonly players?: readonly NamedPlayer[];
-  /** Facilitator consoles, so a ruling names the console that made it. */
-  readonly facilitators?: readonly Readonly<{ uid: string; name: string }>[];
+  /** Facilitator consoles, so a ruling names the console that made it (by its uid or its console id). */
+  readonly facilitators?: readonly Readonly<{ uid: string; name: string; id?: string }>[];
+  /** #645: the session's parts of the fleet, so a recorded fleet group reads by its ships, never its id. */
+  readonly shipFleetGroupIds?: Readonly<Record<string, string>> | undefined;
+  readonly activeVesselIds?: readonly string[] | undefined;
 }
 
 type ActorName = (uid: string) => string;
@@ -23,36 +29,109 @@ function actionLabel(action: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+type Value = ActionAuditDetailValue;
+type ValueRecord = Readonly<Record<string, Value>>;
+
+/**
+ * Keys that only repeat the receipt's own identity (its session, request, idempotency and audit ids, the
+ * reply's type tag and the rule call's constant label); the heading already shows the request id.
+ */
+const IDENTITY_KEYS = new Set(['sessionId', 'requestId', 'idempotencyKey', 'auditId', 'callId', 'type', 'label']);
+
 /** What a recorded field names, so its value prints by the game's printed names (#645). */
-type FieldKind = 'vessel' | 'system' | 'person' | 'role';
+type FieldKind = 'vessel' | 'system' | 'person' | 'role' | 'resource' | 'wing' | 'research' | 'group' | 'console'
+  | 'words' | 'steps' | 'allocations' | 'call';
 function fieldKind(key: string): FieldKind | undefined {
   if (/(?:^(?:ship|vessel|craft|shuttle)|(?:Ship|Vessel|Craft|Shuttle))Ids?$/.test(key)) return 'vessel';
-  if (/(?:^s|S)ystemIds?$/.test(key)) return 'system';
+  if (/(?:^s|S)ystemIds?$/.test(key) || key === 'consoleId') return 'system';
   if (/(?:^u|U)ids?$/.test(key)) return 'person';
   if (/(?:^r|R)oleIds?$/.test(key)) return 'role';
+  if (key === 'resourceId' || key === 'resource') return 'resource';
+  if (key === 'wingId') return 'wing';
+  if (key === 'trackIds' || key === 'researchIds') return 'research';
+  if (key === 'groupId') return 'group';
+  if (key === 'instanceId') return 'console';
+  if (key === 'audience' || key === 'requiredChoice' || key === 'action') return 'words';
+  if (key === 'steps' || key === 'appliedSteps') return 'steps';
+  if (key === 'allocations') return 'allocations';
+  if (key === 'supersedesCallId') return 'call';
   return undefined;
 }
 
-/** The receipt's printed context: its ship, for consoles, and the facilitator's roster, for people. */
-type PrintContext = Readonly<{ shipId: string | undefined; person: ActorName }>;
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+  turn: 'cycle', groupId: 'fleet group', instanceId: 'facilitator console', trackIds: 'research tracks',
+  researchIds: 'research tracks', supersedesCallId: 'supersedes call',
+};
 
-function recordShipId(values: Readonly<Record<string, ActionAuditDetailValue>>): string | undefined {
+/** The receipt's printed context: its ship, for consoles, and the facilitator's roster, consoles and parts. */
+type PrintContext = Readonly<{
+  shipId: string | undefined;
+  person: ActorName;
+  console: (instanceId: string) => string | undefined;
+  group: (groupId: string) => string;
+}>;
+
+function isRecord(value: Value): value is ValueRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function recordShipId(values: ValueRecord): string | undefined {
   const ship = Object.entries(values).find(([key, value]) => typeof value === 'string' && fieldKind(key) === 'vessel' &&
     /(?:^s|S)hipId$/.test(key));
   return ship?.[1] as string | undefined;
 }
 
+function knownVessel(id: string): boolean {
+  return findVessel(id) !== undefined || SHUTTLECRAFT.some((craft) => craft.id === id);
+}
+
+function resourceLabel(id: string): string | undefined {
+  return RESOURCE_DEFINITIONS.find((resource) => resource.id === id)?.label;
+}
+
+/** A console by its printed name: on the receipt's ship first, then on any ship that prints it. */
+function consoleName(shipId: string | undefined, id: string): string | undefined {
+  const onShip = shipSystemName(shipId, id);
+  if (onShip !== 'an unlisted console') return onShip;
+  for (const vessel of ALL_VESSEL_DEFINITIONS) {
+    const system = vessel.systems?.find((candidate) => candidate.id === id);
+    if (system) return system.name;
+  }
+  return undefined;
+}
+
+function signedSteps(steps: readonly number[]): string {
+  return steps.map((step) => (step > 0 ? `+${step}` : String(step))).join(', ');
+}
+
 function printedId(kind: FieldKind | undefined, id: string, context: PrintContext): string {
-  if (kind === 'vessel') {
-    return findVessel(id) || SHUTTLECRAFT.some((craft) => craft.id === id) ? vesselName(id) : id;
+  switch (kind) {
+    case 'vessel': return knownVessel(id) ? vesselName(id) : id;
+    case 'system': return consoleName(context.shipId, id) ?? id;
+    case 'research': return consoleName(undefined, id) ?? id;
+    case 'person': return context.person(id);
+    case 'role': return roleTitle(id) ?? id;
+    case 'resource': return resourceLabel(id) ?? id;
+    case 'wing': return (FIGHTER_WING_IDS as readonly string[]).includes(id)
+      ? `Fighter Wing ${fighterWingCallsign(id as (typeof FIGHTER_WING_IDS)[number])}` : id;
+    case 'group': return context.group(id);
+    case 'console': return context.console(id) ?? id;
+    case 'words': return id === 'gm-only' ? 'facilitator only' : id.replace(/-/g, ' ');
+    case 'steps': {
+      const steps = id.split(',').map(Number);
+      return steps.every(Number.isFinite) ? signedSteps(steps) : id;
+    }
+    case 'allocations': {
+      // The scavenge choice records its allocations as one JSON string: ship → resource → amount.
+      try {
+        const parsed = JSON.parse(id) as Value;
+        return isRecord(parsed) ? recordText(parsed, context) : id;
+      } catch {
+        return id;
+      }
+    }
+    default: return id;
   }
-  if (kind === 'system') {
-    const name = shipSystemName(context.shipId, id);
-    return name === 'an unlisted console' ? id : name;
-  }
-  if (kind === 'person') return context.person(id);
-  if (kind === 'role') return roleTitle(id) ?? id;
-  return id;
 }
 
 /**
@@ -61,23 +140,67 @@ function printedId(kind: FieldKind | undefined, id: string, context: PrintContex
  * is not the audit's committed revision shown in the heading.
  */
 function fieldLabel(key: string, reply: boolean): string {
-  if (key === 'turn') return 'cycle';
   if (reply && key === 'revision') return 'reply revision';
+  const fixed = FIELD_LABELS[key];
+  if (fixed) return fixed;
   const named = fieldKind(key) === undefined ? key : key.replace(/(?:Id|Uid|id|uid)(s?)$/, '$1');
   return (named || key).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
 }
 
-function valueText(value: ActionAuditDetailValue, key: string, context: PrintContext): string {
+/** A key inside a nested record: a ship or a resource by its printed name, else the field's words. */
+function entryLabel(key: string): string {
+  if (knownVessel(key)) return vesselName(key);
+  return resourceLabel(key) ?? fieldLabel(key, false);
+}
+
+function visibleEntries(record: ValueRecord): [string, Value][] {
+  return Object.entries(record).filter(([key]) => !IDENTITY_KEYS.has(key) &&
+    // A damage card's printed console name repeats the console its id already names.
+    !(key === 'systemName' && typeof record.systemId === 'string'));
+}
+
+/** A short summary for the recorded structures that read badly as key lists, else undefined. */
+function summary(record: ValueRecord, context: PrintContext): string | undefined {
+  const entries = Object.entries(record);
+  // Resource amounts ("Strytium Fuel 2, Water 1").
+  if (entries.length > 0 && entries.every(([key, value]) => resourceLabel(key) !== undefined && typeof value === 'number')) {
+    return entries.map(([key, value]) => `${resourceLabel(key)} ${value as number}`).join(', ');
+  }
+  // A damage card ("A♥ on Reactor").
+  if (typeof record.card === 'string' && typeof record.systemId === 'string') {
+    const recycle = record.recycleAfterResolution === true ? ', recycled after resolution' : '';
+    return `${record.card} on ${consoleName(context.shipId, record.systemId) ?? record.systemId}${recycle}`;
+  }
+  // One ship's resources ("AEGIS: Strytium Fuel 2").
+  const ship = entries.find(([key, value]) => fieldKind(key) === 'vessel' && typeof value === 'string');
+  if (entries.length === 2 && ship && isRecord(record.resources ?? null)) {
+    return `${printedId('vessel', ship[1] as string, context)}: ${valueText(record.resources!, 'resources', context)}`;
+  }
+  return undefined;
+}
+
+function recordText(record: ValueRecord, context: PrintContext): string {
+  const inner = { ...context, shipId: recordShipId(record) ?? context.shipId };
+  const short = summary(record, inner);
+  if (short !== undefined) return short;
+  return visibleEntries(record).map(([key, value]) => {
+    const text = valueText(value, key, inner);
+    // A nested key list is bracketed so its separators stay apart from this one's.
+    return `${entryLabel(key)}: ${isRecord(value) && summary(value, inner) === undefined ? `(${text})` : text}`;
+  }).join('; ');
+}
+
+function valueText(value: Value, key: string, context: PrintContext): string {
   if (value === null) return 'none';
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
-  if (Array.isArray(value)) return value.map((entry) => valueText(entry, key, context)).join(', ');
-  if (typeof value === 'object') {
-    // Array.isArray does not narrow a readonly array, so the record is named here.
-    const record = value as Readonly<Record<string, ActionAuditDetailValue>>;
-    const inner = { ...context, shipId: recordShipId(record) ?? context.shipId };
-    return Object.entries(record).map(([entryKey, entry]) =>
-      `${fieldLabel(entryKey, false)}: ${valueText(entry, entryKey, inner)}`).join('; ');
+  if (Array.isArray(value)) {
+    const entries = value as readonly Value[];
+    if (fieldKind(key) === 'steps' && entries.every((entry) => typeof entry === 'number')) {
+      return signedSteps(entries as readonly number[]);
+    }
+    return entries.map((entry) => valueText(entry, key, context)).join(entries.some(isRecord) ? '; ' : ', ');
   }
+  if (isRecord(value)) return recordText(value, context);
   return typeof value === 'string' ? printedId(fieldKind(key), value, context) : String(value);
 }
 
@@ -88,7 +211,7 @@ function DetailList({ label, values, context, reply = false }: {
   readonly reply?: boolean;
 }) {
   const id = useId();
-  const entries = Object.entries(values);
+  const entries = visibleEntries(values);
   return (
     <div role="group" aria-labelledby={id}>
       <h6 className="gm-console__hint" id={id}>{label}</h6>
@@ -108,9 +231,12 @@ function DetailList({ label, values, context, reply = false }: {
   );
 }
 
-function Receipt({ detail, actorName }: { readonly detail: GmActionAuditDetail; readonly actorName: ActorName }) {
+type ReceiptNames = Omit<PrintContext, 'shipId'>;
+
+function Receipt({ detail, names }: { readonly detail: GmActionAuditDetail; readonly names: ReceiptNames }) {
   const id = useId();
-  const context: PrintContext = { shipId: recordShipId(detail.choice) ?? recordShipId(detail.result), person: actorName };
+  const actorName = names.person;
+  const context: PrintContext = { ...names, shipId: recordShipId(detail.choice) ?? recordShipId(detail.result) };
   return (
     <li>
       <article className="automatic-receipts-panel__receipt" aria-labelledby={id}>
@@ -130,8 +256,8 @@ function Receipt({ detail, actorName }: { readonly detail: GmActionAuditDetail; 
 }
 
 /** One audience's receipts under its own heading, newest first. */
-function ReceiptGroup({ title, empty, details, announce, actorName }: {
-  readonly actorName: ActorName;
+function ReceiptGroup({ title, empty, details, announce, names }: {
+  readonly names: ReceiptNames;
   readonly title: string;
   readonly empty: string;
   readonly details: readonly GmActionAuditDetail[];
@@ -145,7 +271,7 @@ function ReceiptGroup({ title, empty, details, announce, actorName }: {
         ? <p className="gm-console__status" role={announce ? 'status' : undefined}>{empty}</p>
         : (
           <ul className="automatic-receipts-panel__list">
-            {details.map((detail) => <Receipt detail={detail} actorName={actorName} key={detail.requestId} />)}
+            {details.map((detail) => <Receipt detail={detail} names={names} key={detail.requestId} />)}
           </ul>
         )}
     </section>
@@ -157,7 +283,8 @@ function ReceiptGroup({ title, empty, details, announce, actorName }: {
  * (counter clicks, repairs and rule calls) kept under their own heading. It reads the server-written
  * choice and committed result; players never open this read path.
  */
-export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm, players = [], facilitators = [] }: Props) {
+export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm, players = [], facilitators = [],
+  shipFleetGroupIds, activeVesselIds }: Props) {
   const [details, setDetails] = useState<readonly GmActionAuditDetail[]>([]);
   // Rules end this listener while the facilitator is expired; it reopens on each accepted resume.
   const resumeGeneration = useResumeGeneration();
@@ -180,6 +307,12 @@ export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm, playe
     if (console) return console.name ? `facilitator // ${console.name}` : 'facilitator';
     return personName(uid, { players });
   };
+  const names: ReceiptNames = {
+    person: actorName,
+    console: (instanceId) => facilitators.find((candidate) => candidate.id === instanceId)?.name,
+    // Facilitator copy: a recorded part reads by the ships in it now, never by its id.
+    group: (groupId) => fleetGroupPartName(groupId, shipFleetGroupIds, activeVesselIds),
+  };
   return (
     <section
       className="gm-console__module automatic-receipts-panel cic-frame"
@@ -191,14 +324,14 @@ export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm, playe
         empty="No automatic procedure receipts yet."
         details={details.filter((detail) => detail.resolutionSource !== 'facilitator')}
         announce
-        actorName={actorName}
+        names={names}
       />
       <ReceiptGroup
         title="Facilitator rulings"
         empty="No facilitator rulings yet."
         details={details.filter((detail) => detail.resolutionSource === 'facilitator')}
         announce={false}
-        actorName={actorName}
+        names={names}
       />
     </section>
   );

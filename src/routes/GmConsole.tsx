@@ -3959,7 +3959,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             />
           </Suspense>
           <Suspense fallback={<p role="status">Opening automatic procedure receipts…</p>}>
-            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} players={allPlayers} facilitators={instances} />
+            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} players={allPlayers} facilitators={instances}
+              shipFleetGroupIds={session?.shipFleetGroupIds} activeVesselIds={session?.activeVesselIds} />
           </Suspense>
           <GmScoutRevealController />
           <SameTableTradeBaselineWorkspace players={allPlayers} />
