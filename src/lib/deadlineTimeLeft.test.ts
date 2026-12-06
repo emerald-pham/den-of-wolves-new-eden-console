@@ -39,6 +39,34 @@ describe('deadlineTimeLeft', () => {
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T11:00:00.000Z'), {})).toBe('emergency hold');
   });
 
+  // 0.5.99 (617-A1 extension): the hold record's server-written start says exactly how much time
+  // was left when the clock stopped, if the hold froze this very deadline. The hold keeps that
+  // figure until the server resumes the clock and moves the deadline by the time held.
+  it('shows the time left frozen at the moment the hold began, beside the hold name', () => {
+    const later = at('2026-10-04T10:40:00.000Z');
+    expect(deadlineTimeLeft(DEADLINE, later, { pausedAt: '2026-10-04T10:07:30.000Z', windowEndsAt: DEADLINE }))
+      .toBe('2 min left // emergency hold');
+    expect(deadlineTimeLeft(DEADLINE, later,
+      { reason: 'empty-session', pausedAt: '2026-10-04T10:09:30.000Z', windowEndsAt: DEADLINE }))
+      .toBe('under a minute left // session hold');
+    expect(deadlineTimeLeft(DEADLINE, later,
+      { reason: 'turn-interstitial', pausedAt: '2026-10-04T09:55:00.000Z', windowEndsAt: DEADLINE }))
+      .toBe('15 min left // cycle briefing hold');
+  });
+
+  it('only names the hold when the frozen time left cannot be derived exactly', () => {
+    const now = at('2026-10-04T10:05:00.000Z');
+    // The hold froze a different window end than this deadline: the server may move them differently.
+    expect(deadlineTimeLeft(DEADLINE, now,
+      { pausedAt: '2026-10-04T10:07:30.000Z', windowEndsAt: '2026-10-04T10:20:00.000Z' })).toBe('emergency hold');
+    // No hold start, or no frozen window end, to measure from.
+    expect(deadlineTimeLeft(DEADLINE, now, { windowEndsAt: DEADLINE })).toBe('emergency hold');
+    expect(deadlineTimeLeft(DEADLINE, now, { pausedAt: '2026-10-04T10:07:30.000Z' })).toBe('emergency hold');
+    expect(deadlineTimeLeft(DEADLINE, now, { pausedAt: 'not an instant', windowEndsAt: DEADLINE })).toBe('emergency hold');
+    // A hold start at or after the deadline froze nothing that was left.
+    expect(deadlineTimeLeft(DEADLINE, now, { pausedAt: DEADLINE, windowEndsAt: DEADLINE })).toBe('emergency hold');
+  });
+
   it('shows nothing for an instant it cannot read', () => {
     expect(deadlineTimeLeft('not an instant', at(DEADLINE))).toBeUndefined();
   });

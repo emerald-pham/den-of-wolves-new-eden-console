@@ -7,6 +7,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { AirspaceTimerControls } from './TurnPhaseTimer';
 import AirspaceStatusView from './AirspaceStatusView';
 import {captureSessionAuthority,hasFreshSessionAuthority,isCurrentSessionAuthority} from '@/lib/sessionMutationAuthority';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 /** A deliberately recessed AEGIS system control for the Press-only exception. */
 export default function AirspaceControl() {
@@ -29,9 +30,9 @@ export default function AirspaceControl() {
   const pressAccess = phase?.airspace.pressAccess === true;
   const current = connection === 'live' && freshness === 'server' && hasFreshSessionAuthority();
   const clearanceCurrent = current && phase?.turn === session?.currentTurn && !phase?.timerPause &&
-    Date.now() < Date.parse(phase?.openAirspaceEndsAt ?? '');
+    sessionServerNow() < Date.parse(phase?.openAirspaceEndsAt ?? '');
   const canUnlock = restricted && !pressAccess && !phase?.timerPause && access.writable && current &&
-    !unlocking && Date.now() < Date.parse(phase!.openAirspaceEndsAt);
+    !unlocking && sessionServerNow() < Date.parse(phase!.openAirspaceEndsAt);
 
   async function unlock(): Promise<void> {
     if (!canUnlock) return;
