@@ -3512,6 +3512,107 @@ it('strictly projects pending GM sabotage alerts and clears malformed or stale c
   expect(onAlerts).toHaveBeenLastCalledWith(null);
 });
 
+it('shows a stored Wolf clue record in the current wording, whatever sentence an earlier release stored for its band (#681)', () => {
+  // Records written by an earlier release carry that release's sentence for
+  // the same clue band. This stand-in has the same shape: a short sentence
+  // that is not the current wording. The band comes from the stored total.
+  const earlierSentence = 'A sentence an earlier release stored for this clue band.';
+  const currentHintWording = 'Tell someone a Wolf was behind this, and add a hint about who.';
+  const { callbacks } = captureSessionListener();
+  const onDisclosure = vi.fn();
+  const onReceipt = vi.fn();
+  const onHistory = vi.fn();
+  const onAlerts = vi.fn();
+  subscribeGmWolfClueDisclosure('s1', onDisclosure);
+  subscribeGmWolfActionReceipt('s1', onReceipt);
+  subscribeGmWolfSuspicionHistory('s1', onHistory);
+  subscribeGmWolfHackingAlerts('s1', onAlerts);
+
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-clue-disclosure', revision: 5, actorUid: 'u2',
+      action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-1',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: earlierSentence,
+    }),
+  });
+  callbacks[1]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies',
+      projectionRevision: 5, sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, revision: 1,
+      actorUid: 'u2', actorRoleId: 'dione-engineer', vesselId: 'philia',
+      phase: 'active', idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: earlierSentence,
+    }),
+  });
+  callbacks[2]?.({
+    metadata: { fromCache: false },
+    docs: [{ data: () => ({
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3,
+      actorUid: 'u2', actorRoleId: 'dione-engineer',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      disclosure: earlierSentence,
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+  callbacks[3]?.({
+    metadata: { fromCache: false },
+    docs: [{ id: 'console-1', data: () => ({
+      type: 'wolf-hacking-alert', state: 'pending', alertId: 'console-1',
+      sessionId: 's1', requestId: 'console-1', action: 'sabotage-console',
+      source: 'wolf-console-sabotage', cycle: 3, actorUid: 'u2',
+      actorRoleId: 'dione-engineer', auditId: 'wolf-console-sabotage-console-1',
+      revision: 1, visitId: 'visit-1', targetShipId: 'dione', targetSystemId: 'reactor',
+      targetSystemName: 'Reactor', mode: 'chosen', clueTier: 'wolf-activity-hint',
+      clueInstruction: earlierSentence, createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+
+  expect(onDisclosure).toHaveBeenLastCalledWith(expect.objectContaining({
+    clueTier: 'wolf-activity-hint', facilitatorInstruction: currentHintWording,
+  }));
+  expect(onReceipt).toHaveBeenLastCalledWith(expect.objectContaining({
+    clueTier: 'wolf-activity-hint', facilitatorInstruction: currentHintWording,
+  }));
+  expect(onHistory).toHaveBeenLastCalledWith([expect.objectContaining({
+    clueTier: 'wolf-activity-hint', disclosure: currentHintWording,
+  })]);
+  expect(onAlerts).toHaveBeenLastCalledWith([expect.objectContaining({
+    clueTier: 'wolf-activity-hint', clueInstruction: currentHintWording,
+  })]);
+});
+
+it('still refuses a stored Wolf clue record whose band does not match its total (#681)', () => {
+  const { callbacks } = captureSessionListener();
+  const onDisclosure = vi.fn();
+  subscribeGmWolfClueDisclosure('s1', onDisclosure);
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-clue-disclosure', revision: 5, actorUid: 'u2',
+      action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-1',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'strong-hint',
+      facilitatorInstruction: 'Give someone a strong hint.',
+    }),
+  });
+  expect(onDisclosure).toHaveBeenLastCalledWith(null);
+});
+
 it('loads every actor-free notice by its indexed direct document path', async () => {
   const { callbacks, unsubscribeSpies } = captureSessionListener();
   const onNotices = vi.fn();
