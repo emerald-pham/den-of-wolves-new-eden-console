@@ -138,6 +138,7 @@ import {
   type PressLogEvent,
 } from './pressLogEvent';
 import { isWireSafeEntityId } from './identifiers';
+import { printedVesselName } from './printedVesselNames';
 import { appendPendingTeamAnnouncement, parsePendingTeamAnnouncements, type TeamStartFormalAnnouncement } from './teamAnnouncements';
 import {
   calculateElectionTally, normalizeElectionPolicy, resolveElectionWinner, resolveVicePresidentElection,
@@ -20356,7 +20357,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
         const currentNotes = storedGroupNotes(await tx.get(notesRef), plan.target.groupId);
         if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
         const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
-          text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
+          text: `Scout taxi from ${printedVesselName(plan.anchorShipId)}: ${plan.text}`, sentAt: new Date().toISOString() };
         return {
           kind: 'commit',
           reply: { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId,
