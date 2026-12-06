@@ -21,7 +21,11 @@ vi.mock('@/lib/firestore', () => ({
   subscribeVipCards: vipHandSubscription,
   subscribeConnectedPlayers: connectedPlayersSubscription,
 }));
-const session: GameSession = { id: 's1', name: 'Test', joinCode: 'TEST', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '' };
+// A whole Team Phase clock far in the future, as the server stores it: a player's maintenance closes with
+// the Team deadline and fails closed without a readable clock (#679, #617 round 4).
+const session: GameSession = { id: 's1', name: 'Test', joinCode: 'TEST', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '',
+  turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } };
 const me: Player = { uid: 'u1', sessionId: 's1', displayName: 'Engineer', role: 'player', seatId: null, activeConsoleRoleId: 'admiral', joinedAt: '' };
 let transport: InMemoryCommandTransport;
 let sentFrom = 0;
@@ -257,7 +261,7 @@ it('offers an owned VIP card on the open unrest check, showing dice and spending
   });
   useSessionStore.setState({ session: {
     ...session, currentTurn: 1,
-    turnPhase: { turn: 1, teamPhaseEndsAt: '2026-09-13T00:00:00.000Z', openAirspaceEndsAt: '2026-09-14T00:00:00.000Z',
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-09-13T00:00:00.000Z', openAirspaceEndsAt: '2999-09-14T00:00:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
     maintenanceCycles: { aegis: { step: 4, revision: 4, results: { '3': 'Rolled 1 + 1 + 15 = 17.' },
       charges: [], refuelled: [], rationBonus: 15, unrestRolls: [1, 1], unrestBeforeCheck: 7 } },
