@@ -84,7 +84,7 @@ function requireContext(context: FleetGroupContext) {
   if (!context.sessionId || !context.actorUid ||
       (context.role !== 'gm' && !/^fleet-[1-9][0-9]*$/.test(context.groupId)) ||
       (context.role === 'gm' && !context.gmInstanceId) ||
-      !context.live || !context.fresh || !context.active) throw new ClientGuardError('Wait for the live server session and current fleet group.');
+      !context.live || !context.fresh || !context.active) throw new ClientGuardError('Wait for the live server session and your current place in the fleet.');
 }
 function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigationProjection {
   const point = (candidate: unknown): candidate is { x: number; y: number; z: number } => record(candidate) &&
@@ -185,7 +185,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
   const flights = new Map<Action, Promise<unknown>>();
   const current = () => { const value = getContext(); requireContext(value); return value; };
   const guard = (context: FleetGroupContext) => {
-    const next = current(); if (!sameAudience(context, next)) throw new ClientGuardError('The fleet group or actor changed. Refresh the current group.');
+    const next = current(); if (!sameAudience(context, next)) throw new ClientGuardError('Your place in the fleet or your station changed. Refresh to continue.');
   };
   const invoke = async (action: Action, text?: string, extra?: Record<string, unknown>) => {
     const context = current();
