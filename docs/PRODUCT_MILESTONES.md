@@ -1937,8 +1937,8 @@ The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
 The lanes' independent risk reviews and the passenger parity check are
 recorded with their approved heads. The release security review is APPROVED
 WITH NOTES on `f12710aaf`. The release typography review found two items
-(CHANGES REQUIRED on `eeacb8666`), both fixed test-first; its verdict is
-pending the reviewer's delta check. Per-lane heads, the deploy and rollback notes (the #596
+(CHANGES REQUIRED on `eeacb8666`), both fixed test-first; its final verdict
+is APPROVED on `36261f98a`. Per-lane heads, the deploy and rollback notes (the #596
 rules floor, the #645 Functions-only refusals and old-tab behaviour, the #666
 rollback), the test history and the native rerun-or-waiver record are in the
 [0.5.97 execution record](RELEASE_0_5_97_EXECUTION_RECORD.md). The local CI
