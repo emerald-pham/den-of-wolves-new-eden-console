@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Rendered large-text check for two consoles found by the #679 round 14 render (#617): the facilitator's
+// Rendered large-text check for consoles found by the #679 round 14 render (#617): the facilitator's
 // Voyage 33-0 movement workspace keeps every word whole, and the Gorgoneion Captain's brief does not
-// scroll sideways or clip a Jump Drive reading. Real app shell (the dev server's routes, header and consoles) with a prepared session
+// scroll sideways or clip a Jump Drive reading. #682 round 2 adds the Endeavour Scientist's research
+// progress, whose material costs keep each word whole. Real app shell (the dev server's routes, header and consoles) with a prepared session
 // held live, while a pursuit emergency holds the fleet. 320 px with 200% text, 1440x900 and 844x390, in
 // Chromium and in WebKit (when it launches).
 //
@@ -33,7 +34,8 @@ const STAMP = '2026-12-06T09:00:00.000Z';
 
 // Module patches: the named exported functions defer to window.__phoneScenesHooks when a scene names them.
 const HOOKED = {
-  '/src/lib/firestore.ts': ['subscribeGmWolfHackingAlerts'],
+  '/src/lib/firestore.ts': ['subscribeGmWolfHackingAlerts', 'subscribeConnectedPlayers',
+    'subscribeMyWolfAgentDetectorState', 'subscribeMyWolfAgentDetectorReport'],
   '/src/lib/gorgoneionMissionSupportService.ts': ['subscribeGorgoneionMissionSupportProjection',
     'hasCurrentGorgoneionMissionSupportAuthority', 'confirmGorgoneionMissionSupportProjection'],
 };
@@ -158,6 +160,48 @@ const SCENES = [
       },
       listeners: { subscribeGorgoneionMissionSupportProjection: '__silent__' },
       authority: true,
+    },
+  },
+  {
+    // #682 round 2: the Endeavour Scientist's research progress keeps each cost and its unit whole.
+    name: 'endeavour-research', route: '/shuttles/endeavour',
+    region: 'Endeavour research controls', wholeWords: true,
+    fixture: (now) => ({
+      session: baseSession(now, {
+        turnPhase: { turn: 3, teamPhaseEndsAt: new Date(now + 3_600_000).toISOString(),
+          openAirspaceEndsAt: new Date(now + 7_200_000).toISOString(),
+          airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
+        pursuitEmergencyWindow: undefined,
+        activeVesselIds: ['shepherd'], activeRoleIds: ['shepherd-scientist'],
+        shuttleDockings: [{ shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: STAMP }],
+        shuttleControl: { endeavour: { shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: UID,
+          holderUid: UID, revision: 4 } },
+        shipUpgrades: { shepherd: [] },
+      }),
+      me: player({ assignedRoleId: 'shepherd-scientist', activeConsoleRoleId: 'shepherd-scientist' }),
+    }),
+    prepare: async (page) => {
+      const research = page.getByRole('region', { name: 'Endeavour research controls', exact: true }).first();
+      await research.getByRole('list', { name: 'Research progress' }).waitFor({ state: 'visible', timeout: 15_000 });
+    },
+    seam: {
+      callables: {
+        readEndeavourResearchWorkspace: { status: 'ready', sessionId: SESSION_ID, cycle: 3, researchRevision: 0,
+          cadence: { cycle: 3, revision: 0, choices: [] }, progress: { reactor: 1 },
+          tracks: [
+            { trackId: 'reactor', name: 'Reactor', crossedBoxes: 1, totalBoxes: 5, currentMaterialCost: 7, complete: false },
+            { trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 0, totalBoxes: 4,
+              currentMaterialCost: 10, complete: false },
+          ],
+          shepherdOre: 10, fieldUpgradeState: { upgradeRevision: 6, targetsUsedThisCycle: 0 },
+          scienceDevices: { revision: 0, ecmBuilt: false, detectorBuilt: false, ecmUsed: false, shepherdMaterials: 20,
+            buildCosts: { 'ecm-device': null, 'wolf-agent-detector': null } } },
+      },
+      listeners: {
+        subscribeConnectedPlayers: [{ uid: UID, displayName: 'Reviewer', role: 'player' }],
+        subscribeMyWolfAgentDetectorState: { cycle: 3, revision: 0, testsUsed: 0 },
+        subscribeMyWolfAgentDetectorReport: null,
+      },
     },
   },
 ];
