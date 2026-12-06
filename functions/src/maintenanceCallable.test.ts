@@ -2430,6 +2430,39 @@ it('uses only the authoritative completed Reactor upgrade for capacity', async (
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// #681: a player reads this refusal, so it names the facilitator, not the GM.
+it('tells a disconnected player maintenance needs an active ship officer or facilitator', async () => {
+  mock.role = 'player';
+  mock.connected = false;
+  await expect(runMaintenance.run(request({ ...data, instanceId: undefined }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active ship officer or facilitator is required.',
+  });
+});
+
+// #681: the ship's crew reads this refusal, so it names the facilitator, not the GM.
+it('tells the crew the facilitator must acknowledge a ship alert before maintenance goes on', async () => {
+  const maintenance: RaceMaintenance = {
+    session: {
+      phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+      maintenanceCycles: { aegis: { step: 6, revision: 0, results: {}, charges: [], refuelled: [] } },
+      shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 } },
+      shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
+      shipUnrest: { aegis: 0 }, shipSurvivors: { aegis: 2_500 },
+      shuttleDockings: [], shuttleCargo: {}, shuttleFuelled: {},
+      unrestAlerts: { aegis: { shipId: 'aegis', shipName: 'AEGIS', targetGmInstanceIds: ['bridge'], createdAt: '2026-09-09T16:10:00.000Z' } },
+      populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+    } as Record<string, unknown>,
+    receipts: {}, undo: {}, events: {}, damageDraws: {},
+  };
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance };
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'bays', expectedRevision: 0, requestId: 'maintenance-awaiting-alert', refuels: {},
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'A facilitator must acknowledge the ship alert first.',
+  });
+});
+
 it('denies unauthenticated, disconnected, unassigned players and foreign GM instances', async () => {
   await expect(runMaintenance.run(request(data, null))).rejects.toMatchObject({ code: 'unauthenticated' });
   mock.connected = false;

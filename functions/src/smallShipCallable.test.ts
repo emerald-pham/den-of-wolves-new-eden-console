@@ -124,6 +124,35 @@ describe('jumpSmallShip admission through the main file\'s Captain authority (#4
     expect(receiptReads()).toEqual([]);
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
+
+  // #681: a player reads this refusal, so it names the facilitator, not the GM.
+  it('tells a disconnected member that an active Captain or facilitator is required', async () => {
+    mock.role = 'player';
+    mock.connected = false;
+    await expect(jumpSmallShip.run(request({ ...jump, instanceId: undefined }))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'An active small-craft Captain or facilitator is required.',
+    });
+  });
+});
+
+// #681: players read these admission refusals, so they name the facilitator, not the GM.
+it('tells a disconnected member small-craft maintenance needs an active Captain or facilitator', async () => {
+  mock.role = 'player';
+  mock.connected = false;
+  await expect(runSmallShipMaintenance.run(request({ ...maintenanceBase, instanceId: undefined }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active small-craft Captain or facilitator is required.',
+  });
+});
+
+it('tells a disconnected member Additional Labour needs an active Vulcan Captain or facilitator', async () => {
+  mock.role = 'player';
+  mock.connected = false;
+  await expect(runVulcanAdditionalLabour.run(request({
+    sessionId: 's1', requestId: 'vulcan-labour-disconnected', expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+  }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active Vulcan Captain or facilitator is required.',
+  });
 });
 
 it('atomically docks a known small ship with an active core host', async () => {
