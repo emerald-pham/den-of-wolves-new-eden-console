@@ -71,8 +71,10 @@ describe('fleet system reference workspaces', () => {
     'gives $role.id complete command references without gameplay mutations', async ({ ship, role }) => {
       renderWorkspace(<FleetConsoleWorkspace ship={ship} role={role} fuel={7} galacticCoordinate="0102" />);
       expect(screen.queryByText('Scaffold ready')).not.toBeInTheDocument();
+      // #645: a role whose printed name already carries its ship ("Capybara Captain") names the ship once.
+      const shipRole = role.name.startsWith(`${ship.name} `) ? role.name : `${ship.name} ${role.name}`;
       const workspace = screen.getByRole('region', {
-        name: `${ship.name} ${role.name} console`,
+        name: `${shipRole} console`,
       });
       expect(workspace).toBeInTheDocument();
       expect(workspace).toHaveTextContent(`${ship.name} command console // ${role.name}`);
@@ -85,7 +87,7 @@ describe('fleet system reference workspaces', () => {
         /jump costs use the printed ship requirements.*charge and damage are shown in ship state/i,
       );
       expect(screen.getByRole('navigation', {
-        name: `${ship.name} ${role.name} console pages`,
+        name: `${shipRole} console pages`,
       })).toBeInTheDocument();
       if (role.id === 'admiral') {
         expect(screen.getByRole('heading', { name: 'Maintenance cycle' })).toBeVisible();
