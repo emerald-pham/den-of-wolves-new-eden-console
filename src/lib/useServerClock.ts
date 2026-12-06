@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { serverInstantFrom, serverNowAtLeast, type ServerTimeReference } from './deadlineTimeLeft';
 
@@ -28,11 +28,37 @@ export function useServerClock(serverTime: string | undefined): () => number {
   return useCallback(() => serverNowAtLeast(Date.now(), reference), [reference]);
 }
 
+type SessionState = ReturnType<typeof useSessionStore.getState>;
+const sessionServerTimeOf = (state: SessionState): string | undefined => serverInstantFrom(state.session?.updatedAt);
+
+// The session's own server-written time: a member read's time, or the session root's last write
+// for the facilitator. The client never writes it. It is pinned to the device clock when it
+// reaches the store, so every view and service measures the time since it arrived the same way.
+let sessionReference: ServerTimeReference | undefined;
+function trackSessionServerTime(serverTime: string | undefined): void {
+  if (sessionReference?.serverTime === serverTime) return;
+  sessionReference = serverTime ? { serverTime, receivedAtMs: Date.now() } : undefined;
+}
+trackSessionServerTime(sessionServerTimeOf(useSessionStore.getState()));
+useSessionStore.subscribe((state) => trackSessionServerTime(sessionServerTimeOf(state)));
+
 /**
- * The same clock with the session's own server-written time as its reference: a member read's
- * time, or the session root's last write for the facilitator. The client never writes it.
+ * The non-hook form, for services and one-time gates: the device clock raised to the session's
+ * server-time floor. A gate that decides whether to send a request only stops a request early;
+ * the server still refuses one that arrives too late.
+ */
+export function sessionServerNow(localNowMs = Date.now()): number {
+  return serverNowAtLeast(localNowMs, sessionReference);
+}
+
+/**
+ * The hook form, for ticking countdowns. It returns a new function when the session's server time
+ * changes, so an effect that ticks with it starts again from the new reference.
  */
 export function useSessionServerClock(): () => number {
-  const serverTime = useSessionStore((state) => serverInstantFrom(state.session?.updatedAt));
-  return useServerClock(serverTime);
+  const serverTime = useSessionStore(sessionServerTimeOf);
+  return useMemo(() => {
+    void serverTime;
+    return () => sessionServerNow();
+  }, [serverTime]);
 }
