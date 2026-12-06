@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DicePreconditionMiss, recordDicePreconditionMiss, retryInFreshProcesses,
-  retryOnDicePreconditionMiss, spawnScriptAttempt } from './dice-precondition-retry.mjs';
+  retryOnDicePreconditionMiss, spawnScriptAttempt, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
 
 test('the first attempt whose dice meet the precondition proves the claims, and each earlier miss is recorded with its dice', async () => {
   const sessions = [];
@@ -185,4 +185,49 @@ test('real child processes: a failed claim on the attempt that meets the precond
     assert.deepEqual(error.attempts.map(({ status }) => status), ['precondition not met', 'failed']);
     return true;
   });
+});
+
+// #530 review F6: a pass after a retry must not leave an earlier attempt's failure files beside it.
+test('a missed attempt\'s failure files move into its own attempt folder; other evidence stays', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  for (const name of ['failure.png', 'failure-captain.png', 'pc09-aftermath-proof.blocked.json', 'result.json.failure.json',
+    'result.json.private-state.json', 'evidence.attempt-1.precondition-not-met.json', 'evidence.json', 'normal-phone.png']) {
+    await writeFile(join(directory, name), '{}');
+  }
+  await mkdir(join(directory, 'nested'));
+  const folder = await supersedeAttemptArtifacts({ directory, attempt: 1 });
+  assert.equal(folder, join(directory, 'attempt-1-precondition-not-met'));
+  assert.deepEqual((await readdir(directory)).sort(), ['attempt-1-precondition-not-met', 'evidence.json', 'nested', 'normal-phone.png']);
+  assert.deepEqual((await readdir(folder)).sort(), ['evidence.attempt-1.precondition-not-met.json', 'failure-captain.png', 'failure.png',
+    'pc09-aftermath-proof.blocked.json', 'result.json.failure.json', 'result.json.private-state.json']);
+  assert.equal(await supersedeAttemptArtifacts({ directory, attempt: 2 }), null, 'Nothing to supersede makes no folder.');
+});
+
+test('fresh-process attempts: a pass after a miss leaves no stale failure beside the passing evidence', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  await retryInFreshProcesses({ label: 'Capybara', maxAttempts: 3, directory,
+    run: async ({ attempt, env }) => {
+      if (attempt === 1) {
+        await writeFile(join(directory, 'failure-captain.png'), 'x');
+        await writeFile(join(directory, 'pc09-aftermath-proof.blocked.json'), '{}');
+        await recordDicePreconditionMiss(new DicePreconditionMiss('the Capybara survives attack 1', { damage: 9 }), env);
+        throw new Error('npx exited with code 1.');
+      }
+      await writeFile(join(directory, 'evidence.json'), '{"result":"passed"}');
+    } });
+  assert.deepEqual((await readdir(directory)).sort(),
+    ['attempt-1-precondition-not-met', 'dice-precondition-attempts.json', 'evidence.json']);
+  assert.deepEqual((await readdir(join(directory, 'attempt-1-precondition-not-met'))).sort(),
+    ['dice-precondition-miss.attempt-1.json', 'failure-captain.png', 'pc09-aftermath-proof.blocked.json']);
+});
+
+// #530 review F5: the attempt log names why a child failed, not only its exit code.
+test('real child processes: the attempt log carries the failed child\'s own message', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  const script = await childScript(directory, false);
+  await assert.rejects(retryInFreshProcesses({ label: 'child', maxAttempts: 3, directory,
+    run: ({ env }) => spawnScriptAttempt(script, env) }), /claim failed: scrap was not debited/);
+  const summary = JSON.parse(await readFile(join(directory, 'dice-precondition-attempts.json'), 'utf8'));
+  assert.equal(summary.result, 'failed');
+  assert.match(summary.attempts[1].message, /exited with code 1.*claim failed: scrap was not debited/s);
 });
