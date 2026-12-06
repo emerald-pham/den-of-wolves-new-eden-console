@@ -2110,8 +2110,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
-      'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
-      'deadline); expectedCycle and expectedHostShipId also compared.' +
+      'the docked host, live Coordination window (airspace lifted and before the deadline, or held ' +
+      'with time left, #679); expectedCycle and expectedHostShipId also compared.' +
       ' While the fleet is split (#645), the Blacksmith\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Blacksmith\'s dock is outside that part.',
     actorAfterReceipt: 'On a split fleet, first the Blacksmith\'s docked host in the holder\'s part (#645, permission-denied); ' +
@@ -2973,7 +2973,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the sole current base Capybara Captain replacement role holder ' +
       '(replacementRoleId \'capybara-small-captain\', no pending replacementStatus, no seat or active ' +
       'console); base-capybara vessel mode, small ship admitted, docked at the expected host and ' +
-      'not in mutiny; live unpaused Coordination window only; no GM path.' +
+      'not in mutiny; live Coordination window only (a hold with time left keeps it open, #679); ' +
+      'no GM path.' +
       ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player, or anyone but the sole ' +
       'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
