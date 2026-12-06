@@ -98,6 +98,17 @@ export function coordinationWindowCases(cases: CoordinationWindowCases): void {
       expectNoWrite('clockless');
     });
 
+    // R89-N5: a well-formed Team Phase, with time left before the deadline, so only the lifted
+    // airspace rule can refuse it.
+    it('refuses a new request in Team Phase, before Coordination lifts the airspace, writing nothing', async () => {
+      clockAt(deadline() - 10 * MINUTE);
+      mock.documents.get(sessionPath)!.turnPhase = {
+        ...storedPhase(), airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+      };
+      await expect(run({ ...command, requestId: 'team-phase' })).rejects.toMatchObject({ code: 'failed-precondition' });
+      expectNoWrite('team-phase');
+    });
+
     it('replays a request committed a millisecond before the deadline exactly after it passes', async () => {
       clockAt(deadline() - 1);
       await expect(run(command)).resolves.toMatchObject({ status: 'committed' });

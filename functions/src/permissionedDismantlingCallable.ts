@@ -860,21 +860,20 @@ function requireMacawCoordinationCycle(session: DocumentSnapshot, timestamp: Dat
 
 /**
  * The guards repairConsolesFromMacaw applies to the same craft: the holder is
- * on the Capybara Captain console, no pursuit emergency decision has paused
- * play, and the holder's current fleet group holds both the target ship and
- * the Capybara whose Scrap ledger receives the gain.
+ * on the Capybara Captain console and the holder's current fleet group holds
+ * both the target ship and the Capybara whose Scrap ledger receives the gain.
+ * The pursuit emergency pause is checked by each caller after its exact replay
+ * (#679 round 12), as for every craft.
  */
 async function requireMacawFleetAuthority(input: Readonly<{
   tx: Transaction;
   db: PermissionedDismantlingCallableDatabase;
   sessionId: string;
-  session: DocumentSnapshot;
   holder: DocumentSnapshot;
   holderUid: string;
   targetShipId: string;
 }>): Promise<void> {
-  const { tx, db, sessionId, session, holder, holderUid, targetShipId } = input;
-  requirePursuitEmergencyWindowAbsent(session);
+  const { tx, db, sessionId, holder, holderUid, targetShipId } = input;
   if (holder.get('activeConsoleRoleId') !== 'capybara-captain' || holder.get('replacementStatus') != null) {
     denied('Only a connected Macaw holder on the Capybara Captain console may dismantle.');
   }
@@ -1080,7 +1079,7 @@ export function createPermissionedDismantlingCallables(
         targetShipId: command.targetShipId, activeRoleIds, now: timestamp,
       });
       if (isMacawDismantling(command)) {
-        await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId, session,
+        await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId,
           holder: actor, holderUid: actorUid, targetShipId: command.targetShipId });
       }
       const target = readCurrentTargetState(
@@ -1125,6 +1124,9 @@ export function createPermissionedDismantlingCallables(
           ...rewardGain(existing.craftId),
         };
       }
+      // #679 rounds 11-12: every craft's request pauses for a pursuit emergency, as every other crew
+      // action does, after the exact replay, so a request committed before the pause still replays.
+      requirePursuitEmergencyWindowAbsent(session);
       if (inboxSnapshot.exists) {
         const inbox = parseDismantlingInbox(
           inboxSnapshot.data(), command.sessionId, command.targetShipId,
@@ -1235,7 +1237,7 @@ export function createPermissionedDismantlingCallables(
         precondition('The engineering-craft control changed after the proposal.');
       }
       if (isMacawDismantling(proposal)) {
-        await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId, session,
+        await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId,
           holder: proposer, holderUid: proposal.proposerUid, targetShipId: proposal.targetShipId });
       }
       if (!targetStateSnapshot.exists) precondition('The private target revision record is unavailable.');
@@ -1275,6 +1277,8 @@ export function createPermissionedDismantlingCallables(
           targetRevision: proposal.targetRevision,
         };
       }
+      // #679 rounds 11-12: every craft's consent pauses for a pursuit emergency, after the exact replay.
+      requirePursuitEmergencyWindowAbsent(session);
       if (inbox.status !== 'pending') {
         precondition('A revoked dismantling request is closed; the craft holder must submit a new request.');
       }
@@ -1501,9 +1505,11 @@ export function createPermissionedDismantlingCallables(
         return { ...receipt.result, status: 'replayed' };
       }
       if (isMacawDismantling(proposal)) {
-        await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId, session,
+        await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId,
           holder: proposer, holderUid: actorUid, targetShipId: proposal.targetShipId });
       }
+      // #679 rounds 11-12: every craft's apply pauses for a pursuit emergency, after the exact replay.
+      requirePursuitEmergencyWindowAbsent(session);
       if (proposal.status !== 'pending') {
         precondition('This dismantling proposal has already been consumed.');
       }

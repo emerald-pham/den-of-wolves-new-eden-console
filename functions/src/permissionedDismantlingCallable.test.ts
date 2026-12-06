@@ -789,6 +789,21 @@ describe('Macaw deliberate dismantling', () => {
     expect(store.records.get(paths().session)).toMatchObject({ shipResources: { capybara: { scrap: 3 } } });
   });
 
+  // #679 R89 review section 5: only the apply is timed. A Macaw request and its consent stay open in
+  // Team Phase, so a crew can line one up before Coordination opens in the same cycle.
+  it('takes a Macaw request and its consent in Team Phase, as only the apply is timed (#679)', async () => {
+    const store = macawStore();
+    const session = store.records.get(paths().session)!;
+    session.turnPhase = startTurnPhase(2, NOW - 60_000);
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+
+    await expect(callables.proposePermissionedDismantling(macawPropose()))
+      .resolves.toMatchObject({ status: 'proposed', craftId: 'macaw' });
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .resolves.toMatchObject({ status: 'consented' });
+    expect(store.records.get(paths().inbox)).toMatchObject({ status: 'consented', consentId: CONSENT_ID });
+  });
+
   /**
    * #679 round 8: Macaw dismantling follows the same hold-aware Coordination window as the other
    * timed consoles. A hold with time left keeps it open past the original deadline; a hold with
@@ -978,6 +993,71 @@ describe('Macaw deliberate dismantling', () => {
     await expect(callables.consentToPermissionedDismantling(consentRequest()))
       .rejects.toMatchObject({ code: 'permission-denied' });
     expect(store.committedWrites).toHaveLength(writes);
+  });
+
+  // #679 round 12: the pause check runs after the exact replay, as for engineering dismantling and
+  // every other timed or paused action, so a Macaw request or consent committed before the pause
+  // replays during it; a new one, and the wrong actor, are still refused, writing nothing.
+  describe('pauses with the fleet for a pursuit emergency after the exact replay (#679)', () => {
+    const AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+    function pause(store: FakeStore): void {
+      store.records.get(paths().session)!.pursuitEmergencyWindow = {
+        type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-09-30T16:59:00.000Z',
+      };
+    }
+
+    it('replays a Macaw request committed before the pause exactly, writing nothing more', async () => {
+      const store = macawStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await callables.proposePermissionedDismantling(macawPropose());
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.proposePermissionedDismantling(macawPropose()))
+        .resolves.toMatchObject({ status: 'replayed', proposalId: PROPOSAL_ID, craftId: 'macaw' });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+
+    it('replays a Macaw consent committed before the pause exactly, writing nothing more', async () => {
+      const store = macawStore();
+      const callables = await proposeAndConsent(store);
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.consentToPermissionedDismantling(consentRequest()))
+        .resolves.toMatchObject({ status: 'replayed', consentId: CONSENT_ID });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+
+    it('still refuses a new Macaw request and a new Macaw consent with the pause line, writing nothing', async () => {
+      const store = macawStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      pause(store);
+      await expect(callables.proposePermissionedDismantling(macawPropose()))
+        .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+      expect(store.committedWrites).toHaveLength(0);
+
+      delete store.records.get(paths().session)!.pursuitEmergencyWindow;
+      await callables.proposePermissionedDismantling(macawPropose());
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.consentToPermissionedDismantling(consentRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+      expect(store.committedWrites).toHaveLength(writes);
+      expect(store.records.has(paths().consent)).toBe(false);
+    });
+
+    it('still refuses the wrong actor for a Macaw request and consent while paused, writing nothing', async () => {
+      const store = macawStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await callables.proposePermissionedDismantling(macawPropose());
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.proposePermissionedDismantling({ ...macawPropose(), auth: { uid: 'recycler' } }))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      await expect(callables.consentToPermissionedDismantling(consentRequest('engineer')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expect(store.committedWrites).toHaveLength(writes);
+      expect(store.records.has(paths().consent)).toBe(false);
+    });
   });
 });
 
@@ -1212,5 +1292,122 @@ describe('#623 D5-2 dismantling consent does not survive a cycle change', () => 
     await callables.consentToPermissionedDismantling(consentRequest());
 
     await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({ status: 'applied' });
+  });
+});
+
+// #679 round 11: engineering dismantling pauses with the fleet for a pursuit emergency, as every
+// other crew action does (Macaw dismantling already did). A new request, consent or apply is
+// refused with the server's pause line after any exact replay; the wrong actor is still refused
+// first; declining a request stays open, as it is for the Macaw.
+describe('engineering dismantling pauses with the fleet for a pursuit emergency (#679)', () => {
+  const AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+  const OFFERED = 'Gameplay is paused until pursuit drops below 10. The facilitator offered an emergency jump; take it from a Jump Drive console.';
+
+  function pause(store: FakeStore, status: 'awaiting-gm-decision' | 'offered' = 'awaiting-gm-decision'): void {
+    store.records.get(paths().session)!.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1, openedAt: '2026-09-30T16:59:00.000Z',
+    };
+  }
+  function resume(store: FakeStore): void {
+    delete store.records.get(paths().session)!.pursuitEmergencyWindow;
+  }
+
+  it('refuses a new proposal with the pause line, writing nothing', async () => {
+    const store = seededStore();
+    pause(store);
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await expect(callables.proposePermissionedDismantling(proposeRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('refuses consent with the offered line, keeping the request pending', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store, 'offered');
+    const writes = store.committedWrites.length;
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: OFFERED });
+    expect(store.committedWrites).toHaveLength(writes);
+    expect(store.records.has(paths().consent)).toBe(false);
+    expect(store.records.get(paths().inbox)).toMatchObject({ status: 'pending' });
+  });
+
+  it('refuses apply with the pause line, keeping the consent unused and the target unchanged', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    pause(store);
+    const writes = store.committedWrites.length;
+    await expect(callables.applyPermissionedDismantling(applyRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+    expect(store.committedWrites).toHaveLength(writes);
+    expect(store.records.get(paths().consent)).toMatchObject({ status: 'granted' });
+    expect(store.records.get(paths().session)).toMatchObject({
+      shipDamage: { dione: { damagedSystemIds: ['storage'], destroyed: false } },
+      shipResources: { dione: { materials: 5 } },
+    });
+  });
+
+  it('still refuses the wrong actor at each step while paused, writing nothing', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    pause(store);
+    await expect(callables.proposePermissionedDismantling(request('target-player', proposeRequest().data)))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    resume(store);
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store);
+    let writes = store.committedWrites.length;
+    await expect(callables.consentToPermissionedDismantling(consentRequest('engineer')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(store.committedWrites).toHaveLength(writes);
+    resume(store);
+    await callables.consentToPermissionedDismantling(consentRequest());
+    pause(store);
+    writes = store.committedWrites.length;
+    await expect(callables.applyPermissionedDismantling({ ...applyRequest(), auth: { uid: 'target-player' } }))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(store.committedWrites).toHaveLength(writes);
+  });
+
+  it('replays a proposal, a consent and an apply taken before the pause exactly, writing nothing more', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store);
+    let writes = store.committedWrites.length;
+    await expect(callables.proposePermissionedDismantling(proposeRequest()))
+      .resolves.toMatchObject({ status: 'replayed', proposalId: PROPOSAL_ID });
+    expect(store.committedWrites).toHaveLength(writes);
+
+    resume(store);
+    await callables.consentToPermissionedDismantling(consentRequest());
+    pause(store);
+    writes = store.committedWrites.length;
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .resolves.toMatchObject({ status: 'replayed', consentId: CONSENT_ID });
+    expect(store.committedWrites).toHaveLength(writes);
+
+    resume(store);
+    await callables.applyPermissionedDismantling(applyRequest());
+    pause(store);
+    writes = store.committedWrites.length;
+    await expect(callables.applyPermissionedDismantling(applyRequest()))
+      .resolves.toMatchObject({ status: 'replayed', requestId: APPLY_ID });
+    expect(store.committedWrites).toHaveLength(writes);
+  });
+
+  it('lets the target player decline a request while paused', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store);
+    await expect(callables.declinePermissionedDismantling(
+      request('target-player', { sessionId: SESSION_ID, proposalId: PROPOSAL_ID }),
+    )).resolves.toMatchObject({ status: 'declined', proposalId: PROPOSAL_ID });
+    expect(store.records.get(paths().inbox)).toMatchObject({ status: 'declined' });
   });
 });

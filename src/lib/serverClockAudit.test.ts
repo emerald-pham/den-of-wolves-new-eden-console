@@ -52,6 +52,8 @@ const FLOORED_SITES = [
   'src/components/ScoutRequestControls.tsx',
   'src/components/HummingbirdHarvest.tsx',
   'src/components/VulcanAdditionalLabourPanel.tsx',
+  // The Macaw dismantling apply gate (#679 rounds 9 and 12, R89-N4).
+  'src/components/PermissionedDismantlingPanel.tsx',
 ] as const;
 
 it('keeps every audited countdown and airspace gate off the bare device clock', () => {
