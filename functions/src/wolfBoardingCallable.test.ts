@@ -2854,7 +2854,9 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     ? patch(sessionPath, { shipResources: { ...fields(sessionPath).shipResources as Fields, aegis: { securityTeams: 'three' } } })
     : patch(sessionPath, { shuttleCargo: { philia: { securityTeams: 'two', food: 1 } } });
   const raiseAegisTeams = () => adjustShipResource.run(request({ sessionId: 's1', instanceId: 'gm-instance',
-    shipId: 'aegis', resourceId: 'securityTeams', delta: 1, requestId: 'n2-raise-aegis-teams' }, 'gm-1'));
+    shipId: 'aegis', resourceId: 'securityTeams', delta: 1, requestId: 'n2-raise-aegis-teams',
+    expectedRevision: ((fields(sessionPath).vesselActionRevisions as Fields | undefined)?.aegis as number | undefined) ?? 0 },
+    'gm-1'));
 
   it.each(['before', 'after'] as const)('holds on an unreadable AEGIS Security Teams record %s the dice lock, names the facilitator resource controls, and resumes when the facilitator sets the teams', async (when) => {
     dockedCraftFixture();
