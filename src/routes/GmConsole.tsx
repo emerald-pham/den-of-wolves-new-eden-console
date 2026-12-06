@@ -1189,6 +1189,28 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       wolfAgentRecipients.some((entry) => entry.uid === current) ? current : currentAgent);
   }, [wolfAgentRecipients]);
 
+  // #645: a re-send (after this deploy, a re-role or a mutiny) repeats the delivered facts. Each newly
+  // delivered revision, from this device or another facilitator's, fills a field once when it is empty
+  // or still holds what the last fill wrote; a restored draft or the facilitator's own typing is kept
+  // (review R2-S1).
+  const filledWolfCult = useRef<Readonly<{ revision: number; fortress: string; supplies: string;
+    codeWord: string }> | null>(null);
+  useEffect(() => {
+    const delivered = gmWolfCultIntelligence;
+    if (!delivered || filledWolfCult.current?.revision === delivered.revision) return;
+    const previous = filledWolfCult.current;
+    filledWolfCult.current = { revision: delivered.revision, fortress: delivered.fortressCoordinate,
+      supplies: delivered.suppliesCoordinate, codeWord: delivered.codeWord };
+    const follow = (current: string, filled: string | undefined, next: string) =>
+      !current.trim() || current === filled ? next : current;
+    setWolfCultFortressCoordinate((current) => follow(current, previous?.fortress, delivered.fortressCoordinate));
+    setWolfCultSuppliesCoordinate((current) => follow(current, previous?.supplies, delivered.suppliesCoordinate));
+    setWolfCultCodeWord((current) => follow(current, previous?.codeWord, delivered.codeWord));
+    if (wolfAgentRecipients.some((entry) => entry.uid === delivered.agentUid)) {
+      setWolfCultAgentUid(delivered.agentUid);
+    }
+  }, [gmWolfCultIntelligence, wolfAgentRecipients]);
+
   useEffect(() => {
     setWolfConsoleActorUid((current) =>
       wolfConsoleRecipients.some((entry) => entry.uid === current)
@@ -2563,7 +2585,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             ? 'INTEL STALE // refresh the live projection and retry'
             : 'WOLF INTEL DELIVERED // Cult leader and facilitator only',
       );
-      if (disposition === 'applied') setWolfCultCodeWord('');
+      // #645 review R2-N1: the form keeps the delivered facts after a send; the next revision's fill
+      // finds them as sent, whichever arrives first.
     } catch {
       setWolfCultIntelMessage('INTEL REJECTED // current Cult and Wolf assignments are required');
     } finally {
@@ -5357,7 +5380,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     disabled={endgameEvaluation || wolfCultIntelMutation}
                     onChange={(event) => setWolfCultAgentUid(event.target.value)}
                   >
-                    {wolfAgentRecipients.map((entry) => <option key={entry.uid} value={entry.uid}>{entry.uid}</option>)}
+                    {wolfAgentRecipients.map((entry) => <option key={entry.uid} value={entry.uid}>{playerName(entry.uid)}</option>)}
                   </select>
                   <label htmlFor="wolf-cult-code-word">Code word</label>
                   <input
@@ -5377,9 +5400,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   </button>
                   <p className="gm-player-roster__note" role="status" aria-live="polite">
                     {wolfCultIntelMessage ?? (gmWolfCultIntelligence
-                      ? `Current delivery // revision ${gmWolfCultIntelligence.revision} // ${gmWolfCultIntelligence.recipientUid}`
+                      ? `Current delivery // revision ${gmWolfCultIntelligence.revision} // ${playerName(gmWolfCultIntelligence.recipientUid)}`
                       : 'No Wolf Cult intelligence has been delivered.')}
                   </p>
+                  {gmWolfCultIntelligence && (
+                    <div className="gm-wolf-cult-intelligence__delivered" role="group" aria-label="Delivered Wolf intel">
+                      <p>Active Wolf fortress // {gmWolfCultIntelligence.fortressCoordinate}</p>
+                      <p>Abandoned supplies // {gmWolfCultIntelligence.suppliesCoordinate}</p>
+                      <p>Other Wolf agent, as named now // {playerName(gmWolfCultIntelligence.agentUid)}</p>
+                      <p>Code word // {gmWolfCultIntelligence.codeWord}</p>
+                    </div>
+                  )}
                 </div>
               )}
             </section>

@@ -2102,6 +2102,10 @@ export interface WolfCultIntelligence {
   readonly fortressCoordinate: GalacticCoordinate;
   readonly suppliesCoordinate: GalacticCoordinate;
   readonly agentUid: PlayerId;
+  /** #645: the other Wolf agent's name, as the server recorded it at delivery; null when not recorded. */
+  readonly agentDisplayName?: string | null;
+  /** #645: the other Wolf agent's printed role at delivery; null when not recorded or unknown. */
+  readonly agentRoleId?: RoleId | null;
   readonly codeWord: string;
   readonly label: 'WOLF INTEL';
 }

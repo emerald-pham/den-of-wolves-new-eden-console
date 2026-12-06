@@ -6,6 +6,8 @@ import { emptyVoyage33MaintenanceState } from './voyage33Maintenance';
 const mock = vi.hoisted(() => ({
   documents: new Map<string, Record<string, unknown>>(),
   set: vi.fn(), update: vi.fn(), delete: vi.fn(),
+  // The transaction's operations in order, so a test can check every read comes before any write.
+  ops: [] as string[],
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
@@ -14,16 +16,16 @@ vi.mock('firebase-admin/firestore', () => ({
     doc: (path: string) => ({ path, id: path.split('/').at(-1) }),
     collection: (path: string) => ({ path, collection: true }),
     runTransaction: async (callback: (tx: unknown) => unknown) => callback({
-      get: async (ref: { path: string; collection?: boolean }) => ref.collection
+      get: async (ref: { path: string; collection?: boolean }) => (mock.ops.push(`get ${ref.path}`), ref.collection)
         ? { docs: [...mock.documents.entries()]
           .filter(([path]) => path.startsWith(`${ref.path}/`) && path.split('/').length === ref.path.split('/').length + 1)
           .map(([path, value]) => snapshot(path, value)) }
         : snapshot(ref.path, mock.documents.get(ref.path)),
       set: (ref: { path: string }, value: Record<string, unknown>) => {
-        mock.set(ref, value); mock.documents.set(ref.path, value);
+        mock.ops.push(`set ${ref.path}`); mock.set(ref, value); mock.documents.set(ref.path, value);
       },
       update: (ref: { path: string }, patch: Record<string, unknown>) => {
-        mock.update(ref, patch);
+        mock.ops.push(`update ${ref.path}`); mock.update(ref, patch);
         const value = { ...(mock.documents.get(ref.path) ?? {}) };
         for (const [key, next] of Object.entries(patch)) {
           const parts = key.split('.');
@@ -36,7 +38,7 @@ vi.mock('firebase-admin/firestore', () => ({
         }
         mock.documents.set(ref.path, value);
       },
-      delete: (ref: { path: string }) => { mock.delete(ref); mock.documents.delete(ref.path); },
+      delete: (ref: { path: string }) => { mock.ops.push(`delete ${ref.path}`); mock.delete(ref); mock.documents.delete(ref.path); },
     }),
   }),
   FieldValue: { serverTimestamp: () => 'server-time' },
@@ -65,6 +67,7 @@ const request = (data: Record<string, unknown> = command, uid = 'gm') => callabl
 
 beforeEach(() => {
   mock.documents.clear(); mock.set.mockReset(); mock.update.mockReset(); mock.delete.mockReset();
+  mock.ops.length = 0;
   mock.documents.set('sessions/s1', {
     phase: 'active', currentTurn: 1, setupRevision: 4,
     activeVesselIds: ['aegis', 'dione'], shipUnrest: { dione: 8 }, vesselActionRevisions: { dione: 0 },
@@ -428,4 +431,116 @@ it('records Voyage 33-0 crew-captain attestation without granting a player role'
   await expect(resolveShipMutiny.run(request({
     ...voyageCommand, requestId: 'voyage-mutiny-player', newCaptainUid: 'new',
   }))).rejects.toMatchObject({ code: 'invalid-argument' });
+});
+
+// #645 round 2 (review S1): the Wolf Cult card names the other Wolf agent by role, so a mutiny that moves
+// the agent's role moves the card's role with it, in the same transaction, and leaves every other card alone.
+function seedCultCard(agentUid: string, agentRoleId: string) {
+  mock.documents.set('sessions/s1/wolfCultIntelligence/current', {
+    type: 'wolf-cult-intelligences', sessionId: 's1', recipientUid: 'cult', visibleToUids: ['gm'], revision: 3,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid, codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+  });
+  mock.documents.set('sessions/s1/wolfCultIntelligence/cult', {
+    type: 'wolf-cult-intelligence', sessionId: 's1', recipientUid: 'cult', visibleToUids: ['cult'], revision: 3,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid, agentDisplayName: 'Bea', agentRoleId,
+    codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+  });
+}
+
+function expectEveryReadBeforeAnyWrite() {
+  const lastRead = mock.ops.map((op) => op.startsWith('get ')).lastIndexOf(true);
+  const firstWrite = mock.ops.findIndex((op) => !op.startsWith('get '));
+  expect(firstWrite).toBeGreaterThan(-1);
+  expect(lastRead).toBeLessThan(firstWrite);
+}
+
+it('moves the Cult card\'s role for the Wolf agent when a captain swap moves their role', async () => {
+  mock.documents.set('sessions/s1/secrets/loyalty-old', {
+    visibleToUids: ['old'], payload: { type: 'loyalty', kind: 'human', suspicion: null },
+  });
+  mock.documents.set('sessions/s1/secrets/loyalty-new', {
+    visibleToUids: ['new'], payload: { type: 'loyalty', kind: 'wolf-agent', suspicion: 0 },
+  });
+  mock.documents.set('sessions/s1/secrets/wolf-assignment', {
+    visibleToUids: ['gm'], payload: { type: 'wolf-assignment', roleIds: ['dione-engineer'] },
+  });
+  seedCultCard('new', 'dione-engineer');
+  const facilitatorCard = structuredClone(mock.documents.get('sessions/s1/wolfCultIntelligence/current'));
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/cult')).toMatchObject({
+    agentUid: 'new', agentDisplayName: 'Bea', agentRoleId: 'dione-captain', revision: 3, visibleToUids: ['cult'],
+  });
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/current')).toEqual(facilitatorCard);
+  expectEveryReadBeforeAnyWrite();
+});
+
+it('leaves a Cult card that names someone else untouched by a captain swap', async () => {
+  seedCultCard('elsewhere', 'icebreaker-miner');
+  const card = structuredClone(mock.documents.get('sessions/s1/wolfCultIntelligence/cult'));
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/cult')).toEqual(card);
+  expect(mock.update).not.toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/wolfCultIntelligence/cult' }), expect.anything());
+});
+
+// Review R2-N2: the facilitator's record and the holder's card are written together, so they disagree only with
+// legacy or damaged data; the card's own agent and holder are checked before its role is moved.
+it.each([
+  ['names another agent', { agentUid: 'elsewhere' }],
+  ['belongs to another holder', { recipientUid: 'someone-else' }],
+] as const)('leaves a Cult card alone when the facilitator record names the moved agent but the card %s', async (_label, drift) => {
+  seedCultCard('new', 'dione-engineer');
+  mock.documents.set('sessions/s1/wolfCultIntelligence/cult', {
+    ...mock.documents.get('sessions/s1/wolfCultIntelligence/cult'), ...drift,
+  });
+  const card = structuredClone(mock.documents.get('sessions/s1/wolfCultIntelligence/cult'));
+
+  await expect(resolveShipMutiny.run(request())).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/cult')).toEqual(card);
+});
+
+it.each([
+  ['the outgoing Captain, now awaiting a new role', 'old', null],
+  ['the incoming Captain', 'new', 'gorgoneion-captain'],
+] as const)('moves the Cult card\'s role when a small-craft transfer moves the Wolf agent, %s', async (_label, agentUid, role) => {
+  const craft = emptySmallShipState('gorgoneion', 'aegis');
+  mock.documents.set('sessions/s1', {
+    phase: 'active', currentTurn: 1, setupRevision: 4,
+    activeVesselIds: ['aegis'], expansion: 'base', capybaraEnabled: true,
+    smallShipStates: {
+      gorgoneion: {
+        ...craft, dockingRevision: 1, unrest: 8, cycle: { ...craft.cycle, revision: 4 },
+        mutiny: { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: 'first' },
+      },
+    },
+  });
+  mock.documents.set('sessions/s1/players/old', {
+    role: 'player', connected: true, assignedRoleId: 'aegis-admiral',
+    replacementRoleId: 'gorgoneion-captain', activeConsoleRoleId: null, seatId: null,
+  });
+  mock.documents.set('sessions/s1/players/new', {
+    role: 'player', connected: true, assignedRoleId: 'aegis-engineer',
+    replacementRoleId: null, activeConsoleRoleId: 'aegis-engineer', seatId: 'aegis-engineer',
+  });
+  mock.documents.set('sessions/s1/seats/aegis-engineer', {
+    roleId: 'aegis-engineer', status: 'claimed', holderUid: 'new',
+  });
+  mock.documents.set('sessions/s1/replacementEligibility/new', {
+    sessionId: 's1', targetUid: 'new', eligible: true, revision: 2, reason: 'dead',
+  });
+  seedCultCard(agentUid, agentUid === 'old' ? 'gorgoneion-captain' : 'aegis-engineer');
+
+  await expect(resolveShipMutiny.run(request({
+    ...command, shipId: 'gorgoneion', newCaptainUid: 'new', expectedRevision: 4,
+    recoveryMode: 'replacement-transfer', expectedEligibilityRevision: 2,
+  }))).resolves.toMatchObject({ status: 'committed' });
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/cult')).toMatchObject({
+    agentUid, agentDisplayName: 'Bea', agentRoleId: role, revision: 3,
+  });
+  expectEveryReadBeforeAnyWrite();
 });

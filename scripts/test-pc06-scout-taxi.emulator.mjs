@@ -64,7 +64,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.equal(audit.get('visit.authorityPath'), 'scout-taxi-authority');
       const notes = await readFleetGroupMessages.run(call(wing, { sessionId: id, expectedGroupId: 'fleet-1' }));
       assert.equal(notes.messages.length, 1);
-      assert.equal(notes.messages[0].text, 'Scout taxi from quellon: Hold position.');
+      assert.equal(notes.messages[0].text, 'Scout taxi from Quellon: Hold position.');
       const cadence = await db.doc(`sessions/${id}/scoutCadence/3-hummingbird`).get();
       assert.equal(cadence.get('scans').length, 1);
       assert.equal((await db.doc(`sessions/${id}/scoutRequests/taxi-native`).get()).exists, false);

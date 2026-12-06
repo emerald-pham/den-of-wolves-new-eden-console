@@ -8008,6 +8008,20 @@ body {
   font: 16px/1.4 var(--cic-mono);
 }
 
+/* Ticket 645: the delivered facts the facilitator re-sends, one per line under the status line; a long name
+   or code word wraps on a phone. */
+.gm-wolf-cult-intelligence__delivered {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--cic-ink);
+  font: 0.875rem/1.45 var(--cic-mono);
+}
+
+.gm-wolf-cult-intelligence__delivered p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .gm-wolf-cult-intelligence__form button {
   min-height: 44px;
   width: fit-content;
@@ -8036,6 +8050,12 @@ body {
 .role-brief__rules--wolf-cult-intelligence > p:last-child {
   font-size: 16px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Ticket 645 review S2: the other Wolf agent's self-chosen name may have no spaces. `anywhere` (not
+   `break-word`) also lowers the line's minimum width, which the card's grid sizes itself by. */
+.role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent {
   overflow-wrap: anywhere;
 }
 

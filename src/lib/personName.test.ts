@@ -3,6 +3,7 @@ import { personName, roleTitle, vesselName } from './personName';
 import type { Seat } from '@/types/game';
 import { ALL_VESSEL_DEFINITIONS } from '@/data/ships';
 import { PRINTED_SHIP_NAMES } from '../../scripts/pc10-printed-ship-names.mjs';
+import { printedVesselName } from '../../functions/src/printedVesselNames';
 
 // #645 F2: people, roles and ships are named the way the table names them,
 // never by an account uid, a role id or a lower-case ship id.
@@ -45,6 +46,11 @@ it('calls the reader "you", and never shows a uid the reader cannot name', () =>
 // The proof runners pin player copy with this table, so it must name every vessel as the product does.
 it('gives the proof runners the printed name the product shows for every vessel', () => {
   expect(PRINTED_SHIP_NAMES).toEqual(Object.fromEntries(ALL_VESSEL_DEFINITIONS.map((vessel) => [vessel.id, vesselName(vessel.id)])));
+});
+
+// #645: notes the server writes (the scout taxi courier) name a ship as the console does.
+it('gives server-written notes the printed name the product shows for every vessel', () => {
+  for (const vessel of ALL_VESSEL_DEFINITIONS) expect(printedVesselName(vessel.id)).toBe(vesselName(vessel.id));
 });
 
 // #645 round 3 (from the Wolf Cult lane): a re-roled player reads by the role they hold now, as the
