@@ -98,7 +98,7 @@ it('renders Deluxe far-side sabotage without importing the Home-only Wolf-stop c
   render(<CandidatePreparationPanel />);
   await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
   expect(screen.getByText(/15 materials.*Engineering Shuttle.*five distinct fully completed Endeavour technologies.*five fuel from each ship/i)).toBeInTheDocument();
-  expect(screen.getByText(/GM may choose far-side sabotage after a paid crossing/i)).toBeInTheDocument();
+  expect(screen.getByText(/facilitator may choose far-side sabotage after a paid crossing/i)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Sabotage Ring from the far side' })).toBeInTheDocument();
   expect(screen.queryByText(/stop.*Wolf fleet|Wolf pursuit through the Ring/i)).not.toBeInTheDocument();
 });
@@ -287,4 +287,36 @@ it('names each fleet group the GM can prepare for by its ships, not its group id
   expect([...(group as HTMLSelectElement).options].map((option) => option.textContent))
     .toEqual(['Part with AEGIS and Dione', 'Part with Shepherd']);
   expect([...(group as HTMLSelectElement).options].map((option) => option.value)).toEqual(['fleet-1', 'fleet-2']);
+});
+// #645 raw values: a candidate path ship with no summary reads its result in words, never its server code.
+it('reads each candidate ship result without a summary in words, never its code', async () => {
+  const ring = path('N');
+  ring.ships = [
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+    { shipId: 'dione', result: 'lost', fuelCost: 5, canAct: false, blocker: '' },
+    { shipId: 'icebreaker', result: 'crossed', fuelCost: 5, canAct: false, blocker: '' },
+    { shipId: 'shepherd', result: 'reached', fuelCost: 5, canAct: false, blocker: '' },
+    { shipId: 'quellon', result: 'activated', fuelCost: 5, canAct: false, blocker: '' },
+    { shipId: 'capybara', result: 'some-future-code', fuelCost: 5, canAct: false, blocker: '' },
+  ];
+  service.read.mockResolvedValueOnce({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
+    revision: 0, edition: 'home', editionLocked: false, paths: [ring] });
+  render(<CandidatePreparationPanel />);
+  await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
+  const rows = [...document.querySelectorAll('ul.candidate-preparation__ships li')].map(row => row.textContent);
+  expect(rows).toEqual([
+    'AEGIS // Awaiting a choice',
+    'Dione // Lost',
+    'Icebreaker // Crossed the Ring',
+    'Shepherd // Reached safety',
+    'Quellon // Station activated',
+    'Capybara // Result recorded',
+  ]);
+});
+// The rules line is shown to players too, so it names the facilitator, not the GM (player copy lexicon).
+it('names the facilitator, never the GM, in the Ring rules players read', async () => {
+  render(<CandidatePreparationPanel />);
+  await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
+  expect(screen.getByText(/the facilitator may choose far-side sabotage after a paid crossing/i)).toBeInTheDocument();
+  expect(screen.queryByText(/\bGM\b/)).not.toBeInTheDocument();
 });

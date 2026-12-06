@@ -43,7 +43,7 @@ it('keeps an unfuelled ship behind with its reason and no enabled passage contro
   const rows = within(ships as HTMLElement).getAllByRole('listitem').map(row => row.textContent);
   expect(rows).toEqual([
     'AEGIS // Ring passage committed. Five fuel spent; the ship reached safety. // Original result retained.',
-    'Shepherd // awaiting-choice // Five fuel required.',
+    'Shepherd // Awaiting a choice // Five fuel required.',
   ]);
 });
 
