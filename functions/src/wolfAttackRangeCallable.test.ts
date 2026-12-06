@@ -4795,3 +4795,18 @@ it('refuses the fatal Ace action from another player and leaves the Cult card un
   expect([...testState.documents]).toEqual(saved);
   expect(cultCardWrites()).toEqual([]);
 });
+
+// Review 645 (0.5.99) S1: the card's role is cleared only by a death; the named agent who escapes as the Fighter
+// Ace (the short-range two-target action) keeps their role, and so does the card.
+it('leaves the Cult card when the named Wolf agent escapes as the Fighter Ace (#645)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha', 'short-range');
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  seedCultCard('ace-current', 'pdf-fighter-ace');
+  const card = structuredClone(testState.documents.get(cultCardPath));
+  testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+  await expect(commitPdfFighterAceCombat.run(request({ ...f.actionPayload(), extraTargetId: 'contact-11' }, 'ace-current')))
+    .resolves.toMatchObject({ status: 'committed', escaped: true, aceDied: false });
+  expect(testState.documents.get('sessions/s1/players/ace-current')).toMatchObject({ replacementRoleId: 'pdf-fighter-ace' });
+  expect(testState.documents.get(cultCardPath)).toEqual(card);
+  expect(cultCardWrites()).toEqual([]);
+});

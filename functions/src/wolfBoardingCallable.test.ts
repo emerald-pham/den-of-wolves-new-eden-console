@@ -2191,6 +2191,20 @@ describe('the Wolf Cult card follows an agent killed in a boarding', () => {
     expect(cardWrites()).toEqual([]);
   });
 
+  // Review 645 (0.5.99) S1: a front-line death resolved after the agent took another character revokes nothing,
+  // so the card keeps that character.
+  it('keeps the card when the dead Militia Leader already holds another character', async () => {
+    await militiaDeathFixture();
+    patch(`${sessionPath}/players/militia-1`, { replacementRoleId: 'gorgoneion-captain', replacementStatus: null });
+    seedCultCard('militia-1', 'gorgoneion-captain');
+    const card = structuredClone(fields(cardPath));
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: true }] } });
+    expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({ characterDeaths: [{
+      actorUid: 'militia-1', authorityRevoked: false }] });
+    expect(fields(cardPath)).toEqual(card);
+  });
+
   it('refuses the Militia choice from another player, so only the server resolves the death', async () => {
     await militiaDeathFixture(1, false, true);
     seedCultCard('militia-1', 'rosal-militia-leader');
