@@ -14,6 +14,13 @@ describe('deadlineTimeLeft', () => {
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T08:40:00.000Z'))).toBe('90 min left');
   });
 
+  // Round 2: at 320 px with 200% text the number and its unit must stay on one line, so they are
+  // joined by a no-break space (U+00A0), never an ordinary space.
+  it('keeps the number and "min" together with a no-break space', () => {
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:01:00.000Z'))).toBe('9\u00a0min left');
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:01:00.000Z'))).not.toMatch(/9 min/);
+  });
+
   it('says under a minute for the final minute', () => {
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:09:00.001Z'))).toBe('under a minute left');
     expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:09:59.999Z'))).toBe('under a minute left');
