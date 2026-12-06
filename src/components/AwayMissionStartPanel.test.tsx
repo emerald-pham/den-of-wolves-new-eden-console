@@ -651,3 +651,41 @@ it('names the part of a pending exact mission start by its ships, not its group 
   expect(pending).toHaveTextContent('Awaiting confirmation for Part with AEGIS and Dione // A 5143 // cycle 2.');
   expect(pending).not.toHaveTextContent(/fleet-\d/i);
 });
+
+// #645 F2: the facilitator reads people by name and role title, ships by printed name, and
+// no source transition id; the receipt keeps its cited source and its request identity.
+it('names participants, the source ship, carriers and the recorder without uids, role ids or ship ids (#645)', () => {
+  const raw = /\balice\b|\bgm1\b|wing-commander|\bstarlight\b|\baegis\b|jump-entry/;
+  mocks.subscribeGmMissionStartSnapshots.mockImplementation((_sessionId, onItems) => {
+    onItems([{
+      type: 'away-mission-start-snapshot', sessionId: 's1',
+      opportunityId: 'arrival-fleet-1-A-4000', missionId: 'mission-arrival-fleet-1-A-4000',
+      groupId: 'fleet-1', chart: 'A', coordinate: '4000', siteCode: 'L',
+      sourceShipId: 'aegis', sourceTransitionId: 'jump-entry-prior', sourceCycle: 1,
+      missionLeader: { uid: 'alice', roleId: 'wing-commander' },
+      actorUid: 'gm1', instanceId: 'bridge', requestId: 'request-1',
+      source: { assumptionId: 'PC04-A1', playerGuide: 'Player’s Guide v1.1', facilitatorGuide: 'Facilitator’s Guide v1.1',
+        ruleId: 'new-location-mission-with-team-selected-leader' },
+      inputs: { expectedSetupRevision: 4, expectedPhaseRevision: 3, expectedCycle: 2,
+        availableCarrierCraftIds: ['starlight'], participantSnapshots: [{ uid: 'alice', roleId: 'wing-commander' }],
+        missionLeaderUid: 'alice' },
+      modifiers: [], outcome: 'started', stateDelta: {}, revisions: {}, replay: {}, recovery: {},
+      createdAt: '2026-01-01T00:00:00.000Z',
+    } as never]);
+    return vi.fn();
+  });
+
+  render(<AwayMissionStartPanel session={session as never} instanceId="bridge" isGm
+    players={[...players, { uid: 'gm1', displayName: 'Morgan', role: 'gm', connected: true }] as never} />);
+
+  const panel = screen.getByRole('region', { name: /new-location mission start/i });
+  expect(within(panel).getByText('Newly reached L location from AEGIS.')).toBeVisible();
+  expect(within(panel).getByRole('checkbox', { name: 'Alice // AEGIS Wing Commander' })).toBeInTheDocument();
+  const receipt = screen.getByRole('region', { name: /mission start receipts/i });
+  expect(receipt).toHaveTextContent('Mission Leader Alice (AEGIS Wing Commander) // started');
+  expect(receipt.querySelectorAll('dd')[1]).toHaveTextContent('participants Alice (AEGIS Wing Commander)');
+  expect(receipt).toHaveTextContent('Available carriersStarlight');
+  expect(receipt).toHaveTextContent('Recorded byMorgan // bridge // request request-1');
+  expect(panel.textContent).not.toMatch(raw);
+  for (const option of panel.querySelectorAll('option')) expect(option.textContent).not.toMatch(raw);
+});
