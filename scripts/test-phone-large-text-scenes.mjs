@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Rendered large-text check for two consoles found by the #679 round 14 render (#617): the facilitator's
 // Voyage 33-0 movement workspace keeps every word whole, and the Gorgoneion Captain's brief does not
-// scroll sideways. Real app shell (the dev server's routes, header and consoles) with a prepared session
+// scroll sideways or clip a Jump Drive reading. Real app shell (the dev server's routes, header and consoles) with a prepared session
 // held live, while a pursuit emergency holds the fleet. 320 px with 200% text, 1440x900 and 844x390, in
 // Chromium and in WebKit (when it launches).
 //
@@ -125,6 +125,8 @@ const SCENES = [
     // The Gorgoneion Captain's brief: the page never scrolls sideways.
     name: 'gorgoneion-brief', route: '/brief',
     region: 'Gorgoneion mission support', wholeWords: false,
+    // Round 3: no reading in the small-craft Jump Drive workspace is clipped inside its box.
+    unclipped: ['Small-craft Jump Drive workspace'],
     // As in round 14: the captain chooses a known destination for the small-craft jump first.
     prepare: async (page) => {
       const jump = page.getByRole('region', { name: 'Small-craft Jump Drive workspace', exact: true }).first();
@@ -258,6 +260,17 @@ async function check(page, scene, region) {
     await region.evaluate((element) => element.setAttribute('data-phone-scenes-region', ''));
     splits = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '[data-phone-scenes-region]'));
     problems.push(...splits.map((split) => `splits ${shownSplit(split)}`));
+  }
+  for (const name of scene.unclipped ?? []) {
+    const clipped = await page.getByRole('region', { name, exact: true }).first().evaluate((root) =>
+      [...root.querySelectorAll('*')].filter((element) => {
+        const style = getComputedStyle(element);
+        // A scroll container or a native control scrolls its own content by design.
+        if (/(auto|scroll)/.test(style.overflowX) || element.matches('select, input, textarea')) return false;
+        return element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1 && (element.textContent ?? '').trim();
+      }).filter((element) => ![...element.children].some((child) => child.scrollWidth > child.clientWidth + 1))
+        .map((element) => `${element.tagName.toLowerCase()} "${(element.textContent ?? '').trim().slice(0, 40)}" by ${element.scrollWidth - element.clientWidth}px`));
+    problems.push(...clipped.map((entry) => `clipped in ${name}: ${entry}`));
   }
   const back = page.getByRole('link', { name: /back to|return to|change role|view ship consoles|leave ship|roles/i }).first();
   if (!(await back.count()) || !(await back.isVisible())) problems.push('no visible way back');

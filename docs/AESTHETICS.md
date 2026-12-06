@@ -1174,7 +1174,8 @@ panel and tile insets drop to 8px and its notes stop at 6vw, so FACILITATOR and
 COORDINATION stay whole, and only text that can carry an id (readout values,
 server results) still wraps anywhere. In a role brief the captain's amnesty
 panel's inset stops at its default-text size and its lines at 7vw, so the brief
-never scrolls sideways; a ship's capacity warning wraps under its value (an end-column
+never scrolls sideways, and the small-craft Jump Drive readings (CHARGED THIS
+CYCLE) wrap at their spaces at every size rather than end in an ellipsis; a ship's capacity warning wraps under its value (an end-column
 warning keeps to the right edge, so its touch area and tooltip stay on screen).
 The escape screen's gutters also stop at their default-text size and its title
 stops at 10vw, and in the AEGIS console the jump drive title, its coordinate

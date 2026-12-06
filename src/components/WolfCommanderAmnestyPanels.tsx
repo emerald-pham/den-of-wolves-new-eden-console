@@ -14,6 +14,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import './WolfCommanderAmnestyPanels.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { isOutdatedPrivateView } from '@/lib/clientGuardError';
+import { vesselName } from '@/lib/personName';
 
 const CONDITION_TEXT = 'Surrender by medium jump to 0101.';
 
@@ -78,7 +79,7 @@ function usePrivateAmnestyView(enabled: boolean, reReadOutdated = false) {
 function OfferDetails({ offer }: { readonly offer: WolfAmnestyOfferView }) {
   return (
     <dl className="wolf-amnesty__details">
-      <div><dt>Target ship</dt><dd>{shipName(offer.targetShipId)}</dd></div>
+      <div><dt>Target ship</dt><dd>{vesselName(offer.targetShipId)}</dd></div>
       <div><dt>Condition</dt><dd>{CONDITION_TEXT}</dd></div>
       <div><dt>Response due</dt><dd><time dateTime={offer.responseDeadline}>{formatDeadline(offer.responseDeadline)}</time></dd></div>
       <div><dt>Offer status</dt><dd>{statusLabel(offer)}</dd></div>
@@ -265,7 +266,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
       <header className="wolf-amnesty__header">
         <div><p className="eyebrow">Private ship authority</p><h2 id="wolf-amnesty-captain-title">Wolf amnesty offer</h2></div>
       </header>
-      {loading && <p role="status">Checking for a private offer to {shipName(shipId)}…</p>}
+      {loading && <p role="status">Checking for a private offer to {vesselName(shipId)}…</p>}
       {!loading && !offer && <p className="wolf-amnesty__status" role="status">No private offer is addressed to this ship.</p>}
       {offer && <>
         <p className="wolf-amnesty__copy">The Wolf Commander has made this explicit offer. Your answer records your response only; accepting does not decide the ship's fate.</p>
@@ -374,9 +375,6 @@ function isUnresolved(offer: WolfAmnestyOfferView): boolean {
   return offer.status === 'offered' || offer.status === 'accepted-pending-facilitator';
 }
 
-function shipName(shipId: string): string {
-  return SHIPS.find((ship) => ship.id === shipId)?.name ?? shipId;
-}
 
 function formatDeadline(value: string): string {
   const timestamp = Date.parse(value);
