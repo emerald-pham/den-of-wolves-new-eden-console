@@ -158,3 +158,27 @@ describe('base Capybara Cargo Transfer', () => {
     })).toThrow(/revision.*advance/i);
   });
 });
+
+// #679 round 7: the resolver's own window check follows the hold-aware Coordination rule.
+describe('base Capybara Cargo Transfer during a held Coordination window (#679)', () => {
+  const afterDeadline = Date.parse('2099-09-24T12:25:00.000Z');
+  const held = (remainingMs: unknown) => ({
+    ...base, currentTime: afterDeadline,
+    turnPhase: { ...base.turnPhase, timerPause: { window: 'open', remainingMs, pausedAt: '2099-09-24T12:10:00.000Z' } },
+  });
+
+  it('resolves while a hold keeps time left past the original deadline', () => {
+    expect(resolveBaseCapybaraCargoTransfer(held(300_000))).toMatchObject({ hostShipId: 'aegis', amount: 2 });
+  });
+
+  it('refuses once the held window has no time left', () => {
+    expect(() => resolveBaseCapybaraCargoTransfer(held(0))).toThrow('requires the current live Coordination cycle');
+  });
+
+  it('refuses at the deadline with no hold and when the deadline cannot be read', () => {
+    expect(() => resolveBaseCapybaraCargoTransfer({ ...base, currentTime: Date.parse(base.turnPhase.openAirspaceEndsAt) }))
+      .toThrow('requires the current live Coordination cycle');
+    expect(() => resolveBaseCapybaraCargoTransfer({ ...base, turnPhase: { ...base.turnPhase, openAirspaceEndsAt: 'never' } }))
+      .toThrow();
+  });
+});

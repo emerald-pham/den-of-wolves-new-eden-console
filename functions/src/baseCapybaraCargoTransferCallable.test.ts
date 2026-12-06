@@ -76,6 +76,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 }));
 
 import { transferBaseCapybaraCargo } from './baseCapybaraCargoTransferCallable';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 
 const command = {
   sessionId: 's1', requestId: 'cargo-1', expectedCycle: 4, expectedRevision: 0,
@@ -448,4 +449,11 @@ it('advances the vessel action revision of the cargo host only (#623)', async ()
   (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { aegis: 4, dione: 9 };
   await expect(transferBaseCapybaraCargo.run(request(command))).resolves.toMatchObject({ status: 'committed' });
   expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Base Capybara cargo transfer', mock,
+  run: (data, uid) => transferBaseCapybaraCargo.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

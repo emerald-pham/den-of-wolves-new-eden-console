@@ -50,6 +50,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { repairConsolesFromBlacksmith } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 
 const command = {
   sessionId: 's1', requestId: 'repair-1', expectedControlRevision: 2,
@@ -549,4 +550,11 @@ it('repairs from a Blacksmith docked in the holder\'s own part of a split fleet 
   ], ['icebreaker', 'aegis'], 'icebreaker', 'blacksmith');
   await expect(repairConsolesFromBlacksmith.run(request({ ...command, requestId: 'same-part' })))
     .resolves.toMatchObject({ status: 'committed', hostShipId: 'icebreaker' });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Blacksmith repair', mock,
+  run: (data, uid) => repairConsolesFromBlacksmith.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });
