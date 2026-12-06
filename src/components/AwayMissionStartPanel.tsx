@@ -13,6 +13,8 @@ import {
 } from '@/lib/sessionService';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { fleetGroupPartName } from '@/lib/fleetPartName';
+import { normalizeDisplayName } from '@/lib/displayName';
+import { personName, roleTitle, vesselName } from '@/lib/personName';
 import { turnLimitForSession, turnPhaseState, turnStateForPhaseContext } from '@/lib/turnPhase';
 import type {
   AwayMissionStartSnapshot,
@@ -166,21 +168,34 @@ function isStaleReply(
   );
 }
 
-function receiptDetails(receipt: AwayMissionStartSnapshot): readonly [string, string][] {
+/**
+ * #645 F2: a mission participant by display name and the role they held at the start, never by uid
+ * or role id: "Alice (AEGIS Wing Commander)".
+ */
+function participantLabel(players: readonly Player[], uid: string, roleId: string | undefined): string {
+  const player = players.find((candidate) => candidate.uid === uid);
+  const name = player ? normalizeDisplayName(player.displayName) : undefined;
+  const role = roleTitle(roleId);
+  return name && role ? `${name} (${role})` : name ?? role ?? 'another crew member';
+}
+
+function receiptDetails(receipt: AwayMissionStartSnapshot, players: readonly Player[]): readonly [string, string][] {
+  const label = (uid: string) => participantLabel(players, uid,
+    receipt.inputs.participantSnapshots.find((snapshot) => snapshot.uid === uid)?.roleId);
   const participants = receipt.inputs.participantSnapshots
-    .map(({ uid, roleId }) => `${uid} (${roleId})`)
+    .map(({ uid }) => label(uid))
     .join('; ');
   return [
     ['Source', `${receipt.source.assumptionId} // ${receipt.source.playerGuide} // ${receipt.source.facilitatorGuide} // ${receipt.source.a4CardPack} // ${receipt.source.ruleId}`],
-    ['Inputs', `setup ${receipt.inputs.expectedSetupRevision} // phase ${receipt.inputs.expectedPhaseRevision} // cycle ${receipt.inputs.expectedCycle} // participants ${participants} // Mission Leader ${receipt.inputs.missionLeaderUid}`],
-    ['Available carriers', receipt.inputs.availableCarrierCraftIds.join(', ')],
+    ['Inputs', `setup ${receipt.inputs.expectedSetupRevision} // phase ${receipt.inputs.expectedPhaseRevision} // cycle ${receipt.inputs.expectedCycle} // participants ${participants} // Mission Leader ${label(receipt.inputs.missionLeaderUid)}`],
+    ['Available carriers', receipt.inputs.availableCarrierCraftIds.map(vesselName).join(', ')],
     ['Modifiers', receipt.modifiers.length ? receipt.modifiers.join(', ') : 'None'],
     ['Outcome', receipt.outcome],
     ['State delta', JSON.stringify(receipt.stateDelta)],
     ['Revision state', JSON.stringify(receipt.revisions)],
     ['Replay state', JSON.stringify(receipt.replay)],
     ['Recovery', JSON.stringify(receipt.recovery)],
-    ['Recorded by', `${receipt.actorUid} // ${receipt.instanceId} // request ${receipt.requestId}`],
+    ['Recorded by', `${personName(receipt.actorUid, { players, fallback: 'a facilitator' })} // ${receipt.instanceId} // request ${receipt.requestId}`],
   ];
 }
 
@@ -438,8 +453,7 @@ export default function AwayMissionStartPanel({
                 {' '}// source cycle {selectedOpportunity.sourceCycle}
               </p>
               <p className="gm-console__hint">
-                Newly reached {selectedOpportunity.siteCode} location from {selectedOpportunity.sourceShipId}
-                {' '}({selectedOpportunity.sourceTransitionId}).
+                Newly reached {selectedOpportunity.siteCode} location from {vesselName(selectedOpportunity.sourceShipId)}.
               </p>
               {session?.boaReclamationPending?.[selectedOpportunity.id] === true && (
                 <p className="away-mission-start-panel__boa-pending">
@@ -463,7 +477,7 @@ export default function AwayMissionStartPanel({
                     checked={selectedUids.includes(player.uid)}
                     onChange={(event) => toggleParticipant(player.uid, event.currentTarget.checked)}
                   />
-                  {player.displayName} // {roleId}
+                  {normalizeDisplayName(player.displayName)} // {roleTitle(roleId) ?? 'role unavailable'}
                 </label>
               ))}
               <label className="away-mission-start-panel__leader">
@@ -477,7 +491,7 @@ export default function AwayMissionStartPanel({
                   <option value="">Choose one selected participant</option>
                   {selectedParticipants.map(({ player, roleId }) => (
                     <option key={player.uid} value={player.uid}>
-                      {player.displayName} // {roleId}
+                      {normalizeDisplayName(player.displayName)} // {roleTitle(roleId) ?? 'role unavailable'}
                     </option>
                   ))}
                 </select>
@@ -508,10 +522,10 @@ export default function AwayMissionStartPanel({
                 {partName(receipt.groupId)} // {receipt.chart} {receipt.coordinate} // cycle {receipt.sourceCycle}
               </h4>
               <p className="gm-console__hint">
-                Mission Leader {receipt.missionLeader.uid} ({receipt.missionLeader.roleId}) // {receipt.outcome}
+                Mission Leader {participantLabel(players, receipt.missionLeader.uid, receipt.missionLeader.roleId)} // {receipt.outcome}
               </p>
               <dl>
-                {receiptDetails(receipt).map(([label, value]) => (
+                {receiptDetails(receipt, players).map(([label, value]) => (
                   <div key={label}>
                     <dt>{label}</dt>
                     <dd>{value}</dd>

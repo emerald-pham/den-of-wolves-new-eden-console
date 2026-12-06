@@ -1,12 +1,14 @@
 import { findVessel } from '@/data/ships';
+import { SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import { normalizeDisplayName } from '@/lib/displayName';
 import type { Seat } from '@/types/game';
 
-/** A ship by its printed name ("AEGIS", "Refinery 124"), never by its id (#645). */
+/** A ship or craft by its printed name ("AEGIS", "Refinery 124", "Starlight"), never by its id (#645). */
 export function vesselName(shipId: string | null | undefined): string {
-  return findVessel(shipId ?? undefined)?.name ?? 'a ship';
+  return findVessel(shipId ?? undefined)?.name
+    ?? SHUTTLECRAFT.find((craft) => craft.id === shipId)?.name ?? 'a ship';
 }
 
 /**
