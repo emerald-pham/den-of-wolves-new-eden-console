@@ -861,3 +861,22 @@ it('shows no closed-window notice beside the retry of a pending jump after an ea
   expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
   expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
 });
+
+// #617 round 7: while a pending ordinary jump keeps its retry open, the failure-based emergency jump
+// is still closed by the window, so it says why beside itself without the general notice.
+const EMERGENCY_CLOSED_NOTICE = 'Coordination window closed // An emergency jump after a failed jump is only available during Coordination Phase. Wait for the next cycle.';
+it('says why the failure-based emergency jump is closed beside the retry of a pending jump (#617)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /^jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
+  const emergency = screen.getByRole('button', { name: /emergency jump to 1000/i });
+  expect(emergency).toBeDisabled();
+  expect(screen.getByText(EMERGENCY_CLOSED_NOTICE)).toBeVisible();
+  expect(emergency).toHaveAccessibleDescription(new RegExp(EMERGENCY_CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
