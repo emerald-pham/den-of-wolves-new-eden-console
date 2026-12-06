@@ -35,7 +35,7 @@ describe('craft-specific private guidance', () => {
     expect(help?.combatRules).toEqual(expect.arrayContaining([
       expect.stringMatching(/shift one hostile ship/i),
       expect.stringMatching(/roll up to one die per fighter/i),
-      expect.stringMatching(/destroyed for each roll of 1 or 2/i),
+      expect.stringMatching(/every 1 or 2 rolled destroys one fighter/i),
     ]));
     expect(help?.actionRules).toEqual(expect.arrayContaining([
       expect.stringMatching(/charged, undamaged bay/i),
@@ -53,7 +53,7 @@ describe('craft-specific private guidance', () => {
       phaseRules: ['Away mission', 'Wolf attack'],
     });
     expect(help?.missionRules).toEqual([
-      'Participate in Away Missions without a Fighter Bay charge, adding +2 to search & rescue and +1 to salvage checks.',
+      'Participate in Away Missions without a Fighter Bay charge; the wing gives search & rescue checks +2 and salvage checks +1.',
     ]);
     expect(help?.actionRules).toEqual(expect.arrayContaining([
       expect.stringMatching(/launch during Wolf attack/i),
@@ -69,7 +69,7 @@ describe('craft-specific private guidance', () => {
 
     expect(chepu?.missionRules).toBeUndefined();
     expect(fighterWing?.missionRules).toEqual([
-      'Participate in Away Missions without a Fighter Bay charge, adding +2 to search & rescue and +1 to salvage checks.',
+      'Participate in Away Missions without a Fighter Bay charge; the wing gives search & rescue checks +2 and salvage checks +1.',
     ]);
   });
 

@@ -549,7 +549,7 @@ it('returns a Union engineer from Wobbly to the paired engineering console', asy
   expect(screen.getByRole('heading', { name: /u\.s\. wobbly/i })).toBeInTheDocument();
   expect(screen.getByText(/security teams, strytium ore, fuel, food, water, and materials/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Recharge' })).toBeInTheDocument();
-  expect(screen.getByText(/when fuelled, charge one console each coordination phase/i)).toBeInTheDocument();
+  expect(screen.getByText(/when fuelled, charge one console per coordination phase/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
   const back = screen.getByRole('link', { name: /back to joint engineering union/i });
   expect(back).toHaveAttribute('href', '/union/roles/joint-engineering-quellon-refinery');
@@ -826,7 +826,7 @@ it('opens a printed shipboard shuttle for its owning role and returns by keyboar
   );
   expect(screen.getByRole('heading', { name: 'Scout system' })).toBeInTheDocument();
   expect(screen.getByText('Food and water only')).toBeInTheDocument();
-  expect(screen.getByText(/one system within 3 jumps of Quellon/i)).toBeInTheDocument();
+  expect(screen.getByText(/one system no more than 3 jumps from Quellon/i)).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*roll 2d6.*food.*water/i)).toBeInTheDocument();
   expect(screen.getByText(/\+3 to exploration and \+1 to mining checks/i)).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Press dispatch desk' })).not.toBeInTheDocument();
@@ -1567,7 +1567,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
   );
   expect(screen.getByText(/one system each cycle.*regardless of range/i)).toBeInTheDocument();
   expect(screen.getByText(/up to 2 consoles per cycle.*target ship.*material cost.*fuelled.*2 additional/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3 to science checks/i)).toBeInTheDocument();
+  expect(screen.getByText(/\+3 to any science check/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
   expect(await screen.findByRole('region', { name: 'Endeavour research controls' })).toBeVisible();
   expect(await screen.findByRole('region', { name: 'Endeavour field-upgrade purchase controls' })).toBeVisible();
@@ -1616,7 +1616,7 @@ it('opens Condor on the Quellon Engineer route with its recharge and cargo envel
   expect(screen.getByRole('heading', { name: 'Recharge' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*charge one console.*immediate maintenance effect resolves immediately/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
-  expect(screen.getByText(/docked ship.*security teams.*repel boarders/i)).toBeInTheDocument();
+  expect(screen.getByText(/host ship.*security teams.*boarding defence/i)).toBeInTheDocument();
 
   const back = screen.getByRole('link', { name: /back to quellon engineer console/i });
   back.focus();
@@ -1650,11 +1650,11 @@ it('opens Maliades on its Dione Engineer route and returns by keyboard', async (
     /docked.*dione/i,
   );
   expect(screen.getByRole('heading', { name: 'Damage capacity' })).toBeInTheDocument();
-  expect(screen.getByText(/up to 3 damage.*destroyed.*fuelled.*1 material per damage/i)).toBeInTheDocument();
+  expect(screen.getByText(/up to 3 damage.*destroyed.*fuelled.*1 material per point/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Medium range' })).toBeInTheDocument();
-  expect(screen.getByText(/1s and 6s wrap.*up to 1 die.*4\+/i)).toBeInTheDocument();
+  expect(screen.getByText(/1 and 6 wrapping.*up to 1 die.*4\+/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Short range' })).toBeInTheDocument();
-  expect(screen.getByText(/up to 2 dice.*2\+.*different targets/i)).toBeInTheDocument();
+  expect(screen.getByText(/up to 2 dice.*2\+.*different target/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
   const back = screen.getByRole('link', { name: /back to dione engineer console/i });
   expect(back).toHaveClass('ship-console__back', 'cic-text-button');
@@ -1694,7 +1694,7 @@ it('opens Blacksmith on its Icebreaker Engineer route with its repair and cargo 
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i))
+  expect(screen.getByText(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
@@ -2174,7 +2174,7 @@ it('opens Philia on its Dione Engineer route with its repair and cargo envelope'
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i))
+  expect(screen.getByText(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
@@ -2214,9 +2214,9 @@ it('opens Pallas on its Executive Officer route with its security and boarding e
   expect(screen.getByText('Security teams only')).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Cargo transfer' })).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
-  expect(screen.getByText(/security teams.*defend.*reroll up to 3 boarding dice/i)).toBeInTheDocument();
+  expect(screen.getByText(/defend with this craft’s security teams.*reroll up to 3 boarding dice/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled redeployment' })).toBeInTheDocument();
-  expect(screen.getByText(/fuelled.*chosen ship.*start of the Boarding Action step/i)).toBeInTheDocument();
+  expect(screen.getByText(/fuelled.*chosen ship.*Boarding Action step begins/i)).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Press dispatch desk' })).not.toBeInTheDocument();
 });
 
@@ -2248,11 +2248,11 @@ it('opens Chepu on its PDF Colonel route with its security and boarding envelope
   expect(screen.getByText('Fuelled this cycle')).toBeInTheDocument();
   expect(screen.getByText('Security teams only')).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Cargo transfer' })).toBeInTheDocument();
-  expect(screen.getByText(/security teams.*to and from ships.*Chepu.*docked/i)).toBeInTheDocument();
+  expect(screen.getByText(/security teams between the Chepu and its docked host ship/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
-  expect(screen.getByText(/docked ship.*security teams.*repel boarders/i)).toBeInTheDocument();
+  expect(screen.getByText(/host ship.*security teams.*boarding defence/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled redeployment' })).toBeInTheDocument();
-  expect(screen.getByText(/fuelled.*chosen ship.*start of the Boarding Action step/i)).toBeInTheDocument();
+  expect(screen.getByText(/fuelled.*chosen ship.*Boarding Action step begins/i)).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chepu operational procedures' }))
     .not.toHaveTextContent(/away mission|search\s*&\s*rescue|salvage/i);
 

@@ -28,7 +28,7 @@ export default defineShuttle({
     {
       name: 'Repair',
       phase: 'Coordination',
-      effect: 'Repair up to 2 consoles on one ship for 4 materials each, or damage a console with a ship player’s permission to gain 3 materials.',
+      effect: 'Repair up to 2 consoles on one ship at 4 materials per console, or, with a ship player’s permission, damage one console to gain 3 materials.',
     },
     {
       name: 'Fuelled repair',
@@ -38,7 +38,7 @@ export default defineShuttle({
     {
       name: 'Boarding defence',
       phase: 'Wolf attack',
-      effect: 'The docked ship may use its security teams to help repel boarders.',
+      effect: 'The host ship can add this craft’s security teams to its boarding defence.',
     },
   ],
 });

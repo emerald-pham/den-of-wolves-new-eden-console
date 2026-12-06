@@ -95,7 +95,7 @@ function aegisFighterWingHelp(craft: AegisCraft): CraftHelp {
 function pdfFighterWingHelp(): CraftHelp {
   const craft = PDF_ESCORT_FIGHTER_WING;
   const missionRules = [
-    `Participate in Away Missions without a ${PDF_FIGHTER_WING_SYSTEM.name} charge, adding +${craft.mission.bonuses.searchAndRescue} to search & rescue and +${craft.mission.bonuses.salvage} to salvage checks.`,
+    `Participate in Away Missions without a ${PDF_FIGHTER_WING_SYSTEM.name} charge; the wing gives search & rescue checks +${craft.mission.bonuses.searchAndRescue} and salvage checks +${craft.mission.bonuses.salvage}.`,
   ];
   const actionRules = [
     `Launch during ${craft.launch.phase} when the ${PDF_FIGHTER_WING_SYSTEM.name} is charged and undamaged.`,

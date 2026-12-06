@@ -596,7 +596,7 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
 
   const workspace = screen.getByRole('region', { name: 'Vulcan Captain workspace' });
   expect(within(workspace).getByRole('heading', { name: 'Additional Labour' })).toBeVisible();
-  expect(within(workspace).getByText(/roll two dice at Medium and Short range/i)).toBeVisible();
+  expect(within(workspace).getByText(/roll two dice at Medium range and two at Short range/i)).toBeVisible();
   expect(within(workspace).getByLabelText('Additional Labour procedure')).toHaveTextContent('Charged');
   await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
   await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');

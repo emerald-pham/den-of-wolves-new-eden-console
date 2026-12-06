@@ -23,7 +23,7 @@ export default defineShuttle({
     {
       name: 'Boarding defence',
       phase: 'Wolf attack',
-      effect: 'The docked ship may use its security teams to help repel boarders.',
+      effect: 'The host ship can add this craft’s security teams to its boarding defence.',
     },
   ],
 });

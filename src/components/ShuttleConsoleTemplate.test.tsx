@@ -79,7 +79,7 @@ it('renders a printed shuttle’s operational sheet through the shared ship work
   expect(workspace).toHaveClass('shuttle-console__workspace');
   expect(within(workspace).getByRole('heading', { name: /hummingbird operations/i })).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Scout system' })).toBeInTheDocument();
-  expect(within(workspace).getByText(/within 3 jumps of quellon/i)).toBeInTheDocument();
+  expect(within(workspace).getByText(/no more than 3 jumps from quellon/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/resource harvesting/i)).toBeInTheDocument();
   expect(within(workspace).getAllByText('Airspace open')).toHaveLength(2);
   expect(within(workspace).getByText('Fuelled this cycle')).toBeInTheDocument();

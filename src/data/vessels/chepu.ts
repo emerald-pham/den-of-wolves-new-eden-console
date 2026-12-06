@@ -21,17 +21,17 @@ export default defineShuttle({
     {
       name: 'Cargo transfer',
       phase: 'Coordination',
-      effect: 'Transfer security teams to and from ships where the Chepu is docked.',
+      effect: 'Move security teams between the Chepu and its docked host ship.',
     },
     {
       name: 'Boarding defence',
       phase: 'Wolf attack',
-      effect: 'The docked ship may use its security teams to help repel boarders.',
+      effect: 'The host ship can add this craft’s security teams to its boarding defence.',
     },
     {
       name: 'Fuelled redeployment',
       phase: 'Wolf attack',
-      effect: 'When fuelled, move to a chosen ship at the start of the Boarding Action step.',
+      effect: 'When fuelled, relocate to a chosen ship as the Boarding Action step begins.',
     },
   ],
 });

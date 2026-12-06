@@ -952,7 +952,7 @@ it.each([
 
   expect(screen.getByRole('heading', { name: 'AEGIS' })).toBeInTheDocument();
   const vesselType = screen.getByText('Battleship / carrier');
-  const description = screen.getByText(/main protector of the survivor fleet/i);
+  const description = screen.getByText(/chief guardian, armed with weapon batteries/i);
   const roleLabel = screen.getByText('Role assignment');
   const renderedRole = screen.getByText(roleName);
   expect(roleLabel.tagName).toBe('DT');
@@ -1714,7 +1714,7 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   expect(within(workspace).getByText(/medium range/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/damage on 5\+/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/short range/i)).toBeInTheDocument();
-  expect(within(workspace).getByText(/damage on 3\+.*fighter is destroyed.*1 or 2/i)).toBeInTheDocument();
+  expect(within(workspace).getByText(/damage on 3\+.*every 1 or 2 rolled destroys one fighter/i)).toBeInTheDocument();
   expect(within(workspace).queryByText(/command and control|missile launchers|point defence|pallas/i))
     .not.toBeInTheDocument();
 
