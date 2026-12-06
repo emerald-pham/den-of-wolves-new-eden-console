@@ -1,5 +1,6 @@
 import { findVessel } from '@/data/ships';
 import { SHUTTLECRAFT } from '@/data/shuttles';
+import { VULCAN_LABOUR_TARGETS } from '@/data/vulcanLabour';
 import { findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import { normalizeDisplayName } from '@/lib/displayName';
@@ -9,6 +10,15 @@ import type { Seat } from '@/types/game';
 export function vesselName(shipId: string | null | undefined): string {
   return findVessel(shipId ?? undefined)?.name
     ?? SHUTTLECRAFT.find((craft) => craft.id === shipId)?.name ?? 'a ship';
+}
+
+/**
+ * A ship's console by its printed name ("Jump Drive"), never its id (#645). Damage cards can name
+ * consoles a ship's own list leaves out, so the printed labour targets are read too.
+ */
+export function shipSystemName(shipId: string | null | undefined, systemId: string): string {
+  return findVessel(shipId ?? undefined)?.systems?.find((system) => system.id === systemId)?.name
+    ?? VULCAN_LABOUR_TARGETS[shipId ?? '']?.find((target) => target.id === systemId)?.name ?? 'an unlisted console';
 }
 
 /**
