@@ -4771,6 +4771,25 @@ it('#596 reads docked craft teams in the boarding choice and commits teams from 
   expect(commit).toHaveBeenCalledWith(expect.objectContaining({ securityTeams: 2, craftSecurityTeams: { philia: 1 } }));
 });
 
+// #596 round 2 (review N1): the crew is told when the craft records cannot be read.
+it('#596 reads the notice that the craft records cannot be read, and refuses any other value for it', async () => {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ ...session, phase: 'active' as const } as never,
+    { ...player, role: 'player' as const, activeConsoleRoleId: 'aegis-command' } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const view = {
+    type: 'wolf-boarding-defence-choice-view', sessionId: 's1', turn: 1, revision: 12,
+    targetShipId: 'aegis', boardingParties: 3, availableSecurityTeams: 4, craftSecurityTeamsUnavailable: true,
+    choiceStatus: 'pending', deadlineAt: '2026-10-03T12:10:00.000Z',
+  };
+  vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: view }) as never);
+  await expect(getWolfBoardingDefenceChoice()).resolves.toEqual(view);
+
+  vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: { ...view, craftSecurityTeamsUnavailable: false } }) as never);
+  await expect(getWolfBoardingDefenceChoice()).rejects.toThrow();
+});
+
 it('#596 refuses a boarding defence receipt whose craft teams differ from the ones sent', async () => {
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({ ...session, phase: 'active' as const } as never,

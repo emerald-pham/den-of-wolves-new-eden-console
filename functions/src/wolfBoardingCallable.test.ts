@@ -2693,4 +2693,31 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       .resolves.toMatchObject({ status: 'committed', craftSecurityTeams: { philia: 3 } });
     expect(cargo('philia')).toEqual({ securityTeams: 0, food: 1 });
   });
+
+  // Round 2 (review N1): a crew offered only the ship's own teams because the craft records cannot be read is
+  // told why, and a commit naming a craft's teams says the same.
+  it('tells the crew the craft records cannot be read when a craft docked at the ship carries teams', async () => {
+    dockedCraftFixture();
+    testState.documents.delete(manifestPath);
+    await skipCommanderAndRelocation();
+
+    const view = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'));
+
+    expect(view).toMatchObject({ availableSecurityTeams: 4, craftSecurityTeamsUnavailable: true });
+    expect(view).not.toHaveProperty('dockedCraftSecurityTeams');
+    const before = snapshotDocs();
+    await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/craft records cannot be read/i) });
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('says nothing about craft records when no craft docked at the ship carries teams', async () => {
+    dockedCraftFixture('dione');
+    testState.documents.delete(manifestPath);
+    await skipCommanderAndRelocation();
+
+    const view = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'));
+
+    expect(view).not.toHaveProperty('craftSecurityTeamsUnavailable');
+  });
 });

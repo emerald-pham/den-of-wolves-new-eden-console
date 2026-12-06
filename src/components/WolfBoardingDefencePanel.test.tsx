@@ -129,3 +129,12 @@ it('#596 says teams kept aboard a docked craft stay out of the fight, and where 
   expect(screen.getByText(/teams kept aboard a docked craft stay out of the fight\. front-line losses from the rosal militia leader fall on the aegis’s own teams first, then on the craft teams committed\./i))
     .toBeInTheDocument();
 });
+
+// #596 round 2 (review N1): only the ship's own teams are offered while the craft records cannot be read.
+it('#596 tells the crew why no docked craft teams are offered while the craft records cannot be read', () => {
+  render(<WolfBoardingDefencePanelView onChoose={vi.fn()} view={{ ...pending, availableSecurityTeams: 4,
+    craftSecurityTeamsUnavailable: true }} />);
+
+  expect(screen.getByText(/the craft records cannot be read right now, so only the aegis’s own security teams are offered\./i))
+    .toBeInTheDocument();
+});
