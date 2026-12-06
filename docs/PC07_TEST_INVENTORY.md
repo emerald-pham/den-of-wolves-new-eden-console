@@ -1112,7 +1112,7 @@ Changed cases:
 
 ### src/components/FleetGroupPanelRenderStability.test.tsx
 
-Bound the real component with a Profiler guard so an optional-data render loop fails quickly instead of hanging the test worker. Preserve usable Send group note and a small render count.
+Bound the real component with a Profiler guard so an optional-data render loop fails quickly instead of hanging the test worker. Preserve usable Send note and a small render count.
 
 New cases:
 
