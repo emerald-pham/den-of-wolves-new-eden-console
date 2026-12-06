@@ -2825,4 +2825,25 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(shipTeams('aegis')).toBe(1);
     expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
   });
+
+  // #596 round 3 (review R2-S2), a guard of the 596-A8 reading: the Militia Leader counts the ship's own teams,
+  // committed or kept aboard, and the front line takes the kept-aboard ship teams, never a craft's kept-back teams.
+  it('counts the ship\'s own kept-aboard teams for the Militia and loses them at the front line, leaving a kept-back craft whole', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    aegisOwnTeams(2);
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ securityTeams: 1, craftSecurityTeams: {} }), 'xo-1'));
+    expect(await militiaView()).toMatchObject({ availableSecurityTeams: 2, maxFrontLineDice: 2 });
+    await militiaRisk(2);
+    nextDice(1, 1, 1);
+    await lifecycle();
+    await passBoardingRerolls();
+    await lifecycle();
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved',
+      calculationReceipt: { boarding: [{ securityCasualties: 2 }] } });
+    expect(shipTeams('aegis')).toBe(0);
+    expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
+  });
 });
