@@ -479,3 +479,30 @@ it('leaves an engineering dismantling apply untimed, as the server does (#679)',
   expect(await within(panel).findByRole('button', { name: /apply consented dismantling/i })).toBeEnabled();
   expect(within(panel).queryByText(/Coordination window closed/)).not.toBeInTheDocument();
 });
+
+it('closes the Macaw apply control with its reason when the deadline passes while it is shown (#679)', () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    vi.setSystemTime(Date.parse(liveCoordination.openAirspaceEndsAt) - 1_000);
+    const panel = renderConsentedMacaw(liveCoordination);
+    const apply = within(panel).getByRole('button', { name: /apply consented dismantling/i });
+    expect(apply).toBeEnabled();
+
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(apply).toBeDisabled();
+    expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('closes the Macaw apply control with its reason when the phase belongs to another cycle (#679)', async () => {
+  const panel = renderConsentedMacaw(liveCoordination);
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, currentTurn: 4,
+  } as GameSession));
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
+});
