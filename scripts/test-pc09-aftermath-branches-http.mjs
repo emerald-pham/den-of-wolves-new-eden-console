@@ -6,10 +6,11 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
-import { DicePreconditionMiss, retryOnDicePreconditionMiss } from './dice-precondition-retry.mjs';
+import { DicePreconditionMiss, retryOnDicePreconditionMiss, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const evidencePath = process.env.PC09_AFTER_BRANCH_EVIDENCE_PATH ?? '/tmp/pc09-aftermath-row4.json';
+const aftermathDirectory = join(dirname(evidencePath), basename(evidencePath, '.json'));
 const requiredBranches = (process.env.PC09_AFTER_BRANCHES ??
   'doctor,warrior-salvage,macaw-scrap,boa-scrap,macaw-repair,press-publication,member-audience,fighter-build')
   .split(',').map((branch) => branch.trim()).filter(Boolean);
@@ -447,7 +448,7 @@ async function attemptRun(attemptNumber) {
     requiredBranches };
   let aftermath;
   try {
-    aftermath = await runPc09AftermathProof(f,{directory:join(dirname(evidencePath),basename(evidencePath,'.json')),finalState,actorAllocations:branchActors,
+    aftermath = await runPc09AftermathProof(f,{directory:aftermathDirectory,finalState,actorAllocations:branchActors,
       advanceNextTeam:async({attackTurn:completedTurn})=>{
         await command(f.gm,'advanceTurn',{instanceId:f.instanceId,requestId:randomUUID(),expectedTurn:completedTurn,overridePhaseTimer:true});
         const next=(await f.session.get()).data();
@@ -492,8 +493,11 @@ async function attemptRun(attemptNumber) {
 try {
   const { result: proof, attempts } = await retryOnDicePreconditionMiss({
     label: 'PC09 aftermath branches', maxAttempts: MAX_ATTEMPTS, attempt: attemptRun,
-    onMiss: ({ attempt, precondition }) => console.log(
-      `PC09 aftermath attempt ${attempt} of ${MAX_ATTEMPTS}: precondition not met (${precondition}); starting a fresh session.`),
+    onMiss: async ({ attempt, precondition }) => {
+      // The missed attempt's blocked proof moves aside, so the passing proof never sits beside it.
+      await supersedeAttemptArtifacts({ directory: aftermathDirectory, attempt });
+      console.log(`PC09 aftermath attempt ${attempt} of ${MAX_ATTEMPTS}: precondition not met (${precondition}); starting a fresh session.`);
+    },
   });
   proof.attempts = attempts;
   await mkdir(dirname(evidencePath),{recursive:true});
