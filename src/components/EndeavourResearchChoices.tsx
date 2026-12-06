@@ -76,7 +76,7 @@ export default function EndeavourResearchChoices({
     {!loading && !workspace && !error && !waitingForLive && <p>Research state is not available.</p>}
     {!loading && !workspace && error && !waitingForLive && <div className="console-workspace__actions">{refresh}</div>}
     {workspace && <>
-      <ul aria-label="Research progress">
+      <ul className="endeavour-research-panel__progress" aria-label="Research progress">
         {workspace.tracks.map((track) => {
           const used = chosenTracks.has(track.trackId);
           const status = track.complete ? 'Research complete.'

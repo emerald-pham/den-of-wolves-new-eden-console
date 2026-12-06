@@ -16,6 +16,15 @@
   margin-top: 0.75rem;
 }
 
+/* Issue 682, round 2: on a narrow screen the browser's fixed 40px list indent left a research item
+   narrower than one cost word at 200% text, so "materials." broke inside the word. The indent is
+   capped there, as the away-mission result's is, so each item keeps its words whole. */
+@media (max-width: 42rem) {
+  .endeavour-research-panel__progress {
+    padding-inline-start: min(1.25rem, 20px);
+  }
+}
+
 .endeavour-research-panel .cic-action-button {
   min-height: 44px;
   max-width: 100%;
