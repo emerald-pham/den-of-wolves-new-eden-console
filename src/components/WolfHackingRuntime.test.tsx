@@ -75,7 +75,7 @@ it('keeps committed GM alerts visible and queues each until the exact clue instr
   render(<WolfHackingRuntime />);
   expect(subscribeGmWolfHackingAlerts).toHaveBeenCalledWith('s1', expect.any(Function));
   const first = consoleAlert('alert-1', 'Nothing.');
-  const second = consoleAlert('alert-2', 'Point out the wolf activity to someone.');
+  const second = consoleAlert('alert-2', 'Tell someone a Wolf was behind this.');
   act(() => gmListener?.([first, second]));
   expect(screen.getByText('Wolf sabotage committed')).toBeInTheDocument();
   expect(screen.getByText('Console sabotage damaged the Reactor on Dione.')).toBeInTheDocument();
@@ -84,7 +84,7 @@ it('keeps committed GM alerts visible and queues each until the exact clue instr
 
   fireEvent.click(screen.getByRole('button', { name: 'Acknowledge alert and clue instruction handled' }));
   expect(acknowledgeWolfHackingAlert).toHaveBeenCalledWith(first);
-  expect(await screen.findByText('Point out the wolf activity to someone.')).toBeInTheDocument();
+  expect(await screen.findByText('Tell someone a Wolf was behind this.')).toBeInTheDocument();
   expect(screen.getByText('1 / 1 pending')).toBeInTheDocument();
   act(() => gmListener?.([first, second]));
   expect(screen.queryByText('Nothing.')).not.toBeInTheDocument();
