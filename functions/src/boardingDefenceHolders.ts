@@ -1,3 +1,5 @@
+import { FLEET_SHIP_NAMES } from './shipConfetti';
+
 /**
  * #596 (596-A6): which holder loses each boarding Security Team.
  *
@@ -58,4 +60,84 @@ export function boardingTeamLossesByHolder(input: Readonly<{
     throw new Error('The boarding losses by holder do not match the boarding receipt.');
   }
   return Object.freeze(losses);
+}
+
+/** #596 round 2 (review S4a): the printed names of the craft whose teams may defend their host. */
+export const BOARDING_SUPPORT_CRAFT_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  ally: 'U.S. Ally', 'black-sheep': 'R.S.S. Black Sheep', blacksmith: 'C.S.S. Blacksmith', chacau: 'G.S. Chacau',
+  chepu: 'P.D.S. Chepu', condor: 'P.S. Condor', macaw: 'S.A.N.S. Macaw', pallas: 'I.C.S.S. Pallas',
+  philia: 'F.S. Philia', wobbly: 'U.S. Wobbly',
+});
+
+const SHIP_NAMES: Readonly<Record<string, string>> = FLEET_SHIP_NAMES;
+
+/** The rolled dice's teams per holder, one or two dice each; null when the dice do not match the teams. */
+function teamDice(holders: readonly BoardingTeamHolder[], rolls: readonly number[], frontLineDice: number) {
+  const committedTotal = holders.reduce((sum, { committed }) => sum + committed, 0);
+  const teamRollCount = rolls.length - frontLineDice;
+  const diceCount = committedTotal === 0 ? 1 : teamRollCount / committedTotal;
+  if (frontLineDice < 0 || teamRollCount < 0 ||
+      (committedTotal === 0 ? teamRollCount !== 0 : diceCount !== 1 && diceCount !== 2)) {
+    throw new Error('The boarding dice do not match the committed teams.');
+  }
+  return { diceCount, teamRollCount };
+}
+
+/**
+ * #596 round 2 (review S4a): the holder of each boarding die, in roll order: each committed team's die (or
+ * both Militia dice) under its holder, then `front-line` for each of the Militia Leader's front-line dice.
+ */
+export function boardingDieHolders(input: Readonly<{
+  holders: readonly BoardingTeamHolder[]; rolls: readonly number[]; frontLineDice: number;
+}>): readonly string[] {
+  const { diceCount, teamRollCount } = teamDice(input.holders, input.rolls, input.frontLineDice);
+  return [
+    ...input.holders.flatMap(({ holder, committed }) => Array.from({ length: committed * diceCount }, () => holder)),
+    ...Array.from({ length: input.rolls.length - teamRollCount }, () => 'front-line'),
+  ];
+}
+
+/**
+ * #596 round 2 (review S4a): one attack result line per holder that defended or lost a team, naming its dice
+ * and its losses, then one for the Militia front line's dice. A line too long for the attack results drops
+ * its dice and keeps its losses.
+ */
+export function boardingHolderLines(input: Readonly<{
+  shipId: string; holders: readonly BoardingTeamHolder[]; rolls: readonly number[]; frontLineDice: number;
+  /** Each holder's losses, as `boardingTeamLossesByHolder` gives them. */
+  losses: Readonly<Record<string, number>>;
+}>): readonly Readonly<{ holder: string; lost: number; effect: string }>[] {
+  const { holders, rolls, frontLineDice, losses } = input;
+  const { diceCount } = teamDice(holders, rolls, frontLineDice);
+  const shipName = SHIP_NAMES[input.shipId] ?? input.shipId;
+  const faces = (values: readonly number[], perTeam: number) => {
+    const groups = Array.from({ length: values.length / perTeam }, (_, index) =>
+      values.slice(index * perTeam, (index + 1) * perTeam).join(' and '));
+    return `${values.length === 1 ? 'die' : 'dice'} ${groups.join(', ')}`;
+  };
+  const lines: Array<Readonly<{ holder: string; lost: number; effect: string }>> = [];
+  let die = 0;
+  for (const { holder, committed } of holders) {
+    const own = rolls.slice(die, die + committed * diceCount);
+    die += committed * diceCount;
+    const lost = losses[holder] ?? 0;
+    if (committed === 0 && lost === 0) continue;
+    const ownLost = Array.from({ length: committed }, (_, team) =>
+      own.slice(team * diceCount, (team + 1) * diceCount).includes(1)).filter(Boolean).length;
+    const name = holder === 'ship' ? shipName
+      : `${BOARDING_SUPPORT_CRAFT_NAMES[holder] ?? holder}, docked at the ${shipName}`;
+    const teams = committed === 0 ? 'no Security Teams defended'
+      : `${committed} Security Team${committed === 1 ? '' : 's'} defended`;
+    const frontLineLost = lost - ownLost;
+    const lostText = (lost === 0 ? 'none lost' : `${lost} lost`) +
+      (frontLineLost > 0 ? ` (${frontLineLost} to the Militia front line)` : '');
+    const withDice = committed === 0 ? `${name}: ${teams}; ${lostText}`
+      : `${name}: ${teams}, ${faces(own, diceCount)}; ${lostText}`;
+    lines.push({ holder, lost, effect: withDice.length <= 160 ? withDice : `${name}: ${teams}; ${lostText}` });
+  }
+  if (frontLineDice > 0) {
+    lines.push({ holder: 'front-line', lost: 0,
+      effect: `Rosal Militia Leader front line: ${faces(rolls.slice(rolls.length - frontLineDice), 1)}` });
+  }
+  return lines;
 }

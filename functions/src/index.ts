@@ -95,7 +95,9 @@ import { createAwayMissionLifecycleCallables } from './awayMissionLifecycleCalla
 import { deriveAwayMissionParticipantCraftSnapshots } from './awayMissionCraftSnapshot';
 import { createPermissionedDismantlingCallables } from './permissionedDismantlingCallable';
 import { boardingSecurityTeamAuthorityForSession, createBoardingSecurityTeamCallable } from './boardingSecurityTeamCallable';
-import { boardingTeamLossesByHolder } from './boardingDefenceHolders';
+import {
+  BOARDING_SUPPORT_CRAFT_NAMES, boardingDieHolders, boardingHolderLines, boardingTeamLossesByHolder,
+} from './boardingDefenceHolders';
 import { createVoyage33MovementCallables } from './voyage33MovementCallable';
 import {
   followVoyage33HostMovement,
@@ -30836,6 +30838,8 @@ async function reconcileWolfAttackBoardingSteps(
   const currentResources = session.get('shipResources');
   const boardingByTarget = new Map(receipt.boarding.map((entry) => [entry.target, entry]));
   const nextCraftTeams: Record<string, number> = {};
+  const boardingTeamHolders: Record<string, { dice: string[]; losses: Record<string, number> }> = {};
+  const holderLines: Array<Readonly<{ target: string; holder: string; lost: number; effect: string }>> = [];
   // #596 review M1 and M2: a boarding whose losses cannot be taken from the current ledgers shows the
   // facilitator why, keeping the damage already drawn, instead of returning silently.
   const drawnReceipt = receipt;
@@ -30900,6 +30904,15 @@ async function reconcileWolfAttackBoardingSteps(
       nextResources[target] = (available as number) + split.shipSecurityTeams - losses.ship!;
       for (const [shuttleId, committed] of Object.entries(split.craftSecurityTeams)) {
         nextCraftTeams[shuttleId] = craftLedgers[shuttleId]! + committed - losses[shuttleId]!;
+      }
+      // #596 round 2 (review S4a): with craft teams in the defence, the table reads each holder's dice and losses.
+      if (Object.keys(split.craftSecurityTeams).length > 0) {
+        const holders = [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: available as number },
+          ...Object.keys(split.craftSecurityTeams).sort().map((shuttleId) => ({ holder: shuttleId,
+            committed: split.craftSecurityTeams[shuttleId]!, heldBack: 0 }))];
+        const dice = { holders, rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0 };
+        boardingTeamHolders[target] = { dice: [...boardingDieHolders(dice)], losses: { ...losses } };
+        holderLines.push(...boardingHolderLines({ ...dice, shipId: target, losses }).map((line) => ({ target, ...line })));
       }
     }
   }
@@ -31056,6 +31069,17 @@ async function reconcileWolfAttackBoardingSteps(
       }, serverTime: committedAt,
     });
   }
+  for (const line of holderLines) {
+    memberResults.push({
+      status: 'committed', range: 'boarding', sourceId: `boarding-holder-${line.holder === 'ship' ? line.target : line.holder}`,
+      targetId: line.target, bearing: null,
+      contactReference: line.holder === 'front-line' ? 'Rosal Militia Leader'
+        : `${line.holder === 'ship' ? wolfBoardingShipName(line.target)
+          : BOARDING_SUPPORT_CRAFT_NAMES[line.holder] ?? line.holder} Security Teams`,
+      effect: line.effect, outcome: line.holder === 'front-line' ? {} : { securityCasualties: line.lost },
+      serverTime: committedAt,
+    });
+  }
   for (const result of receipt.fleetDamage) {
     const beforePopulation = isRecord(survivors)
       ? populationForShip(result.target, survivors as Record<string, number>) ?? result.population : result.population;
@@ -31105,6 +31129,7 @@ async function reconcileWolfAttackBoardingSteps(
     finalizationRevision: nextRevision, postFinalizationRevision: 0,
     airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
     calculationReceipt: receipt, memberResults, resolvedAt: committedAt,
+    ...(Object.keys(boardingTeamHolders).length > 0 ? { boardingTeamHolders } : {}),
     finalizationRequestId: `wolf-final-${attackId}`,
     updatedAt: FieldValue.serverTimestamp(),
   };
@@ -31336,6 +31361,7 @@ async function reconcileWolfAttackBoardingSteps(
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-finalized-${turn}`), {
     type: 'wolf-attack-finalization', turn, revision: nextRevision, actorUid: 'server',
     attackId, requestId: `wolf-final-${attackId}`, receipt,
+    ...(Object.keys(boardingTeamHolders).length > 0 ? { boardingTeamHolders } : {}),
     attackNumber,
     survivingWolfShips: receipt.survivingWolfShips,
     ...(pStationSequence ? { pStationSequence } : {}),
