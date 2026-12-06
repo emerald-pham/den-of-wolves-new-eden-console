@@ -6028,9 +6028,9 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
     }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
   });
 
-  it('leaves the failure-based emergency jump unchanged after the deadline', async () => {
-    aegisPlayer();
-    at('2026-09-06T12:25:00.000Z');
+  // Review S3: the failure-based emergency jump needs no facilitator offer, and a
+  // player can set up the failure on purpose, so a player's closes with the window.
+  function currentFuelShortage(): void {
     mock.jumpStates = { aegis: { lastFailureRequestId: 'current-failure' } };
     mock.jumpFailures = {
       'current-failure': {
@@ -6039,8 +6039,38 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
         failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 4,
       },
     };
+  }
+
+  it('refuses a player\'s failure-based emergency jump after the deadline before any roll or write', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    currentFuelShortage();
     await expect(jumpShip.run(vesselRequest({
       ...data, requestId: 'late-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('commits a player\'s failure-based emergency jump a millisecond before the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:19:59.999Z');
+    currentFuelShortage();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'in-time-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
+  });
+
+  it('leaves the facilitator\'s failure-based emergency jump unchanged after the deadline', async () => {
+    at('2026-09-06T12:25:00.000Z');
+    currentFuelShortage();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'late-facilitator-failure-emergency', destination: '5143', emergency: true,
       failureRequestId: 'current-failure',
     }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
   });
