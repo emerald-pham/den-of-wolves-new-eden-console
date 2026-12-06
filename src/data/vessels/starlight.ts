@@ -15,12 +15,12 @@ export default defineShuttle({
     {
       name: 'Scouting',
       phase: 'Coordination',
-      effect: 'Ask a facilitator to scout one system within 2 jumps of AEGIS; when fuelled, scout a second system.',
+      effect: 'Ask a facilitator to scout one system no more than 2 jumps from AEGIS; when fuelled, scout a second system.',
     },
     {
       name: 'Away missions',
       phase: 'Away mission',
-      effect: 'May join away missions. Add +3 to exploration and +1 to salvage checks when contributing.',
+      effect: 'Can join away missions and gives exploration checks +3 and salvage checks +1 when it contributes.',
     },
   ],
 });
