@@ -79,16 +79,19 @@ it('tells the committed audit revision apart from the revision a damage reply re
   expect(result).not.toHaveTextContent(/\bturn\b/);
 });
 
-it('keeps the case-sensitive actor ID in its own identifier element so hint styling cannot uppercase it', () => {
+// #645: the facilitator holds the roster, so the actor reads by name and role; the uid is never shown.
+it('names the actor from the roster in its own element, never by the case-sensitive uid', () => {
   const actorUid = '08pgaaRmydGHjeJQndyxdOvRmnvO';
-  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm />);
+  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm players={[{ uid: actorUid, displayName: 'Alice',
+    assignedRoleId: 'dione-engineer' }]} />);
   const publish = mocks.subscribeGmActionAuditDetails.mock.calls[0]![1] as
     (details: readonly GmActionAuditDetail[]) => void;
   act(() => publish([{ ...repair, actorUid }]));
 
   const receipt = screen.getByRole('article', { name: /Blacksmith repair/ });
-  const identifier = within(receipt).getByText(actorUid, { selector: 'code.automatic-receipts-panel__identifier' });
-  expect(identifier.textContent).toBe(actorUid);
+  const actor = within(receipt).getByText('Alice (Dione Engineer)', { selector: '.automatic-receipts-panel__identifier' });
+  expect(actor.textContent).toBe('Alice (Dione Engineer)');
+  expect(receipt).not.toHaveTextContent(actorUid);
 });
 
 it('files facilitator rulings under their own heading, apart from automatic procedures (#115)', () => {
