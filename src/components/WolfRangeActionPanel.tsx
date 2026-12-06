@@ -27,6 +27,7 @@ import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/l
 import type { AegisBattleSheetOperator } from '@/lib/aegisBattleSheet';
 import './WolfRangeActionPanel.css';
 import { clockTime } from '@/lib/clockTime';
+import { DeadlineTimeLeft } from './DeadlineTimeLeft';
 
 type RangeAssignment = Readonly<{ actionId: string; contactIds: readonly string[] }>;
 type WolfRangeActionOption = WolfRangeActionChoiceView['eligibleActions'][number];
@@ -63,8 +64,11 @@ export function WolfRangeActionPanelView({
   message,
   memberContacts,
   lockedDice,
+  serverTime,
 }: Readonly<{
   view: WolfRangeActionChoiceView;
+  /** #617: the member projection's server time, a floor for this device's clock. */
+  serverTime?: string | undefined;
   /** #659 E5: the attacked part's Wolf cards from the member attack view. */
   memberContacts?: readonly WolfAttackMemberContact[] | undefined;
   /** #659 C3-L: the attacked part's locked faces; shown for this range only after its lock. */
@@ -165,6 +169,7 @@ export function WolfRangeActionPanelView({
       </header>
       <p className="wolf-range-action__deadline">
         Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
+        <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={serverTime} />
       </p>
       {!locked ? (
         <>
@@ -363,6 +368,7 @@ export default function WolfRangeActionPanel({
     busy={busy}
     memberContacts={memberView.contacts}
     lockedDice={memberView.lockedDice}
+    serverTime={memberView.serverTime}
     {...(displayMessage ? { message: displayMessage } : {})}
     onUseActions={(actionIds) => runMutation(
       () => commitWolfRangeActionChoice(view.turn, view.revision, view.range, actionIds),
