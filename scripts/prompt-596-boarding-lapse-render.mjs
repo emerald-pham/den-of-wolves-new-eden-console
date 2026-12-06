@@ -19,6 +19,10 @@
 //   0. (#617) At the real Long Range: the Executive Officer's "Wolf range
 //      actions" deadline line and each facilitator's declaration line read the
 //      deadline as a clock time, not an ISO instant, with whole words.
+//   0b. (#617 follow-up 1) At the same Long Range, with reduced motion emulated:
+//      the EO's range deadline line, both members' attack status headline and
+//      each facilitator's own "Attack deadline" line show the time left in words,
+//      outside every live region and with no animation or transition.
 //   3. (#617) The same members' attack status once the attack resolves: the
 //      "N remaining hostile ships // N returning next attack" line and the
 //      resolution and committed times keep whole words.
@@ -308,6 +312,51 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       } else {
         await page.screenshot({ path: join(directory, `missed-gm-declaration-deadline-${engine}.png`) });
       }
+    }
+
+    // ---- 0b. #617 follow-up 1: each attack deadline also says how long is left, in words. ----
+    // The EO's range deadline line, both members' attack status headline (EO in Chromium, Admiral in
+    // WebKit) and each facilitator's own "Attack deadline" line, swept with reduced motion emulated.
+    // The time left must sit outside every live region and carry no animation or transition.
+    const timeLeft = String.raw`// (\d+ min left|under a minute left|deadline reached, awaiting the server|(emergency|session|cycle briefing) hold)$`;
+    const timeLeftLines = [
+      { name: 'eoRangeDeadlineTimeLeft-chromium', page: eoPage, engine: 'chromium', view: 'member-range-time-left-executive-officer',
+        find: { within: 'section[aria-label="Wolf range actions"]', startsWith: 'Attack deadline' } },
+      { name: 'eoStatusDeadlineTimeLeft-chromium', page: eoPage, engine: 'chromium', view: 'member-status-time-left-executive-officer',
+        find: { within: STATUS, startsWith: 'Current deadline' } },
+      { name: 'admiralStatusDeadlineTimeLeft-webkit', page: members.admiral.page, engine: 'webkit', view: 'member-status-time-left-admiral',
+        find: { within: STATUS, startsWith: 'Current deadline' } },
+      ...['chromium', 'webkit'].map((engine) => ({ name: `gmDeadlineTimeLeft-${engine}`, page: gms[engine].page, engine,
+        view: 'gm-attack-time-left', find: { within: 'section[aria-label="Private Wolf attack preparation"]', startsWith: 'Attack deadline' } })),
+    ];
+    for (const line of timeLeftLines) {
+      await line.page.emulateMedia({ reducedMotion: 'reduce' });
+      const tag = `time-left-${line.name}`;
+      let reading = null;
+      const found = await soonOnPage(async () => {
+        reading = await line.page.evaluate(({ find, pattern, tag }) => {
+          const element = [...document.querySelectorAll(`${find.within} p`)]
+            .find((candidate) => candidate.textContent.trim().startsWith(find.startsWith));
+          const left = element?.querySelector('.deadline-time-left');
+          if (!element || !left) return { text: element?.textContent.replace(/\s+/g, ' ').trim() ?? null };
+          element.setAttribute('data-sweep-617', tag);
+          const style = getComputedStyle(left);
+          return { text: element.textContent.replace(/\s+/g, ' ').trim(), matches: new RegExp(pattern).test(element.textContent.replace(/\s+/g, ' ').trim()),
+            insideLiveRegion: left.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"], [role="timer"]') !== null,
+            reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+            animationName: style.animationName, transitionDuration: style.transitionDuration };
+        }, { find: line.find, pattern: timeLeft, tag });
+        return reading?.matches === true;
+      });
+      evidence.checks[`${line.name}-reading`] = reading;
+      const quiet = found && reading.insideLiveRegion === false && reading.reducedMotion === true &&
+        reading.animationName === 'none' && /^0s(, 0s)*$/.test(reading.transitionDuration);
+      if (check(line.name, found && quiet, reading)) {
+        await sweep(line.page, { engine: line.engine, view: line.view, selector: `[data-sweep-617="${tag}"]` });
+      } else {
+        await line.page.screenshot({ path: join(directory, `missed-${line.view}-${line.engine}.png`) });
+      }
+      await line.page.emulateMedia({ reducedMotion: 'no-preference' });
     }
 
     // ---- 1. A support-only Short Range waits for the operator to aim the support weapons. ----
