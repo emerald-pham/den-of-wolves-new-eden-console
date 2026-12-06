@@ -31,6 +31,11 @@ interface PursuitTrackerProps {
    * The copy says "this system" and never names it.
    */
   readonly pursuitSiteRule?: PursuitSiteRule | undefined;
+  /**
+   * #645: whose track this is, in the reader's words: a member's "your part of the fleet" or
+   * "the whole fleet" (lexicon), the facilitator's "Part with AEGIS and Dione". Never "group".
+   */
+  readonly scope?: string;
 }
 
 const TRACK_SEGMENTS = Array.from({ length: MAX_PURSUIT }, (_, index) => index);
@@ -55,6 +60,7 @@ export default function PursuitTracker({
   redAlertActive = false,
   emergencyWindowStatus,
   pursuitSiteRule,
+  scope = 'the fleet',
 }: PursuitTrackerProps) {
   const coordinate = shipCoordinate || '0000';
   const entitledDistance = pursuitDistanceForCoordinate(coordinate, pursuitDistance);
@@ -98,7 +104,7 @@ export default function PursuitTracker({
     >
       <header className="pursuit-tracker__header">
         <p className="pursuit-tracker__eyebrow">
-          PURSUIT // GROUP-LOCAL{redAlertActive ? ' // RED ALERT ACTIVE' : ''}
+          PURSUIT // {scope.toUpperCase()}{redAlertActive ? ' // RED ALERT ACTIVE' : ''}
         </p>
         <h2>Pursuit</h2>
       </header>

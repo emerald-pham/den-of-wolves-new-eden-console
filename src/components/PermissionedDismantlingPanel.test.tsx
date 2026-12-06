@@ -255,10 +255,10 @@ it('offers Macaw dismantling for one Capybara Scrap and shows the committed Scra
   expect(within(panel).queryByText(/3 materials/i)).not.toBeInTheDocument();
 
   await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
-  expect(await within(panel).findByText(/advanced-hydroponics damaged.*1 scrap.*capybara now has 4/i)).toBeInTheDocument();
+  expect(await within(panel).findByText('Applied // Advanced Hydroponics damaged // 1 Scrap // Capybara now has 4.')).toBeInTheDocument();
 
   await act(async () => handlers?.onInbox({ ...macawInbox, status: 'applied', consentId: 'consent-macaw', scrapAfter: 4 }));
-  expect(within(panel).getByText(/applied.*advanced-hydroponics damaged.*1 scrap.*capybara balance 4/i)).toBeInTheDocument();
+  expect(within(panel).getByText('Applied // Advanced Hydroponics damaged // 1 Scrap // Capybara balance 4.')).toBeInTheDocument();
 });
 
 it('asks a different Capybara player to decide a host request and never lets the Macaw holder approve it', async () => {
@@ -268,7 +268,7 @@ it('asks a different Capybara player to decide a host request and never lets the
   });
   const holderView = render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
     currentPlayerUid="captain" />);
-  expect(screen.getByText(/macaw.*advanced-hydroponics.*\+1 scrap.*capybara/i)).toBeInTheDocument();
+  expect(screen.getByText('S.A.N.S. Macaw // Advanced Hydroponics // +1 Scrap to the Capybara // target revision 2')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /grant permission/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /decline request/i })).not.toBeInTheDocument();
   expect(screen.getByText(/you sent this request.*another capybara player/i)).toBeInTheDocument();
@@ -351,4 +351,47 @@ it('names the target ship and console by their printed names while the request w
   await user.click(within(panel).getByRole('button', { name: /request target-player permission/i }));
   expect(await within(panel).findByText('Awaiting the Dione player’s approval for Reactor // target revision 9.')).toBeVisible();
   expect(within(panel).getByText(/^Request sent at target revision 9; waiting for the Dione player\.$/)).toBeVisible();
+});
+
+// #645 (0.5.99): the target player reads the requesting craft and the console by their printed names.
+it('names the craft and console to the target player, pending and applied, never by their ids', async () => {
+  let handlers: { onInbox: (value: unknown) => void } | undefined;
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    handlers = value;
+    value.onInbox(macawInbox);
+    return vi.fn();
+  });
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara" currentPlayerUid="recycler" />);
+  const panel = screen.getByRole('region', { name: 'Permissioned dismantling request' });
+  expect(within(panel).getByText('S.A.N.S. Macaw // Advanced Hydroponics // +1 Scrap to the Capybara // target revision 2'))
+    .toBeVisible();
+
+  await act(async () => handlers?.onInbox({ ...macawInbox, status: 'applied', consentId: 'consent-macaw', scrapAfter: 4 }));
+  expect(within(panel).getByText('Applied // Advanced Hydroponics damaged // 1 Scrap added to the Capybara (balance 4).'))
+    .toBeVisible();
+  expect(panel.textContent).not.toMatch(/advanced-hydroponics|macaw \/\//);
+});
+
+// #645 (0.5.99): the proposer's applied lines name the damaged console as the request did.
+it('names the damaged console in the proposer applied lines, never by its id', async () => {
+  const user = userEvent.setup();
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }));
+  let handlers: { onInbox: (value: unknown) => void } | undefined;
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    handlers = value;
+    value.onInbox({ ...pendingInbox, status: 'consented', consentId: 'consent-1' });
+    return vi.fn();
+  });
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
+  expect(await within(panel).findByText('Applied // Reactor damaged // 3 materials // target now has 8.')).toBeVisible();
+
+  await act(async () => handlers?.onInbox({ ...pendingInbox, status: 'applied', consentId: 'consent-1', materialsAfter: 8 }));
+  expect(within(panel).getByText('Applied // Reactor damaged // 3 materials // target balance 8.')).toBeVisible();
+  expect(panel.textContent).not.toMatch(/reactor damaged/);
 });
