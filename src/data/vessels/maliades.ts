@@ -22,7 +22,7 @@ export default defineShuttle({
     {
       name: 'Medium range',
       phase: 'Wolf attack',
-      effect: 'Shift 1 Wolf Ship’s target number by +1 or −1, with 1 and 6 wrapping round; and/or roll up to 1 die: a 4+ deals 1 damage to a different target, and each 1, 2, or 3 rolled costs the Maliades 1 damage.',
+      effect: 'Do either or both: roll at most 1 die, where a 4+ hits a different target for 1 damage and a 1, 2 or 3 deals 1 damage to the Maliades; and move 1 Wolf Ship’s target number up or down by 1, wrapping between 1 and 6.',
     },
     {
       name: 'Short range',
