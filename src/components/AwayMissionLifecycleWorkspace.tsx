@@ -1,5 +1,6 @@
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
+import { vesselName } from '@/lib/personName';
 import { missionOverrunForCurrentPhase } from '@/lib/awayMissionPresentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import AwayMissionLifecyclePanel from './AwayMissionLifecyclePanel';
@@ -205,7 +206,7 @@ function MissionPanel({
   return (
     <>
     {leadsResolvedMission && closedDropOffs.map(({ shipId, closure }) => (
-      <p key={shipId} role="status">{shipActionClosureDropOffStatus(closure, shipId.toUpperCase())}</p>
+      <p key={shipId} role="status">{shipActionClosureDropOffStatus(closure, vesselName(shipId))}</p>
     ))}
     {leadsResolvedMission && presented.legalDropOffShipIds.length === 0 && (
       // #598, #605: the server lets a facilitator finish the mission at a ship in play.
