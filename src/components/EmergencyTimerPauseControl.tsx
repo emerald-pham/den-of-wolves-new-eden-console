@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { setEmergencyTimerPaused } from '@/lib/sessionService';
 import { hasActiveTurnTimer } from '@/lib/turnPhase';
+import { useSessionServerClock } from '@/lib/useServerClock';
 import type { TurnPhase } from '@/types/game';
 
 type Connection = 'idle' | 'connecting' | 'live' | 'offline';
@@ -35,7 +36,9 @@ export default function EmergencyTimerPauseControl({
   attack,
   authorityKey,
 }: EmergencyTimerPauseControlProps) {
-  const [now, setNow] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still refuses a late pause.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const [clickCount, setClickCount] = useState(0);
   const [changing, setChanging] = useState(false);
   const [reason,setReason]=useState('');
@@ -49,11 +52,11 @@ export default function EmergencyTimerPauseControl({
     (!attack || attack.turn===phase?.turn && cleanReason.length>=8 && cleanReason.length<=400);
 
   useEffect(() => {
-    setNow(Date.now());
+    setNow(serverNow());
     if (!phase || phase.timerPause) return undefined;
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    const timer = window.setInterval(() => setNow(serverNow()), 1_000);
     return () => window.clearInterval(timer);
-  }, [identity, phase]);
+  }, [identity, phase, serverNow]);
 
   useEffect(() => {
     setClickCount(0);
