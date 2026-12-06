@@ -16658,6 +16658,20 @@ function isWolfCultIntelligenceResult(
     result.codeWord.length <= 80 && result.label === 'WOLF INTEL';
 }
 
+/**
+ * How the Wolf Cult card names the other Wolf agent (#645, assumption 645-WC-A1): the display
+ * name and current role the server holds for them at delivery. A malformed value is written as
+ * null, never replaced by the uid, so the card never shows an account id.
+ */
+function wolfCultAgentPerson(player: DocumentSnapshot | undefined): { displayName: string | null; roleId: string | null } {
+  const rawName = player?.get('displayName');
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  const roleId = ['replacementRoleId', 'assignedRoleId']
+    .map((field) => player?.get(field))
+    .find((value): value is string => isWireSafeEntityId(value));
+  return { displayName: name.length > 0 && name.length <= 40 ? name : null, roleId: roleId ?? null };
+}
+
 /** The uids of the session's active facilitators, who see facilitator-only projections. */
 function activeFacilitatorUids(players: readonly DocumentSnapshot[]): string[] {
   return players.filter((player) => playerRecordMeetsWithTruthyKick(['active-player', 'gm-role'], player, new Date())).map((player) => player.id);
@@ -16771,6 +16785,7 @@ export const deliverWolfCultIntelligence = onCall<{
     const writes = recordCommandWrites();
     const recipientUid = cultHolders[0]!.uid;
     const agentUid = wolfAgents[0]!.uid;
+    const agentPerson = wolfCultAgentPerson(players.docs.find((player) => player.id === agentUid));
     const revision = currentRevision + 1;
     const result: WolfCultIntelligenceResult = {
       status: 'committed',
@@ -16796,6 +16811,9 @@ export const deliverWolfCultIntelligence = onCall<{
       fortressCoordinate: intelligence.fortressCoordinate,
       suppliesCoordinate: intelligence.suppliesCoordinate,
       agentUid,
+      // #645: the card names the agent as a person, as recorded at delivery (assumption 645-WC-A1).
+      agentDisplayName: agentPerson.displayName,
+      agentRoleId: agentPerson.roleId,
       codeWord: intelligence.codeWord,
       label: 'WOLF INTEL',
       updatedAt: FieldValue.serverTimestamp(),
