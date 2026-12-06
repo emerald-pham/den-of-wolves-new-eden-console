@@ -4810,3 +4810,14 @@ it('leaves the Cult card when the named Wolf agent escapes as the Fighter Ace (#
   expect(testState.documents.get(cultCardPath)).toEqual(card);
   expect(cultCardWrites()).toEqual([]);
 });
+
+// Review 645 (0.5.99) N1: the Ace transaction reads the Cult record only once the caller is admitted, so a refused
+// caller's round trip never touches it (no timing hint that a card naming them exists).
+it('reads no Wolf Cult record for a caller the Fighter Ace action refuses (#645)', async () => {
+  const f = await fatalAceAction('ace-current');
+
+  await expect(commitPdfFighterAceCombat.run(request(f.payload, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+
+  expect(testState.get.mock.calls.filter(([ref]) =>
+    String((ref as { path: string }).path).includes('/wolfCultIntelligence/'))).toEqual([]);
+});
