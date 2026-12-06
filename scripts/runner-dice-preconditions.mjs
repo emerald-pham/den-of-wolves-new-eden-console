@@ -22,3 +22,17 @@ export function secondJumpBlockedByCombatAlone({ ships, stayed, cycleTwoMaintena
 export function hostDestroyedByAttack(shipDamage, shipId) {
   return shipDamage?.[shipId]?.destroyed === true;
 }
+
+/**
+ * Maintenance halves a ship's stores (rounding the loss down) when its Storage is
+ * damaged. True only when the stores would cover the printed rations but the
+ * halving a Storage damage card dealt leaves too little; a shortfall without
+ * Storage damage, or one already there before the halving, is a failure.
+ */
+export function fullRationsLostToStorageDamage({ damagedSystemIds, resources, rations }) {
+  if (!damagedSystemIds?.includes('storage')) return false;
+  const halved = (value) => value - Math.floor(value / 2);
+  const coversBefore = resources.food >= rations.food && resources.water >= rations.water;
+  const coversAfter = halved(resources.food) >= rations.food && halved(resources.water) >= rations.water;
+  return coversBefore && !coversAfter;
+}
