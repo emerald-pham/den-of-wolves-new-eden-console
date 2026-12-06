@@ -2720,4 +2720,51 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
 
     expect(view).not.toHaveProperty('craftSecurityTeamsUnavailable');
   });
+
+  // Round 2 (review S4a): the table reads each holder's dice and losses, and the receipt keeps each die's holder.
+  it('tells the table each holder\'s dice and losses, and keeps each die\'s holder with the boarding receipt', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    aegisOwnTeams(1);
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ securityTeams: 1, craftSecurityTeams: { philia: 2 } }), 'xo-1'));
+    await militiaRisk(3);
+    nextDice(6, 1, 6, 1, 1, 1);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    await passBoardingRerolls();
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    const state = fields(attackPath);
+    const lines = (state.memberResults as Fields[]).filter((line) => String(line.sourceId).startsWith('boarding-holder-'));
+    expect(lines).toEqual([
+      expect.objectContaining({ range: 'boarding', sourceId: 'boarding-holder-aegis', targetId: 'aegis',
+        effect: 'AEGIS: 1 Security Team defended, die 6; 1 lost (1 to the Militia front line)',
+        outcome: { securityCasualties: 1 } }),
+      expect.objectContaining({ sourceId: 'boarding-holder-philia', targetId: 'aegis',
+        effect: 'F.S. Philia, docked at the AEGIS: 2 Security Teams defended, dice 1, 6; 2 lost (1 to the Militia front line)',
+        outcome: { securityCasualties: 2 } }),
+      expect.objectContaining({ sourceId: 'boarding-holder-front-line', targetId: 'aegis',
+        effect: 'Rosal Militia Leader front line: dice 1, 1, 1', outcome: {} }),
+    ]);
+    const holders = { aegis: { dice: ['ship', 'philia', 'philia', 'front-line', 'front-line', 'front-line'],
+      losses: { ship: 1, philia: 2 } } };
+    expect(state.boardingTeamHolders).toEqual(holders);
+    expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({ boardingTeamHolders: holders });
+  });
+
+  it('adds no holder lines to a boarding the ship defended with its own teams alone', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: {} }), 'xo-1'));
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    await passBoardingRerolls();
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    const state = fields(attackPath);
+    expect(state).toMatchObject({ status: 'resolved' });
+    expect((state.memberResults as Fields[]).some((line) => String(line.sourceId).startsWith('boarding-holder-'))).toBe(false);
+    expect(state).not.toHaveProperty('boardingTeamHolders');
+  });
 });
