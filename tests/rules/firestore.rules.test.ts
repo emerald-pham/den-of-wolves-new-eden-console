@@ -1540,6 +1540,35 @@ describe('session header', () => {
     await assertFails(getDocs(gmAudit));
   });
 
+  // #645: the Cult card now names the other Wolf agent. Only the Cult holder reads it; the named
+  // agent, every other member, an observer, a stranger and even a facilitator get no read of it,
+  // and no client can write a name or role onto any Wolf Cult projection.
+  it('keeps the named Wolf agent on the Cult card readable by the Cult holder alone', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/wolfCultIntelligence/alice`), {
+        agentDisplayName: 'Press Officer', agentRoleId: 'press-officer',
+      });
+    });
+    const card = (uid: string) => doc(as(uid), `${SESSION}/wolfCultIntelligence/alice`);
+
+    const held = await getDoc(card('alice'));
+    expect(held.get('agentDisplayName')).toBe('Press Officer');
+    for (const reader of ['press', 'observer', 'captain', 'commissar', 'gm1', 'stranger']) {
+      await assertFails(getDoc(card(reader)));
+    }
+    await assertFails(getDoc(doc(as('press'), `${SESSION}/wolfCultIntelligence/press`)));
+    await assertFails(getDocs(collection(as('press'), `${SESSION}/wolfCultIntelligence`)));
+    await assertFails(getDoc(doc(as('press'), `${SESSION}/wolfCultIntelligenceAuthority/current`)));
+    for (const writer of ['alice', 'press', 'gm1']) {
+      await assertFails(updateDoc(card(writer), { agentDisplayName: 'Someone Else', agentRoleId: 'admiral' }));
+      await assertFails(setDoc(doc(as(writer), `${SESSION}/wolfCultIntelligence/${writer}`), {
+        type: 'wolf-cult-intelligence', sessionId: 's1', recipientUid: writer, visibleToUids: [writer],
+        agentUid: 'alice', agentDisplayName: 'Alice', agentRoleId: 'admiral',
+      }));
+      await assertFails(updateDoc(doc(as(writer), `${SESSION}/wolfCultIntelligence/current`), { agentDisplayName: 'Forged' }));
+    }
+  });
+
   it('keeps the Wolf-attack timing marker and audit private to connected GMs', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), `${SESSION}/wolfAttackWindow/current`), {
