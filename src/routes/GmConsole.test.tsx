@@ -6768,7 +6768,7 @@ it('names an actor missing from the roster the same way in the census and the Wo
       vesselId: 'philia', phase: 'active', revision: 1, idempotencyKey: 'wolf-supply-1',
       auditId: 'wolf-supply-sabotage-wolf-supply-1', resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
       oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.', createdAt: '2026-09-20T20:00:00.000Z',
+      facilitatorInstruction: 'Handle the clue.', createdAt: '2026-09-20T20:00:00.000Z',
     });
     return vi.fn();
   });

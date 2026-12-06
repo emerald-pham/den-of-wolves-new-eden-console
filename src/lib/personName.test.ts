@@ -57,7 +57,7 @@ it('names a re-roled player by their replacement role, not the role they no long
 // #645 round 3 (from the Wolf Cult lane): a replacement role names its ship, as a printed role does.
 it('names a replacement role by its ship where it has one', () => {
   expect(roleTitle('doctor')).toBe('Quellon Doctor');
-  expect(roleTitle('pdf-fighter-ace')).toBe('Refinery 124 P.D.F. Fighter Ace');
+  expect(roleTitle('rosal-militia-leader')).toBe('Shepherd Rosal Militia Leader');
   expect(roleTitle('comms-officer')).toBe('AEGIS Comms Officer');
   expect(roleTitle('vulcan-captain')).toBe('Vulcan Captain');
   expect(roleTitle('gorgoneion-captain')).toBe('Gorgoneion Captain');
