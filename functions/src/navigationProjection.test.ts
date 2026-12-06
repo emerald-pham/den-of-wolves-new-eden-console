@@ -372,8 +372,8 @@ it.each([
   ], 'dione', coordinate, chart, '0000').pursuitGroups).toEqual({ 'fleet-1': 8, 'fleet-2': 9 });
 });
 
-// b2fix4 finding 4: the Level 5 Planet's jump "does not reduce the Pursuit
-// Track", so arriving there withholds a reduction but still applies a rise:
+// b2fix4 finding 4: a jump to the Level 5 Planet earns no Pursuit Track
+// reduction, so arriving there withholds a reduction but still applies a rise:
 // a retreat into it from a deeper system is not free, and a round trip through
 // it can no longer lower pursuit.
 describe('a jump into the Level 5 Planet never reduces pursuit but still raises it (b2fix4 finding 4)', () => {
@@ -756,8 +756,8 @@ describe('emergency jump destinations in a member projection (#665)', () => {
       player({ fleetGroupId: 'fleet-1', assignedRoleId: 'dione-captain' }), scouted, 3, partShips,
       undefined, 'u-dione', undefined, 'A',
     );
-    // Chart A's Level 5 Planet is 6964. Review 9 S1 (literal rule, fail-closed): "This jump does not
-    // reduce the Pursuit Track", so a caught ship's emergency jump there leaves it at 10, not the part's 9.
+    // Chart A's Level 5 Planet is 6964. Review 9 S1 (literal rule, fail-closed): jumping there earns no
+    // Pursuit Track reduction, so a caught ship's emergency jump there leaves it at 10, not the part's 9.
     expect(dione.emergencyJumpDestinations).toContainEqual({ coordinate: '6964', pursuitValue: 10 });
   });
 

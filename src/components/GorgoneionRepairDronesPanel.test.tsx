@@ -5,6 +5,7 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
 import type { GameSession } from '@/types/game';
 
 import GorgoneionRepairDronesPanel from './GorgoneionRepairDronesPanel';
@@ -309,4 +310,56 @@ it('offers an exact retry with the same request id only while the outcome is unk
   expect(await within(panel).findByRole('button', { name: 'Repair one console' })).toBeInTheDocument();
   expect(within(panel).queryByText(/original request id/i)).toBeNull();
   expect(within(panel).queryByText(/raw server detail/)).toBeNull();
+});
+
+// #679 round 8: the server takes Repair Drones while a hold keeps Coordination time left, even
+// past the original deadline, and refuses them once the held window has none. The panel mirrors it.
+it('sends Repair Drones while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  transport.handle((_callable, payload) => committedReply(payload));
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
+  expect(within(panel).queryByText('Repair Drones are available during the current Coordination cycle.'))
+    .not.toBeInTheDocument();
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' }), {
+    target: { value: 'reactor' },
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair one console' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(await within(panel).findByText(/Repaired reactor on AEGIS \/\/ 0 materials remain/)).toBeInTheDocument();
+});
+
+it('offers the current-revision retry while a hold keeps Coordination time left (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('initial-gorg-id').mockReturnValueOnce('fresh-gorg-id') });
+  const pending = deferred();
+  transport.handle(() => pending.promise);
+  renderPanel();
+  const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' }), {
+    target: { value: 'reactor' },
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair one console' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    gorgoneionRepairDrones: { cycle: 2, revision: 2, hostShipId: 'aegis', systemId: 'storage' },
+  } as GameSession));
+  await act(async () => pending.resolve(staleReply(sent(0)!, 1, 1)));
+
+  expect(await within(panel).findByRole('button', { name: 'Retry repair with current revision' })).toBeEnabled();
+});
+
+it('closes Repair Drones with their reason once the held Coordination window has no time left (#679)', () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 0) });
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
+  expect(within(panel).getByText('Repair Drones are available during the current Coordination cycle.')).toBeVisible();
+  const repair = within(panel).getByRole('button', { name: 'Repair one console' });
+  expect(repair).toBeDisabled();
+  fireEvent.click(repair);
+  expect(transport.calls).toEqual([]);
 });

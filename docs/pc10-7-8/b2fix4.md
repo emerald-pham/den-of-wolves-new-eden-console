@@ -101,8 +101,8 @@ nothing is written.
 
 Rules reading (the `den-of-wolves-new-eden` skill, core rules, Faster-than-light
 jumps and Emergency jump; facilitation, Emergency jump): an ordinary jump is
-"at most once per turn per ship"; the emergency jump is "once per game per
-ship, regardless of fuel or charge", offered when pursuit hits 10 or after a
+allowed to each ship once a cycle; the emergency jump is allowed to each ship
+a single time in the game and needs no fuel or charge, offered when pursuit hits 10 or after a
 jump failure. The rules put no per-turn limit on the emergency jump, so an
 earlier jump that cycle does not prevent it. Recorded as B2FIX4-A1.
 
@@ -138,8 +138,8 @@ cycle rise would).
 
 **Status: met.**
 
-Rules reading (skill, core rules Pursuit track; exploration, G): "This jump
-does not reduce the Pursuit Track." So a jump into G withholds a reduction; it
+Rules reading (skill, core rules Pursuit track; exploration, G): arriving at G
+earns no Pursuit Track reduction. So a jump into G withholds a reduction; it
 does not freeze the track against a rise.
 
 Built: `adjustPursuitForMovement` applies `Math.max(0, change)` on arrival at

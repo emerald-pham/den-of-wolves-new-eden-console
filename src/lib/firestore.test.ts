@@ -3613,6 +3613,65 @@ it('still refuses a stored Wolf clue record whose band does not match its total 
   expect(onDisclosure).toHaveBeenLastCalledWith(null);
 });
 
+
+it('refuses a stored Wolf action receipt or history entry whose band does not match its total, and an alert with an unknown band (#681 review)', () => {
+  // The console now shows the instruction for the stored band, so the band
+  // check is the only thing that keeps the shown instruction tied to the roll.
+  const { callbacks } = captureSessionListener();
+  const onReceipt = vi.fn();
+  const onHistory = vi.fn();
+  const onAlerts = vi.fn();
+  subscribeGmWolfActionReceipt('s1', onReceipt);
+  subscribeGmWolfSuspicionHistory('s1', onHistory);
+  subscribeGmWolfHackingAlerts('s1', onAlerts);
+
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies',
+      projectionRevision: 5, sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, revision: 1,
+      actorUid: 'u2', actorRoleId: 'dione-engineer', vesselId: 'philia',
+      phase: 'active', idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'traitor-name',
+      facilitatorInstruction: "Give someone the traitor's name.",
+    }),
+  });
+  callbacks[1]?.({
+    metadata: { fromCache: false },
+    docs: [{ data: () => ({
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3,
+      actorUid: 'u2', actorRoleId: 'dione-engineer',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'traitor-name',
+      disclosure: "Give someone the traitor's name.",
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+  callbacks[2]?.({
+    metadata: { fromCache: false },
+    docs: [{ id: 'console-1', data: () => ({
+      type: 'wolf-hacking-alert', state: 'pending', alertId: 'console-1',
+      sessionId: 's1', requestId: 'console-1', action: 'sabotage-console',
+      source: 'wolf-console-sabotage', cycle: 3, actorUid: 'u2',
+      actorRoleId: 'dione-engineer', auditId: 'wolf-console-sabotage-console-1',
+      revision: 1, visitId: 'visit-1', targetShipId: 'dione', targetSystemId: 'reactor',
+      targetSystemName: 'Reactor', mode: 'chosen', clueTier: 'name-everyone',
+      clueInstruction: 'Nothing.', createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+
+  expect(onReceipt).toHaveBeenLastCalledWith(null);
+  expect(onHistory).toHaveBeenLastCalledWith([]);
+  expect(onAlerts).toHaveBeenLastCalledWith(null);
+});
+
 it('loads every actor-free notice by its indexed direct document path', async () => {
   const { callbacks, unsubscribeSpies } = captureSessionListener();
   const onNotices = vi.fn();

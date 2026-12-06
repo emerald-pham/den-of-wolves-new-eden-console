@@ -16,7 +16,7 @@ export interface PursuitEmergencyWindowAuthority extends PursuitEmergencyWindowM
   readonly groupIds: readonly string[];
   /**
    * #665 review 9 S1 (recorded assumption, literal rule): the caught ships whose emergency jump
-   * in this window landed on the Level 5 Planet. "This jump does not reduce the Pursuit Track",
+   * in this window landed on the Level 5 Planet. Jumping there earns no Pursuit Track reduction,
    * so each stays at pursuit 10 until the window resolves. Server-only: never projected.
    */
   readonly heldAtLimitShipIds?: readonly string[];

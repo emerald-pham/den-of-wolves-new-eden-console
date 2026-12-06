@@ -27,8 +27,8 @@ for priority purposes.
 
 ## Split fleet audiences
 
-While the fleet is split (more than one fleet group), each part keeps its own
-pursuit score and players may not communicate between the parts (Facilitator's
+While the fleet is split (more than one fleet group), every part has a separate
+pursuit score and players in different parts may not communicate with each other (Facilitator's
 Guide, split fleet). The ticker therefore runs **one stream per part**. Each
 part's stream is produced by exactly the same pool, priority and handoff rules
 as an unsplit fleet, fed only the messages that part may receive, so every rule
@@ -41,7 +41,7 @@ stream unchanged.
 | Admiral warning and AEGIS Stand Down | Only the part holding AEGIS | Ship-originated; follows its source |
 | ATC at Cycle 0 | Every part | The fleet cannot be split at Cycle 0 |
 | ATC airspace change (`AIRSPACE CLOSED` / `AIRSPACE OPEN`) | Every part, as one copy each | Facilitators announce phase and cycle changes to the whole room; the server keeps one shared cycle clock |
-| ATC Wolf attack closure and reopening | Every part | When facilitators declare a Wolf attack, all players dock their shuttles; the server keeps one shared attack airspace state |
+| ATC Wolf attack closure and reopening | Every part | Once facilitators call a Wolf attack, every player docks their shuttles; the server keeps one shared attack airspace state |
 | Fleet clocks on hold, emergency timer pause | Every part | Facilitator clock control, not player communication |
 | Finale credits | Every part | End of the game for the whole room |
 
