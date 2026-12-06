@@ -293,3 +293,18 @@ export function isTurnPhaseTimerActive(phase: TurnPhase | undefined, now = Date.
     phase.timerPause !== undefined || now < Date.parse(phase.openAirspaceEndsAt)
   );
 }
+
+/**
+ * #679: whether the open-airspace (Coordination) deadline has passed on the
+ * server clock. The stored airspace stays lifted after it until the cycle
+ * advances, so a timed action compares this as well as the state. A held
+ * timer has not passed it: the deadline moves on resume, and the hold keeps
+ * the time left (none left counts as passed). A malformed deadline has passed
+ * (fail closed).
+ */
+export function openAirspaceDeadlinePassed(phase: TurnPhase, now: number): boolean {
+  if (phase.timerPause) {
+    return phase.timerPause.window === 'open' && phase.timerPause.remainingMs <= 0;
+  }
+  return !(now < Date.parse(phase.openAirspaceEndsAt));
+}

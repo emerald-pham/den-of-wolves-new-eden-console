@@ -654,6 +654,7 @@ import {
 import {
   extendActiveTurnPhase,
   isTurnPhaseTimerActive,
+  openAirspaceDeadlinePassed,
   pauseActiveTurnPhase,
   resumePausedTurnPhase,
   startTurnPhase,
@@ -4885,11 +4886,23 @@ function requireLiveAirspaceWindow(phase: ActiveTurnPhase): void {
 /**
  * #679: whatever the stored airspace state, which stays lifted after the
  * deadline until the facilitator advances the cycle, the window closes by the
- * server clock. A missing or malformed deadline fails closed.
+ * server clock (`openAirspaceDeadlinePassed`, which fails closed).
  */
 function requireBeforeAirspaceDeadline(phase: ActiveTurnPhase): void {
-  if (!(Date.now() < Date.parse(phase.openAirspaceEndsAt))) {
+  if (openAirspaceDeadlinePassed(phase, Date.now())) {
     throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
+  }
+}
+
+/**
+ * #679: an ordinary Coordination action also closes at the open-airspace
+ * deadline by the server clock, with `requireActionPhase`'s own wording. A
+ * held timer keeps it open; a missing phase fails closed.
+ */
+function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: ActionId, now: number): void {
+  const phase = turnPhaseState(session.get('turnPhase'));
+  if (!phase || openAirspaceDeadlinePassed(phase, now)) {
+    throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
 
@@ -23110,7 +23123,14 @@ export const jumpShip = onCall<{
             }
             requireActiveGameplayPhase(session, true);
           } else {
-            requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+            const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+            requireActionPhase(session, 'jump', actorScope);
+            // #679: an ordinary player jump closes with the Coordination deadline. The
+            // facilitator's jump and the failure-based emergency jump keep their
+            // behaviour (assumption 679-A1); the pursuit emergency is the branch above.
+            if (actorScope === 'player' && !change.emergency) {
+              requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
+            }
           }
           requireHostMissionMovementAvailable(session, change.shipId);
           requireNavigableShip(session, change.shipId);

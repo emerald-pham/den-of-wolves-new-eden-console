@@ -8,7 +8,7 @@ import { navigationState, navigationStateDocumentPath } from './navigationProjec
 import { neighborsForCoordinate } from './starChartGraph';
 import { isResourceShipId, type ShipResourceInventory } from './resources';
 import { SHIP_DAMAGE_DECKS, type ShipDamageState } from './shipDamage';
-import { turnPhaseState } from './turnZero';
+import { openAirspaceDeadlinePassed, turnPhaseState } from './turnZero';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import {
   dockVoyage33 as resolveVoyage33Dock,
@@ -274,8 +274,8 @@ function requireLiveSessionPhase(
  * the facilitator advances the cycle, so a jump also closes by the server clock.
  */
 function requireBeforeCoordinationDeadline(session: { get(field: string): unknown }, now: Date): void {
-  const deadline = Date.parse(turnPhaseState(session.get('turnPhase'))?.openAirspaceEndsAt ?? '');
-  if (!(now.getTime() < deadline)) {
+  const phase = turnPhaseState(session.get('turnPhase'));
+  if (!phase || openAirspaceDeadlinePassed(phase, now.getTime())) {
     precondition('Voyage 33-0 jumps are only available during Coordination Phase.');
   }
 }
