@@ -1863,8 +1863,9 @@ it.each([
     </MemoryRouter>,
   );
 
+  // #645: a role whose printed name already carries its ship ("Capybara Captain") names the ship once.
   const scaffold = screen.getByRole('region', {
-    name: `${shipName} ${roleName} console`,
+    name: `${roleName.startsWith(`${shipName} `) ? roleName : `${shipName} ${roleName}`} console`,
   });
   expect(within(scaffold).getByRole('heading', { name: 'Ship systems' })).toBeInTheDocument();
   expect(within(scaffold).getByRole('heading', { name: 'Role procedures' })).toBeInTheDocument();
