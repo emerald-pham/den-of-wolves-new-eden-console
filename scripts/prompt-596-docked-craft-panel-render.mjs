@@ -68,7 +68,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-docked-craft-panel-rende
   // The crew's open choice is labelled by its ship; the special-choice panel shares the CSS class, not the label.
   const PANEL = 'section.wolf-boarding-defence[aria-label="AEGIS boarding defence"]';
   const OFFER = /9 Security Teams can defend this ship: 4 aboard the AEGIS, 3 aboard the F\.S\. Philia, docked here and 2 aboard the P\.S\. Condor, docked here\./;
-  const FRONT_LINE = /Teams kept aboard a docked craft stay out of the fight\. Front-line losses from the Rosal Militia Leader fall on the AEGIS’s own teams first, then on the craft teams committed\./;
+  const FRONT_LINE = /Teams kept aboard a docked craft stay out of the fight\. Losses at the Rosal Militia Leader’s front line fall on the AEGIS’s own teams first, then on the craft teams committed\./;
+  const TRANSMISSION = '.turn-start-announcement__turn, .turn-start-announcement__message, .turn-start-announcement__survive';
   const UNREADABLE = /The craft records cannot be read right now, so only the AEGIS’s own Security Teams are offered\./;
   let app, browsers = {}, sessions = [];
 
@@ -297,6 +298,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-docked-craft-panel-rende
           await page.screenshot({ path: join(directory, `missed-${viewName}-${engine}.png`) });
           continue;
         }
+        // The app's own cycle transmission plays over the page on phones; each sweep waits for it to finish.
+        check(`transmissionFinished-${name}-${roleId}-${engine}`, await soonOnPage(async () =>
+          (await page.locator(TRANSMISSION).evaluateAll((lines) => lines
+            .filter((line) => line.getClientRects().length > 0).length)) === 0, 90_000));
         const visiblePanels = await page.locator(PANEL).evaluateAll((sections) => sections
           .filter((section) => section.getClientRects().length > 0).length);
         check(`onePanelShown-${name}-${roleId}-${engine}`, visiblePanels === 1,

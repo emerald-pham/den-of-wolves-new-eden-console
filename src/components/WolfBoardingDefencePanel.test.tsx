@@ -126,7 +126,7 @@ it('#596 says teams kept aboard a docked craft stay out of the fight, and where 
   render(<WolfBoardingDefencePanelView onChoose={vi.fn()} view={{ ...pending, availableSecurityTeams: 4,
     dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] }} />);
 
-  expect(screen.getByText(/teams kept aboard a docked craft stay out of the fight\. front-line losses from the rosal militia leader fall on the aegis’s own teams first, then on the craft teams committed\./i))
+  expect(screen.getByText(/teams kept aboard a docked craft stay out of the fight\. losses at the rosal militia leader’s front line fall on the aegis’s own teams first, then on the craft teams committed\./i))
     .toBeInTheDocument();
 });
 
