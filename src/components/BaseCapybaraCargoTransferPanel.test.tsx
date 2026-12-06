@@ -3,6 +3,7 @@ import { act, fireEvent, render as renderUi, screen, waitFor, within } from '@te
 import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { BaseCapybaraCargoTransferStaleResult } from '@/lib/baseCapybaraCargoService';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
@@ -427,4 +428,19 @@ it('keeps a stale cargo retry while a hold keeps Coordination time left past the
   fireEvent.click(retry);
   await waitFor(() => expect(transport.calls).toHaveLength(2));
   expect(sent(1)).toMatchObject({ requestId: 'fresh-request-id', expectedRevision: 5 });
+});
+
+// #679 round 11: the server now pauses a base Capybara cargo transfer for a pursuit emergency, as
+// it pauses every crew action, so the console closes with the server's line beside it.
+it('closes a cargo transfer with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  render(<BaseCapybaraCargoTransferPanel />);
+
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '2' } });
+  const button = within(panel).getByRole('button', { name: 'Transfer cargo' });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(transport.calls).toEqual([]);
 });

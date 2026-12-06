@@ -17,6 +17,7 @@ import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdm
 import { replacementRoleAvailable, replacementRoleFor } from './replacementRoles';
 import { vesselModeForConfiguration } from './gameSetup';
 import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
 import { withVesselStateRevisions } from './vesselStateRevisions';
 
@@ -225,6 +226,8 @@ export const transferBaseCapybaraCargo = onCall<{
       if (session.get('phase') !== 'active') {
         failClosed('Cargo Transfer is available only during active gameplay.');
       }
+      // #679 round 11: a pursuit emergency pauses this as it pauses every crew action; a replay never reaches here.
+      requirePursuitEmergencyWindowAbsent(session);
       const currentCycle = session.get('currentTurn');
       const turnPhase = turnPhaseState(session.get('turnPhase'));
       const currentTime = Date.now();

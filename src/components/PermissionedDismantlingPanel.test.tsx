@@ -7,6 +7,7 @@ import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { GameSession, TurnPhase } from '@/types/game';
 
 const mocks = vi.hoisted(() => ({
@@ -449,7 +450,10 @@ it.each([
   ['the held window has no time left', heldCoordinationPhase(3, 0)],
   ['the deadline has passed', { ...liveCoordination, openAirspaceEndsAt: '2000-01-01T00:00:00.000Z' }],
   ['the phase clock cannot be read', { ...liveCoordination, openAirspaceEndsAt: 'not-a-timestamp' }],
-  ['the fleet is in Team Phase', { ...liveCoordination, airspace: { state: 'restricted', tickerActive: true, pressAccess: false } }],
+  ['a Wolf attack keeps the airspace restricted past the Coordination deadline', {
+    ...liveCoordination, openAirspaceEndsAt: '2000-01-01T00:00:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  }],
 ] as const)('closes the Macaw apply control with its reason once %s (#679)', async (_label, turnPhase) => {
   const user = userEvent.setup();
   const panel = renderConsentedMacaw(turnPhase as TurnPhase);
@@ -458,6 +462,32 @@ it.each([
   expect(apply).toBeDisabled();
   expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
   expect(apply).toHaveAccessibleDescription(MACAW_WINDOW_CLOSED);
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
+});
+
+// #679 R89-S1: before Coordination opens in this cycle the consent still holds, as it carries the
+// cycle, so the note says when the apply opens rather than telling the player to wait a cycle.
+const MACAW_WINDOW_AHEAD = 'Macaw dismantling opens during Coordination Phase.';
+
+it.each([
+  ['the fleet is in Team Phase', {
+    ...liveCoordination, teamPhaseEndsAt: '2099-09-30T16:45:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  }],
+  ['a Wolf attack keeps Coordination airspace restricted', {
+    ...liveCoordination, teamPhaseEndsAt: '2000-01-01T00:00:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  }],
+] as const)('says the Macaw apply opens during Coordination Phase while %s (#679)', async (_label, turnPhase) => {
+  const user = userEvent.setup();
+  const panel = renderConsentedMacaw(turnPhase as TurnPhase);
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(within(panel).getByText(MACAW_WINDOW_AHEAD)).toBeVisible();
+  expect(apply).toHaveAccessibleDescription(MACAW_WINDOW_AHEAD);
+  expect(within(panel).queryByText(/Wait for the next cycle/)).not.toBeInTheDocument();
   await user.click(apply);
   expect(sent('applyPermissionedDismantling')).toEqual([]);
 });
@@ -505,4 +535,188 @@ it('closes the Macaw apply control with its reason when the phase belongs to ano
   const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
   expect(apply).toBeDisabled();
   expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
+});
+
+it('keeps the closed Macaw apply note when a restricted phase belongs to another cycle (#679)', async () => {
+  const panel = renderConsentedMacaw({
+    ...liveCoordination, airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  });
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, currentTurn: 4,
+  } as GameSession));
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
+  expect(within(panel).queryByText(MACAW_WINDOW_AHEAD)).not.toBeInTheDocument();
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses a Macaw request, its
+// consent and its apply, so each control closes with the server's line beside it. Engineering
+// dismantling has no such check and stays open.
+function pauseFleetForPursuitEmergency(): void {
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...pursuitEmergencyPause(),
+  } as GameSession));
+}
+
+it('closes the Macaw apply control with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  const panel = renderConsentedMacaw(liveCoordination);
+  pauseFleetForPursuitEmergency();
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
+});
+
+it('closes a new Macaw request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
+    targetShipId="capybara" targetSystems={[{ id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  expect(within(panel).getByRole('combobox')).toBeDisabled();
+  const request = within(panel).getByRole('button', { name: 'Request target-player permission' });
+  expect(request).toBeDisabled();
+  expect(request).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(request);
+  expect(sent('proposePermissionedDismantling')).toEqual([]);
+});
+
+it('closes consent to a Macaw request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, handlers) => {
+    handlers.onInbox(macawInbox);
+    return vi.fn();
+  });
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
+    currentPlayerUid="recycler" />);
+
+  const grant = screen.getByRole('button', { name: 'Grant permission' });
+  expect(grant).toBeDisabled();
+  expect(grant).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(grant);
+  expect(sent('consentToPermissionedDismantling')).toEqual([]);
+  expect(screen.getByRole('button', { name: 'Decline request' })).toBeEnabled();
+});
+
+// #679 round 11: the server now pauses engineering dismantling for a pursuit emergency too (it had
+// no pause check in round 10, when this row said it stayed open), so consent closes with the
+// server's line and declining stays open, as for the Macaw.
+it('closes consent to an engineering request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="dione" currentPlayerUid="target" />);
+
+  const grant = screen.getByRole('button', { name: 'Grant permission' });
+  expect(grant).toBeDisabled();
+  expect(grant).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(grant);
+  expect(sent('consentToPermissionedDismantling')).toEqual([]);
+  expect(screen.getByRole('button', { name: 'Decline request' })).toBeEnabled();
+});
+
+it('closes a new engineering request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  expect(within(panel).getByRole('combobox')).toBeDisabled();
+  const request = within(panel).getByRole('button', { name: 'Request target-player permission' });
+  expect(request).toBeDisabled();
+  expect(request).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(request);
+  expect(sent('proposePermissionedDismantling')).toEqual([]);
+});
+
+it('closes an engineering apply with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...pendingInbox, status: 'consented', consentId: 'consent-1' });
+    return vi.fn();
+  });
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
+});
+
+// #679 round 12: the server replays a request or consent committed before a pursuit emergency
+// pause, so each exact-retry control stays open during it, as the shuttle cargo exact retry does;
+// a new request and a first consent stay closed.
+it('keeps the exact retry of a Macaw request open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:captain:macaw', JSON.stringify({
+    proposalId: 'macaw-proposal', craftId: 'macaw', targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics',
+  }));
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
+    targetShipId="capybara" targetSystems={[{ id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  const retry = within(panel).getByRole('button', { name: 'Retry the same permission request' });
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sent('proposePermissionedDismantling')).toHaveLength(1));
+  expect(sent('proposePermissionedDismantling')[0]).toMatchObject({
+    proposalId: 'macaw-proposal', craftId: 'macaw', targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics',
+  });
+});
+
+it('keeps the exact retry of a Macaw consent open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, handlers) => {
+    handlers.onInbox(macawInbox);
+    return vi.fn();
+  });
+  let attempts = 0;
+  transport.handle((callable, payload) => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+    }
+    return dismantlingReply(callable, payload);
+  });
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
+    currentPlayerUid="recycler" />);
+  await user.click(screen.getByRole('button', { name: 'Grant permission' }));
+  const retry = await screen.findByRole('button', { name: 'Retry this consent decision' });
+  pauseFleetForPursuitEmergency();
+
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sent('consentToPermissionedDismantling')).toHaveLength(2));
+  expect(sent('consentToPermissionedDismantling')[1]).toEqual(sent('consentToPermissionedDismantling')[0]);
 });
