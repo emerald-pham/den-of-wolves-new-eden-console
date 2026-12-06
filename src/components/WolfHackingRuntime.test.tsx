@@ -78,7 +78,7 @@ it('keeps committed GM alerts visible and queues each until the exact clue instr
   const second = consoleAlert('alert-2', 'Point out the wolf activity to someone.');
   act(() => gmListener?.([first, second]));
   expect(screen.getByText('Wolf sabotage committed')).toBeInTheDocument();
-  expect(screen.getByText('Console sabotage damaged the Reactor on dione.')).toBeInTheDocument();
+  expect(screen.getByText('Console sabotage damaged the Reactor on Dione.')).toBeInTheDocument();
   expect(screen.getByLabelText('Facilitator sabotage alerts')).toHaveTextContent('Clue instruction: Nothing.');
   expect(screen.getByText('1 / 2 pending')).toBeInTheDocument();
 
