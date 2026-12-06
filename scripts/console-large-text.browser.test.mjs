@@ -3134,6 +3134,10 @@ async function applyLiveState(page, spec) {
       if (spec.commError && state.communicationError?.message !== spec.commError.message) state.setCommunicationError(spec.commError);
       if (spec.privateLoyalty && state.privateLoyalty?.kind !== spec.privateLoyalty.kind) state.setPrivateLoyalty(spec.privateLoyalty);
       if (spec.roleBrief && state.roleBrief?.roleId !== spec.roleBrief.roleId) state.setRoleBrief(spec.roleBrief);
+      // #617 (0.5.99): other store values a scene needs, each [key, its setter, the value], kept as given.
+      for (const [key, setter, value] of spec.store ?? []) {
+        if (JSON.stringify(state[key]) !== JSON.stringify(value)) state[setter](value);
+      }
       if (spec.gmAwayMissionHandPointers && JSON.stringify(state.gmAwayMissionHandPointers) !==
         JSON.stringify(spec.gmAwayMissionHandPointers)) state.setGmAwayMissionHandPointers(spec.gmAwayMissionHandPointers);
       if (spec.feed) result.feed = live.feed(spec.feed);
@@ -6880,6 +6884,53 @@ for (const engineName of ['chromium', 'webkit']) {
             problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h1', '.role-brief')).map((split) => `${at}: ${shownSplit(split)}`));
           }, {rootFontSize, engine: engineFor(engineName)});
         }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99): at 200% text on a 320 px phone the private loyalty card ran past the screen. An
+// Intelligence Agent's card on the AEGIS role list scrolled the page 15px in Chromium, from its
+// Intelligence Bureau section (#645 round 3 follow-up), and a Wolf agent's card on /brief scrolled
+// WebKit 3px, from its Wolf action box (#645 Wolf Cult lane follow-up 2). On a 320 px phone with 200%
+// text, each card stays on the phone, the page never scrolls sideways, and the card keeps whole words.
+const LOYALTY_CARD_SCENES = [
+  {name: 'intelligence-agent-roles', target: {name: 'loyalty-intelligence-agent', route: '/ships/aegis/roles',
+    state: liveSession('admiral'), ready: 'main'}, live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
+  section: 'Investigate a player'},
+  {name: 'wolf-agent-brief', target: BRIEF_PLAYER, brief: true,
+    live: {...BRIEF_PLAYER.live, privateLoyalty: {kind: 'wolf-agent', suspicion: 0}}, section: 'Deploy homing beacon'},
+];
+
+async function loyaltyCardProblems(page) {
+  const {scroll, reaching} = await measurePageScroll(page);
+  const past = await page.locator('.private-loyalty-panel').first().evaluate((panel) =>
+    [panel, ...panel.querySelectorAll('*')].filter((element) => { const box = element.getBoundingClientRect();
+      return box.width > 0 && box.right > innerWidth + 0.5; })
+      .map((element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''} `
+        + `"${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}" ends at ${Math.round(element.getBoundingClientRect().right)}px`));
+  return [...(scroll > 0 ? [`the page scrolls ${scroll}px sideways: ${reaching.slice(0, 8).join('; ')}`] : []),
+    ...past.map((element) => `the card passes the right edge: ${element}`),
+    ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.private-loyalty-panel')).map(shownSplit)];
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on a 320 px phone with 200% text, the Intelligence Agent's and Wolf agent's private cards stay on the phone and keep whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const scene of LOYALTY_CARD_SCENES) {
+        const at = `${scene.name} 320px root 32px`;
+        await withConsolePage(scene.target, NARROW_PHONE, async (page) => {
+          if (scene.brief) await openBrief(page, {live: scene.live});
+          else await applyLiveState(page, scene.live);
+          const section = page.locator('.private-loyalty-panel__wolf-action', {hasText: scene.section}).first();
+          try { await section.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the card's "${scene.section}" section is not shown`); return;
+          }
+          await page.locator('.private-loyalty-panel').first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/loyalty-card-${scene.name}-${engineName}-320-root32.png`, fullPage: true});
+          problems.push(...(await loyaltyCardProblems(page)).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
       }
       assert.deepEqual(problems, [], problems.join('\n'));
     });
