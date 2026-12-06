@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fullRationsLostToStorageDamage, hostDestroyedByAttack, secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
+import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack,
+  secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
 
 // #530 review F1: the native runners' miss-or-failure decisions, as pure functions.
 
@@ -76,4 +77,34 @@ test('the same stores without Storage damage are no ration miss', () => {
     resources: { food: 10, water: 20 }, rations: { food: 6, water: 4 } }), false);
   assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: undefined,
     resources: { food: 10, water: 20 }, rations: { food: 6, water: 4 } }), false);
+});
+
+// #530 re-check R4: a fighter-slot shortfall is a miss only when each wing's stored count is
+// its launch count less its locked Short Range dice of 2 or less (the server's loss rule).
+const die = (wing, range, index, roll) => ({ actionId: `aegis-${wing}-wing-${range === 'short-range' ? 'short' : 'medium'}-${index}`,
+  sourceId: `aegis-${wing}-wing`, range, rolls: [roll] });
+// PC09 composed r3 attempt 1 (0.5.98 lane run).
+const R3_ATTEMPT_1 = [
+  { range: 'long-range', dice: [] },
+  { range: 'medium-range', dice: [die('alpha', 'medium-range', 0, 2)] },
+  { range: 'short-range', dice: [die('alpha', 'short-range', 0, 6), die('alpha', 'short-range', 1, 4),
+    die('alpha', 'short-range', 2, 4), die('alpha', 'short-range', 3, 1), die('bravo', 'short-range', 0, 6),
+    { actionId: 'pdf-escort-wing-short-0', sourceId: 'pdf-escort-wing', range: 'short-range', rolls: [1] }] },
+];
+const launched = { 'fighter-wing-alpha': { count: 4 }, 'fighter-wing-bravo': { count: 4 } };
+
+test('stored fighter counts that match the locked Short Range dice show no drift', () => {
+  assert.deepEqual(fighterCountDrift({ launched, ranges: R3_ATTEMPT_1,
+    stored: { 'fighter-wing-alpha': { count: 3, revision: 1 }, 'fighter-wing-bravo': { count: 4, revision: 0 } } }), []);
+});
+
+test('a stored count the locked dice do not explain is drift, named per wing', () => {
+  // The Alpha die of 1 must cost a fighter; a count still at 4 is bookkeeping, not dice.
+  assert.deepEqual(fighterCountDrift({ launched, ranges: R3_ATTEMPT_1,
+    stored: { 'fighter-wing-alpha': { count: 4 }, 'fighter-wing-bravo': { count: 3 } } }), [
+    { wingId: 'fighter-wing-alpha', launched: 4, lowShortDice: 1, expected: 3, stored: 4 },
+    { wingId: 'fighter-wing-bravo', launched: 4, lowShortDice: 0, expected: 4, stored: 3 },
+  ]);
+  assert.deepEqual(fighterCountDrift({ launched, ranges: R3_ATTEMPT_1, stored: {} }).map(({ wingId }) => wingId),
+    ['fighter-wing-alpha', 'fighter-wing-bravo'], 'An unread stored count is drift.');
 });
