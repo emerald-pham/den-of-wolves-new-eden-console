@@ -5338,3 +5338,85 @@ it('a rollback advances the vessel action revision again instead of restoring it
   expect(read(records['sessions/s1'], 'shipResources.aegis.food')).toBe(20);
   expect(records['sessions/s1']!.vesselActionRevisions).toEqual({ aegis: 6, quellon: 9 });
 });
+
+// #679: the stored airspace says restricted both after the Team deadline until
+// something lifts it, and during a Coordination Wolf attack, which locks it. A
+// player's Team action must close with the Team deadline on the server clock.
+function playerTeamClock(now: string, timerPause?: Record<string, unknown>): void {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(now));
+  mock.role = 'player';
+  mock.activeConsoleRoleId = 'admiral';
+  mock.turnPhase = {
+    turn: 1,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    ...(timerPause ? { timerPause } : {}),
+  };
+}
+
+it('refuses a player maintenance start during a Coordination Wolf attack that stores the airspace restricted (#679)', async () => {
+  playerTeamClock('2026-09-06T12:10:00.000Z');
+  mock.wolfAttackState = { status: 'declared', airspaceLocked: true, turn: 1 };
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-wolf-attack' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.randomInt).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['exactly at the Team deadline', '2026-09-06T12:05:00.000Z'],
+  ['after the Team deadline, before the airspace lifts', '2026-09-06T12:07:00.000Z'],
+])('refuses a player maintenance start that arrives %s without writing (#679)', async (_label, now) => {
+  playerTeamClock(now);
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-late' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('still refuses another ship\'s crew first after the Team deadline (#679)', async () => {
+  playerTeamClock('2026-09-06T12:07:00.000Z');
+  mock.activeConsoleRoleId = 'dione-captain';
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-foreign' })))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('commits a player maintenance start inside the server transaction a millisecond before the Team deadline (#679)', async () => {
+  playerTeamClock('2026-09-06T12:04:59.999Z');
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-in-time' }))).resolves.toMatchObject({
+    step: 1, revision: 1, actorUid: 'u1', vesselId: 'aegis', turn: 1,
+  });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    'maintenanceCycles.aegis': expect.objectContaining({ step: 1, revision: 1 }),
+  }));
+});
+
+it('keeps a player maintenance start open while a hold freezes Team time left past the old deadline (#679)', async () => {
+  playerTeamClock('2026-09-06T12:30:00.000Z',
+    { window: 'restricted', remainingMs: 120_000, pausedAt: '2026-09-06T12:03:00.000Z' });
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-held' }))).resolves.toMatchObject({
+    step: 1, revision: 1, vesselId: 'aegis',
+  });
+});
+
+it('leaves the facilitator\'s maintenance start unchanged after the Team deadline (#679)', async () => {
+  playerTeamClock('2026-09-06T12:07:00.000Z');
+  mock.role = 'gm';
+  mock.activeConsoleRoleId = undefined;
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-facilitator-late' }))).resolves.toMatchObject({
+    step: 1, revision: 1, vesselId: 'aegis',
+  });
+});
