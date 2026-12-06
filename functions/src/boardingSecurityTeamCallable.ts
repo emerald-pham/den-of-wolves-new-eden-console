@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import type { Transaction } from 'firebase-admin/firestore';
 import { requireSignedInUid } from './actor';
-import { boardingSecurityTeamAuthority } from './boardingSecurityTeams';
+import { boardingSecurityTeamAuthority, type BoardingSecurityTeamAuthority } from './boardingSecurityTeams';
 import { outOfPlayShuttleIds } from './lostShuttles';
 
 type Data = Record<string, unknown>;
@@ -100,6 +100,33 @@ function safeTotal(values: readonly number[]): number {
   return total;
 }
 
+/**
+ * The security-team authority of a session and its starting craft manifest. The facilitator's count and
+ * the crew's boarding offer (#596) both read it, so they always agree. Throws on any malformed record.
+ */
+export function boardingSecurityTeamAuthorityForSession(
+  session: Readonly<{ get(field: string): unknown }>,
+  manifest: Data,
+): BoardingSecurityTeamAuthority {
+  return boardingSecurityTeamAuthority({
+    // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
+    consumedShuttleIds: [...outOfPlayShuttleIds(session)],
+    activeRoleIds: session.get('activeRoleIds'),
+    activeVesselIds: session.get('activeVesselIds'),
+    vesselMode: manifest.vesselMode,
+    startingCraftManifest: manifest.startingCraft,
+    shuttleVisitLog: session.get('shuttleVisitLog'),
+    retainedShuttles: session.get('retainedShuttles'),
+    shuttleControl: session.get('shuttleControl'),
+    shipDamage: session.get('shipDamage'),
+    shipResources: session.get('shipResources'),
+    // New sessions materialize this map lazily; the existing authority
+    // treats absent per-shuttle cargo as zero and rejects malformed maps.
+    shuttleCargo: session.get('shuttleCargo') === undefined ? {} : session.get('shuttleCargo'),
+    shuttleDockings: session.get('shuttleDockings'),
+  });
+}
+
 /** Read the existing strict policy through the active facilitator's live lease. */
 export function createBoardingSecurityTeamCallable(
   dependencies: BoardingSecurityTeamCallableDependencies,
@@ -138,22 +165,7 @@ export function createBoardingSecurityTeamCallable(
       try {
         // #603: a shuttle the Ring repair consumed is out of play; a malformed record fails closed.
         consumedShuttleIds = new Set(outOfPlayShuttleIds(session));
-        authority = boardingSecurityTeamAuthority({
-          consumedShuttleIds: [...consumedShuttleIds],
-          activeRoleIds: session.get('activeRoleIds'),
-          activeVesselIds: session.get('activeVesselIds'),
-          vesselMode: manifest.vesselMode,
-          startingCraftManifest: manifest.startingCraft,
-          shuttleVisitLog: session.get('shuttleVisitLog'),
-          retainedShuttles: session.get('retainedShuttles'),
-          shuttleControl: session.get('shuttleControl'),
-          shipDamage: session.get('shipDamage'),
-          shipResources: session.get('shipResources'),
-          // New sessions materialize this map lazily; the existing authority
-          // treats absent per-shuttle cargo as zero and rejects malformed maps.
-          shuttleCargo: session.get('shuttleCargo') === undefined ? {} : session.get('shuttleCargo'),
-          shuttleDockings: session.get('shuttleDockings'),
-        });
+        authority = boardingSecurityTeamAuthorityForSession(session, manifest);
       } catch {
         return failClosed();
       }
