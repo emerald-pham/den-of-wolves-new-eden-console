@@ -1006,6 +1006,20 @@ describe('the Wolf Cult card follows a re-roled agent', () => {
     expect(cardWrites()).toEqual([]);
   });
 
+  // Review 645 (0.5.99) N2, carried from 0.5.98 R2-N2: one delivery writes the facilitator's record and the card
+  // together, so they disagree only with legacy or damaged data; the card's own agent and holder are checked.
+  it.each([
+    ['names another agent', { agentUid: 'player-2' }],
+    ['belongs to another holder', { recipientUid: 'someone-else' }],
+  ] as const)('leaves the card alone when the facilitator record names the re-roled agent but the card %s', async (_label, drift) => {
+    seedCultCard('player-1', 'admiral');
+    cult.set(cardPath, { ...cult.get(cardPath), ...drift });
+
+    await expect(rerole('doctor', 'rerole-card-drift')).resolves.toMatchObject({ status: 'committed' });
+
+    expect(cardWrites()).toEqual([]);
+  });
+
   it('refuses a player who is not a facilitator and writes nothing to the card', async () => {
     seedCultCard('player-1', 'admiral');
 
