@@ -6057,11 +6057,12 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
         ? structuredClone(fixture.plot) : send(callable, payload);
       const {reconcileSession, initialClientSessionState} = await import('/src/lib/sessionReconciliation.ts');
       let state = initialClientSessionState(fixture.header);
-      let context = {sessionId: fixture.header.id, playerUid: fixture.me.uid, gmInstanceId: undefined, me: fixture.me,
-        gmInstance: null, connection: 'connecting', sessionSnapshotFreshness: 'unknown'};
+      let context = {sessionId: fixture.header.id, playerUid: fixture.me.uid, gmInstanceId: fixture.gmInstance?.id, me: fixture.me,
+        gmInstance: fixture.gmInstance ?? null, connection: 'connecting', sessionSnapshotFreshness: 'unknown'};
+      // A facilitator fixture (`gmInstance`) has no player discovery projection.
       for (const event of [{type: 'header-snapshot', session: fixture.header}, {type: 'session-freshness', fresh: true},
         {type: 'player', player: fixture.me}, {type: 'player-freshness', fresh: true},
-        {type: 'player-discovery', projection: fixture.discovery}]) {
+        ...(fixture.discovery ? [{type: 'player-discovery', projection: fixture.discovery}] : [])]) {
         const {next, signals} = reconcileSession(state, event, context);
         state = next;
         context = {...context, ...(signals.connection ? {connection: signals.connection} : {}),
@@ -6089,7 +6090,9 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
         const store = useSessionStore.getState();
         if (store.session !== reconciled) {
           store.setIdentity(reconciled, fixture.me);
-          useSessionStore.setState({mode: 'console', gmInstance: null, gmAccessAuthenticatedAt: null});
+          useSessionStore.setState(fixture.gmInstance
+            ? {mode: 'gm', gmInstance: fixture.gmInstance, gmAccessAuthenticatedAt: Date.now()}
+            : {mode: 'console', gmInstance: null, gmAccessAuthenticatedAt: null});
         }
         if (store.connection !== 'live') store.setConnection('live');
         if (store.sessionSnapshotFreshness !== 'server') store.setSessionSnapshotFreshness('server');
@@ -6097,6 +6100,9 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
         if (fixture.attack) deliverAttack();
       };
       apply();
+      // A facilitator's dialog closes the moment the connection drops, and the blocked network
+      // drops it, so a facilitator fixture holds the live, server-fresh connection it describes.
+      if (fixture.gmInstance) useSessionStore.setState({setConnection: () => {}, setSessionSnapshotFreshness: () => {}});
       window.__largeTextKeeper = setInterval(apply, 200);
     }, scene.fixture);
     await page.evaluate((route) => { window.location.hash = route; }, scene.route);
@@ -6185,6 +6191,218 @@ for (const engineName of ['chromium', 'webkit']) {
             await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
             await page.screenshot({path: `${EVIDENCE}/dradis-attack-readout-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
             problems.push(...(await attackReadoutProblems(page)).map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99, from the tooling lane's emulator probe of the facilitator's Fleet DRADIS dialog):
+// on a 320 px phone with 200% text the DRADIS label, the galactic coordinates, the orientation
+// compass and the airspace clock lay over the globe, the docked craft named under AEGIS ran past
+// the plot's right edge, and the ICEBREAKER perspective button was cut off at the dialog's edge
+// ("ICEBREAKE"). Checked in the real app shell, with the eight-player fleet, its docked craft and
+// fighter wings served to the facilitator's DRADIS through the command transport and a held
+// airspace clock. On 320 and 390 px phones at 200% text: no readout or instrument lies over the
+// globe; every return's name, the centre ship's and its docked craft included, lies inside the
+// plot in whole words, clear of every readout and instrument; each perspective control is whole,
+// at least 44px square, inside the screen and reached by the keyboard on screen; nothing scrolls
+// sideways; and Close DRADIS is on screen and closes the dialog from the keyboard. On a wide desktop and a short landscape phone, at default
+// and 200% text, the names, the controls, Close DRADIS and the sideways scroll keep that standard,
+// and the globe keeps at least three quarters of the plot's short side. No name is hidden or set
+// smaller than at the default text size to make it fit.
+const GM_DRADIS_STAMP = '2026-12-05T12:00:00.000Z';
+const GM_DRADIS_SHIPS = ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-console .ship-console__name', fixture: {
+  header: {id: 'console-text', name: 'Console text review', joinCode: '6172', phase: 'active', ownerUid: UID,
+    createdAt: GM_DRADIS_STAMP, updatedAt: GM_DRADIS_STAMP, currentTurn: 2, chartId: 'A', fleetPartitionRevision: 1,
+    gmNavigationRevision: 2,
+    activeRoleIds: ['admiral', 'wing-commander', 'icebreaker-miner', 'shepherd-scientist', 'quellon-explorer',
+      'refinery-124-pdf-colonel', 'joint-engineering-quellon-refinery', 'joint-engineering-shepherd-icebreaker'],
+    activeVesselIds: GM_DRADIS_SHIPS,
+    // A facilitator's emergency hold: the longest airspace clock, and one that does not tick.
+    turnPhase: {turn: 2, teamPhaseEndsAt: '2026-12-05T12:05:00.000Z', openAirspaceEndsAt: '2026-12-05T12:20:00.000Z',
+      airspace: {state: 'restricted', tickerActive: false, pressAccess: false},
+      timerPause: {window: 'restricted', remainingMs: 295_000, pausedAt: '2026-12-05T12:00:05.000Z'}}},
+  me: {uid: UID, sessionId: 'console-text', displayName: 'Text facilitator', role: 'gm', joinedAt: GM_DRADIS_STAMP, connected: true},
+  gmInstance: {id: 'bridge', sessionId: 'console-text', uid: UID, claimedAt: GM_DRADIS_STAMP},
+  plot: {groupId: 'fleet-1', sampledAt: GM_DRADIS_STAMP, navigationRevision: 2, fleetPartitionRevision: 1,
+    ships: GM_DRADIS_SHIPS.map((shipId) => ({shipId, fleetGroupId: 'fleet-1', coordinate: '0000'})),
+    dockedShuttles: [['snn-press-shuttle', 'aegis'], ['starlight', 'aegis'], ['highwall', 'icebreaker'],
+      ['endeavour', 'shepherd'], ['hummingbird', 'quellon'], ['chepu', 'refinery-124']]
+      .map(([shuttleId, hostShipId]) => ({shuttleId, fleetGroupId: 'fleet-1', hostShipId})),
+    dockedFighterWings: [['fighter-wing-alpha', 'aegis'], ['fighter-wing-bravo', 'aegis'], ['pdf-escort-fighter-wing', 'refinery-124']]
+      .map(([wingId, hostShipId]) => ({wingId, fleetGroupId: 'fleet-1', hostShipId})),
+    transits: []},
+}};
+const GM_DRADIS_READOUTS = '.dradis-label, .ship-plot__galactic-coordinate, .turn-phase-timer, .ship-plot__close, .gm-dradis__ships button';
+const GM_DRADIS_NAMES = '.contact-plot__tag, .contact-plot__origin';
+
+async function openGmFleetDradis(page) {
+  await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).first().click();
+  await page.getByRole('dialog', {name: 'Fleet DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
+  // Every ship and the docked craft under AEGIS are on the plot before anything is measured.
+  await page.waitForFunction(() => document.querySelectorAll('.gm-dradis-modal .contact-plot__contact').length === 4
+    && document.querySelectorAll('.gm-dradis-modal .contact-plot__origin .contact-plot__docked-craft').length === 4
+    && document.querySelector('.gm-dradis-modal .turn-phase-timer'), null, {timeout: 20_000});
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+function gmFleetDradisLayoutProblems(page, phone, clear) {
+  return page.evaluate(({phone, clear}) => {
+    const problems = [];
+    const modal = document.querySelector('.gm-dradis-modal');
+    if (!modal) return ['the Fleet DRADIS dialog is not open'];
+    const plot = modal.querySelector('.ship-plot');
+    const field = modal.querySelector('.contact-plot');
+    const rig = modal.querySelector('.contact-plot__rig');
+    const span = (box) => `${Math.round(box.left)}-${Math.round(box.right)} x ${Math.round(box.top)}-${Math.round(box.bottom)}`;
+    const textLines = (element) => {
+      const lines = [];
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.data.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        lines.push(...[...range.getClientRects()].filter((rect) => rect.width > 0.5 && rect.height > 0.5)
+          .map((rect) => ({rect, text: node.data.trim()})));
+      }
+      return lines;
+    };
+    const globe = rig.getBoundingClientRect();
+    const plotBox = plot.getBoundingClientRect();
+    const fieldBox = field.getBoundingClientRect();
+    const short = Math.min(plotBox.width, plotBox.height);
+    // The globe is the circle the rig's square holds.
+    const cx = (globe.left + globe.right) / 2;
+    const cy = (globe.top + globe.bottom) / 2;
+    const radius = Math.min(globe.width, globe.height) / 2;
+    const overGlobe = (rect) => {
+      const x = Math.max(rect.left, Math.min(cx, rect.right));
+      const y = Math.max(rect.top, Math.min(cy, rect.bottom));
+      return Math.hypot(x - cx, y - cy) < radius - 1;
+    };
+    if (phone) {
+      // Text readouts by their lines; the framed instruments and Close DRADIS by their frames.
+      for (const [name, selector, framed] of [['the DRADIS label', '.dradis-label', false],
+        ['the galactic coordinates', '.ship-plot__galactic-coordinate', false], ['the airspace clock', '.turn-phase-timer', true],
+        ['the orientation compass', '.ship-plot__compass', true], ['Close DRADIS', '.ship-plot__close', true]]) {
+        const element = plot.querySelector(selector);
+        if (!element) { problems.push(`${name} is not shown`); continue; }
+        const over = framed ? [element.getBoundingClientRect()].filter(overGlobe)
+          : textLines(element).filter(({rect}) => overGlobe(rect)).map(({rect}) => rect);
+        if (over.length > 0) problems.push(`${name} lies over the globe (${over.map(span).join(', ')} over ${span(globe)})`);
+      }
+    } else if (Math.min(globe.width, globe.height) < 0.75 * short) {
+      problems.push(`the globe is ${Math.round(Math.min(globe.width, globe.height))}px, under three quarters of the plot's ${Math.round(short)}px short side`);
+    }
+    // Every return's name lies inside the plot, and on the screen.
+    const inside = {left: Math.max(fieldBox.left, plotBox.left, 0), right: Math.min(fieldBox.right, plotBox.right, innerWidth),
+      top: Math.max(fieldBox.top, plotBox.top), bottom: Math.min(fieldBox.bottom, plotBox.bottom)};
+    // ... shown, and never smaller than at the least default text size: a return's 0.45rem name, the centre
+    // ship's 0.56rem name and the docked craft under each at 0.86em of it, at a 16px root.
+    for (const [selector, least] of [['.contact-plot__tag', 7.2], ['.contact-plot__tag .contact-plot__docked-craft', 6.19],
+      ['.contact-plot__origin', 8.96], ['.contact-plot__origin > .contact-plot__docked-craft', 7.7]]) {
+      for (const name of modal.querySelectorAll(selector)) {
+        const style = getComputedStyle(name);
+        const text = name.textContent.trim();
+        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) < 0.5 || name.getClientRects().length === 0) {
+          problems.push(`"${text}" is not shown`);
+        }
+        if (parseFloat(style.fontSize) < least - 0.05) problems.push(`"${text}" is set at ${style.fontSize}, under its ${least}px default-text size`);
+      }
+    }
+    // ... and, where `clear` holds, no readout or instrument covers any of it.
+    const instruments = clear ? [['the DRADIS label', '.dradis-label'], ['the galactic coordinates', '.ship-plot__galactic-coordinate'],
+      ['the airspace clock', '.turn-phase-timer'], ['the orientation compass', '.ship-plot__compass'], ['Close DRADIS', '.ship-plot__close']]
+      .flatMap(([label, selector]) => [...plot.querySelectorAll(selector)].map((element) => [label, element.getBoundingClientRect()])) : [];
+    for (const name of modal.querySelectorAll('.contact-plot__tag, .contact-plot__origin')) {
+      for (const {rect, text} of textLines(name)) {
+        if (rect.left < inside.left - 0.5 || rect.right > inside.right + 0.5 || rect.top < inside.top - 0.5 || rect.bottom > inside.bottom + 0.5) {
+          problems.push(`"${text}" (${span(rect)}) runs outside the plot (${span(inside)})`);
+        }
+        for (const [label, box] of instruments) {
+          if (rect.left < box.right - 0.5 && box.left < rect.right - 0.5 && rect.top < box.bottom - 0.5 && box.top < rect.bottom - 0.5) {
+            problems.push(`"${text}" (${span(rect)}) lies under ${label} (${span(box)})`);
+          }
+        }
+      }
+    }
+    // Each perspective control is whole, a 44px touch target and inside the screen and the dialog.
+    const dialog = modal.getBoundingClientRect();
+    for (const button of modal.querySelectorAll('.gm-dradis__ships button')) {
+      const box = button.getBoundingClientRect();
+      const name = button.textContent.trim();
+      if (box.width < 44 || box.height < 44) problems.push(`${name} is ${Math.round(box.width)}x${Math.round(box.height)}px, under 44px`);
+      if (box.left < Math.max(0, dialog.left) - 0.5 || box.right > Math.min(innerWidth, dialog.right) + 0.5) {
+        problems.push(`${name} spans ${Math.round(box.left)}-${Math.round(box.right)}px, past the screen or the dialog`);
+      }
+      if (button.scrollWidth > button.clientWidth + 1) problems.push(`${name} shows ${button.clientWidth}px of ${button.scrollWidth}px`);
+    }
+    const close = plot.querySelector('.ship-plot__close');
+    const closeBox = close?.getBoundingClientRect();
+    if (!closeBox || closeBox.left < -0.5 || closeBox.right > innerWidth + 0.5 || closeBox.top < -0.5 || closeBox.width < 44 || closeBox.height < 44) {
+      problems.push(`Close DRADIS is not a whole 44px control on the screen (${closeBox ? span(closeBox) : 'missing'})`);
+    }
+    if (document.documentElement.scrollWidth > innerWidth) problems.push(`the page scrolls ${document.documentElement.scrollWidth - innerWidth}px sideways`);
+    if (modal.scrollWidth > modal.clientWidth + 1) problems.push(`the dialog hides ${modal.scrollWidth - modal.clientWidth}px sideways`);
+    return problems;
+  }, {phone, clear});
+}
+
+// The keyboard reaches every perspective control on screen, then Close DRADIS, which closes the dialog.
+async function gmFleetDradisKeyboardProblems(page, engineName) {
+  const problems = [];
+  const wanted = new Set(['AEGIS', 'Icebreaker', 'Shepherd', 'Quellon', 'Refinery 124'].map((ship) => `View DRADIS from ${ship}`));
+  const reached = new Set();
+  let closeReached = false;
+  for (let press = 0; press < 30 && !closeReached; press += 1) {
+    await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    const focused = await page.evaluate(() => {
+      const element = document.activeElement;
+      const box = element?.getBoundingClientRect();
+      return element ? {label: element.getAttribute('aria-label') ?? element.textContent.trim(),
+        inDialog: Boolean(element.closest('.gm-dradis-modal')),
+        onScreen: box.left >= -0.5 && box.right <= innerWidth + 0.5 && box.top >= -0.5 && box.bottom <= innerHeight + 0.5} : null;
+    });
+    if (!focused?.inDialog) { problems.push(`Tab left the dialog for "${focused?.label}"`); break; }
+    if (wanted.has(focused.label)) {
+      reached.add(focused.label);
+      if (!focused.onScreen) problems.push(`"${focused.label}" has keyboard focus off the screen`);
+    }
+    if (focused.label === 'Close DRADIS' && reached.size === wanted.size) closeReached = true;
+  }
+  for (const label of wanted) if (!reached.has(label)) problems.push(`the keyboard never reaches "${label}"`);
+  if (!closeReached) { problems.push('the keyboard never reaches Close DRADIS after the perspectives'); return problems; }
+  await page.keyboard.press('Enter');
+  try {
+    await page.getByRole('dialog', {name: 'Fleet DRADIS'}).waitFor({state: 'detached', timeout: 5_000});
+  } catch { problems.push('Close DRADIS from the keyboard leaves the dialog open'); }
+  return problems;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS dialog keeps its readouts off the globe, its names inside the plot and every perspective control whole and reachable on 320 and 390 px phones at 200% text, and keeps its controls on a desktop and a short landscape phone (#617)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        for (const [viewport, rootFontSize, phone] of [[NARROW_PHONE, '32px', true], [PHONE, '32px', true],
+          [DESKTOP, '16px', false], [DESKTOP, '32px', false], [SHORT_LANDSCAPE, '16px', false], [SHORT_LANDSCAPE, '32px', false]]) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+            await openGmFleetDradis(page);
+            await page.screenshot({path: `${EVIDENCE}/gm-fleet-dradis-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            // In short landscape at 200% text the compass and the clock already cover the plot's lower
+            // left, Close DRADIS included: a recorded follow-up, so no name is checked against them there.
+            const clear = !(viewport === SHORT_LANDSCAPE && rootFontSize === '32px');
+            const layout = await gmFleetDradisLayoutProblems(page, phone, clear);
+            const splits = unhyphenatedSplits([
+              ...await measureWordBreaks(page, GM_DRADIS_READOUTS, '.gm-dradis-modal'),
+              ...(phone ? await measureWordBreaks(page, GM_DRADIS_NAMES, '.gm-dradis-modal') : []),
+            ]).map(shownSplit);
+            const keyboard = await gmFleetDradisKeyboardProblems(page, engineName);
+            problems.push(...[...layout, ...splits, ...keyboard].map((problem) => `${at}: ${problem}`));
           }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
         }
       });
