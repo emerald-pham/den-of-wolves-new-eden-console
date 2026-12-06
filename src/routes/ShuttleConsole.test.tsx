@@ -587,7 +587,7 @@ it('opens Ally with its Shepherd / Icebreaker Union envelope and returns by keyb
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
   expect(screen.getByText(/repair up to 2 consoles.*4 materials each/i))
     .toBeInTheDocument();
-  expect(screen.queryByText(/permission.*damage consoles instead for 3 materials each/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/permission.*damage consoles instead to gain 3 materials each/i)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
   expect(screen.queryByText(/fuelled.*repair or scrap/i)).not.toBeInTheDocument();
@@ -1694,7 +1694,7 @@ it('opens Blacksmith on its Icebreaker Engineer route with its repair and cargo 
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i))
+  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead to gain 3 materials each/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
@@ -2058,7 +2058,7 @@ it('opens Chacau on its Refinery 124 Engineer route with its repair and cargo en
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
   expect(screen.getByText(/repair up to 2 consoles.*4 materials each\./i))
     .toBeInTheDocument();
-  expect(screen.queryByText(/permission.*damage consoles instead for 3 materials each/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/permission.*damage consoles instead to gain 3 materials each/i)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chacau console repair' })).toBeInTheDocument();
@@ -2174,7 +2174,7 @@ it('opens Philia on its Dione Engineer route with its repair and cargo envelope'
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i))
+  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead to gain 3 materials each/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
