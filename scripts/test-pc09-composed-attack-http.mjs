@@ -882,7 +882,10 @@ try {
   const uiBuild = { browserAegisBeforeClick: shownAegis, replies: [], notice: null };
   const recordBuildReply = async response => {
     if (!new URL(response.url()).pathname.endsWith('/buildFighter') || response.request().method() !== 'POST') return;
-    uiBuild.replies.push({ http: response.status(), result: (await response.json().catch(() => null))?.result ?? null });
+    // Only the outcome fields; no session, request or actor identity enters the evidence.
+    const result = (await response.json().catch(() => null))?.result ?? null;
+    uiBuild.replies.push({ http: response.status(), result: result && Object.fromEntries(['status', 'wingId', 'count',
+      'fighterWingRevision', 'materials', 'capacity', 'revision', 'currentRevision'].filter(key => key in result).map(key => [key, result[key]])) });
   };
   wingBrowser.page.on('response', recordBuildReply);
   await wingBrowser.page.getByRole('button', {name: /Build 1 fighter.*1 material/i}).and(wingBrowser.page.locator(':enabled')).first().click();
