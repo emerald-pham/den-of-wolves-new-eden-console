@@ -6639,7 +6639,8 @@ it('shows the facilitator the time left before a declared attack deadline, count
     // The live announcement keeps only the clock time, so it is not re-announced every tick.
     expect(within(preparation).getByText(/^Declaration \/\/ committed/)).not.toHaveTextContent(/left/);
 
-    act(() => { vi.advanceTimersByTime(40_000); });
+    // 110 s were left by the server reference; 51 s later, 59 s are left.
+    act(() => { vi.advanceTimersByTime(51_000); });
     expect(line).toHaveTextContent(/\/\/ under a minute left$/);
     act(() => { vi.advanceTimersByTime(60_000); });
     expect(line).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
