@@ -365,7 +365,7 @@ it('refuses a Macaw repair from a Capybara Captain console a scout taxi carried 
 });
 
 // #645 (from #647): the repair checks the holder's own part of a split fleet directly, for the
-// Capybara Captain console (and Capybara's Scrap) and for the ship the Macaw is docked with.
+// Capybara Captain console (and Capybara's Scrap) and for the Macaw's docked host ship.
 describe('a Macaw repair checks the holder\'s own part of a split fleet (#645)', () => {
   const SHUTTLE_AWAY = 'Your shuttle is docked with another part of the fleet. Its repairs wait until the fleet rejoins.';
   function splitFleet(dockShipId: string, holderGroupId: string, parts: readonly (Fields | FleetGroupRecord)[]): void {

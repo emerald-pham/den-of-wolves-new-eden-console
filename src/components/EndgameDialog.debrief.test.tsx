@@ -188,3 +188,20 @@ it('E1.1 withholds a tampered or malformed debrief from every reader', () => {
   expect(dialog).not.toHaveTextContent('Server result');
   expect(within(dialog).queryByRole('region', { name: /route/ })).not.toBeInTheDocument();
 });
+
+// #645: the facilitator's debrief names each part of a split fleet by its ships, never
+// by its internal group id ("Group Fleet 1").
+it('names each part in the facilitator\'s candidate debrief by its ships, not its group id', () => {
+  const group = candidateDebrief.candidate.groups[0]!;
+  seatLiveGm({ phase: 'debrief', activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    debriefSnapshot: { ...candidateDebrief, candidate: { code: 'N', groups: [
+      { ...group, groupId: 'fleet-1' }, { ...group, groupId: 'fleet-2' }] } } });
+  render(<main><EndgameDialog /></main>);
+
+  const route = within(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
+    .getByRole('region', { name: 'Ancient Jump Ring route' });
+  expect(within(route).getAllByRole('heading', { level: 4 }).map((heading) => heading.textContent))
+    .toEqual(['Part with AEGIS and Dione', 'Part with Shepherd']);
+  expect(route).not.toHaveTextContent(/fleet[- ]\d/i);
+});

@@ -871,9 +871,11 @@
 /* Ticket 617: on a 320px phone each fleet part card keeps FEATHERSTONEHAUGH whole in its receipt
    and group notes, at default and 200% text. The nested part insets give up width first (each vw
    value reaches the rem size by about 450px), then the receipt and notes stop at 4.5vw and the
-   signature at 3.85vw, above their default size on a 320px phone. */
+   signature at 3.85vw, above their default size on a 320px phone. Ticket 645: a part's heading names
+   its ships, so it stops at 6vw, where an 11-character word such as "Icebreaker," stays whole. */
 @media (max-width: 42rem) {
   .gm-starmap__groups { padding-inline: min(1rem, 2.5vw); }
+  .gm-starmap__group h4 { font-size: min(1em, 6vw); }
   .gm-starmap__group { padding: min(0.7rem, 2.5vw); }
   .gm-starmap__group-receipt,
   .gm-starmap__group-notes p { font-size: min(0.875rem, 4.5vw); }

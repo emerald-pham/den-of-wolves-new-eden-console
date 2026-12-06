@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { selectResumingLiveView, useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { fleetGroupPartName, fleetGroupPartPhrase } from '@/lib/fleetPartName';
 import { subscribeConnectedPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetPartitionRetiredArrival,
   type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
@@ -38,20 +39,21 @@ function navigationRetryDelay(error: unknown, attempt: number): number | undefin
 
 /**
  * #620: a confirmed partition names each pending mission arrival it retired,
- * why, and what happened to a Boa choice on it. Facilitator copy: it names
- * fleet groups. The Recycler's chosen task is not shown here.
+ * why, and what happened to a Boa choice on it. Facilitator copy: it names each
+ * part by its ships as they stood when the facilitator confirmed (#645), never
+ * by its group id. The Recycler's chosen task is not shown here.
  */
-function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival): string {
+function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase: (groupId: string) => string): string {
   // An every-cycle site is closed for this cycle only; a started mission credits the part that started it.
   const thisCycle = /-cycle-\d+$/.test(arrival.keptOpportunityId) ? ' this cycle' : '';
   const startedBy = /^arrival-(fleet-[1-9][0-9]*)-/.exec(arrival.keptOpportunityId)?.[1] ?? arrival.groupId;
   const reason = arrival.reason === 'group-holds-arrival'
-    ? `fleet group ${arrival.groupId} already holds an arrival there, so the regrouped fleet keeps one away mission at this system${thisCycle}.`
-    : `fleet group ${startedBy} already started this system’s away mission, so no second one is dealt${thisCycle}.`;
+    ? `${partPhrase(arrival.groupId)} already holds an arrival there, so the regrouped fleet keeps one away mission at this system${thisCycle}.`
+    : `${partPhrase(startedBy)} already started this system’s away mission, so no second one is dealt${thisCycle}.`;
   const pick = arrival.boaPick === 'carried' ? ' The Boa Recycler’s pending Boa choice moved to the kept arrival.'
     : arrival.boaPick === 'cleared' ? ' The Boa Recycler’s pending Boa choice was cleared; the Recycler is told why only ' +
-      `while Boa is with fleet group ${arrival.groupId} at this system.` : '';
-  return `Fleet group ${arrival.fromGroupId} away mission arrival at ${arrival.coordinate} (${arrival.siteName}), ` +
+      `while Boa is with ${partPhrase(arrival.groupId)} at this system.` : '';
+  return `Away mission arrival at ${arrival.coordinate} (${arrival.siteName}), ` +
     `from the ${arrival.sourceShipId.toUpperCase()}, was retired: ${reason}${pick}`;
 }
 
@@ -170,7 +172,8 @@ export default function FleetGroupWorkspace() {
       if (kind === 'partition') {
         const reply = await actions.confirmPartition(); if (activeKey.current !== key) return;
         setNotice(['Current ship positions confirmed. Colocated groups merge automatically and keep the highest prior pursuit score.',
-          ...(reply?.retiredArrivals ?? []).map(retiredArrivalNotice)].join(' '));
+          ...(reply?.retiredArrivals ?? []).map(arrival => retiredArrivalNotice(arrival, groupId =>
+            fleetGroupPartPhrase(groupId, session.shipFleetGroupIds, session.activeVesselIds)))].join(' '));
       }
       if (kind === 'share') {
         const input = value as { coordinate: string; recipientShipIds: 'all' | readonly string[] };
@@ -217,7 +220,8 @@ export default function FleetGroupWorkspace() {
     notice={notice || navigationNotice}
     navigation={projection} positionsWithheld={endedRole} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={canShare}
-    {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null } : {})}
+    {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null }
+      : { groupName: fleetGroupPartName(me.fleetGroupId!, session.shipFleetGroupIds, session.activeVesselIds) })}
     onDraft={setDraft} onSend={() => void run('send')}
     onRefresh={() => { if (held) return; if (readsNavigation) setNavigationRefresh(value => value + 1); void run('read'); }}
     onShare={(coordinate, recipients) => void run('share', { coordinate, recipientShipIds: recipients })}

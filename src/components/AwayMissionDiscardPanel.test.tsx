@@ -38,7 +38,7 @@ it('reuses the production participant hand with an injected local discard bounda
   render(<AwayMissionParticipantPanel pointers={[pointer]} hands={[hand]} discardCard={discardCard} />);
 
   const panel = screen.getByRole('region', { name: /private away mission cards/i });
-  expect(panel).toHaveTextContent('fleet-2');
+  expect(panel).toHaveTextContent('The whole fleet');
   expect(panel).toHaveTextContent('A♥');
   await user.click(within(panel).getByRole('button', { name: /discard this card secretly/i }));
   expect(discardCard).toHaveBeenCalledWith(pointer, hand);
@@ -83,7 +83,7 @@ it('keeps the source group, coordinate, and team-selected Mission Leader visible
   render(<AwayMissionDiscardPanel />);
 
   const panel = screen.getByRole('region', { name: /private away mission cards/i });
-  expect(panel).toHaveTextContent('fleet-2');
+  expect(panel).toHaveTextContent('The whole fleet');
   expect(panel).toHaveTextContent('B // 3825');
   expect(panel).toHaveTextContent('Mission Leader // bob');
 });
@@ -137,4 +137,28 @@ it('keeps two overlapping participant missions visible and isolated', async () =
   expect(second).toHaveTextContent('4♥');
   await user.click(within(second).getByRole('button', { name: /discard this card secretly/i }));
   expect(discardPrivateMissionCard).toHaveBeenCalledWith('mission-2', '4♥');
+});
+
+// #645: a member reads their mission's part of the fleet by its ships, never by the
+// internal group id or as a "fleet group".
+it('names the member\'s own part of the fleet on a private mission card instead of its group id', () => {
+  useSessionStore.setState({
+    session: { id: 's1', activeVesselIds: ['aegis', 'dione', 'shepherd'], fleetPartitionRevision: 1,
+      memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] } } as never,
+    me: { uid: 'alice', sessionId: 's1', role: 'player', fleetGroupId: 'fleet-2' } as never });
+  const pointer = {
+    sessionId: 's1', participantUid: 'alice', missionId: 'mission-review', handId: 'hand-review',
+    phase: 'discarding', revision: 1, discarded: false,
+    groupId: 'fleet-2', chart: 'B', coordinate: '6798', siteCode: 'L', sourceCycle: 4,
+    participantCount: 2, missionLeaderUid: 'dione-engineer', missionLeaderRoleId: 'engineer',
+  } as const;
+  const hand = {
+    sessionId: 's1', participantUid: 'alice', missionId: 'mission-review', handId: 'hand-review',
+    cardId: 'A♥', rank: 'A', suit: 'hearts', value: 10, discarded: false,
+  } as const;
+  render(<AwayMissionParticipantPanel pointers={[pointer]} hands={[hand]} discardCard={vi.fn()} />);
+
+  const panel = screen.getByRole('region', { name: /private away mission cards/i });
+  expect(panel).toHaveTextContent('Your part of the fleet: Shepherd // B // 6798 // cycle 4');
+  expect(panel).not.toHaveTextContent(/fleet-\d|fleet group/i);
 });
