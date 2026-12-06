@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { awayMissionHandId } from './awayMissionCards';
 import { missionDeck, missionDeckStateFromCards } from './missionDeck';
+import { missionCardForCode } from './missionCards';
 import { nextMissionCraftCommitments } from './missionCraftCommitment';
 import { createAwayMissionLifecycleCallables } from './awayMissionLifecycleCallable';
 
@@ -1007,5 +1008,108 @@ it('leaves an active K mission and a mission without a secret roll untouched in 
     await expect(callables.redactLegacyAwayMissionPointers({ auth: { uid: 'gm' }, data: { sessionId: SESSION_ID, instanceId: 'gm-instance' } }))
       .resolves.toEqual({ sessionId: SESSION_ID, redactedPointers: 0 });
     expect(store.committedWrites).toHaveLength(writes);
+  }
+});
+
+// #681: opportunity labels on a participant pointer are copied from the
+// server's mission-card catalog when the pointer is written. A pointer written
+// by an earlier release keeps that release's wording until its next write.
+const EARLIER_RELEASE_LABEL = 'An earlier release worded this task differently.';
+
+function seedEarlierReleaseLabels(store: FakeStore, label: unknown = EARLIER_RELEASE_LABEL): void {
+  for (const path of [paths().alicePointer, paths().bobPointer]) {
+    const pointer = store.records.get(path)!;
+    const state = pointer.lifecyclePublicState as { opportunities: Fields[] };
+    store.records.set(path, { ...pointer, lifecyclePublicState: {
+      ...state, opportunities: state.opportunities.map((opportunity) => ({ ...opportunity, label })),
+    } });
+  }
+}
+
+const catalogLabels = (siteCode: string) => missionCardForCode(siteCode)!.opportunities
+  .map(({ id, description }) => ({ id, label: description }));
+
+it('accepts participant pointers stored with an earlier release’s task wording and rewrites them in the current wording (#681)', async () => {
+  const store = seededStore({ siteCode: 'A' });
+  const { commitAwayMissionLifecycleCommand } = dependencies(store);
+  await commitAwayMissionLifecycleCommand(commandRequest('bob', {
+    type: 'requestExtraCards', requestId: 'before-deploy', expectedRevision: 0, count: 1,
+  }));
+  seedEarlierReleaseLabels(store);
+
+  const reply = await commitAwayMissionLifecycleCommand(commandRequest('alice', {
+    type: 'distributeExtraCard', requestId: 'after-deploy', expectedRevision: 1,
+    participantUid: 'bob', opportunityId: 'A-1',
+  }));
+
+  expect(reply).toMatchObject({ status: 'committed', revision: 2 });
+  for (const path of [paths().alicePointer, paths().bobPointer]) {
+    expect((store.records.get(path)!.lifecyclePublicState as Fields).opportunities).toEqual(catalogLabels('A'));
+  }
+});
+
+it('still refuses a stored pointer whose tasks or task wording are not a valid record (#681)', async () => {
+  const brokenPointers: Array<(store: FakeStore) => void> = [
+    (store) => seedEarlierReleaseLabels(store, ''),
+    (store) => seedEarlierReleaseLabels(store, 7),
+    (store) => seedEarlierReleaseLabels(store, 'x'.repeat(501)),
+    (store) => {
+      const pointer = store.records.get(paths().bobPointer)!;
+      const state = pointer.lifecyclePublicState as { opportunities: Fields[] };
+      store.records.set(paths().bobPointer, { ...pointer, lifecyclePublicState: {
+        ...state, opportunities: state.opportunities.map((opportunity) => ({ ...opportunity, id: 'B-1' })),
+      } });
+    },
+    (store) => {
+      const pointer = store.records.get(paths().bobPointer)!;
+      const state = pointer.lifecyclePublicState as { opportunities: Fields[] };
+      store.records.set(paths().bobPointer, { ...pointer, lifecyclePublicState: {
+        ...state, opportunities: state.opportunities.slice(1),
+      } });
+    },
+  ];
+  for (const breakPointer of brokenPointers) {
+    const store = seededStore({ siteCode: 'A' });
+    const { commitAwayMissionLifecycleCommand } = dependencies(store);
+    await commitAwayMissionLifecycleCommand(commandRequest('bob', {
+      type: 'requestExtraCards', requestId: 'before-deploy', expectedRevision: 0, count: 1,
+    }));
+    breakPointer(store);
+    const writes = store.committedWrites.length;
+    await expect(commitAwayMissionLifecycleCommand(commandRequest('alice', {
+      type: 'distributeExtraCard', requestId: 'after-deploy', expectedRevision: 1,
+      participantUid: 'bob', opportunityId: 'A-1',
+    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(store.committedWrites).toHaveLength(writes);
+  }
+});
+
+it('redacts a pre-redaction K pointer stored with an earlier release’s task wording in the session-wide pass (#681)', async () => {
+  const { store } = await resolveSecretK(6);
+  seedPreRedactionKPointers(store);
+  seedEarlierReleaseLabels(store);
+  const callables = dependencies(store);
+
+  await expect(callables.redactLegacyAwayMissionPointers({
+    auth: { uid: 'gm' }, data: { sessionId: SESSION_ID, instanceId: 'gm-instance' },
+  })).resolves.toEqual({ sessionId: SESSION_ID, redactedPointers: 2 });
+  for (const path of [paths().alicePointer, paths().bobPointer]) {
+    const state = store.records.get(path)!.lifecyclePublicState as Fields;
+    expect(state.outcomes).toEqual([expect.objectContaining({ difficulty: null, criticalThreshold: null })]);
+    expect(state.opportunities).toEqual(catalogLabels('K'));
+  }
+});
+
+it('lets a pre-redaction K pointer stored with an earlier release’s task wording finish drop-off (#681)', async () => {
+  const { store, send } = await resolveSecretK(6);
+  seedPreRedactionKPointers(store);
+  seedEarlierReleaseLabels(store);
+
+  const delivered = await send('alice', 'dropOff', { shipId: 'aegis' });
+
+  expect(delivered.status).toBe('committed');
+  expect(JSON.stringify(delivered)).not.toMatch(/"difficulty":30|"criticalThreshold":40/);
+  for (const path of [paths().alicePointer, paths().bobPointer]) {
+    expect((store.records.get(path)!.lifecyclePublicState as Fields).opportunities).toEqual(catalogLabels('K'));
   }
 });
