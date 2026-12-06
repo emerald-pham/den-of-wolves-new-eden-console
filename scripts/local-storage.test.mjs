@@ -133,3 +133,34 @@ test('cleanup keeps a live socket bound through a symlinked temp folder path', a
     { removed: [], keptLive: 1, keptRecent: 0 });
   assert.equal(existsSync(join(real, 'fire_emu_00000000000000e1.sock')), true);
 });
+
+test('cleanup keeps a socket lsof lists as open, in the macOS and Linux name forms, in a folder with spaces', async () => {
+  // macOS lsof names a Unix socket by its path alone. Linux lsof appends the socket type, and newer
+  // versions its state, after a space: a live emulator socket must still match, or cleanup would remove it.
+  for (const [form, nameOf] of [
+    ['macOS', (path) => path],
+    ['Linux', (path) => `${path} type=STREAM`],
+    ['Linux with state', (path) => `${path} type=STREAM (LISTEN)`],
+  ]) {
+    const dir = join(fixtureDir(), 'emulator temp folder');
+    mkdirSync(dir);
+    const held = join(dir, 'fire_emu_00000000000000f1.sock');
+    await orphanSocket(held, 30);
+    const listing = ['p4242', 'f12', `n${nameOf(held)}`, 'f13', 'ntype=STREAM', 'p4243', 'f3',
+      'n@/tmp/.X11-unix/X0 type=STREAM', ''].join('\n');
+
+    const result = storage.removeStaleEmulatorSockets(dir, {
+      now: NOW, openSocketPaths: () => storage.listOpenSocketPaths(() => listing),
+    });
+
+    assert.deepEqual(result, { removed: [], keptLive: 1, keptRecent: 0 }, form);
+    assert.equal(existsSync(held), true, form);
+  }
+});
+
+test('the socket lister keeps a path whose own name ends like a Linux type suffix', () => {
+  // Stripping is additive: the name exactly as listed stays in the open set too, so no listed path is lost.
+  const open = storage.listOpenSocketPaths(() => 'p1\nf2\nn/tmp/odd name type=STREAM\n');
+  assert.equal(open.has('/tmp/odd name type=STREAM'), true);
+  assert.equal(open.has('/tmp/odd name'), true);
+});
