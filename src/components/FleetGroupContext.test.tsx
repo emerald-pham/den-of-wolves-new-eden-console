@@ -19,7 +19,7 @@ it('labels the current group, location, roster, pursuit, and communication bound
   expect(context).toHaveTextContent('SHEPHERD');
   expect(context).toHaveTextContent('7 / 10');
   expect(context).toHaveTextContent('Ordinary communicationsThe whole fleet');
-  expect(context).toHaveTextContent('Current group and entitled ship only');
+  expect(context).toHaveTextContent('Map knowledgeShips travelling with you and your own ship only');
 });
 
 it('fails closed when group roster or pursuit is not projected', () => {

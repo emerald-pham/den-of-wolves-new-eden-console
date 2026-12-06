@@ -353,7 +353,7 @@ it.each([
   ['killed and awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }, true],
 ])('clears the part\'s plot already on screen when the member is %s', async (_state, fields, projectionDeleted) => {
   seed(); const result = render(<FleetGroupWorkspace />);
-  const ships = await screen.findByRole('list', { name: 'Current group ships' });
+  const ships = await screen.findByRole('list', { name: 'Ship coordinates' });
   expect(ships).toHaveTextContent('1413');
 
   act(() => {
@@ -365,7 +365,7 @@ it.each([
   result.rerender(<FleetGroupWorkspace />);
 
   const positions = await screen.findByRole('region', { name: 'Ship positions' });
-  await waitFor(() => expect(screen.queryByRole('list', { name: 'Current group ships' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Ship coordinates' })).toBeNull());
   expect(positions).not.toHaveTextContent('1413');
   expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown.');
 });
@@ -387,7 +387,7 @@ it.each([
   }));
   render(<FleetGroupWorkspace />);
 
-  expect(await screen.findByRole('list', { name: 'Current group ships' })).toHaveTextContent('1413');
+  expect(await screen.findByRole('list', { name: 'Ship coordinates' })).toHaveTextContent('1413');
   expect(screen.queryByLabelText('Scanned system to share')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Share scanned system' })).toBeNull();
 });
@@ -461,7 +461,7 @@ it('names the taxi shuttle, a shuttle in transit, its destination and a taxi arr
   mocks.transferTaxi.mockResolvedValue({ status: 'committed', requestId: 'taxi-1', kind: 'players',
     sourceGroupId: 'fleet-2', targetGroupId: 'fleet-1', targetShipId: 'refinery-124', playerUids: ['crew-1'] });
   seed(); render(<FleetGroupWorkspace />);
-  const transits = await screen.findByRole('list', { name: 'Current group shuttle transits' });
+  const transits = await screen.findByRole('list', { name: 'Shuttles in transit' });
   expect(transits).toHaveTextContent(/^P\.S\. CONDOR in transit \/\/ REFINERY 124 \/\/ sampled /);
   expect(screen.getByRole('option', { name: 'P.S. HUMMINGBIRD' })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Taxi destination ship'), { target: { value: 'aegis' } });
