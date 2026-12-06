@@ -5658,6 +5658,70 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99 round 3, follow-ups to the Combat doctrine fix): the rest of the Wing Commander's
+// reference text reads as System rules do, at least 0.875rem in bone-white ink: the Combat
+// doctrine notice strip (0.62rem cyan before) and the craft cards' definition values (0.6rem
+// muted before). A craft's condition value keeps its state colour (cyan, or red when damaged),
+// and the away condition keeps its own reviewed size (0.78rem, capped on phones). With 200% text
+// both double to 28px, and stay inside the console in whole words at 320 px, 1440 px and 844x390.
+const WING_REFERENCE_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+
+const wingReferenceProblems = (page, selector, root) => page.evaluate(({selector, root}) => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--cic-ink)';
+  document.body.append(probe);
+  const ink = getComputedStyle(probe).color;
+  probe.remove();
+  const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+  const parts = [...document.querySelectorAll(selector)];
+  const problems = parts.length > 0 ? [] : [`no ${selector} is shown`];
+  for (const part of parts) {
+    const style = getComputedStyle(part);
+    const size = Number.parseFloat(style.fontSize);
+    const label = `${selector} "${part.textContent.trim().slice(0, 28)}"`;
+    if (!part.closest('.aegis-away-condition') && size < 0.875 * root - 0.05) {
+      problems.push(`${label} is ${size}px, under 0.875rem (${0.875 * root}px)`);
+    }
+    if (!part.closest('.aegis-system__condition') && style.color !== ink) {
+      problems.push(`${label} is ${style.color}, not bone-white ink ${ink}`);
+    }
+    const box = part.getBoundingClientRect();
+    if (box.left < workspace.left - 0.5 || box.right > workspace.right + 0.5) {
+      problems.push(`${label} spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`);
+    }
+  }
+  return problems;
+}, {selector, root});
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's Combat doctrine notice and craft card values read at least 0.875rem in bone-white ink, doubling with 200% text, inside the console in whole words at 320 px, desktop and short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of WING_REFERENCE_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        const root = Number.parseFloat(rootFontSize);
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.aegis-craft-grid').screenshot({path: `${EVIDENCE}/aegis-craft-values-${engineName}-${viewport.width}x${viewport.height}-root${root}.png`});
+          const {scroll: craftScroll} = await measurePageScroll(page);
+          if (craftScroll > 0) problems.push(`${at} Flight group: the page scrolls ${craftScroll}px sideways`);
+          problems.push(...[...await wingReferenceProblems(page, '.aegis-craft dd', root),
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'dd', '.aegis-craft-grid')).map(shownSplit)]
+            .map((problem) => `${at} Flight group: ${problem}`));
+          await page.locator('.console-workspace__nav button', {hasText: 'Combat doctrine'}).click();
+          await page.locator('.aegis-doctrine__notice').waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.aegis-doctrine__notice').screenshot({path: `${EVIDENCE}/aegis-doctrine-notice-${engineName}-${viewport.width}x${viewport.height}-root${root}.png`});
+          const {scroll: doctrineScroll} = await measurePageScroll(page);
+          if (doctrineScroll > 0) problems.push(`${at} Combat doctrine: the page scrolls ${doctrineScroll}px sideways`);
+          problems.push(...[...await wingReferenceProblems(page, '.aegis-doctrine__notice', root),
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'p', '.aegis-combat-grid')).map(shownSplit)]
+            .map((problem) => `${at} Combat doctrine: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.97, from the #671 brief re-listen lane): on Roles at 844x390 and 390x844 the pinned
 // airspace banner floated over the page. Scrolled, the fleet panel at the top of Roles (and the
 // header behind it) showed in the strip above the banner and beside it, so its text ran past the
