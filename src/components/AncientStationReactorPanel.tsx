@@ -82,8 +82,8 @@ export default function AncientStationReactorPanel() {
     <h3>{view.status === 'active' ? 'New Eden Station' : 'Power the Station'}</h3>
     <p>Station charge {view.chargeCapacity} of {view.requiredCapacity}</p>
     {view.status === 'liberated' && <p>
-      Cannibalising a ship gives the Station its Reactor charge. At {view.requiredCapacity} charge the
-      defences come online and the Station becomes New Eden Station.
+      Cannibalising a ship gives the Station its Reactor charge. Once it holds {view.requiredCapacity} charge,
+      the Station’s defences activate and it becomes New Eden Station.
     </p>}
     {view.status === 'liberated' && !view.shipAtStation &&
       <p>This ship must be at the Station to commit its Reactor.</p>}
