@@ -30333,6 +30333,18 @@ function recordWolfAttackHold(
   });
 }
 
+/** #596 review M2: the message of a boarding hold whose stored choices do not read as one defence. */
+const WOLF_BOARDING_CHOICES_UNREADABLE =
+  'The committed boarding choices cannot be read as one defence, so boarding cannot continue.';
+/** #596 review M2: the facilitator's remedy for a boarding hold on a record. */
+const WOLF_BOARDING_RECORD_REMEDY = 'Correct the record named above, then use Re-check attack. If it cannot be ' +
+  'corrected, settle this boarding at the table from the boarding dice.';
+
+/** A boarding hold's error, with a plain message when the refusal carried none. */
+function wolfBoardingHoldError(error: unknown): Error {
+  return error instanceof Error && error.message ? error : new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
+}
+
 /** #624: the visible hold, cause and remedy for a boarding read that failed on a record. */
 function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: DocumentSnapshot, error: unknown): void {
   const custodyCraftId = isRecord(error) && typeof error.custodyCraftId === 'string' ? error.custodyCraftId : undefined;
@@ -30617,16 +30629,21 @@ async function reconcileWolfAttackBoardingSteps(
   const commanderTarget = isRecord(commanderChoice) && typeof commanderChoice.targetShipId === 'string'
     ? commanderChoice.targetShipId as WolfFleetTargetId : null;
   if (stage.kind === 'lock-rolls') {
-    const choicesToLock = wolfBoardingResolutionChoices(
-      session, state, inputs, supportCraft, protocol.attackedTargets,
-      protocol.militiaUidByTarget, commanderTarget, false,
-    );
-    if (!choicesToLock) return;
     let locked: readonly WolfBoardingDefence[];
     try {
+      const choicesToLock = wolfBoardingResolutionChoices(
+        session, state, inputs, supportCraft, protocol.attackedTargets,
+        protocol.militiaUidByTarget, commanderTarget, false,
+      );
+      if (!choicesToLock) throw new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
       locked = lockWolfBoardingDefenceRolls(roster, choicesToLock,
         (upperBound) => randomInt(0, upperBound));
-    } catch { return; }
+    } catch (error) {
+      // #596 review M2: a boarding that cannot lock its dice shows the facilitator why.
+      recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
+        remedy: WOLF_BOARDING_RECORD_REMEDY });
+      return;
+    }
     const nextRevision = currentRevision + 1;
     tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
       revision: nextRevision, boardingLockedDefence: locked,
@@ -30643,17 +30660,24 @@ async function reconcileWolfAttackBoardingSteps(
   // A held draw keeps the boarding defence it was made with (b2fix5 R2), so a
   // custody remedy (a new support-craft holder) never changes it.
   const heldBoardingDefence = heldWolfBoardingDefence(state);
-  const boardingDefence = heldBoardingDefence ?? wolfBoardingResolutionChoices(
-    session, state, inputs, supportCraft, protocol.attackedTargets,
-    protocol.militiaUidByTarget, commanderTarget, true,
-  );
-  if (!boardingDefence) return;
+  let boardingDefence: readonly WolfBoardingDefence[];
   let boardingResolution: ReturnType<typeof resolveWolfBoarding>;
   try {
+    const choices = heldBoardingDefence ?? wolfBoardingResolutionChoices(
+      session, state, inputs, supportCraft, protocol.attackedTargets,
+      protocol.militiaUidByTarget, commanderTarget, true,
+    );
+    if (!choices) throw new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
+    boardingDefence = choices;
     boardingResolution = resolveWolfBoarding(roster, boardingDefence, () => {
       throw new Error('A boarding result requested a random draw outside its committed dice receipts.');
     });
-  } catch { return; }
+  } catch (error) {
+    // #596 review M2: a boarding that cannot be resolved from its locked dice shows the facilitator why.
+    recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
+      remedy: WOLF_BOARDING_RECORD_REMEDY });
+    return;
+  }
   if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
       boardingResolution.every(({ survivingBoardingParties }) => survivingBoardingParties === 0) &&
       state.get('boardingCommanderRulingRequiredTarget') === undefined) {
@@ -30812,6 +30836,15 @@ async function reconcileWolfAttackBoardingSteps(
   const currentResources = session.get('shipResources');
   const boardingByTarget = new Map(receipt.boarding.map((entry) => [entry.target, entry]));
   const nextCraftTeams: Record<string, number> = {};
+  // #596 review M1 and M2: a boarding whose losses cannot be taken from the current ledgers shows the
+  // facilitator why, keeping the damage already drawn, instead of returning silently.
+  const drawnReceipt = receipt;
+  const holdLedgers = (error: unknown, remedy: string) => recordWolfAttackHold(tx, sessionId, state, {
+    step: 'boarding', error, remedy,
+    ...(heldFinalization ? {} : {
+      keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt: drawnReceipt } },
+    }),
+  });
   for (const target of targetRing) {
     const boardChoice = choices[target];
     if (isRecord(boardChoice)) {
@@ -30820,30 +30853,53 @@ async function reconcileWolfAttackBoardingSteps(
       const available = inventory?.securityTeams;
       const boarding = boardingByTarget.get(target);
       const casualties = boarding?.securityCasualties ?? 0;
-      if (!Number.isSafeInteger(available) || (available as number) < 0 ||
-          (available as number) + (boardChoice.securityTeams as number) < casualties) return;
-      // #596 (596-A6): with craft teams in the defence, each holder gets its survivors back and loses its own.
+      const shipName = wolfBoardingShipName(target);
+      if (!Number.isSafeInteger(available) || (available as number) < 0) {
+        holdLedgers(new Error(`The current ${shipName} Security Teams record cannot be read, so boarding cannot ` +
+          'finish.'), WOLF_BOARDING_RECORD_REMEDY);
+        return;
+      }
+      // The teams this defence can lose: the ship's own, whether committed or kept aboard, and the committed
+      // craft teams (596-A8). Only a ship ledger lowered after the commit can leave fewer than the receipt's losses.
       const split = wolfBoardingHolderSplit(boardChoice);
-      if (split === null) return;
+      if (split === null) {
+        holdLedgers(new Error(`The ${shipName} boarding defence record does not add up, so boarding cannot finish.`),
+          WOLF_BOARDING_RECORD_REMEDY);
+        return;
+      }
+      const shipShortfall = casualties - (available as number) - (boardChoice.securityTeams as number);
+      if (shipShortfall > 0) {
+        holdLedgers(new Error(`The boarding costs the ${shipName} ${casualties} Security Teams, but only ` +
+          `${(available as number) + (boardChoice.securityTeams as number)} remain to lose, because its own teams ` +
+          'were lowered after the crew committed its defence.'),
+        `Add at least ${shipShortfall} Security Team${shipShortfall === 1 ? '' : 's'} back to the ${shipName} with ` +
+          'the facilitator resource controls, then use Re-check attack. The dice already drawn are kept.');
+        return;
+      }
       if (split === undefined) {
         nextResources[target] = (available as number) + (boardChoice.securityTeams as number) - casualties;
         continue;
       }
+      // #596 (596-A6, 596-A8): each holder gets its survivors back and loses its own; a craft's kept-back teams
+      // are never at risk.
       let losses: Readonly<Record<string, number>>;
+      const craftLedgers: Record<string, number> = {};
       try {
-        const craftIds = Object.keys(split.craftAvailableBefore).sort();
+        const craftIds = Object.keys(split.craftSecurityTeams).sort();
+        for (const shuttleId of craftIds) craftLedgers[shuttleId] = wolfBoardingCraftSecurityTeams(session, shuttleId);
         losses = boardingTeamLossesByHolder({
           holders: [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: available as number },
-            ...craftIds.map((shuttleId) => ({ holder: shuttleId, committed: split.craftSecurityTeams[shuttleId] ?? 0,
-              heldBack: wolfBoardingCraftSecurityTeams(session, shuttleId) }))],
+            ...craftIds.map((shuttleId) => ({ holder: shuttleId, committed: split.craftSecurityTeams[shuttleId]!,
+              heldBack: 0 }))],
           rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0, securityCasualties: casualties,
         });
-      } catch { return; }
+      } catch (error) {
+        holdLedgers(wolfBoardingHoldError(error), WOLF_BOARDING_RECORD_REMEDY);
+        return;
+      }
       nextResources[target] = (available as number) + split.shipSecurityTeams - losses.ship!;
-      for (const shuttleId of Object.keys(split.craftAvailableBefore)) {
-        const committed = split.craftSecurityTeams[shuttleId] ?? 0;
-        if (committed === 0 && losses[shuttleId] === 0) continue;
-        nextCraftTeams[shuttleId] = wolfBoardingCraftSecurityTeams(session, shuttleId) + committed - losses[shuttleId]!;
+      for (const [shuttleId, committed] of Object.entries(split.craftSecurityTeams)) {
+        nextCraftTeams[shuttleId] = craftLedgers[shuttleId]! + committed - losses[shuttleId]!;
       }
     }
   }
@@ -37092,9 +37148,11 @@ function wolfBoardingResolutionChoices(
         (choice.securityTeams as number) < 0) return undefined;
     const selectedTeams = choice.securityTeams as number;
     const storedAvailable = choice.availableBefore;
-    if (!Number.isSafeInteger(storedAvailable) || (storedAvailable as number) < selectedTeams ||
-        !wolfBoardingChoiceLedgersMatch(session, target, choice)) return undefined;
-    const availableSecurityTeams = storedAvailable as number;
+    if (!Number.isSafeInteger(storedAvailable) || (storedAvailable as number) < selectedTeams) return undefined;
+    requireWolfBoardingChoiceLedgers(session, target, choice);
+    // #596 (596-A8): the Militia Leader's count, which also caps the teams this defence can lose.
+    const availableSecurityTeams = wolfBoardingMilitiaTeams(choice);
+    if (availableSecurityTeams === undefined || availableSecurityTeams < selectedTeams) return undefined;
     const militiaChoice = militia[target];
     const lockedChoice = locked.find((entry) => entry.target === target);
     let militiaDoubleTeams = false;
@@ -37495,20 +37553,43 @@ function wolfBoardingHolderSplit(choice: Record<string, unknown>): WolfBoardingH
   return { shipSecurityTeams, shipAvailableBefore, craftSecurityTeams, craftAvailableBefore };
 }
 
-/** Every holder's ledger still reads its stored "before" less what the choice took (#596). */
-function wolfBoardingChoiceLedgersMatch(
+/**
+ * #596 review M2: the ledgers a committed defence returns its survivors to still read as whole numbers. The
+ * committed teams left their ledgers at the commit, so a ledger may change during the attack (a storage step, a
+ * supply sabotage, a facilitator's adjustment) without touching them; a craft that committed nothing is not
+ * read. Throws with the record that cannot be read.
+ */
+function requireWolfBoardingChoiceLedgers(
   session: DocumentSnapshot,
   target: string,
   choice: Record<string, unknown>,
-): boolean {
+): void {
   const split = wolfBoardingHolderSplit(choice);
-  if (split === null) return false;
-  if (split === undefined) {
-    return wolfBoardingSecurityTeams(session, target) + (choice.securityTeams as number) === choice.availableBefore;
+  if (split === null) {
+    throw new Error(`The ${wolfBoardingShipName(target)} boarding defence record does not add up, so boarding ` +
+      'cannot continue.');
   }
-  return wolfBoardingSecurityTeams(session, target) + split.shipSecurityTeams === split.shipAvailableBefore &&
-    Object.entries(split.craftAvailableBefore).every(([shuttleId, before]) =>
-      wolfBoardingCraftSecurityTeams(session, shuttleId) + (split.craftSecurityTeams[shuttleId] ?? 0) === before);
+  wolfBoardingSecurityTeams(session, target);
+  if (split) for (const shuttleId of Object.keys(split.craftSecurityTeams)) wolfBoardingCraftSecurityTeams(session, shuttleId);
+}
+
+/**
+ * #596 (596-A8): the Security Teams the Rosal Militia Leader's dice count: the boarded ship's own teams, as
+ * before #596, and the docked craft teams the crew committed. Teams kept aboard a docked craft stay out of the
+ * fight, so they neither decide whether the ship's teams are outnumbered nor face a front-line die. Undefined
+ * for a record that does not add up.
+ */
+function wolfBoardingMilitiaTeams(choice: Record<string, unknown>): number | undefined {
+  const split = wolfBoardingHolderSplit(choice);
+  if (split === null) return undefined;
+  if (split === undefined) {
+    return Number.isSafeInteger(choice.availableBefore) ? choice.availableBefore as number : undefined;
+  }
+  return split.shipAvailableBefore + Object.values(split.craftSecurityTeams).reduce((total, teams) => total + teams, 0);
+}
+
+function wolfBoardingShipName(shipId: string): string {
+  return (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
 }
 
 function requireWolfBoardingPlayerBerth(
@@ -37955,8 +38036,8 @@ export const getWolfBoardingSpecialChoice = onCall<{
       if (!isRecord(defense) || !Number.isSafeInteger(defense.securityTeams)) {
         return noChoice('automatic-progress-pending');
       }
-      const availableSecurityTeams = isRecord(defense) && Number.isSafeInteger(defense.availableBefore)
-        ? defense.availableBefore as number : wolfBoardingSecurityTeams(session, stage.target);
+      // #596 (596-A8): the ship's own teams and the docked craft teams the crew committed.
+      const availableSecurityTeams = wolfBoardingMilitiaTeams(defense) ?? wolfBoardingSecurityTeams(session, stage.target);
       const boardingParties = snapshot.protocol.attackedTargets.find(({ target }) => target === stage.target)!.boardingParties;
       return { type: 'wolf-boarding-special-choice-view', sessionId, turn: snapshot.inputs.turn,
         revision: snapshot.inputs.revision, choice: { kind: 'militia', targetShipId: stage.target as WolfFleetTargetId,
@@ -38267,8 +38348,9 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             throw new HttpsError('permission-denied', 'The Militia Leader must be at the attacked ship.');
           }
           const defense = snapshot.inputs.choices[stage.target];
-          const available = isRecord(defense) && Number.isSafeInteger(defense.availableBefore)
-            ? defense.availableBefore as number : wolfBoardingSecurityTeams(session, stage.target);
+          // #596 (596-A8): the same count the Militia view offers.
+          const available = (isRecord(defense) ? wolfBoardingMilitiaTeams(defense) : undefined) ??
+            wolfBoardingSecurityTeams(session, stage.target);
           const parties = snapshot.protocol.attackedTargets.find(({ target }) => target === stage.target)!.boardingParties;
           if (choice.militiaDoubleTeams === true && parties <= available) {
             throw commandError('failed-precondition', 'Double dice are available only while parties outnumber Security Teams.', 'conflict');
