@@ -475,12 +475,25 @@ async function verifyFirstSweepEnlargementDuration() {
     cancellations: completed.cancellations, cancelledOrRestarted: false };
 }
 
+// #530 N2: the client's connection and snapshot freshness, recorded at the start and
+// end of the F2 window, so an F2 failure shows whether the navigation sample was
+// dropped by a connection or freshness change. Evidence only; nothing asserts on it.
+async function readSessionConnection() {
+  return playerPage.evaluate(async storeModuleUrl => {
+    const { useSessionStore } = await import(storeModuleUrl);
+    const state = useSessionStore.getState();
+    return { at: Math.round(performance.now()), routeHash: location.hash,
+      connection: state.connection, freshness: state.sessionSnapshotFreshness };
+  }, sessionStoreModuleUrls.get(playerPage));
+}
+
 // #530 F2: AESTHETICS.md promises one DRADIS that morphs into the console corner,
 // not a crossfade. Before the console link is clicked, record the plot and its
 // stationary returns, so a remount on entry (a blink) fails below.
 async function recordPlotBeforeConsoleEntry() {
   await playerPage.waitForFunction(() => [...document.querySelectorAll('.contact-plot__contact')]
     .some(contact => contact.dataset.ambient !== 'true' && contact.dataset.moving !== 'true'));
+  const connectionAtStart = await readSessionConnection();
   const before = await playerPage.evaluate(() => {
     const plot = document.querySelector('.contact-plot');
     const contacts = [...plot.querySelectorAll('.contact-plot__contact')]
@@ -488,16 +501,29 @@ async function recordPlotBeforeConsoleEntry() {
     const acquired = contacts.filter(contact =>
       contact.querySelector('.contact-plot__apparent')?.dataset.acquired === 'true');
     const label = contact => contact.querySelector('.contact-plot__tag')?.textContent.trim() ?? '';
-    window.__pc08BeforeConsoleEntry = { plot, contacts, acquired };
+    // #530 N2: log each contact the plot loses during the window, for the evidence.
+    const removals = [];
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          if (node instanceof Element && node.classList.contains('contact-plot__contact')) {
+            removals.push({ at: Math.round(performance.now()), routeHash: location.hash, label: label(node) });
+          }
+        }
+      }
+    }).observe(plot, { childList: true, subtree: true });
+    window.__pc08BeforeConsoleEntry = { plot, contacts, acquired, removals };
     return { routeHash: location.hash, plotCount: document.querySelectorAll('.contact-plot').length,
       stationaryLabels: contacts.map(label), acquiredLabels: acquired.map(label) };
   });
+  before.connectionAtStart = connectionAtStart;
   assert.equal(before.plotCount, 1, 'The stations page shows one DRADIS before the console opens.');
   assert.ok(before.stationaryLabels.length > 0, 'The stations page DRADIS holds stationary returns before the console opens.');
   return before;
 }
 
 async function verifyPlotStayedMounted(stage) {
+  const connection = await readSessionConnection();
   const after = await playerPage.evaluate(() => {
     const before = window.__pc08BeforeConsoleEntry;
     const plot = document.querySelector('.contact-plot');
@@ -507,8 +533,11 @@ async function verifyPlotStayedMounted(stage) {
       detached: before.contacts.filter(contact => !contact.isConnected || !plot?.contains(contact)).map(label),
       lostAcquisition: before.acquired.filter(contact =>
         contact.querySelector('.contact-plot__apparent')?.dataset.acquired !== 'true').map(label),
-      stationaryCount: before.contacts.length, acquiredCount: before.acquired.length };
+      stationaryCount: before.contacts.length, acquiredCount: before.acquired.length,
+      contactRemovals: before.removals.slice() };
   });
+  after.connection = connection;
+  console.log(`PC08 DRADIS F2 ${stage}: ` + JSON.stringify(after));
   assert.equal(after.routeHash, '#/ships/aegis/roles/wing-commander', `The ${stage} check reads the console route.`);
   assert.equal(after.plotCount, 1, `The console shows one DRADIS (${stage}).`);
   assert.equal(after.samePlot && after.plotConnected, true,
