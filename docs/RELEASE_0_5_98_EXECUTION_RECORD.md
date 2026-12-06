@@ -159,8 +159,8 @@ The integration merge resolutions:
 | #530/#657 runner reliability (`review-0598-runner-reliability.md`) | `ca3492ae2`, `2485ceb49`, `7950d59f2` | NOT A WEAKENING WITH NOTES, twice; re-check 2 **NOT A WEAKENING on `7950d59f2`** | Round-1 F1–F3, F5, F6 and round-2 R1, R2, R4 resolved (mutations killed; R3 and the Bravo option declined, which the reviewer accepts). Round 4 (`7950d59f2..aa2fd1fbe`) is runner-only additions, coordinator-checked. The reviewer confirmed the fingerprint change `37f18f94…` → `a3eb96cb…` |
 | #645 Wolf Cult agent name (`risk-review-645-wolf-cult-agent-name.md`) | `a1ec4b986`, `e03b54318` | **APPROVED WITH NOTES on `a1ec4b986`**; R1, S1–S4, N1–N8. Re-check **APPROVED WITH NOTES on `e03b54318`**; R2-S1, R2-N1–R2-N5 | R1: the merge and pin `5d29bde7b`. S1: mutiny moves the card's role (red `2755b5921`, fix `c44f8777f`). S2: long names (red `171e264ee`, fix `ff88ee914`, comment `bfa9f3858`). S3 and N6: the facilitator form (red `c2d0344d3`, fix `e54b58979`). S4: the scout taxi runner passed on `75cbc6852`. Round 3 repairs R2-S1, R2-N1, R2-N2, R2-N3, R2-N4 (above). R2-N5: the `resolveShipMutiny` runners are waived (below). Round 3 is coordinator-checked |
 | Capybara runner pin (`23eaf2ed9`), independent Opus reviewer | `23eaf2ed9` | **NOT A WEAKENING** | The pin follows the escape screen's printed name since `106bd080a`; the crew panel pins, still in capitals, are unchanged; no check removed |
-| Release security review (`origin/main..` release head) | — | pending | — |
-| Release typography review (built candidate against live 0.5.97) | — | pending | — |
+| Release security review (`origin/main..` release head; `release-security-review-0598.md`) | `fade878f8` | **APPROVED WITH NOTES**; no must-fix; S1, S2, N1–N14 | S1 (a run from the private library in the Wolf suspicion clue's facilitator instruction, on `main` since September; this release adds no copy) is #681, fixed in 0.5.99. S2 (a 7-word run only in history, `94178323e`, reworded six minutes later in `cbd26fc4c`) is on the owner-decision list below. N10's rollback clause is added to item 5 of the rollback notes. The other notes need no change |
+| Release typography review (built candidate against live 0.5.97; `release-typography-review-0598.md`) | `fade878f8` | **APPROVED WITH NOTES**; no must-fix; S1, S2, N1–N10 | S1 and S2 are fixed in 0.5.99 under #617 (Follow-ups). The #617 live large text verdict: not a 0.5.98 regression ([Release validation](#release-validation)). N1–N10 are summarised under Follow-ups |
 
 The #645 raw fleet-group ids and raw values lanes change display copy and
 reads of data the reader already holds, so the coordinator checked them; the
@@ -198,7 +198,10 @@ release reviews sign off on the exact head.
    cards getting names (cards already named keep them, readable only by the
    holder); rolling back the web shows the uid on the card again. Older scout
    notes keep their lower-case ship id. No migration. The `resolveShipMutiny`
-   runners are waived (review R2-N5, below).
+   runners are waived (review R2-N5, below). If only Functions is rolled back
+   (0.5.97 Functions with the 0.5.98 web), a card without names keeps asking
+   for a re-send, and a re-send cannot add the names until Functions is
+   0.5.98 again (display only; release security review N10).
 6. **#645 raw values and raw fleet-group ids.** Client only. Rollback is
    reverting the lane merges.
 7. **#617 deadline time left.** Client display only. Assumption 617-A1 (the
@@ -424,9 +427,10 @@ Not built here:
 - **Found in release validation:**
   - `test-pc07-member-history-http` fails on `main` (`blacksmithRepairs` is
     undefined in `getCurrentMemberSession`); repair the runner or its fixture.
-  - `test-617-live-large-text` at 320 px: WebKit's 3 px sideways scroll on the
-    grievance and candidate steps and the Chromium candidate reveal wait, seen
-    in 0.5.97 and here; the runner's cleanup hook can hang.
+  - `test-617-live-large-text`: the candidate step should wait for the panel
+    to return rather than fail on one missing frame, and the cleanup hook
+    needs a timeout so a stalled `recursiveDelete` logs instead of hanging
+    (typography review). Its 3 px WebKit scroll goes with typography S2.
   - `test-pc08-dradis-shuttle-airspace-http`: the short-landscape name check
     can measure before the plot settles (F3); take a screenshot on failure and
     wait for a settled plot.
@@ -434,11 +438,41 @@ Not built here:
     Capybara Captain console" (`FleetRoleConsoleTemplate`'s label, pinned in
     `FleetSystemsWorkspace.test.tsx`); it is on `main` and is a different path
     from `roleTitle`.
+- **From the release reviews** (`release-security-review-0598.md`,
+  `release-typography-review-0598.md`):
+  - Security S1: #681 rewords the Wolf suspicion clue instruction in the
+    server, the client parser and the tests together, keeping stored clue
+    records parseable, then confirms 0 runs with a whole-tree scan; 0.5.99.
+  - Typography S1 (new here): the Wolf Cult card's "Other Wolf agent" line
+    splits surnames of 13 or more letters at 320 px with 200% text, in both
+    engines; it stays inside the card with no sideways scroll. 0.5.99, #617.
+  - Typography S2 (the same in 0.5.97): the private loyalty panel's grid grows
+    to its widest child, so the page scrolls 3 px in WebKit with Wolf agent and
+    Wolf Cult cards and 15–20 px with the Intelligence Agent card. 0.5.99,
+    #617.
+  - Typography notes, no change needed in this release: N1 the Wolf Cult
+    card's fixed 18 px and 16 px lines do not grow with text; N2 time left on
+    the boarding-defence and range-support lines stays 14 px; N3 four Wolf
+    choice panels' time left was checked in source only (they need a live
+    session); N4 the away-mission status shows a raw state; N5 the facilitator
+    starmap's node labels split at default text on phones (fewer than 0.5.97);
+    N6 single-token test values and JSON receipts split by design; N7 two
+    member words now split where 0.5.97 scrolled sideways, plus older
+    facilitator splits; N8 small facilitator form text tracks enlarged text;
+    N9 text under the ticker in scrolled renders is ordinary scrolling; N10 the
+    start log's values are 14.72 px at 320 px with 200% text, the documented
+    facilitator name bound.
+  - Security notes N1–N14 confirm the merge resolutions, later commits, server
+    changes, member secrecy, fingerprint, validation commits, deploy targets,
+    secrets and tooling; N13 suggests a per-commit and whole-tree
+    private-source scan.
 
 **Owner decisions** (recorded, not built): 617-A1 (the time-left clock
 source); 645-WC-A1; the Wolf Commander's part labels; and the open items in the
 0.5.97 record (#543 rotation, the #596 S2 crew-defence default, the PDF purge,
-the private-source run in `1114ef281`).
+the private-source run in `1114ef281`); and whether to purge the 7-word run
+that exists only in history in `94178323e` (release security review S2),
+already on twelve pushed branches.
 
 ## Release validation
 
@@ -546,6 +580,15 @@ the doubled role name are repaired above.
   release judged flaky. The runner passed 1/1 on `26094bebe`. **Inconclusive,
   stopped and not run a third time:** the release typography review should
   check WebKit at 320 px with 200% text in the real shell on these two steps.
+  **Release typography review verdict: not a 0.5.98 regression.** The
+  WebKit 3 px scroll depends on the loyalty card the emulator deals the
+  member: with a Wolf agent or Wolf Cult card, the private loyalty panel's
+  Wolf action section reaches past a 320 px screen with 200% text (typography
+  S2), with identical numbers and screenshots in 0.5.97; with a Fleet loyalist
+  card, which most deals give, it is 0. The Chromium "not shown" failure is a
+  runner race (the candidate panel unmounts for about 100 ms; the component is
+  unchanged), and the 37-minute hang is the runner's cleanup
+  (`recursiveDelete` against the emulator). Runner fixes are a follow-up.
 - **PC07 member history:** `blacksmithRepairs` is undefined in
   `getCurrentMemberSession`. It fails the same way on `26094bebe`;
   `functions/src/memberSession.ts` is unchanged here. Stale on `main`, not a
@@ -594,8 +637,9 @@ consistency, lint, unit, font consistency, `git diff --check`, the web build,
 
 - **Local only.** Exact-commit GitHub CI, the deployment and live-site gameplay
   are not verified here.
-- **#617 live large text** is inconclusive on this head (above); the release
-  typography review checks WebKit at 320 px with 200% text in the real shell.
+- **#617 live large text** has no passing native run on this head; the
+  release typography review traced the failures to the dealt loyalty card
+  (typography S2, also in 0.5.97) and runner races (above).
 - **The PC08 DRADIS failure** is judged a measurement race from two passing
   runs and an unchanged plot; no screenshot of the failure exists.
 - **PC07 member history** does not prove the member history here; it fails on

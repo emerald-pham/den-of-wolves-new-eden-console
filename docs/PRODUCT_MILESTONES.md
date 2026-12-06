@@ -1980,7 +1980,8 @@ passed under v28, and the native record found two stale Capybara runner pins
 (repaired, reviewed not a weakening) and a doubled Capybara role name
 (repaired); #617 live large text is inconclusive and the PC07 member history
 runner fails on `main` too. The release security and typography reviews are
-pending. Per-lane heads, the deploy and rollback
+APPROVED WITH NOTES on `fade878f8` with no must-fix item; their follow-ups
+(#681, and the two #617 large-text items) are for 0.5.99. Per-lane heads, the deploy and rollback
 notes (the #645 Wolf Cult re-send, the #672 record shapes, the #666 callable),
 the test history and the native rerun-or-waiver record are in the
 [0.5.98 execution record](RELEASE_0_5_98_EXECUTION_RECORD.md). Exact-commit
