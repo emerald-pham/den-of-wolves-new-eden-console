@@ -434,3 +434,61 @@ it('shows static client copy instead of the server text when the server refuses 
   expect(sent()).toHaveLength(1);
   expect(controls).not.toHaveTextContent(/shard 7/);
 });
+
+// #679 round 4: the server refuses a new scouting request once the Coordination deadline passes,
+// though the airspace stays lifted until the cycle advances. The console counts the deadline on
+// the session's server-time floor, closes a new request and says why beside it. The exact retry of
+// an uncertain request keeps its timing, so the player can still learn what the server recorded.
+const SCOUT_CLOSED = 'Coordination window closed // Scouting requests are only available during Coordination Phase. Wait for the next cycle.';
+const escaped = (text: string) => new RegExp(text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
+
+function closeScoutCoordination(): void {
+  const session = useSessionStore.getState().session!;
+  const now = Date.now();
+  // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  useSessionStore.getState().setSession({
+    ...session,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: { ...session.turnPhase!, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 30_000).toISOString() },
+  });
+}
+
+it('closes a new scouting request with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  closeScoutCoordination();
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  const record = within(controls).getByRole('button', { name: 'Record request' });
+  expect(record).toBeDisabled();
+  expect(record).toHaveAccessibleDescription(escaped(SCOUT_CLOSED));
+  expect(within(controls).getByText(SCOUT_CLOSED)).toBeVisible();
+  expect(controls).not.toHaveTextContent('Coordination phase available.');
+  await user.click(record);
+  expect(sent()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain scouting request after the Coordination window closes (#679)', async () => {
+  const user = userEvent.setup();
+  setOwner('hummingbird');
+  answerInOrder(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  }, (_callable, payload) => receipt(payload, 'replayed'));
+  render(<ScoutRequestControls entitlementId="hummingbird" />);
+
+  const controls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+  expect(await within(controls).findByRole('alert')).toBeVisible();
+  act(() => closeScoutCoordination());
+  const retry = within(controls).getByRole('button', { name: 'Retry same request' });
+  expect(retry).toBeEnabled();
+  expect(within(controls).queryByText(SCOUT_CLOSED)).not.toBeInTheDocument();
+  await user.click(retry);
+
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual(sent()[0]);
+});

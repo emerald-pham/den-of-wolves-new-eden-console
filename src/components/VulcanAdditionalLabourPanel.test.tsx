@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -66,4 +66,66 @@ it('names the Vulcan\'s host ship by its printed name', () => {
   renderPanel();
   expect(screen.getByText(/^Remaining uses this cycle:/)).toHaveTextContent(
     'Remaining uses this cycle: 1 // docked with Refinery 124');
+});
+
+// #679 round 4: the server refuses the Vulcan Captain's new Additional Labour order once the
+// Coordination deadline passes, though the airspace stays lifted until the cycle advances. The
+// panel counts the deadline on the session's server-time floor, closes a new order and says why
+// beside it. The facilitator's order keeps its timing, and the exact retry of an uncertain order
+// stays open so the Captain can still learn what the server recorded.
+const LABOUR_CLOSED = 'Coordination window closed // Additional Labour is only available during Coordination Phase. Wait for the next cycle.';
+
+function closeLabourCoordination(): void {
+  const session = useSessionStore.getState().session!;
+  const now = Date.now();
+  // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  useSessionStore.getState().setSession({
+    ...session,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: { ...session.turnPhase!, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 30_000).toISOString() },
+  });
+}
+
+it('closes a new Additional Labour order with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  closeLabourCoordination();
+  renderPanel();
+
+  const use = screen.getByRole('button', { name: /use additional labour/i });
+  expect(use).toBeDisabled();
+  expect(use).toHaveAccessibleDescription(LABOUR_CLOSED);
+  expect(screen.getByText(LABOUR_CLOSED)).toBeVisible();
+  await user.click(use);
+  expect(transport.calls).toEqual([]);
+});
+
+it('leaves the facilitator\'s Additional Labour open after the Coordination window closes (#679)', () => {
+  closeLabourCoordination();
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, role: 'gm', replacementRoleId: null });
+  renderPanel();
+
+  expect(screen.getByRole('button', { name: /use additional labour/i })).toBeEnabled();
+  expect(screen.queryByText(LABOUR_CLOSED)).not.toBeInTheDocument();
+});
+
+it('still sends the exact retry of an uncertain Additional Labour order after the Coordination window closes (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  });
+  renderPanel();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');
+  await user.click(screen.getByRole('button', { name: /use additional labour/i }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+
+  act(() => closeLabourCoordination());
+  transport.handle((_callable, payload) => ({ status: 'replayed', ...payload,
+    message: 'Hydroponics: spent 1 water, generated 3 food.' }));
+  const use = screen.getByRole('button', { name: /use additional labour/i });
+  expect(use).toBeEnabled();
+  await user.click(use);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(transport.calls[1]!.payload.requestId).toBe(transport.calls[0]!.payload.requestId);
 });
