@@ -450,7 +450,10 @@ it.each([
   ['the held window has no time left', heldCoordinationPhase(3, 0)],
   ['the deadline has passed', { ...liveCoordination, openAirspaceEndsAt: '2000-01-01T00:00:00.000Z' }],
   ['the phase clock cannot be read', { ...liveCoordination, openAirspaceEndsAt: 'not-a-timestamp' }],
-  ['the fleet is in Team Phase', { ...liveCoordination, airspace: { state: 'restricted', tickerActive: true, pressAccess: false } }],
+  ['a Wolf attack keeps the airspace restricted past the Coordination deadline', {
+    ...liveCoordination, openAirspaceEndsAt: '2000-01-01T00:00:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  }],
 ] as const)('closes the Macaw apply control with its reason once %s (#679)', async (_label, turnPhase) => {
   const user = userEvent.setup();
   const panel = renderConsentedMacaw(turnPhase as TurnPhase);
@@ -459,6 +462,32 @@ it.each([
   expect(apply).toBeDisabled();
   expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
   expect(apply).toHaveAccessibleDescription(MACAW_WINDOW_CLOSED);
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
+});
+
+// #679 R89-S1: before Coordination opens in this cycle the consent still holds, as it carries the
+// cycle, so the note says when the apply opens rather than telling the player to wait a cycle.
+const MACAW_WINDOW_AHEAD = 'Macaw dismantling opens during Coordination Phase.';
+
+it.each([
+  ['the fleet is in Team Phase', {
+    ...liveCoordination, teamPhaseEndsAt: '2099-09-30T16:45:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  }],
+  ['a Wolf attack keeps Coordination airspace restricted', {
+    ...liveCoordination, teamPhaseEndsAt: '2000-01-01T00:00:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  }],
+] as const)('says the Macaw apply opens during Coordination Phase while %s (#679)', async (_label, turnPhase) => {
+  const user = userEvent.setup();
+  const panel = renderConsentedMacaw(turnPhase as TurnPhase);
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(within(panel).getByText(MACAW_WINDOW_AHEAD)).toBeVisible();
+  expect(apply).toHaveAccessibleDescription(MACAW_WINDOW_AHEAD);
+  expect(within(panel).queryByText(/Wait for the next cycle/)).not.toBeInTheDocument();
   await user.click(apply);
   expect(sent('applyPermissionedDismantling')).toEqual([]);
 });
