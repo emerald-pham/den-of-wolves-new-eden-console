@@ -54,3 +54,9 @@ describe('Starlight first scan', () => {
     expect(() => resolveStarlightFirstScan({ ...base, ...patch })).toThrow();
   });
 });
+
+// #681 round 3: the out-of-range refusal uses the catalog's "no more than" wording.
+it('refuses a Starlight target beyond its reach as no more than two jumps from AEGIS', () => {
+  expect(() => resolveStarlightFirstScan({ ...base, targetCoordinate: '6931' }))
+    .toThrow(/^Starlight may scout only a printed system no more than two jumps from AEGIS's current position\.$/);
+});

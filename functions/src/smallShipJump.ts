@@ -284,7 +284,7 @@ function smallShipState(session: Pick<DocumentSnapshot, 'get'>, smallShipId: Sma
   };
   if (!isExtraShipStateMapValid(input)) return precondition('The small-craft admission projection is malformed.');
   if (state.dockingRevision < 1) return precondition('This small craft must be docked with an active host before use.');
-  if (isSmallShipInMutiny(state)) return precondition('A small craft in mutiny cannot jump.');
+  if (isSmallShipInMutiny(state)) return precondition('This small craft is in mutiny and stays out of use until the facilitator installs a new captain.');
   return state;
 }
 

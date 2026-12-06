@@ -58,7 +58,7 @@ export function resolveCommsOfficerScan(input: Readonly<
   );
   const distance = jumpDistanceBetween(originCoordinate, input.targetCoordinate);
   if (distance === null || distance > 1) {
-    throw new Error('Comms Officer may scout only a printed system within one jump of current AEGIS position.');
+    throw new Error('Comms Officer may scout only a printed system no more than one jump from AEGIS\'s current position.');
   }
   return Object.freeze({
     type: 'scout-request', sourceId: 'comms-officer', ownerRoleId: 'comms-officer',

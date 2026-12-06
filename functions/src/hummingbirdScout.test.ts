@@ -56,3 +56,9 @@ describe('Hummingbird scouting', () => {
     expect(() => resolveHummingbirdScan({ ...base, ...patch })).toThrow();
   });
 });
+
+// #681 round 3: the out-of-range refusal uses the catalog's "no more than" wording.
+it('refuses a Hummingbird target beyond its reach as no more than three jumps from Quellon', () => {
+  expect(() => resolveHummingbirdScan({ ...base, targetCoordinate: '4753' }))
+    .toThrow(/^Hummingbird may scout only a printed system no more than three jumps from Quellon's current position\.$/);
+});

@@ -151,7 +151,7 @@ export function advanceVoyage33Maintenance(input: Voyage33MaintenanceInput): {
   const cycleInput = parseVoyage33MaintenanceState(state)?.cycle;
   if (!cycleInput) throw new Error('Malformed Voyage 33-0 maintenance state.');
   if (isVoyage33InMutiny(state)) {
-    throw new Error('Voyage 33-0 is in mutiny; crew captain replacement is required.');
+    throw new Error('Voyage 33-0 is in mutiny and stays out of use until the facilitator confirms a new crew captain.');
   }
   if (!state.hostShipId) throw new Error('Voyage 33-0 must be docked with a host ship.');
   if (input.expectedRevision !== cycleInput.revision) throw new Error('Voyage 33-0 maintenance changed. Refresh before proceeding.');
