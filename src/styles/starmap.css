@@ -885,3 +885,10 @@
   .gm-starmap__group-notes p { font-size: min(0.875rem, 4.5vw); }
   .gm-starmap__group-notes small { font-size: min(0.75rem, 3.85vw); }
 }
+
+/* Ticket 617: in short landscape the instrument strip keeps its three columns, so with enlarged
+   text its readings stop at 2vw, where PERSPECTIVE stays whole in a column at 844x390; at default
+   text they keep their 0.68rem. */
+@media (max-height: 42rem) and (min-width: 48.01rem) {
+  .starmap__instrument-strip strong { font-size: min(0.68rem, 2vw); }
+}
