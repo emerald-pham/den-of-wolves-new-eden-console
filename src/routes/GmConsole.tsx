@@ -40,6 +40,7 @@ import { normalizeDisplayName } from '@/lib/displayName';
 import { personName, roleTitle, vesselName } from '@/lib/personName';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 import { nextGmClockUpdate } from '@/lib/gmClock';
+import { sessionServerNow, useSessionServerClock } from '@/lib/useServerClock';
 import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/resources';
 import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
@@ -188,7 +189,10 @@ import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
 const ACTIVE_PLAYER_PRESENCE_LEASE_MS = 45_000;
 
 /** Mirrors Functions isActivePlayer for the server-backed GM roster projection. */
-function isCurrentActivePlayer(player: Player, now = Date.now()): boolean {
+// A display and gate of other players' presence on the server-backed roster, measured on the
+// session's server-time floor (617-A1). This device's own lease renewal (the App heartbeat) is a
+// write timing and stays on the device clock.
+function isCurrentActivePlayer(player: Player, now = sessionServerNow()): boolean {
   if (player.connected !== true) return false;
   if (player.lastSeenAtValid === false) return false;
   if (player.lastSeenAt === undefined) return true;
@@ -701,7 +705,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   }));
   const [wolfPreparationModifiers, setWolfPreparationModifiers] = useState<Readonly<Record<string, boolean>>>({});
   const [wolfPreparationNotes, setWolfPreparationNotes] = useState('');
-  const [clock, setClock] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server decides every outcome.
+  const serverNow = useSessionServerClock();
+  const [clock, setClock] = useState(serverNow);
   const [shipNumberWrite, setShipNumberWrite] = useState(false);
   const [scavengeRecipients, setScavengeRecipients] = useState<Readonly<Record<string, string>>>({});
   const [scavengeMutation, setScavengeMutation] = useState<string | null>(null);
@@ -1425,14 +1431,19 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }, []);
 
+  // A new server time moves the clock forward at once; the clock never runs backwards.
+  useEffect(() => {
+    setClock((current) => Math.max(current, serverNow()));
+  }, [serverNow]);
+
   useEffect(() => {
     if (nextClockUpdate === undefined) return;
     const timer = window.setTimeout(
-      () => setClock(Date.now()),
-      Math.max(1, nextClockUpdate - Date.now()),
+      () => setClock(serverNow()),
+      Math.max(1, nextClockUpdate - serverNow()),
     );
     return () => window.clearTimeout(timer);
-  }, [nextClockUpdate]);
+  }, [nextClockUpdate, serverNow]);
 
   useEffect(() => {
     setConfirmTurnAdvance(false);

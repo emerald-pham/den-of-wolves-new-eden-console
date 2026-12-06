@@ -6,8 +6,6 @@ import { expect, it } from 'vitest';
 // the session's server-time floor (`useSessionServerClock` or `sessionServerNow`) and never the
 // bare device clock. The behaviour is proven at representative seams in each feature's own tests;
 // this audit keeps a later edit from quietly putting one of these sites back on the device clock.
-// The facilitator console clock (GmConsole, gmClock, EmergencyTimerPauseControl) is a recorded
-// follow-up and is deliberately not listed.
 const FLOORED_SITES = [
   // Airspace timers, fleet alert cooldown and shuttle transit (round 1).
   'src/components/TurnPhaseTimer.tsx',
@@ -38,6 +36,10 @@ const FLOORED_SITES = [
   'src/components/JumpDriveConsole.tsx',
   'src/components/Voyage33MovementWorkspace.tsx',
   'src/components/WolfCommanderAmnestyPanels.tsx',
+  // The facilitator console clock and the emergency interlock (round 3, follow-up 2).
+  'src/routes/GmConsole.tsx',
+  'src/lib/gmClock.ts',
+  'src/components/EmergencyTimerPauseControl.tsx',
 ] as const;
 
 it('keeps every audited countdown and airspace gate off the bare device clock', () => {
