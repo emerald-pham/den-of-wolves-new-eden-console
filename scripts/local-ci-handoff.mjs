@@ -366,6 +366,7 @@ function buildCohort(profile, platform = process.platform) {
       '--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs',
       'scripts/vite-cache-server.test.mjs',
       'scripts/local-storage.test.mjs',
+      'scripts/ci-changed-paths.test.mjs',
     ]),
   ];
 
