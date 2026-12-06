@@ -19,7 +19,7 @@ export function proceduresForRole(roleId: string): readonly RoleProcedure[] {
 const ROLE_PROCEDURES: Readonly<Record<string, readonly RoleProcedure[]>> = {
   'dione-president': [
     { name: 'Political capital', effect: 'Track 0–8 at the console. Resolving a crisis grants 1 political capital, plus the resolution’s consequences.' },
-    { name: 'Presidential address', effect: 'At the start of each restricted-airspace window, address the fleet and, if you wish, bring in one other player to speak. Announce new laws and binding resolutions at the next restricted-airspace window.' },
+    { name: 'Presidential address', effect: 'At the start of each restricted-airspace window, you may speak to the fleet and may invite one other player to speak too. Announce new laws and binding resolutions at the next restricted-airspace window.' },
     { name: 'Presidential visit', effect: 'During open airspace, spend 1 political capital to lower one ship’s unrest by 1.' },
   ],
   'icebreaker-miner': [
@@ -53,14 +53,14 @@ const ROLE_PROCEDURES: Readonly<Record<string, readonly RoleProcedure[]>> = {
   ],
   'executive-officer': [
     { name: 'Enriched warheads', effect: 'As a Wolf Attack begins, spend 5 AEGIS ore to give the Missile Launchers +1 long-range damage and hits on 4+ at medium range.' },
-    { name: 'Boarding defence', effect: 'Reroll up to 3 boarding-defence dice.' },
+    { name: 'Boarding defence', effect: 'Reroll up to 3 AEGIS boarding dice.' },
   ],
 };
 
 export const EXECUTIVE_SYSTEMS = [
   { id: 'command-and-control', name: 'Command and Control', effect: 'After targeting, redirect one Wolf ship to AEGIS. Upgraded: at the end of the attack, choose up to one ship to take 1 less damage. If damaged: cannot be used.', consoleMetadataKey: 'aegis:command-and-control' },
-  { id: 'fighter-bay-alpha', name: 'Fighter Bay Alpha', effect: 'While charged, launch a fighter wing. If damaged: cannot launch fighters.', consoleMetadataKey: 'aegis:fighter-bay-alpha' },
-  { id: 'fighter-bay-bravo', name: 'Fighter Bay Bravo', effect: 'While charged, launch a fighter wing. If damaged: cannot launch fighters.', consoleMetadataKey: 'aegis:fighter-bay-bravo' },
+  { id: 'fighter-bay-alpha', name: 'Fighter Bay Alpha', effect: 'While charged, launch a fighter wing. If damaged: cannot launch fighters from this bay.', consoleMetadataKey: 'aegis:fighter-bay-alpha' },
+  { id: 'fighter-bay-bravo', name: 'Fighter Bay Bravo', effect: 'While charged, launch a fighter wing. If damaged: cannot launch fighters from this bay.', consoleMetadataKey: 'aegis:fighter-bay-bravo' },
   { id: 'missile-launchers', name: 'Missile Launchers', effect: 'Charged: long range deals 2 damage to one target; medium range rolls 4 dice, each 5+ hitting a different target for 1 damage. Upgraded: +1 long-range damage and +1 medium-range die. If damaged: unusable.', consoleMetadataKey: 'aegis:missile-launchers' },
   { id: 'point-defence-lasers', name: 'Point Defence Lasers', effect: 'Charged: at medium range roll 2 dice, each 4+ hitting a different target for 1 damage; at short range roll 2 dice, each 2+ hitting a different target for 1 damage. Upgraded: +1 target. If damaged: unusable.', consoleMetadataKey: 'aegis:point-defence-lasers' },
 ];
