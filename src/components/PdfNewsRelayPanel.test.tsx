@@ -176,3 +176,17 @@ it.each([
   renderPanel();
   await waitFor(() => expect(screen.queryByRole('region', { name: 'P.D.F. Colonel news relay' })).not.toBeInTheDocument());
 });
+
+// #645 round 3: the Colonel relays to the whole fleet, or to their part of it while it is split.
+it('names the relay audience as the whole fleet, or the Colonel’s part while the fleet is split', () => {
+  const { unmount } = renderPanel();
+  expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Relay to the whole fleet' })).toBeInTheDocument();
+  unmount();
+  seed({ fleetPartitionRevision: 1, activeVesselIds: ['aegis', 'refinery-124', 'shepherd'],
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['refinery-124', 'shepherd'], craftIds: [] } });
+  renderPanel();
+  expect(screen.getByRole('textbox', { name: 'News for your part of the fleet' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Relay to your part of the fleet' })).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/fleet group/i);
+});

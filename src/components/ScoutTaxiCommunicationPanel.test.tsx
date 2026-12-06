@@ -148,3 +148,16 @@ it('shows normalised copy instead of the server text when the courier trip is re
   expect(screen.queryByText(/revision 7/)).not.toBeInTheDocument();
   expect(screen.getByLabelText('Courier note')).toHaveValue('Hold position.');
 });
+
+// #645 round 3: the courier reaches another part of the fleet; a member never reads "fleet group".
+it('describes the courier as reaching another part of the fleet and never says group', async () => {
+  const user = userEvent.setup();
+  render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
+  expect(screen.getByText(/round trip to deliver a note to another part of the fleet\./)).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
+  await user.type(screen.getByLabelText('Courier note'), 'Hold position.');
+  await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
+  expect(await screen.findByText('Courier round trip completed. Your note was delivered; your station and place in the fleet are unchanged.'))
+    .toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/\bgroup\b/i);
+});
