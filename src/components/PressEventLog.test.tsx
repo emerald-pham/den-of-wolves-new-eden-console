@@ -103,3 +103,30 @@ it('reads only the Press part of a split fleet (#649)', async () => {
     's1', expect.any(Function), expect.any(Function), ['aegis', 'dione'],
   ));
 });
+
+// #645 round 3: the Press desk names each ship by its printed name in capitals, never its id.
+it('names each ship by its printed name in capitals', async () => {
+  let deliver: ((entries: readonly PressLogEntry[]) => void) | undefined;
+  subscribePressLog.mockImplementation((_sessionId: string, onEntries: typeof deliver) => {
+    deliver = onEntries;
+    return vi.fn();
+  });
+  render(<PressEventLog />);
+  await waitFor(() => expect(subscribePressLog).toHaveBeenCalled());
+  act(() => deliver?.([
+    { id: 'one', type: 'survivor-change', sourceId: 'damage:r1', cause: 'ship-damage',
+      vesselId: 'refinery-124', cycle: 3, recordedAt: '2026-09-27T21:00:00.000Z',
+      fromPopulation: 2_500, toPopulation: 2_000 },
+    { id: 'two', type: 'survivor-transfer', sourceId: 'transfer:r2', shuttleId: 'hummingbird',
+      sourceShipId: 'voyage-33-0', destinationShipId: 'refinery-124', amount: 100, cycle: 3,
+      recordedAt: '2026-09-27T21:01:00.000Z', sourcePopulationBefore: 500, sourcePopulationAfter: 400,
+      destinationPopulationBefore: 2_000, destinationPopulationAfter: 2_100 },
+    { id: 'three', type: 'commissar-purge', sourceId: 'purge:r3', shipId: 'refinery-124',
+      cycle: 3, recordedAt: '2026-09-27T21:02:00.000Z', survivorsRemoved: 500,
+      populationBefore: 2_100, populationAfter: 1_600, unrestBefore: 4, unrestAfter: 3 },
+  ] as readonly PressLogEntry[]));
+  const log = screen.getByRole('region', { name: 'SNN Press log' });
+  expect(log).toHaveTextContent('REFINERY 124 // SURVIVORS 2,500 → 2,000 // ship damage');
+  expect(log).toHaveTextContent('SHUTTLE EVACUATION // 100 SURVIVORS FROM VOYAGE 33-0 TO REFINERY 124');
+  expect(log).toHaveTextContent('COMMISSAR PURGE // REFINERY 124 // 500 SURVIVORS REMOVED // UNREST 4 → 3');
+});

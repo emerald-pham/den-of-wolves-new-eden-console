@@ -130,3 +130,31 @@ describe('GM aftermath receipt view', () => {
       ?.pendingWork.carriedPickups).toEqual([]);
   });
 });
+
+// #645 round 3: the facilitator's aftermath names each fleet ship by its printed name in capitals, never its id.
+it('names each fleet ship in the aftermath receipt by its printed name', () => {
+  const ship = 'refinery-124';
+  render(<WolfAttackGmAftermathView view={{
+    attackId: 'attack-9', turn: 9,
+    damage: [{ shipId: ship, amount: 2, populationBefore: 900, populationAfter: 800, destroyed: false,
+      damagedSystemIds: [], draws: [] }],
+    doctor: { selectedShipIds: [ship], mitigated: [{ shipId: ship, casualtiesPrevented: 1, foodSpent: 1, waterSpent: 1 }] },
+    warriorSalvage: { hostShipId: ship, damageDice: [5], materialsGained: 1 },
+    scrapClaims: { [ship]: { shuttleId: 'macaw', scrap: 1 } },
+    returningInstanceIds: [], survivingWolfShips: [],
+    pendingWork: { doctorShipIds: [ship], salvageAvailable: false, scrapShipIds: [ship],
+      carriedPickups: [{ shipId: ship, attackId: 'attack-8', turn: 8, destroyed: false }],
+      damagedSystems: [], survivingThreatInstanceIds: [] },
+  } as never} />);
+  const receipt = screen.getByRole('region', { name: 'Private Wolf aftermath receipt' });
+  expect(within(receipt).getByText('REFINERY 124 // 2 damage')).toBeVisible();
+  const actions = within(receipt).getByRole('region', { name: 'Committed aftermath actions' });
+  expect(actions).toHaveTextContent('Doctor Medical Aid // REFINERY 124 // 1 casualty prevented');
+  expect(actions).toHaveTextContent('Warrior Salvage Drones // REFINERY 124 // 1 materials');
+  expect(actions).toHaveTextContent('Macaw // 1 Scrap // REFINERY 124');
+  const work = within(receipt).getByRole('list', { name: 'Outstanding recovery work' });
+  expect(within(work).getByText('Doctor Medical Aid // REFINERY 124')).toBeVisible();
+  expect(within(work).getByText('Collect Scrap // REFINERY 124')).toBeVisible();
+  expect(within(work).getByText('Collect carried Scrap // REFINERY 124 // cycle 8 attack')).toBeVisible();
+  expect(receipt.textContent).not.toMatch(/refinery-124/i);
+});

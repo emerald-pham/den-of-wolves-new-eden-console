@@ -132,3 +132,21 @@ it('clears stale GM callbacks on role change and delivers the approved static no
   act(() => vi.advanceTimersByTime(HACKING_MESSAGE_DURATION_MS));
   expect(document.querySelector('.intrusion')).not.toBeInTheDocument();
 });
+
+// #645 round 3: the facilitator reads the printed ship and shuttle names, never their ids.
+it('names the sabotaged ship and shuttle by their printed names', () => {
+  setTrustedState('gm');
+  render(<WolfHackingRuntime />);
+  const ship = { ...consoleAlert('alert-ship', 'Nothing.'), targetShipId: 'refinery-124' } as PendingWolfHackingAlert;
+  act(() => gmListener?.([ship]));
+  expect(screen.getByText('Console sabotage damaged the Reactor on Refinery 124.')).toBeInTheDocument();
+  const supply = {
+    type: 'wolf-hacking-alert', state: 'pending', alertId: 'alert-supply', sessionId: 's1', requestId: 'alert-supply',
+    action: 'sabotage-supplies', source: 'wolf-supply-sabotage', cycle: 3, actorUid: 'wolf-uid',
+    actorRoleId: 'dione-engineer', auditId: 'wolf-supply-sabotage-alert-supply', revision: 1, shuttleId: 'macaw',
+    resourceId: 'food', destroyedAmount: 2, remainingAmount: 1, clueTier: 'none', clueInstruction: 'Nothing.',
+    createdAt: '2026-09-20T00:00:00.000Z',
+  } as PendingWolfHackingAlert;
+  act(() => gmListener?.([supply]));
+  expect(screen.getByText('Supply sabotage destroyed 2 food aboard S.A.N.S. Macaw.')).toBeInTheDocument();
+});

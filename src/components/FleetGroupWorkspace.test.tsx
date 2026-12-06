@@ -450,3 +450,37 @@ it('tells a member their note was sent, or that fleet notes could not be loaded,
   expect(await screen.findByText('Fleet notes could not be loaded.')).toBeVisible();
   expect(screen.queryByText(/group note/i)).toBeNull();
 });
+
+// #645 round 3: ships and shuttles read by their printed names, never their ids.
+it('names the taxi shuttle, a shuttle in transit, its destination and a taxi arrival by their printed names', async () => {
+  mocks.readNavigation.mockResolvedValue({ groupId: 'fleet-2', navigationRevision: 1, fleetPartitionRevision: 1,
+    sampledAt: '2026-10-02T10:00:00Z', ships: [
+      { shipId: 'quellon', fleetGroupId: 'fleet-2', coordinate: '0000' },
+      { shipId: 'capybara', fleetGroupId: 'fleet-2', coordinate: '1413' },
+    ], dockedShuttles: [], transits: [{ shuttleId: 'condor', destinationShipId: 'refinery-124', sampledAt: '2026-10-02T10:00:00Z' }] });
+  mocks.transferTaxi.mockResolvedValue({ status: 'committed', requestId: 'taxi-1', kind: 'players',
+    sourceGroupId: 'fleet-2', targetGroupId: 'fleet-1', targetShipId: 'refinery-124', playerUids: ['crew-1'] });
+  seed(); render(<FleetGroupWorkspace />);
+  const transits = await screen.findByRole('list', { name: 'Current group shuttle transits' });
+  expect(transits).toHaveTextContent(/^P\.S\. CONDOR in transit \/\/ REFINERY 124 \/\/ sampled /);
+  expect(screen.getByRole('option', { name: 'P.S. HUMMINGBIRD' })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Taxi destination ship'), { target: { value: 'aegis' } });
+  fireEvent.change(screen.getByLabelText('Taxi payload'), { target: { value: 'players' } });
+  fireEvent.click(screen.getByLabelText('Pilot Mira'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send scout taxi' }));
+  expect(await screen.findByText('Scout taxi carried 1 connected player to Refinery 124.')).toBeVisible();
+});
+
+it('names the ship a retired mission arrival came from by its printed name', async () => {
+  mocks.confirm.mockResolvedValue({ status: 'committed', navigationRevision: 2, groupIds: ['fleet-1'],
+    retiredArrivals: [
+      { retiredOpportunityId: 'arrival-fleet-2-A-6837', keptOpportunityId: 'arrival-fleet-1-A-6837',
+        fromGroupId: 'fleet-2', groupId: 'fleet-1', coordinate: '6837', siteCode: 'D',
+        siteName: 'Abandoned Explorer Outpost', sourceShipId: 'refinery-124', sourceCycle: 4,
+        reason: 'group-holds-arrival', boaPick: 'none' },
+    ] });
+  seed('gm'); render(<FleetGroupWorkspace />);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
+  const notice = await screen.findByText(/Current ship positions confirmed/);
+  expect(notice).toHaveTextContent(/Away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the REFINERY 124, was retired/);
+});

@@ -218,3 +218,11 @@ it('names the vessel in the facilitator\'s repair line, not its stored id', () =
   expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
     'The facilitator repaired your escape record in Cycle 2. It is back to your escape from the Refinery 124.');
 });
+
+// #645 round 3: the destroyed ship reads by its printed name, never its id.
+it('names the destroyed ship by its printed name', () => {
+  useSessionStore.getState().setMe({ ...player, escapeState: { ...player.escapeState, shipId: 'refinery-124',
+    destructionEventId: 'damage-destroyed-refinery-124' } });
+  renderRoute();
+  expect(screen.getByText('Destroyed ship').nextElementSibling).toHaveTextContent(/^Refinery 124$/);
+});
