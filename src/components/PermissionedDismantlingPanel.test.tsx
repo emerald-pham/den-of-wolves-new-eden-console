@@ -6,7 +6,7 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { GameSession } from '@/types/game';
+import type { GameSession, TurnPhase } from '@/types/game';
 
 const mocks = vi.hoisted(() => ({
   subscribe: vi.fn(),
@@ -232,6 +232,18 @@ const macawInbox = {
   updatedAt: new Date('2026-09-30T17:00:00.000Z'),
 };
 
+/** Macaw dismantles only in a live Coordination window, as its repairs do (#679 round 9). */
+function setMacawCycle(turnPhase: TurnPhase): void {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, currentTurn: turnPhase.turn, turnPhase,
+  } as GameSession);
+}
+
+const liveCoordination: TurnPhase = {
+  turn: 3, teamPhaseEndsAt: '2099-09-30T16:45:00.000Z', openAirspaceEndsAt: '2099-09-30T17:15:00.000Z',
+  airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+};
+
 it('offers Macaw dismantling for one Capybara Scrap and shows the committed Scrap balance', async () => {
   const user = userEvent.setup();
   sessionStorage.setItem('permissioned-dismantling:v1:s1:captain:macaw', JSON.stringify({
@@ -244,6 +256,7 @@ it('offers Macaw dismantling for one Capybara Scrap and shows the committed Scra
     return vi.fn();
   });
   installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
   transport.handle((_callable, payload) => applied(payload, macawInbox, { scrapGain: 1, scrapAfter: 4 }));
   render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
     targetShipId="capybara" targetSystems={[{ id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }]}
