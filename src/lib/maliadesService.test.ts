@@ -165,7 +165,7 @@ it.each([
 
 // #645 round 3: a member's refresh guidance names their place in the fleet, never a fleet group.
 it('asks for the Maliades holder, place in the fleet, dock or Team Phase without saying fleet group', () => {
-  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: undefined });
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: null });
   expect(() => maliadesRepairAction(2, 1, 'dione', 1))
     .toThrow('The current Maliades holder, place in the fleet, dock, or Team Phase is unavailable.');
 });

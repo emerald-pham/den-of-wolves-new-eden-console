@@ -216,7 +216,7 @@ it('asks the member to refresh their place in the fleet, never a fleet group, wh
   const current = useSessionStore.getState();
   act(() => current.setIdentity({
     ...current.session!, shuttleControl: { highwall: control }, highwallMining: undefined,
-  } as never, { ...current.me!, fleetGroupId: undefined }));
+  } as never, { ...current.me!, fleetGroupId: null }));
   render(<HighwallMining control={control} docking={docking} fuelled={false} />);
   await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
   expect(screen.getByRole('status')).toHaveTextContent(
