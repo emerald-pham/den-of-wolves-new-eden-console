@@ -187,7 +187,7 @@ quellon-engineer, quellon-explorer, refinery-124-engineer and
 refinery-124-pdf-colonel. There is no Executive Officer. Every actor is an
 authenticated HTTP actor on the production callables. The run covered
 ordinary AEGIS maintenance in cycles 1 and 2, the deferred cycle 1 attack,
-the cycle 2 printed attack (10 Wolf Fighter Wings and 5 Assault Transports)
+the cycle 2 printed attack (5 Assault Transports with 10 Wolf Fighter Wings)
 and real dice. Result **pass** (session `tQdnfNX9mYAOjRxL8lxP`):
 
 - The facilitator summary at targeting carried `battleSheetOperator: 'admiral'`.

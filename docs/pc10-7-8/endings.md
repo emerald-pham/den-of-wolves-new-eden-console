@@ -158,11 +158,11 @@ two-release follow-up.
   whenever no drop-off ship is left.
 
 **Rules readings.**
-- The facilitation reference says rewards go to the Mission Leader, who may
-  drop them "at a single ship of their choice". It does not cover a leader
+- The facilitation reference hands rewards to the Mission Leader, who may
+  leave them with one ship of the leader's picking. It does not cover a leader
   with no ship.
-- The Wolf-attack reference says "Shuttles and consoles with a Wolf Attack
-  icon go to the Battle Table". It says nothing of craft left with a ship that
+- The Wolf-attack reference sends every shuttle and console marked with the
+  Wolf Attack icon over to the Battle Table. It says nothing of craft left with a ship that
   has left the fleet.
 
 Both are assumptions 3 and 4.
