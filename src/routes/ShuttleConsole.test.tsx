@@ -13,6 +13,7 @@ import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -4392,6 +4393,48 @@ it('closes a Blacksmith repair with its reason once the held Coordination window
 
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   expect(within(repair).getByText('Blacksmith repairs open during Coordination Phase.')).toBeVisible();
+  expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(blacksmithRepairCalls()).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses a new service
+// recharge and a new Blacksmith repair, so the console closes each with the server's line beside it.
+function pauseFleetForPursuitEmergency(): void {
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({ ...current, ...pursuitEmergencyPause(current.currentTurn ?? 1) }));
+}
+
+it('closes a new service recharge with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('closes a Blacksmith repair with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
   expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
   const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
   expect(submit).toBeDisabled();

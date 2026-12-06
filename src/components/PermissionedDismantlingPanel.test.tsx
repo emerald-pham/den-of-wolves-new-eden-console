@@ -7,6 +7,7 @@ import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { GameSession, TurnPhase } from '@/types/game';
 
 const mocks = vi.hoisted(() => ({
@@ -505,4 +506,73 @@ it('closes the Macaw apply control with its reason when the phase belongs to ano
   const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
   expect(apply).toBeDisabled();
   expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses a Macaw request, its
+// consent and its apply, so each control closes with the server's line beside it. Engineering
+// dismantling has no such check and stays open.
+function pauseFleetForPursuitEmergency(): void {
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...pursuitEmergencyPause(),
+  } as GameSession));
+}
+
+it('closes the Macaw apply control with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  const panel = renderConsentedMacaw(liveCoordination);
+  pauseFleetForPursuitEmergency();
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
+});
+
+it('closes a new Macaw request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
+    targetShipId="capybara" targetSystems={[{ id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  expect(within(panel).getByRole('combobox')).toBeDisabled();
+  const request = within(panel).getByRole('button', { name: 'Request target-player permission' });
+  expect(request).toBeDisabled();
+  expect(request).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(request);
+  expect(sent('proposePermissionedDismantling')).toEqual([]);
+});
+
+it('closes consent to a Macaw request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, handlers) => {
+    handlers.onInbox(macawInbox);
+    return vi.fn();
+  });
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
+    currentPlayerUid="recycler" />);
+
+  const grant = screen.getByRole('button', { name: 'Grant permission' });
+  expect(grant).toBeDisabled();
+  expect(grant).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(grant);
+  expect(sent('consentToPermissionedDismantling')).toEqual([]);
+  expect(screen.getByRole('button', { name: 'Decline request' })).toBeEnabled();
+});
+
+it('leaves engineering dismantling open while a pursuit emergency holds the fleet, as the server does (#679)', () => {
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="dione" currentPlayerUid="target" />);
+
+  expect(screen.getByRole('button', { name: 'Grant permission' })).toBeEnabled();
+  expect(screen.queryByText(FLEET_PAUSE_AWAITING)).not.toBeInTheDocument();
 });

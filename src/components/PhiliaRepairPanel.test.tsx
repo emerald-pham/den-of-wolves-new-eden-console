@@ -9,6 +9,7 @@ import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@
 import type { PhiliaRepairStaleResult } from '@/lib/philiaRepairService';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
 vi.mock('./ShuttleControl', () => ({ default: () => <div aria-label="Shuttle control" /> }));
@@ -451,6 +452,21 @@ it('closes a Philia repair with its reason once the held Coordination window has
 
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
   expect(within(repair).getByText('Philia repairs open during Coordination Phase.')).toBeVisible();
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(repairCalls()).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses this callable before
+// the Coordination window is read, so the console closes with the server's line beside it.
+it('closes a Philia repair with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  renderPhilia();
+
+  const repair = screen.getByRole('region', { name: 'Philia console repair' });
+  expect(within(repair).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
   expect(submit).toBeDisabled();
