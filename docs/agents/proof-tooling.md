@@ -335,5 +335,18 @@ fails. Each claim is asserted only on the attempt that meets the precondition.
   attempt's own miss is retried. Attempts are listed in
   `dice-precondition-attempts.json` beside the runner's evidence.
 
+Throw each miss just before the first step that needs the outcome, so every
+claim that does not need it still runs on that attempt. Keep the decision between
+a miss and a failure in a pure, unit-tested function, such as
+`ordinaryBranchBlockers` in `scripts/pc09-aftermath-proof.mjs` or the rules in
+[`scripts/runner-dice-preconditions.mjs`](../../scripts/runner-dice-preconditions.mjs).
+Docking, windows, stores, actors and wiring are never dice. The proof preflight
+runs these tests.
+
+A missed attempt's failure files move into `attempt-N-precondition-not-met/`
+beside the evidence, so a passing attempt never sits next to a stale failure. A
+failed child's own message appears in its attempt entry.
+
 Waive nothing for a miss: report every attempt, with its dice, in the release
-record.
+record. A run that needs several attempts, or never meets its precondition, is a
+reason to look for a defect that only makes the outcome rarer.
