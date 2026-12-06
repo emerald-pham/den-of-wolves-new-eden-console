@@ -31,12 +31,12 @@ type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assigned
  * - "you" for the reader;
  * - "Alice (Dione Engineer)" from a roster the reader holds (the facilitator's);
  * - "Dione Engineer" from the seat they hold, which a member reads for their own part;
- * - "another crew member" when the reader can read neither.
+ * - "another crew member" (or the caller's fallback) when the reader can read neither.
  */
 export function personName(
   uid: string,
   readable: Readonly<{ readerUid?: string | null | undefined; players?: readonly NamedPlayer[] | undefined;
-    seats?: readonly Seat[] | undefined }>,
+    seats?: readonly Seat[] | undefined; fallback?: string | undefined }>,
 ): string {
   if (readable.readerUid && uid === readable.readerUid) return 'you';
   const seat = readable.seats?.find((candidate) => candidate.holderUid === uid);
@@ -46,5 +46,5 @@ export function personName(
     const name = normalizeDisplayName(player.displayName);
     return role ? `${name} (${role})` : name;
   }
-  return role ?? 'another crew member';
+  return role ?? readable.fallback ?? 'another crew member';
 }
