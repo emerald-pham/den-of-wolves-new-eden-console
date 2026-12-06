@@ -82,7 +82,7 @@ async function recordedPackageRecords(nodeModulesPath) {
       records.push({ path, optional: metadata.optional === true });
     }
     return records.sort((left, right) => left.path.localeCompare(right.path));
-  } catch (error) {
+  } catch {
     return undefined;
   }
 }

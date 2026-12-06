@@ -453,6 +453,7 @@ async function maintenance(cycle) {
   let bay = 0;
   for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'bays', 'end']) {
     await acknowledgeShipAlerts('aegis', cycle);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the read stays so the runner's loop and its reads are unchanged
     const damage = (await session.get()).get('shipDamage')?.aegis;
     if (Date.now() - lastMaintenanceStartedAt < maintenanceIntervalMs)
       await new Promise(resolve => setTimeout(resolve, maintenanceIntervalMs - (Date.now() - lastMaintenanceStartedAt)));

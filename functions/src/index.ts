@@ -14072,6 +14072,10 @@ export const assignReplacementRole = onCall<{
           ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
           : undefined;
         const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
+        // #645 (645-WC-A1): a Cult card naming the target as the other Wolf agent now names their new role.
+        const cultCardMove = await readWolfCultCardRoleMove(tx, assignment.sessionId,
+          new Map([[assignment.targetUid, assignment.replacementRoleId]]));
+        if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
         if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
           targetSecret, assignment.targetUid, target.get('assignedRoleId'),
           friendPartnerSecret, friendPartnerUid, assignment.targetUid,
@@ -16436,6 +16440,10 @@ export const commitPdfFighterAceCombat = onCall<{
       ]);
       const seatId = player.get('seatId');
       const seat = typeof seatId === 'string' ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
+      // #645 (645-WC-A1): a fatal action leaves the Ace awaiting a re-role, so a Cult card naming them as the
+      // other Wolf agent then names no role. Read before any write, but only in the committing pass, which runs
+      // once the preflight pass admitted the caller (review 645 N1); written only if the Ace dies.
+      const cultCardMove = draw ? await readWolfCultCardRoleMove(tx, sessionId, new Map([[uid, null]])) : null;
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
       const openRange = readOnce(() => {
         const roster = pdfFighterAceTargetRoster(session, state);
@@ -16631,6 +16639,7 @@ export const commitPdfFighterAceCombat = onCall<{
             }
             writes.delete(db.doc(`sessions/${sessionId}/roleBriefs/${uid}`));
             writes.delete(playerDiscoveryProjectionRef(sessionId, uid));
+            if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
             const eligibility = {
               sessionId, targetUid: uid, reason: 'dead', eligible: true, revision: eligibilityRevision,
               actorUid: 'server', requestId: `fighter-ace-death-${attackId}-${uid}`,
@@ -30848,6 +30857,10 @@ async function reconcileWolfAttackBoardingSteps(
       ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
     return { death, eligibility, seat };
   }));
+  // #645 (645-WC-A1): a front-line death leaves the character awaiting a re-role, so a Cult card naming them as
+  // the other Wolf agent then names no role. Read only when someone dies, before the writes below.
+  const cultCardMove = deathAuthorities.length > 0 ? await readWolfCultCardRoleMove(tx, sessionId,
+    new Map(deathAuthorities.map(({ death }) => [death.actorUid, null]))) : null;
   const audienceAlert = (shipId: string) => ({
     shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
     targetGmInstanceIds, createdAt: committedAt,
@@ -31177,6 +31190,7 @@ async function reconcileWolfAttackBoardingSteps(
     });
   }
 
+  if (cultCardMove) tx.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
   tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, sessionPatch));
   if (pStationRepeat?.status === 'repeat') {
     const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);

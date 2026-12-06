@@ -55,7 +55,7 @@ const TEAM_WINDOW_AFTER_FIXTURE_MS = 100_000;
 if (await enterReconnectRow({ script, kind: 'pc10-8-capybara-sparse' })) {
   const { chromium } = await import('playwright');
   const { createPc07AuthenticatedSession } = await import('./pc07-authenticated-session.mjs');
-  const { documentState, assertNoWrite } = await import('./pc10-3-stale-action-proof.mjs');
+  const { documentState } = await import('./pc10-3-stale-action-proof.mjs');
   const require = createRequire(join(repository, 'functions/package.json'));
   const { MAINTENANCE_ORDERS } = require('../functions/lib/maintenanceOrder.js');
   const { MAINTENANCE_RULES } = require('../functions/lib/maintenance.js');

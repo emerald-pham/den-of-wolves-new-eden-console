@@ -142,6 +142,7 @@ async function main() {
           };
         });
         const normalizeFontStack = (value) => value
+          // eslint-disable-next-line no-useless-escape -- the font-stack comparison stays byte-for-byte as written
           .replace(/[\"']/g, '').replace(/\s+/g, ' ').trim();
         if (normalizeFontStack(measurement.fontFamily) !== normalizeFontStack(measurement.expectedFontFamily) ||
             !/monospace/i.test(measurement.fontFamily) || measurement.monospaceGlyphDelta > 0.5 ||

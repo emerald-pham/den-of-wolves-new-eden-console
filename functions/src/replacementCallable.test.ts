@@ -936,3 +936,96 @@ describe('#645 a re-role within the member\'s own group', () => {
       String((ref as { path: string }).path).startsWith('sessions/s1/fleetGroups/'))).toEqual([]);
   });
 });
+
+// #645 (0.5.99, 645-WC-A1 reading (c)): the Wolf Cult leader's card names the other Wolf agent by role, so a
+// replacement role for that agent moves the card's role in the same transaction, as a mutiny already does. The
+// card keeps its revision; nothing else (reply, receipt, audit, the facilitator record) learns about the card.
+describe('the Wolf Cult card follows a re-roled agent', () => {
+  const cardPath = 'sessions/s1/wolfCultIntelligence/cult-holder';
+  const currentPath = 'sessions/s1/wolfCultIntelligence/current';
+  const cult = new Map<string, Record<string, unknown>>();
+
+  function seedCultCard(agentUid: string, agentRoleId: string | null) {
+    cult.set(currentPath, {
+      type: 'wolf-cult-intelligences', sessionId: 's1', recipientUid: 'cult-holder', visibleToUids: ['gm-1'],
+      revision: 3, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid, codeWord: 'NIGHTFALL',
+      label: 'WOLF INTEL',
+    });
+    cult.set(cardPath, {
+      type: 'wolf-cult-intelligence', sessionId: 's1', recipientUid: 'cult-holder', visibleToUids: ['cult-holder'],
+      revision: 3, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid, agentDisplayName: 'Bea',
+      agentRoleId, codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+    });
+  }
+
+  const cardWrites = () => [...mock.set.mock.calls, ...mock.update.mock.calls]
+    .filter(([ref]) => String((ref as { path: string }).path).startsWith('sessions/s1/wolfCultIntelligence/'));
+  // No write except the card's own carries the card, its holder or the agent's Wolf identity.
+  const otherWritesText = () => JSON.stringify([...mock.set.mock.calls, ...mock.update.mock.calls]
+    .filter(([ref]) => (ref as { path: string }).path !== cardPath));
+  const rerole = (replacementRoleId: string, requestId: string, uid = 'gm-1') => assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId, targetUid: 'player-1', replacementRoleId,
+    expectedRevision: 1, expectedSetupRevision: 4,
+  }, uid));
+
+  beforeEach(() => {
+    cult.clear();
+    mock.session.activeVesselIds = ['aegis', 'quellon'];
+    Object.assign(mock.target, { replacementRoleId: null, replacementStatus: 'awaiting-re-role', activeConsoleRoleId: null });
+    mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: { path: string }) => ref.path.startsWith('sessions/s1/wolfCultIntelligence/')
+      ? snapshot(cult.get(ref.path) ?? {}, ref.path, cult.has(ref.path)) : base(ref));
+  });
+
+  it('moves the card\'s role to the agent\'s replacement role at the same revision, reading before writing', async () => {
+    seedCultCard('player-1', 'admiral');
+
+    const reply = await rerole('doctor', 'rerole-agent');
+
+    expect(reply).toEqual({
+      status: 'committed', sessionId: 's1', targetUid: 'player-1', revision: 2, setupRevision: 5,
+      replacementRoleId: 'doctor', actorUid: 'gm-1', recordedAt: expect.any(String),
+    });
+    // The client's roleTitle reads 'doctor' with its ship, "Quellon Doctor".
+    expect(cardWrites()).toEqual([[expect.objectContaining({ path: cardPath }), { agentRoleId: 'doctor' }]]);
+    const lastRead = Math.max(...mock.get.mock.invocationCallOrder);
+    const firstWrite = Math.min(...mock.set.mock.invocationCallOrder, ...mock.update.mock.invocationCallOrder);
+    expect(lastRead).toBeLessThan(firstWrite);
+    const others = otherWritesText();
+    for (const secret of ['cult-holder', 'NIGHTFALL', 'agentRoleId', 'agentDisplayName', 'wolfCult', '4454']) {
+      expect(others).not.toContain(secret);
+    }
+  });
+
+  it('leaves a card that names someone else untouched', async () => {
+    seedCultCard('player-2', 'dione-captain');
+
+    await expect(rerole('doctor', 'rerole-not-agent')).resolves.toMatchObject({ status: 'committed' });
+
+    expect(cardWrites()).toEqual([]);
+  });
+
+  // Review 645 (0.5.99) N2, carried from 0.5.98 R2-N2: one delivery writes the facilitator's record and the card
+  // together, so they disagree only with legacy or damaged data; the card's own agent and holder are checked.
+  it.each([
+    ['names another agent', { agentUid: 'player-2' }],
+    ['belongs to another holder', { recipientUid: 'someone-else' }],
+  ] as const)('leaves the card alone when the facilitator record names the re-roled agent but the card %s', async (_label, drift) => {
+    seedCultCard('player-1', 'admiral');
+    cult.set(cardPath, { ...cult.get(cardPath), ...drift });
+
+    await expect(rerole('doctor', 'rerole-card-drift')).resolves.toMatchObject({ status: 'committed' });
+
+    expect(cardWrites()).toEqual([]);
+  });
+
+  it('refuses a player who is not a facilitator and writes nothing to the card', async () => {
+    seedCultCard('player-1', 'admiral');
+
+    await expect(rerole('doctor', 'rerole-wrong-actor', 'player-1'))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+
+    expect(cardWrites()).toEqual([]);
+  });
+});

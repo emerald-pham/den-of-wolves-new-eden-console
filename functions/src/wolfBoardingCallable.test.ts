@@ -2121,3 +2121,100 @@ describe('#596 boarding choices of a player whose seat the server opened', () =>
     expect(lastRead).toBeLessThan(firstWrite);
   });
 });
+
+// #645 (0.5.99, 645-WC-A1 reading (c)): when the Wolf agent the Cult leader's card names dies at the front line as
+// the Rosal Militia Leader, they await a re-role and hold no role, so the card's role becomes null in the same
+// transaction (the leader then reads the name alone). The card keeps its revision; the attack, its audit and the
+// facilitator record learn nothing about the card.
+describe('the Wolf Cult card follows an agent killed in a boarding', () => {
+  const cardPath = `${sessionPath}/wolfCultIntelligence/cult-holder`;
+  const currentPath = `${sessionPath}/wolfCultIntelligence/current`;
+  function seedCultCard(agentUid: string, agentRoleId: string | null) {
+    put(currentPath, { type: 'wolf-cult-intelligences', sessionId: 's1', recipientUid: 'cult-holder',
+      visibleToUids: ['gm-1'], revision: 3, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid,
+      codeWord: 'NIGHTFALL', label: 'WOLF INTEL' });
+    put(cardPath, { type: 'wolf-cult-intelligence', sessionId: 's1', recipientUid: 'cult-holder',
+      visibleToUids: ['cult-holder'], revision: 3, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid,
+      agentDisplayName: 'Bea', agentRoleId, codeWord: 'NIGHTFALL', label: 'WOLF INTEL' });
+  }
+  const cardWrites = () => [...testState.set.mock.calls, ...testState.update.mock.calls, ...testState.remove.mock.calls]
+    .filter(([ref]) => String((ref as { path: string }).path).startsWith(`${sessionPath}/wolfCultIntelligence/`));
+  const clearCalls = () => {
+    testState.get.mockClear(); testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+    testState.runTransaction.mockClear();
+  };
+  // Each transaction of the run reads everything before its first write.
+  function expectEachTransactionReadsBeforeWriting() {
+    const starts = [...testState.runTransaction.mock.invocationCallOrder, Number.POSITIVE_INFINITY];
+    const writes = [testState.set, testState.update, testState.remove].flatMap((write) => write.mock.invocationCallOrder);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const [index, start] of starts.slice(0, -1).entries()) {
+      const end = starts[index + 1]!;
+      const reads = testState.get.mock.invocationCallOrder.filter((order) => order > start && order < end);
+      const inside = writes.filter((order) => order > start && order < end);
+      if (reads.length > 0 && inside.length > 0) expect(Math.max(...reads)).toBeLessThan(Math.min(...inside));
+    }
+  }
+
+  it('clears the card\'s role when the named Wolf agent dies at the front line, reading before writing', async () => {
+    await militiaDeathFixture();
+    seedCultCard('militia-1', 'rosal-militia-leader');
+    const card = structuredClone(fields(cardPath));
+    const facilitatorRecord = structuredClone(fields(currentPath));
+    clearCalls();
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: true }] } });
+    expect(fields(`${sessionPath}/players/militia-1`)).toMatchObject({ replacementStatus: 'awaiting-re-role' });
+    expect(fields(cardPath)).toEqual({ ...card, agentRoleId: null });
+    expect(fields(currentPath)).toEqual(facilitatorRecord);
+    expect(cardWrites()).toEqual([[expect.objectContaining({ path: cardPath }), { agentRoleId: null }]]);
+    expectEachTransactionReadsBeforeWriting();
+    const others = JSON.stringify([...testState.set.mock.calls, ...testState.update.mock.calls]
+      .filter(([ref]) => (ref as { path: string }).path !== cardPath));
+    for (const secret of ['cult-holder', 'NIGHTFALL', 'agentRoleId', 'agentDisplayName', 'wolfCult', '4454']) {
+      expect(others).not.toContain(secret);
+    }
+  });
+
+  it('leaves a card that names someone else untouched by a front-line death', async () => {
+    await militiaDeathFixture();
+    seedCultCard('xo-1', 'executive-officer');
+    const card = structuredClone(fields(cardPath));
+    clearCalls();
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: true }] } });
+    expect(fields(cardPath)).toEqual(card);
+    expect(cardWrites()).toEqual([]);
+  });
+
+  // Review 645 (0.5.99) S1: a front-line death resolved after the agent took another character revokes nothing,
+  // so the card keeps that character.
+  it('keeps the card when the dead Militia Leader already holds another character', async () => {
+    await militiaDeathFixture();
+    patch(`${sessionPath}/players/militia-1`, { replacementRoleId: 'gorgoneion-captain', replacementStatus: null });
+    seedCultCard('militia-1', 'gorgoneion-captain');
+    const card = structuredClone(fields(cardPath));
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: true }] } });
+    expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({ characterDeaths: [{
+      actorUid: 'militia-1', authorityRevoked: false }] });
+    expect(fields(cardPath)).toEqual(card);
+  });
+
+  it('refuses the Militia choice from another player, so only the server resolves the death', async () => {
+    await militiaDeathFixture(1, false, true);
+    seedCultCard('militia-1', 'rosal-militia-leader');
+    const saved = structuredClone([...testState.documents]);
+    clearCalls();
+
+    await expect(special('xo-1', { kind: 'militia', targetShipId: 'aegis', militiaDoubleTeams: false,
+      militiaFrontLineDice: 1 }, 'cult-wrong-actor-militia')).rejects.toMatchObject({ code: 'permission-denied' });
+
+    expect([...testState.documents]).toEqual(saved);
+    expect(cardWrites()).toEqual([]);
+  });
+});

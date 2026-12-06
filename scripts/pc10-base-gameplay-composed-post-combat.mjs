@@ -438,6 +438,7 @@ export async function runBaseGameplay(context, integration) {
         { shipId: BASE_CORE_MOVEMENT_HOST_SHIP_ID, roleId: BASE_CORE_MOVEMENT_ROLE_ID, cycle: expectedCycle });
     }
     let observedArrivesAt;
+    // eslint-disable-next-line no-constant-condition -- a polling loop whose exits decide the outcome; kept as written
     while (true) {
       const readiness = await currentRoleReadiness(BASE_CORE_MOVEMENT_HOST_SHIP_ID,
         BASE_CORE_MOVEMENT_ROLE_ID, expectedCycle, { expectedGroupId: origin.groupId, enterConsole: true });

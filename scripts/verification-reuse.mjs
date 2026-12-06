@@ -58,6 +58,7 @@ const ALWAYS = [
   'Validate documentation',
   'Validate runtime threat model',
   'Lint',
+  'Lint scripts',
 ];
 
 // The verify-job steps each exact-commit gate runs, in CI order. The ticker and

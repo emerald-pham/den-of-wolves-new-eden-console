@@ -13,7 +13,7 @@ assert.ok(project, 'Set VITE_FIREBASE_PROJECT_ID to the isolated demo project.')
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const { getApps, initializeApp } = require('firebase-admin/app');
 if (!getApps().length) initializeApp({ projectId: project });
-const { getFirestore } = require('firebase-admin/firestore');
+require('firebase-admin/firestore');
 const evidence = {
   kind: 'pc09-normal-authenticated-p-station-producer-finalizer-repeat',
   fixtureChanges: [
@@ -99,7 +99,7 @@ try {
     keepAlive: true, clearBriefing: true,
   });
   const { db, session, sessionId, gm, instanceId, byRole } = fixture;
-  const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+  db.doc(`sessions/${sessionId}/wolfAttackState/current`);
   const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);
   const preparationRef = db.doc(`sessions/${sessionId}/wolfAttackPreparation/current`);
   const groupRef = db.doc(`sessions/${sessionId}/fleetGroups/fleet-1`);
@@ -122,7 +122,7 @@ try {
 
   const moveRequestId = randomUUID();
   const currentRevision = (await session.get()).get('vesselActionRevisions')?.aegis ?? 0;
-  const move = await accepted(gm, 'moveShipToLocation', {
+  await accepted(gm, 'moveShipToLocation', {
     instanceId, requestId: moveRequestId, shipId: 'aegis', destination: '1964',
     expectedRevision: currentRevision,
   });
