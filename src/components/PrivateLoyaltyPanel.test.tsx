@@ -474,7 +474,7 @@ it('shows facilitator-authored Wolf Cult intelligence only on the entitled Cult 
 // #645: the Cult leader's card names the other Wolf agent as a person, never by an account id.
 it.each([
   ['a name and role', { agentDisplayName: 'Bea', agentRoleId: 'icebreaker-miner' }, 'Bea (Icebreaker Miner)'],
-  ['a replacement role', { agentDisplayName: 'Bea', agentRoleId: 'doctor' }, 'Bea (Doctor)'],
+  ['a replacement role', { agentDisplayName: 'Bea', agentRoleId: 'doctor' }, 'Bea (Quellon Doctor)'],
   ['a role only', { agentDisplayName: null, agentRoleId: 'icebreaker-miner' }, 'Icebreaker Miner'],
   ['a name only', { agentDisplayName: 'Bea', agentRoleId: null }, 'Bea'],
   ['an older card that names neither', { agentDisplayName: null, agentRoleId: null },
