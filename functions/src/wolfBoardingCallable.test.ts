@@ -59,6 +59,7 @@ vi.mock('firebase-functions/v2/firestore', () => ({ onDocumentWritten: (_path: s
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_schedule: string, handler: (event: unknown) => unknown) => ({ run: handler }) }));
 
 import {
+  adjustShipResource,
   advanceWolfAttackLifecycle,
   commitWolfBoardingDefenceChoice,
   commitWolfBoardingSpecialChoice,
@@ -2845,5 +2846,103 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       calculationReceipt: { boarding: [{ securityCasualties: 2 }] } });
     expect(shipTeams('aegis')).toBe(0);
     expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
+  });
+
+  // #596 round 3 (review N2): no callable settles or cancels a held boarding, so each boarding hold's remedy names
+  // what the facilitator does in the app, and never promises the app moves on after a table settlement.
+  const unreadableTeams = (holder: 'aegis' | 'philia') => holder === 'aegis'
+    ? patch(sessionPath, { shipResources: { ...fields(sessionPath).shipResources as Fields, aegis: { securityTeams: 'three' } } })
+    : patch(sessionPath, { shuttleCargo: { philia: { securityTeams: 'two', food: 1 } } });
+  const raiseAegisTeams = () => adjustShipResource.run(request({ sessionId: 's1', instanceId: 'gm-instance',
+    shipId: 'aegis', resourceId: 'securityTeams', delta: 1, requestId: 'n2-raise-aegis-teams' }, 'gm-1'));
+
+  it.each(['before', 'after'] as const)('holds on an unreadable AEGIS Security Teams record %s the dice lock, names the facilitator resource controls, and resumes when the facilitator sets the teams', async (when) => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    if (when === 'after') {
+      await lifecycle();
+      expect(fields(attackPath)).toHaveProperty('boardingLockedDefence');
+      await passBoardingRerolls();
+    }
+    unreadableTeams('aegis');
+
+    await lifecycle();
+
+    const held = fields(attackPath);
+    expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding', revision: held.revision,
+      message: expect.stringContaining('The current AEGIS Security Teams record cannot be read'),
+      remedy: expect.stringContaining('the facilitator resource controls, then use Re-check attack') } });
+    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+
+    await raiseAegisTeams();
+    await expect(recheck(held.revision as number)).resolves.toMatchObject({ status: 'released' });
+    if (when === 'before') await lifecycle();
+    expect(fields(attackPath)).toHaveProperty(when === 'before' ? 'boardingLockedDefence' : 'calculationReceipt');
+  });
+
+  it('holds on an unreadable Philia cargo Security Teams record, names the craft, and says no facilitator control corrects it', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    unreadableTeams('philia');
+
+    await lifecycle();
+
+    const held = fields(attackPath);
+    expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
+      message: expect.stringContaining('The Philia Security Teams record cannot be read'),
+      remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
+    expect((held.resolutionBlocker as Fields).remedy).toContain('Re-check attack');
+    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+  });
+
+  it('holds on an unreadable Philia cargo record while finishing a held boarding, names the craft, and keeps the dice drawn', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    aegisOwnTeams(2);
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ securityTeams: 1, craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    await militiaRisk(3);
+    nextDice(1, 1, 1, 1, 1);
+    await lifecycle();
+    await passBoardingRerolls();
+    aegisOwnTeams(0);
+    await lifecycle();
+    const shortfall = fields(attackPath);
+    expect(shortfall).toHaveProperty('heldFinalization');
+    const draws = entropy.randomInt.mock.calls.length;
+    aegisOwnTeams(2);
+    unreadableTeams('philia');
+
+    await recheck(shortfall.revision as number).catch(() => undefined);
+    await lifecycle();
+
+    const held = fields(attackPath);
+    expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
+      message: expect.stringContaining('The Philia Security Teams record cannot be read'),
+      remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
+    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+    expect(entropy.randomInt.mock.calls.length).toBe(draws);
+  });
+
+  it.each(['before', 'after'] as const)('says no facilitator control corrects a malformed stored defence split %s the dice lock', async (when) => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    if (when === 'after') {
+      await lifecycle();
+      await passBoardingRerolls();
+    }
+    const choices = fields(attackPath).boardingDefenceChoices as Record<string, Fields>;
+    patch(attackPath, { boardingDefenceChoices: { aegis: { ...choices.aegis, craftAvailableBefore: { philia: 'three' } } } });
+
+    await lifecycle();
+
+    const held = fields(attackPath);
+    expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
+      message: expect.stringContaining('The AEGIS boarding defence record does not add up'),
+      remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
+    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
   });
 });
