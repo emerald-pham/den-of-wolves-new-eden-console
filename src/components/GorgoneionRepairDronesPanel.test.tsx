@@ -130,7 +130,7 @@ it('exposes one source-charged repair and submits the selected current docked-ho
     expectedRepairRevision: 0, expectedDockingRevision: 2,
     expectedHostShipId: 'aegis', systemId: 'reactor',
   } }]));
-  expect(await within(panel).findByText(/Repaired reactor on AEGIS \/\/ 0 materials remain/))
+  expect(await within(panel).findByText(/Repaired Reactor on AEGIS \/\/ 0 materials remain/))
     .toBeInTheDocument();
 });
 
@@ -328,7 +328,7 @@ it('sends Repair Drones while a hold keeps Coordination time left past the origi
   });
   fireEvent.click(within(panel).getByRole('button', { name: 'Repair one console' }));
   await waitFor(() => expect(transport.calls).toHaveLength(1));
-  expect(await within(panel).findByText(/Repaired reactor on AEGIS \/\/ 0 materials remain/)).toBeInTheDocument();
+  expect(await within(panel).findByText(/Repaired Reactor on AEGIS \/\/ 0 materials remain/)).toBeInTheDocument();
 });
 
 it('offers the current-revision retry while a hold keeps Coordination time left (#679)', async () => {
