@@ -640,8 +640,9 @@ export async function runBaseGameplay(context, integration) {
       const allowed = opportunityIds.filter(value => value === opportunity.id);
       if (allowed.length !== 1) continue;
       if (await selector.count() === 1) await selector.selectOption(opportunity.id);
-      const expectedPaint = `Newly reached ${opportunity.siteCode} location from ${opportunity.sourceShipId} (${opportunity.sourceTransitionId}).`;
-      const painted = panel.getByText(expectedPaint, { exact: true });
+      // #645: the source ship reads by its printed name, and the transition id is no longer shown.
+      const expectedPaint = new RegExp(`^Newly reached ${opportunity.siteCode} location from [^()]+\\.$`);
+      const painted = panel.getByText(expectedPaint);
       if (await painted.count() !== 1) continue;
       await painted.waitFor({ state: 'visible', timeout: 10_000 });
       const mountedParticipantLabels = await mountedMissionParticipantLabels(panel);

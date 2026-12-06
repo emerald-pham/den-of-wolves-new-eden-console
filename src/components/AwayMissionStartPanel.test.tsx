@@ -229,7 +229,7 @@ it('includes a source-available extra-ship Captain in the mission request and pr
     isGm
   />);
 
-  await user.click(screen.getByRole('checkbox', { name: /gorgoneion captain.*gorgoneion-captain/i }));
+  await user.click(screen.getByRole('checkbox', { name: 'Gorgoneion Captain // Gorgoneion Captain' }));
   await user.selectOptions(screen.getByLabelText('Mission Leader'), 'gorg-captain');
   await user.click(screen.getByRole('button', { name: 'Start mission' }));
 
@@ -279,7 +279,7 @@ it.each([
     isGm
   />);
 
-  expect(screen.getByRole('checkbox', { name: /gorgoneion captain.*gorgoneion-captain/i }))
+  expect(screen.getByRole('checkbox', { name: 'Gorgoneion Captain // Gorgoneion Captain' }))
     .toBeInTheDocument();
 });
 
@@ -366,7 +366,7 @@ it('offers the base small-ship Capybara Captain only when the base variant is av
     isGm
   />);
 
-  expect(screen.getByRole('checkbox', { name: /base capybara captain.*capybara-small-captain/i }))
+  expect(screen.getByRole('checkbox', { name: 'Base Capybara Captain // Capybara Captain // base small ship' }))
     .toBeInTheDocument();
 });
 
@@ -411,15 +411,15 @@ it('shows the complete server-owned mission-start receipt to the facilitator wit
   const receipt = screen.getByRole('region', { name: /mission start receipts/i });
   expect(receipt).toHaveTextContent('PC04-A1');
   expect(receipt).toHaveTextContent(/Player’s Guide v1\.1/);
-  expect(receipt).toHaveTextContent('alice');
+  expect(receipt).toHaveTextContent('Alice (AEGIS Wing Commander)');
   expect(receipt).toHaveTextContent('missionSnapshotCreated');
   expect(receipt).toHaveTextContent(/committed/);
   expect(receipt).toHaveTextContent(/Refresh live mission/);
   expect(receipt).toHaveTextContent('Available carriers');
-  expect(receipt).toHaveTextContent('starlight');
+  expect(receipt).toHaveTextContent('I.C.S.S. Starlight');
   const inputDetails = receipt.querySelectorAll('dd')[1];
-  expect(inputDetails).toHaveTextContent(/alice \(wing-commander\)/);
-  expect(inputDetails).not.toHaveTextContent('starlight');
+  expect(inputDetails).toHaveTextContent('Alice (AEGIS Wing Commander)');
+  expect(inputDetails).not.toHaveTextContent('Starlight');
   expect(receipt).not.toHaveTextContent(/A♥|card value/i);
 });
 
