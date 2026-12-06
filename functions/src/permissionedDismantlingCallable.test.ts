@@ -789,6 +789,21 @@ describe('Macaw deliberate dismantling', () => {
     expect(store.records.get(paths().session)).toMatchObject({ shipResources: { capybara: { scrap: 3 } } });
   });
 
+  // #679 R89 review section 5: only the apply is timed. A Macaw request and its consent stay open in
+  // Team Phase, so a crew can line one up before Coordination opens in the same cycle.
+  it('takes a Macaw request and its consent in Team Phase, as only the apply is timed (#679)', async () => {
+    const store = macawStore();
+    const session = store.records.get(paths().session)!;
+    session.turnPhase = startTurnPhase(2, NOW - 60_000);
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+
+    await expect(callables.proposePermissionedDismantling(macawPropose()))
+      .resolves.toMatchObject({ status: 'proposed', craftId: 'macaw' });
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .resolves.toMatchObject({ status: 'consented' });
+    expect(store.records.get(paths().inbox)).toMatchObject({ status: 'consented', consentId: CONSENT_ID });
+  });
+
   /**
    * #679 round 8: Macaw dismantling follows the same hold-aware Coordination window as the other
    * timed consoles. A hold with time left keeps it open past the original deadline; a hold with
