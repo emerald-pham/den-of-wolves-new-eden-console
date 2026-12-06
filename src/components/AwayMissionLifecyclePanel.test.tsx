@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import AwayMissionLifecyclePanel, { type AwayMissionLifecyclePanelProps } from './AwayMissionLifecyclePanel';
 import { createAwayMissionLifecycleActions } from '@/lib/awayMissionLifecycleService';
@@ -367,4 +367,68 @@ describe('the away mission part of the fleet (#645)', () => {
       expect(header).not.toHaveTextContent(/fleet-\d/i);
     } finally { useSessionStore.getState().reset(); }
   });
+});
+
+// #645 F2: no raw internal value on screen. The mission reads by its system, people by the
+// seat they hold (a member reads seats in their own part), and ships by their printed names.
+describe('the away mission names people, ships and the mission as the table does (#645 F2)', () => {
+  const seat = (roleId: string, holderUid: string) => ({ id: roleId, sessionId: 's1', roleId, label: 'unused',
+    factionId: null, status: 'claimed', holderUid, claimedAt: null });
+  const seats = [seat('dione-engineer', 'alice'), seat('shepherd-engineer', 'bob')];
+  const raw = /\balice\b|\bbob\b|mission-1|refinery-124|\baegis\b/;
+  function expectNoRawValue(panel: HTMLElement) {
+    expect(panel.textContent).not.toMatch(raw);
+    for (const element of [panel, ...panel.querySelectorAll('*')]) {
+      for (const attribute of ['aria-label', 'title']) {
+        expect(element.getAttribute(attribute) ?? '').not.toMatch(raw);
+      }
+    }
+  }
+  function withSeats(run: () => void) {
+    useSessionStore.setState({ seats: seats as never });
+    try { run(); } finally { useSessionStore.getState().reset(); }
+  }
+
+  it('heads the mission by its system and names the Mission Leader by their seat, for a participant', () => withSeats(() => {
+    renderPanel();
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
+    expect(within(panel).getByRole('heading', { name: 'Away mission // system D' })).toBeVisible();
+    expect(panel).toHaveTextContent('Mission Leader Dione Engineer');
+    expectNoRawValue(panel);
+  }));
+
+  it('tells the Mission Leader they lead, and names who asked for extra cards by their seat', () => withSeats(() => {
+    renderPanel({ actorUid: 'alice', isMissionLeader: true, privateState: null,
+      publicState: { ...basePublicMission, phase: 'awaiting-card-selection' } });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
+    expect(panel).toHaveTextContent('You are the Mission Leader');
+    expect(within(panel).getByText('Shepherd Engineer // requested 1 extra card')).toBeInTheDocument();
+    expect(within(panel).getByRole('option', { name: 'Shepherd Engineer' })).toBeInTheDocument();
+    expectNoRawValue(panel);
+  }));
+
+  it('offers reward drop-off ships by their printed names, and names the holder', () => withSeats(() => {
+    renderPanel({ actorUid: 'alice', isMissionLeader: true, privateState: null,
+      publicState: { ...basePublicMission, status: 'resolved', phase: 'resolved',
+        legalDropOffShipIds: ['aegis', 'refinery-124'] } });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
+    expect(within(panel).getByRole('option', { name: 'Refinery 124' })).toBeInTheDocument();
+    expect(panel).toHaveTextContent('Mission Leader custody // held by you');
+    expectNoRawValue(panel);
+  }));
+
+  it('names the ship that took the rewards, and the facilitator\'s delivery ships, by their printed names', () => withSeats(() => {
+    renderPanel({ privateState: null, publicState: { ...basePublicMission, status: 'complete', phase: 'complete',
+      custody: { status: 'dropped-off', holderUid: 'alice', shipId: 'refinery-124' } } });
+    const delivered = screen.getByRole('status', { name: 'Mission reward delivery' });
+    expect(delivered).toHaveTextContent('Mission rewards delivered to Refinery 124 // custody complete');
+    cleanup();
+    renderPanel({ actorUid: 'gm', isGm: true, privateState: null,
+      actions: { facilitatorDropOff: vi.fn() } as never,
+      facilitatorDropOffShipIds: ['refinery-124'],
+      publicState: { ...basePublicMission, status: 'resolved', phase: 'resolved' } });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
+    expect(within(panel).getByRole('option', { name: 'Refinery 124' })).toBeInTheDocument();
+    expectNoRawValue(panel);
+  }));
 });
