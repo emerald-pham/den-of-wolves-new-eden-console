@@ -132,7 +132,7 @@ export default function VulcanAdditionalLabourPanel() {
           </label>}
           <button className="cic-action-button" type="button" disabled={!coordination || newOrderClosed || !effectiveTargetConsoleId || targetAlreadyCharged || damaged || invalidOreAmount || pending}
             aria-describedby={coordination && newOrderClosed ? closedNoticeId : undefined} onClick={() => void submit()}>
-            {pending ? 'Charging…' : `Use Additional Labour // ${sourceCharges.length} left`}
+            {pending ? 'Charging…' : exactRetry ? 'Retry same order' : `Use Additional Labour // ${sourceCharges.length} left`}
           </button>
           {!coordination && <p role="status">Additional Labour is available during Coordination Phase.</p>}
           {coordination && newOrderClosed &&
