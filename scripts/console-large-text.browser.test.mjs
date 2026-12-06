@@ -5911,6 +5911,464 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #617 (0.5.98, from the 0.5.97 player phone lane): at 320 px with 200% text the replacement
+// station kept its full desktop gutters, page and panel, so its workspace was about 180 px wide
+// and its title, telemetry labels and notes split mid-word ("COMMANDE / R", "ASSIGNME / NT").
+// On 320 and 390 px phones at default and 200% text the station keeps whole words.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the replacement station keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(WOLF_COMMANDER_STATION, viewport, async (page) => {
+            await page.locator('.replacement-role-workspace .console-workspace').scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/replacement-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.replacement-role-workspace'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+            const {scroll} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): the Icebreaker ration table scrolls sideways
+// inside its own frame on phones at 200% text, but WebKit gives such a frame no keyboard focus,
+// so Safari's Option-Tab passed it by and a keyboard-only reader could never see its last
+// columns. Where the table scrolls, the keyboard reaches its frame and the arrow keys scroll it;
+// where it fits (a desktop at default text), the frame costs no Tab stop.
+async function tabToRationTable(page, engineName) {
+  await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
+  for (let press = 0; press < 120; press += 1) {
+    await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    if (await page.evaluate(() => Boolean(document.activeElement?.closest('.aegis-ration-table')))) return true;
+  }
+  return false;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the keyboard reaches and scrolls the Icebreaker ration table only where it scrolls (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(ICEBREAKER_PAGE, viewport, async (page) => {
+          const overflow = await page.evaluate(() => {
+            const frame = document.querySelector('.aegis-ration-table');
+            return frame.scrollWidth - frame.clientWidth;
+          });
+          const reached = await tabToRationTable(page, engineName);
+          if (overflow <= 1) {
+            if (reached) problems.push(`${at}: the table fits, yet its frame takes a Tab stop`);
+            return;
+          }
+          if (!reached) { problems.push(`${at}: the table hides ${overflow}px, and the keyboard never reaches it`); return; }
+          // WebKit animates keyboard scrolling and drops a key pressed mid-animation (and the first
+          // after focus), so each press waits for the frame to settle.
+          for (let press = 0; press < 12; press += 1) {
+            await page.keyboard.press('ArrowRight');
+            await page.waitForTimeout(150);
+            if (await page.evaluate(() => document.querySelector('.aegis-ration-table').scrollLeft) >= 1) break;
+          }
+          await page.screenshot({path: `${EVIDENCE}/ration-keyboard-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const scrolled = await page.evaluate(() => document.querySelector('.aegis-ration-table').scrollLeft);
+          if (scrolled < 1) problems.push(`${at}: the arrow keys leave the table at its start (${overflow}px hidden)`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): at 1024x768 with 200% text a ship or shuttle
+// console's workspace is about 537px wide, under the 600px where its header takes one column,
+// so the header kept two columns 1024px wide and its telemetry ran about 550px past the
+// workspace (the replacement station alone had been fixed). Each console workspace header stays
+// inside its workspace at enlarged text, and at default text on a wide desktop it keeps its two
+// columns.
+const WORKSPACE_HEADER_PAGES = [AEGIS_CONSOLE, PAGES[2], ICEBREAKER_PAGE, PAGES[0], WING_COMMANDER_PAGE];
+
+const headerPastWorkspace = (page) => page.evaluate(() => [...document.querySelectorAll('.console-workspace')].flatMap((workspace) => {
+  const edge = workspace.getBoundingClientRect();
+  return [...workspace.querySelectorAll('.console-workspace__header *')]
+    .map((element) => ({element, box: element.getBoundingClientRect()}))
+    .filter(({box}) => box.width > 2 && (box.right > edge.right + 0.5 || box.left < edge.left - 0.5))
+    .slice(0, 2)
+    .map(({element, box}) => `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]} "${
+      element.textContent.trim().replace(/\s+/g, ' ').slice(0, 24)}" spans ${Math.round(box.left)}-${Math.round(box.right)}px, past the workspace (${Math.round(edge.left)}-${Math.round(edge.right)}px)`);
+}));
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 1024x768 and 1440x900 with 200% text, every console workspace header stays inside its workspace, and keeps two columns at default text on a wide desktop (#617)`,
+    async () => {
+      const problems = [];
+      for (const target of WORKSPACE_HEADER_PAGES) {
+        for (const [viewport, rootFontSize] of [[{width: 1024, height: 768}, '32px'], [DESKTOP, '32px'], [DESKTOP, '16px']]) {
+          const at = `${target.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(target, viewport, async (page) => {
+            if (target === AEGIS_CONSOLE) {
+              await page.screenshot({path: `${EVIDENCE}/workspace-header-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            }
+            problems.push(...(await headerPastWorkspace(page)).map((problem) => `${at}: ${problem}`));
+            if (rootFontSize === '16px') {
+              const columns = await page.evaluate(() => getComputedStyle(document.querySelector('.console-workspace__header')).gridTemplateColumns.split(' ').length);
+              if (columns !== 2) problems.push(`${at}: the header takes ${columns} column(s) at default text`);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 player phone lane): every Back control keeps a scroll margin that
+// clears the fixed app header. In short landscape during live play the header scrolls away and
+// only the ticker stays pinned, and at 200% text that margin (about 259px) and the control no
+// longer fit below the ticker: moving back to the control from further down the page left it
+// cut off at the bottom of an 844x390 view on the ship console, the ship role list and a
+// replacement station (the /brief control alone had been fixed). Reached backwards with the
+// keyboard, each Back control is fully in view and clear of the ticker.
+const SHORT_LANDSCAPE_BACKS = [
+  {name: 'ship-console', route: '/ships/aegis/roles/admiral', state: liveSession('admiral'), ready: '.ship-console__back'},
+  {name: 'ship-role-list', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: '.session-mode__back'},
+  WOLF_COMMANDER_STATION,
+];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 844x390 with default and 200% text, moving back to a Back control from further down brings it fully into view below the ticker (#617)`,
+    async () => {
+      const problems = [];
+      for (const target of SHORT_LANDSCAPE_BACKS) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${target.name} root ${rootFontSize}`;
+          await withConsolePage(target, SHORT_LANDSCAPE, async (page) => {
+            await applyLiveState(page, {});
+            const ready = await page.evaluate(async () => {
+              const back = document.querySelector('.ship-console__back, .session-mode__back');
+              if (!back) return false;
+              const stops = [...document.querySelectorAll('a[href], button:not([disabled]), select, textarea, input, [tabindex="0"]')]
+                .filter((element) => element.checkVisibility());
+              scrollTo(0, document.documentElement.scrollHeight);
+              await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+              const next = stops[stops.indexOf(back) + 1];
+              if (next) next.focus({preventScroll: true});
+              else document.activeElement?.blur();
+              return true;
+            });
+            if (!ready) { problems.push(`${at}: no Back control is shown`); return; }
+            await page.keyboard.press(engineName === 'webkit' ? 'Shift+Alt+Tab' : 'Shift+Tab');
+            await page.waitForTimeout(300);
+            await page.screenshot({path: `${EVIDENCE}/back-focus-${target.name}-${engineName}-844x390-root${parseInt(rootFontSize, 10)}.png`});
+            const box = await page.evaluate(() => {
+              const focused = document.activeElement;
+              const rect = focused.getBoundingClientRect();
+              return {back: focused.matches('.ship-console__back, .session-mode__back'), top: rect.top, bottom: rect.bottom, height: rect.height};
+            });
+            if (!box.back) { problems.push(`${at}: moving back did not reach the Back control`); return; }
+            if (box.top < -0.5 || box.bottom > SHORT_LANDSCAPE.height + 0.5) {
+              problems.push(`${at}: the focused Back control spans ${Math.round(box.top)}-${Math.round(box.bottom)}px in a ${SHORT_LANDSCAPE.height}px view ` +
+                `(${Math.round(Math.max(0, Math.min(box.bottom, SHORT_LANDSCAPE.height) - Math.max(box.top, 0)))} of ${Math.round(box.height)}px shown)`);
+            }
+            const covered = await underTicker(page);
+            if (covered) problems.push(`${at}: ${covered}`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 President office lane): with 200% text the office header's intro
+// paragraph and the visit section's "Ship to visit" label kept the full body size (32px), larger
+// than the President workspace's own labels and paragraphs. "Ship to visit" reads as the
+// workspace's other field labels do at every size, and on phones the intro is no larger than the
+// workspace's own paragraphs.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones and a wide desktop at default and 200% text, the President office's intro and "Ship to visit" label read at the workspace's own sizes (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE, DESKTOP]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(PRESIDENT_PAGES[0], viewport, async (page) => {
+            const sizes = await page.evaluate(() => {
+              const size = (selector) => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
+              return {intro: size('.president-office__header p:last-child'), visit: size('.president-workspace__visit > label'),
+                field: size('.president-workspace form > label'), paragraph: size('.president-workspace > header > p:last-child')};
+            });
+            if (Math.abs(sizes.visit - sizes.field) > 0.1) {
+              problems.push(`${at}: "Ship to visit" reads ${sizes.visit}px, the workspace's field labels ${sizes.field}px`);
+            }
+            if (viewport.width < DESKTOP.width && sizes.intro > sizes.paragraph + 0.1) {
+              problems.push(`${at}: the office intro reads ${sizes.intro}px, larger than the workspace's ${sizes.paragraph}px paragraphs`);
+            }
+            if (viewport.width === NARROW_PHONE.width) {
+              await page.screenshot({path: `${EVIDENCE}/president-office-sizes-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the #645 passenger console lane): on the ship role list between 960 and
+// about 1180px wide, the two-column panel's columns kept minimums wider than the panel, so the
+// role cards ran past it: 135px at 961px with default text, and 75px at 1180px with 200% text.
+// The role cards stay inside the panel there, and a wide desktop at default text keeps the two
+// columns.
+const AEGIS_ROLE_LIST = {name: 'aegis-role-list', route: '/ships/aegis/roles', state: preparedSession('admiral'), ready: '.role-card'};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} from 961 to 1180px wide at default and 200% text, the ship role list's cards stay inside its panel (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 961, height: 800}, '16px'], [{width: 1024, height: 768}, '16px'],
+        [{width: 1024, height: 768}, '32px'], [{width: 1180, height: 820}, '32px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(AEGIS_ROLE_LIST, viewport, async (page) => {
+          await page.screenshot({path: `${EVIDENCE}/role-list-cards-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          const {past, columns} = await page.evaluate(() => {
+            const panel = document.querySelector('.ship-role-select .session-mode__panel');
+            const edge = panel.getBoundingClientRect();
+            return {columns: getComputedStyle(panel).gridTemplateColumns.split(' ').length,
+              past: [...document.querySelectorAll('.ship-role-select .role-card')].map((card) => card.getBoundingClientRect())
+                .filter((box) => box.right > edge.right + 0.5).map((box) => `a role card ends at ${Math.round(box.right)}px, past the panel's edge at ${Math.round(edge.right)}px`)};
+          });
+          problems.push(...past.slice(0, 2).map((problem) => `${at}: ${problem}`));
+          if (viewport === DESKTOP && columns !== 2) problems.push(`${at}: the panel takes ${columns} column(s) at default text`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the #645 passenger console lane): with 200% text on a desktop the ship role
+// list's title ("AEGIS // STATION OVERVIEW") grew wider than its column and ran under the role
+// cards beside it (its OVERVIEW reached 87px into the card column at 1440px). The title keeps
+// whole words and no line of it lies under a role card, at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on desktops at default and 200% text, the ship role list's title keeps whole words clear of the role cards (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[{width: 1024, height: 768}, '32px'], [{width: 1280, height: 800}, '32px'],
+        [DESKTOP, '32px'], [DESKTOP, '16px'], [{width: 1920, height: 1080}, '32px']]) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(AEGIS_ROLE_LIST, viewport, async (page) => {
+          await page.screenshot({path: `${EVIDENCE}/role-list-title-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const under = await page.evaluate(() => {
+            const title = document.querySelector('.ship-role-select .role-select__title');
+            const range = document.createRange();
+            range.selectNodeContents(title);
+            const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+            const cards = [...document.querySelectorAll('.ship-role-select .role-card')].map((card) => card.getBoundingClientRect());
+            return lines.flatMap((line) => cards.filter((card) => line.left < card.right - 0.5 && line.right > card.left + 0.5 &&
+              line.top < card.bottom - 0.5 && line.bottom > card.top + 0.5).slice(0, 1)
+              .map((card) => `a title line at ${Math.round(line.left)}-${Math.round(line.right)}x${Math.round(line.top)}-${Math.round(line.bottom)} lies under a role card at ${Math.round(card.left)}-${Math.round(card.right)}x${Math.round(card.top)}-${Math.round(card.bottom)}`));
+          });
+          problems.push(...[...under,
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'h1', '.ship-role-select')).map(shownSplit)]
+            .map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the #645 passenger console lane): for a Wing Commander aboard a ship in
+// another part of the fleet, each Fighter Wing card's status caption carries the whole away
+// sentence ("Unavailable aboard the ... // shown again when the AEGIS is in your part of the
+// fleet") at the card caption's 0.56rem, about 9px at default text. A sentence a player must read
+// takes at least the console's 0.75rem label size (12px at default text), and at 200% text on a
+// 320px phone it keeps whole words.
+const PASSENGER_DISCOVERY = {groupId: 'fleet-1', shipId: 'shepherd', fleetGroupVesselIds: ['dione', 'shepherd'], currentCoordinate: '0000',
+  knownCoordinates: ['0000'], knownSystems: {'system-01': '0000'}, pursuitDistance: 0, navigationLogs: [], revision: 2};
+const PASSENGER_WING_COMMANDER = {...WING_COMMANDER_PAGE, name: 'passenger-wing-commander', ready: '.aegis-craft',
+  state: (() => {
+    const state = structuredClone(WING_COMMANDER_PAGE.state);
+    state.me.fleetGroupId = 'fleet-1';
+    return state;
+  })(),
+  live: {session: {playerDiscovery: PASSENGER_DISCOVERY}}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, a passenger Wing Commander's Fighter Wing away sentence reads at least 12px at default text and keeps whole words at 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[PHONE, '16px'], [DESKTOP, '16px'], [NARROW_PHONE, '32px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(PASSENGER_WING_COMMANDER, viewport, async (page) => {
+          await applyLiveState(page, PASSENGER_WING_COMMANDER.live);
+          await page.locator('.aegis-craft__state', {hasText: 'aboard the'}).first().waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.aegis-craft').first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/fighter-wing-away-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const sizes = await page.evaluate(() => [...document.querySelectorAll('.aegis-craft *')]
+            .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && /aboard the/.test(node.data)))
+            .map((element) => ({text: element.textContent.trim().slice(0, 40), size: parseFloat(getComputedStyle(element).fontSize)})));
+          if (sizes.length === 0) problems.push(`${at}: no away sentence is shown on the Fighter Wing cards`);
+          if (rootFontSize === '16px') {
+            problems.push(...sizes.filter(({size}) => size < 12 - 0.01)
+              .map(({text, size}) => `${at}: "${text}" reads ${size.toFixed(2)}px, under 12px`));
+          } else {
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-craft-grid'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 large-text round): in an 844x390 short landscape view with 200%
+// text the expanded DRADIS's orientation compass grew to 304x251px and covered the galactic
+// coordinates readout on the left of the plot. Expanded, the compass overlaps none of the
+// galactic coordinates, the DRADIS label or Close DRADIS, at default and 200% text.
+const PLOT_SHIP = {name: 'plot-ship', route: '/ships/shepherd/roles/shepherd-scientist', ready: '.ship-plot',
+  state: liveSession('shepherd-scientist', {currentTurn: 4, chartId: 'A'})};
+const PLOT_DISCOVERY = {groupId: 'fleet-1', shipId: 'shepherd', fleetGroupVesselIds: LIVE_SHIPS, currentCoordinate: '0000',
+  knownCoordinates: ['0000'], knownSystems: {'system-01': '0000'}, pursuitDistance: 1, pursuitValue: 3, navigationLogs: [], revision: 4};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 844x390 with default and 200% text, the expanded DRADIS compass covers no other DRADIS readout or control (#617)`,
+    async () => {
+      const problems = [];
+      for (const rootFontSize of ['16px', '32px']) {
+        const at = `844x390 root ${rootFontSize}`;
+        await withConsolePage(PLOT_SHIP, SHORT_LANDSCAPE, async (page) => {
+          await applyLiveState(page, {session: {playerDiscovery: PLOT_DISCOVERY}});
+          await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).click();
+          await page.getByRole('button', {name: 'Close DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await page.screenshot({path: `${EVIDENCE}/dradis-compass-${engineName}-844x390-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...(await page.evaluate(() => {
+            const plot = document.querySelector('.ship-plot[data-expanded="true"]');
+            const compass = plot.querySelector('.ship-plot__compass').getBoundingClientRect();
+            const found = [];
+            for (const [name, selector] of [['the galactic coordinates', '.ship-plot__galactic-coordinate'],
+              ['the DRADIS label', '.ship-plot__label'], ['Close DRADIS', '.ship-plot__close']]) {
+              const other = plot.querySelector(selector);
+              if (!other) { found.push(`${name} is not shown`); continue; }
+              const box = other.getBoundingClientRect();
+              if (compass.left < box.right - 0.5 && box.left < compass.right - 0.5 && compass.top < box.bottom - 0.5 && box.top < compass.bottom - 0.5) {
+                found.push(`the compass at ${Math.round(compass.left)}-${Math.round(compass.right)}x${Math.round(compass.top)}-${Math.round(compass.bottom)} overlaps ${name} at ` +
+                  `${Math.round(box.left)}-${Math.round(box.right)}x${Math.round(box.top)}-${Math.round(box.bottom)}`);
+              }
+            }
+            return found;
+          })).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 typography review Q1): the header's rank badge never wraps, and
+// the header right-aligns it, so at 200% text "Rank: Executive Officer" started at x = -102 on a
+// 320px phone and -32 at 390px, hiding "RANK:" where no scroll could reach it. On phones at
+// default and 200% text the badge stays on screen in whole words.
+const RANKED_PLAYER = {name: 'ranked-player', route: '/console', state: preparedSession('executive-officer'), ready: '.player-rank'};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the header's rank badge stays on screen in whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(RANKED_PLAYER, viewport, async (page) => {
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.screenshot({path: `${EVIDENCE}/rank-badge-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const box = await page.evaluate(() => {
+              const rect = document.querySelector('.player-rank').getBoundingClientRect();
+              return {left: rect.left, right: rect.right};
+            });
+            if (box.left < -0.5 || box.right > viewport.width + 0.5) {
+              problems.push(`${at}: the rank badge spans ${Math.round(box.left)}-${Math.round(box.right)}px, off the screen`);
+            }
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.player-rank', '.app-header'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 typography review Q2): on the facilitator console at 200% text the
+// starmap's fleet group header set its overline and title side by side, so on a 320px phone they
+// split as "SERVER / -OWNED", "PROJEC / TION" and "Fl / ee / t" ("PROJECTI / ON" at 390px), and
+// the note under them as "communicatio / ns". The fleet group header and note keep whole words.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the facilitator's fleet group header and note keep whole words (#617)`,
+    async () => {
+      const problems = await gmPhoneTextProblems(engineName, GM_LANES, '.gm-starmap__groups',
+        {views: [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px']]});
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 typography review Q3): a ship console's "Assigned shuttlecraft"
+// heading stays at 1.1rem on phones, so at 200% text on a 320px phone it split as
+// "shuttlecra / ft". It keeps whole words on 320 and 390 px phones at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the "Assigned shuttlecraft" heading keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(PAGES[2], viewport, async (page) => {
+            const section = page.locator('section[aria-label="Assigned shuttlecraft"]');
+            if (await section.count() === 0) { problems.push(`${at}: no assigned shuttlecraft are shown`); return; }
+            await section.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/assigned-shuttlecraft-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h3', 'section[aria-label="Assigned shuttlecraft"]'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, from the 0.5.97 typography review N1): on the held Press page the "PRESS" title
+// had no space below it, so it sat about 5px above the held card's frame at 390px. The card
+// starts at least half a line of text (0.5rem) below the title, at default and 200% text.
+const HELD_PRESS = (() => {
+  const state = preparedSession('admiral');
+  // Held for placement: the fleet is split and this member's part holds no vessel yet.
+  Object.assign(state.session, {pressEnabled: true, activeRoleIds: [...state.session.activeRoleIds, 'press-officer'],
+    fleetPartitionRevision: 1, broadcastAudience: {vesselIds: []}});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: null, fleetGroupId: 'fleet-1'});
+  state.lastRoute = '/press';
+  return {name: 'held-press', route: '/press', state, ready: '.held-press .role-card--held'};
+})();
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones and a desktop at default and 200% text, the held Press card starts at least 0.5rem below the PRESS title (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(HELD_PRESS, viewport, async (page) => {
+          await page.screenshot({path: `${EVIDENCE}/held-press-title-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+          const space = await page.evaluate(() => {
+            const title = document.querySelector('.held-press .role-select__title').getBoundingClientRect();
+            const card = document.querySelector('.held-press .role-card--held').getBoundingClientRect();
+            return {gap: card.top - title.bottom, rem: parseFloat(getComputedStyle(document.documentElement).fontSize)};
+          });
+          if (space.gap < space.rem / 2 - 0.5) {
+            problems.push(`${at}: the held card starts ${space.gap.toFixed(1)}px below the title, under ${space.rem / 2}px`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #645: nobody reads a raw fleet group id ("fleet-1", "FLEET-1", "Group Fleet 1"). The facilitator
 // reads each part of a split fleet by its ships; a member reads the whole fleet, their own part by
 // its ships, or "Another part of the fleet", and never another part's ships. Checked in the built
@@ -6168,6 +6626,89 @@ for (const engineName of ['chromium', 'webkit']) {
             } else if (Math.abs(sizes.title - 20.8) > 0.05) {
               problems.push(`${at}: the title is ${sizes.title}px at default text, not 20.8px`);
             }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, follow-up from the large-text lane): on the AEGIS console at 200% text on a 320px
+// phone, the stores card's sentence kept its 0.875rem paragraph size, so "shuttlecraft." no longer
+// fit its 187px card and its full stop broke onto a line of its own. Every AEGIS system card keeps
+// whole words, its punctuation included, on 320 and 390 px phones at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones at default and 200% text, the AEGIS system cards keep whole words and their punctuation (#617)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          await withConsolePage(AEGIS_CONSOLE, viewport, async (page) => {
+            const stores = page.locator('.aegis-system', {hasText: 'docked shuttlecraft.'}).first();
+            if (await stores.count() === 0) { problems.push(`${at}: the stores card is not shown`); return; }
+            await stores.scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/aegis-system-words-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-system'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, follow-up from the large-text lane): in an 844x390 short landscape view with 200%
+// text the facilitator's starmap instrument strip keeps three columns and its 0.68rem readings, so
+// "Perspective overlay // display only" split as "Perspectiv / e" (Chromium) and "Perspecti / ve"
+// (WebKit). The strip's labels and readings keep whole words at default and 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 844x390 with default and 200% text, the facilitator's starmap instrument strip keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const rootFontSize of ['16px', '32px']) {
+        const at = `844x390 root ${rootFontSize}`;
+        await withConsolePage(GM_CONSOLE, SHORT_LANDSCAPE, async (page) => {
+          const strip = page.locator('.gm-console .starmap__instrument-strip').first();
+          await strip.waitFor({state: 'visible', timeout: 15_000});
+          await strip.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/gm-instrument-strip-${engineName}-844x390-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'span, strong', '.gm-console .starmap__instrument-strip'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.98, F6 from the #645 raw fleet-ids lane): at 200% text on a 320px phone, /brief for the
+// Shepherd Engineer scrolled sideways (11px in Chromium, 18px in WebKit), with or without the away
+// mission workspace open. The role title never drops below 1.8rem, so at 200% text its longest
+// word is wider than the brief, and the brief grows past the screen to hold it. On 320, 360 and
+// 390 px phones at default and 200% text the brief, with its mission workspace open, never
+// scrolls sideways.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320, 360 and 390 px phones at default and 200% text, /brief with the away mission workspace open never scrolls sideways (#617)`,
+    async () => {
+      const problems = [];
+      const live = {session: rawIdMemberSession(true), roleBrief: {assignmentUid: UID, roleId: RAW_ID_MEMBER,
+        roleName: 'Shepherd Engineer', vesselName: 'Shepherd', text: 'You keep the Shepherd running.',
+        commonRules: 'Keep the fleet together.', setupRevision: 1}};
+      for (const viewport of [NARROW_PHONE, {width: 360, height: 740}, PHONE]) {
+        for (const rootFontSize of ['16px', '32px']) {
+          const at = `${viewport.width}px root ${rootFontSize}`;
+          const target = {name: 'brief-mission', route: '/console', state: rawIdMemberState(true), ready: '.app-header'};
+          await withConsolePage(target, viewport, async (page) => {
+            await openBrief(page, {live});
+            await applyLiveState(page, {...live, states: [{match: ['Away mission workspace',
+              'Reconnect to refresh the current mission state'], index: 0,
+            value: {status: 'ready', missions: [rawIdMission('fleet-2')], projectionMissing: false}}]});
+            await page.locator('.away-mission-lifecycle__header').first().waitFor({state: 'visible', timeout: 15_000});
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.screenshot({path: `${EVIDENCE}/brief-mission-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+            const {scroll, reaching} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways: ${reaching.slice(0, 6).join('; ')}`);
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h1', '.role-brief')).map((split) => `${at}: ${shownSplit(split)}`));
           }, {rootFontSize, engine: engineFor(engineName)});
         }
       }
