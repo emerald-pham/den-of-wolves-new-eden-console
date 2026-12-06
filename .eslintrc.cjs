@@ -15,6 +15,17 @@ module.exports = {
   },
   overrides: [
     {
+      // #617: a .mjs file is always an ES module, so it is strict code, and a
+      // function declared inside a block is scoped to that block (ES2015). The
+      // emulator runners declare their helpers inside their row-entry block on
+      // purpose; moving them would change what they close over. ESLint 9 drops
+      // this rule from eslint:recommended for the same reason.
+      files: ['scripts/**/*.mjs'],
+      rules: {
+        'no-inner-declarations': 'off',
+      },
+    },
+    {
       // A synchronous subprocess holds the vitest worker. Under full-suite load
       // enough of it outlasts the worker RPC timeout ("Timeout calling
       // onTaskUpdate"), so a test must yield a macrotask turn first or allowlist
