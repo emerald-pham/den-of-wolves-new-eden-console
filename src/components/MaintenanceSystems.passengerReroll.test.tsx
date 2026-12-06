@@ -23,6 +23,9 @@ const cycle = { turn: 4, step: 4, revision: 7, results: {}, charges: [], refuell
 function seat(shipId: string, groupId: string) {
   const session: GameSession = {
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', currentTurn: 4,
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679).
+    turnPhase: { turn: 4, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
     activeRoleIds: ['aegis-engineer'], activeVesselIds: ['aegis', 'shepherd'], maintenanceCycles: { aegis: cycle },
     fleetPartitionRevision: 2, createdAt: '', updatedAt: '',
     playerDiscovery: { groupId, fleetGroupVesselIds: [shipId], shipId, currentCoordinate: '1413',

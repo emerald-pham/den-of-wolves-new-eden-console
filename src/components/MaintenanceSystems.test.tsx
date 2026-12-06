@@ -21,7 +21,11 @@ vi.mock('@/lib/firestore', () => ({
   subscribeVipCards: vipHandSubscription,
   subscribeConnectedPlayers: connectedPlayersSubscription,
 }));
-const session: GameSession = { id: 's1', name: 'Test', joinCode: 'TEST', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '' };
+// A whole Team Phase clock far in the future, as the server stores it: a player's maintenance closes with
+// the Team deadline and fails closed without a readable clock (#679, #617 round 4).
+const session: GameSession = { id: 's1', name: 'Test', joinCode: 'TEST', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '',
+  turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } };
 const me: Player = { uid: 'u1', sessionId: 's1', displayName: 'Engineer', role: 'player', seatId: null, activeConsoleRoleId: 'admiral', joinedAt: '' };
 let transport: InMemoryCommandTransport;
 let sentFrom = 0;
@@ -257,7 +261,7 @@ it('offers an owned VIP card on the open unrest check, showing dice and spending
   });
   useSessionStore.setState({ session: {
     ...session, currentTurn: 1,
-    turnPhase: { turn: 1, teamPhaseEndsAt: '2026-09-13T00:00:00.000Z', openAirspaceEndsAt: '2026-09-14T00:00:00.000Z',
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-09-13T00:00:00.000Z', openAirspaceEndsAt: '2999-09-14T00:00:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
     maintenanceCycles: { aegis: { step: 4, revision: 4, results: { '3': 'Rolled 1 + 1 + 15 = 17.' },
       charges: [], refuelled: [], rationBonus: 15, unrestRolls: [1, 1], unrestBeforeCheck: 7 } },
@@ -878,4 +882,68 @@ it('shows normalised copy instead of the server text when a maintenance step is 
 
   expect(await screen.findByText('This command is not available to the current station.')).toBeVisible();
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+// #617 round 4: a player's Team action closes with the Team deadline on the server clock (#679).
+// During a Coordination Wolf attack the airspace stays restricted, so the stored airspace alone
+// would leave these controls open. The console counts the deadline on the session's server-time
+// floor and says why beside the controls.
+function coordinationWolfAttackSession(overrides: Partial<GameSession> = {}): GameSession {
+  const now = Date.now();
+  // This device still reads 30 s of Team time; the server last wrote the session 90 s ahead.
+  return {
+    ...session,
+    currentTurn: 1,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: new Date(now + 30_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+    ...overrides,
+  };
+}
+
+it('closes the maintenance steps when Team time ends on the server-time floor during a Wolf attack (#617)', () => {
+  useSessionStore.setState({ session: coordinationWolfAttackSession({
+    maintenanceCycles: { aegis: { step: 1, revision: 1, turn: 1, results: {}, charges: [], refuelled: [] } },
+  }) });
+  render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
+  const check = screen.getByRole('button', { name: 'Check storage' });
+  expect(check).toBeDisabled();
+  expect(screen.getByText('Team Time ended // Maintenance is only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  // #617 round 5 (review C-N5): the notice describes the control it closes.
+  expect(check).toHaveAccessibleDescription('Team Time ended // Maintenance is only available during Team Phase. Wait for the next cycle.');
+});
+
+it('closes the Dione VIP draw when Team time ends on the server-time floor during a Wolf attack (#617)', async () => {
+  useSessionStore.setState({ session: coordinationWolfAttackSession({
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
+    maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+  }) });
+  render(<DioneVipCards shipId="dione" cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }} damaged={false} />);
+  const draw = await screen.findByRole('button', { name: 'Draw private VIP card' });
+  expect(draw).toBeDisabled();
+  expect(screen.getByText('Team Time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  // #617 round 5 (review C-N5): the notice describes the control it closes.
+  expect(draw).toHaveAccessibleDescription('Team Time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.');
+});
+
+// #617 round 5 (review C-S2): facilitator corrections keep their timing after Team Time ends.
+it('keeps the facilitator\'s maintenance step open after Team Time ends (#617)', () => {
+  useSessionStore.setState({ me: { ...me, role: 'gm' }, session: coordinationWolfAttackSession({
+    maintenanceCycles: { aegis: { step: 1, revision: 1, turn: 1, results: {}, charges: [], refuelled: [] } },
+  }) });
+  render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
+  expect(screen.getByRole('button', { name: 'Check storage' })).toBeEnabled();
+  expect(screen.queryByText(/Team Time ended/)).not.toBeInTheDocument();
+});
+
+it('keeps the facilitator\'s Dione VIP draw open after Team Time ends (#617)', async () => {
+  useSessionStore.setState({ me: { ...me, role: 'gm' }, session: coordinationWolfAttackSession({
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
+    maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+  }) });
+  render(<DioneVipCards shipId="dione" cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }} damaged={false} />);
+  expect(await screen.findByRole('button', { name: 'Draw private VIP card' })).toBeEnabled();
 });

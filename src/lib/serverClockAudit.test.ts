@@ -40,6 +40,14 @@ const FLOORED_SITES = [
   'src/routes/GmConsole.tsx',
   'src/lib/gmClock.ts',
   'src/components/EmergencyTimerPauseControl.tsx',
+  // The closed-window gates on player jumps and Team actions (round 4, #679 S1 and R3-S1).
+  'src/lib/phaseWindow.ts',
+  'src/components/NebulaJumpPanel.tsx',
+  'src/components/SmallShipJumpWorkspace.tsx',
+  'src/components/SmallShipJumpPanel.tsx',
+  'src/components/MaintenanceSystems.tsx',
+  'src/components/DioneVipCards.tsx',
+  'src/components/AegisConsoleWorkspace.tsx',
 ] as const;
 
 it('keeps every audited countdown and airspace gate off the bare device clock', () => {

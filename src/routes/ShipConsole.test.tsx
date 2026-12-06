@@ -1444,6 +1444,8 @@ it('routes the held Executive Officer maintenance sequence to the current AEGIS 
   state.setSession({ ...state.session, phase: 'active', currentTurn: 2,
     activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
     maintenanceCycles: { aegis: { turn: 2, step: 1, revision: 7, charges: [], refuelled: [], results: {} } },
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    turnPhase: { turn: 2, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
   });
   state.setMe({ ...state.me, assignedRoleId: 'executive-officer', seatId: 'executive-officer',
     activeConsoleRoleId: 'executive-officer' });
@@ -1878,8 +1880,8 @@ it('routes every Icebreaker Engineer responsibility to live controls', async () 
     ...session, phase: 'active', currentTurn: 2,
     activeRoleIds: ['icebreaker-engineer'], activeVesselIds: ['icebreaker'],
     turnPhase: {
-      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      turn: 2, teamPhaseEndsAt: '2999-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2999-09-21T12:15:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     },
     maintenanceCycles: { icebreaker: {
@@ -2185,8 +2187,8 @@ it('routes the bound Dione Engineer workspace to live maintenance, craft, produc
     activeRoleIds: ['dione-engineer'], activeVesselIds: ['dione'],
     turnPhase: {
       turn: 1,
-      teamPhaseEndsAt: '2026-01-01T00:10:00.000Z',
-      openAirspaceEndsAt: '2026-01-01T00:20:00.000Z',
+      teamPhaseEndsAt: '2999-01-01T00:10:00.000Z',
+      openAirspaceEndsAt: '2999-01-01T00:20:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     },
     shipResources: {
@@ -2251,8 +2253,8 @@ it('routes the bound Icebreaker Miner workspace to authoritative production and 
     activeRoleIds: ['icebreaker-miner'], activeVesselIds: ['icebreaker'],
     turnPhase: {
       turn: 2,
-      teamPhaseEndsAt: '2026-01-01T00:10:00.000Z',
-      openAirspaceEndsAt: '2099-01-01T00:20:00.000Z',
+      teamPhaseEndsAt: '2999-01-01T00:10:00.000Z',
+      openAirspaceEndsAt: '2999-01-01T00:20:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     },
     shipResources: {
@@ -2519,7 +2521,7 @@ it('exposes the live Construction Bay action on the Wing Commander cards', async
     ...session,
     phase: 'active',
     currentTurn: 1,
-    turnPhase: { turn: 1, teamPhaseEndsAt: '2026-01-01T00:10:00.000Z', openAirspaceEndsAt: '2026-01-01T00:30:00.000Z', airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:30:00.000Z', airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
     maintenanceCycles: { aegis: { turn: 1, step: 5, revision: 3, results: {}, charges: ['construction-bay'], refuelled: [] } },
     shipUpgrades: { aegis: [] },
     shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
@@ -2701,7 +2703,9 @@ it.each([
     seatId: ownRole,
     activeConsoleRoleId: ownRole,
   };
-  useSessionStore.setState({ me, connection: 'live' });
+  useSessionStore.setState({ me, connection: 'live',
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    session: { ...useSessionStore.getState().session!, turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } } });
   const { subscribeConnectedPlayers } = await import('@/lib/firestore');
   let update: (players: readonly Player[]) => void = () => undefined;
   vi.mocked(subscribeConnectedPlayers).mockImplementation((_id, callback) => { update = callback; callback(roles.map((role, index) => ({ ...me, uid: String(index), activeConsoleRoleId: role }))); return vi.fn(); });
@@ -2844,6 +2848,8 @@ it('lets the current replacement VIP Host reach the Dione draw control without a
     activeVesselIds: ['dione'],
     shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
     maintenanceCycles: { dione: { turn: 1, step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
   });
   useSessionStore.getState().setMe({ ...activeMe, replacementRoleId: 'vip-host', activeConsoleRoleId: null });
   useSessionStore.getState().setConnection('live');
@@ -2870,6 +2876,8 @@ it.each(['player', 'foreign-role', 'gm-observer'] as const)(
       activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
       shipConsoleLocks: { aegis: true },
       maintenanceCycles: { aegis: { turn: 2, step: 1, revision: 7, charges: [], refuelled: [], results: {} } },
+      // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+      turnPhase: { turn: 2, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted' as const, tickerActive: true, pressAccess: false } },
     };
     const legacyPlayer = { ...state.me,
       role: actor === 'gm-observer' ? 'gm' as const : 'player' as const,
