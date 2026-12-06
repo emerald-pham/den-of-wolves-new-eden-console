@@ -705,7 +705,10 @@ it('keeps the exact retry of a Macaw consent open while a pursuit emergency hold
   transport.handle((callable, payload) => {
     attempts += 1;
     if (attempts === 1) {
-      throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+      // #679 round 13 (R1012-N1): an unknown outcome, which the server may replay. A confirmed
+      // refusal (failed-precondition, as this row first used) proves nothing committed, so its
+      // retry now closes with the pause line; the next row holds that.
+      throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
     }
     return dismantlingReply(callable, payload);
   });
@@ -719,4 +722,76 @@ it('keeps the exact retry of a Macaw consent open while a pursuit emergency hold
   await user.click(retry);
   await waitFor(() => expect(sent('consentToPermissionedDismantling')).toHaveLength(2));
   expect(sent('consentToPermissionedDismantling')[1]).toEqual(sent('consentToPermissionedDismantling')[0]);
+});
+
+// #679 round 13 (R1012-N1): as AllyRepairPanel does, a retry stays open during the pause only while
+// the last outcome is unknown. A confirmed refusal proves nothing committed, so the server would
+// treat a retry as new and refuse it with the pause line; the console closes it with that line.
+it('closes the consent retry after a confirmed refusal while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, handlers) => {
+    handlers.onInbox(macawInbox);
+    return vi.fn();
+  });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
+    currentPlayerUid="recycler" />);
+  await user.click(screen.getByRole('button', { name: 'Grant permission' }));
+  const retry = await screen.findByRole('button', { name: 'Retry this consent decision' });
+  pauseFleetForPursuitEmergency();
+
+  expect(retry).toBeDisabled();
+  expect(retry).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  await user.click(retry);
+  expect(sent('consentToPermissionedDismantling')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Decline request' })).toBeEnabled();
+});
+
+const engineeringProposer = () => render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1"
+  currentPlayerUid="engineer" craftId="philia" targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+  damagedSystemIds={[]} connection="live" canAct />);
+
+it('closes the request retry after a confirmed refusal while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  engineeringProposer();
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.selectOptions(within(panel).getByLabelText('Undamaged target console'), 'reactor');
+  await user.click(within(panel).getByRole('button', { name: 'Request target-player permission' }));
+  const retry = await within(panel).findByRole('button', { name: 'Retry the same permission request' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  pauseFleetForPursuitEmergency();
+
+  expect(retry).toBeDisabled();
+  expect(retry).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  await user.click(retry);
+  expect(sent('proposePermissionedDismantling')).toHaveLength(1);
+});
+
+it('keeps the request retry open after an unknown outcome while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  let attempts = 0;
+  transport.handle((callable, payload) => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+    return dismantlingReply(callable, payload);
+  });
+  engineeringProposer();
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.selectOptions(within(panel).getByLabelText('Undamaged target console'), 'reactor');
+  await user.click(within(panel).getByRole('button', { name: 'Request target-player permission' }));
+  const retry = await within(panel).findByRole('button', { name: 'Retry the same permission request' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  pauseFleetForPursuitEmergency();
+
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sent('proposePermissionedDismantling')).toHaveLength(2));
+  expect(sent('proposePermissionedDismantling')[1]).toEqual(sent('proposePermissionedDismantling')[0]);
 });
