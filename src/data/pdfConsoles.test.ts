@@ -32,7 +32,7 @@ describe('PDF Escort Fighter Wing registration', () => {
       id: 'fighter-bay',
       name: 'Fighter Bay',
       timing: 'combat',
-      effect: expect.stringMatching(/while charged.*launched.*damaged.*cannot be charged/i),
+      effect: expect.stringMatching(/launch while this bay is charged.*damaged.*cannot be charged/i),
     });
     expect(PDF_ESCORT_FIGHTER_WING.launch).toEqual({
       systemId: PDF_FIGHTER_WING_SYSTEM.id,
@@ -45,6 +45,6 @@ describe('PDF Escort Fighter Wing registration', () => {
     });
     expect(PDF_ESCORT_FIGHTER_WING.combat.mediumRange).toMatch(/target number.*±1.*0 hits refinery 124.*7 hits the aegis.*damage on 5\+/i);
     expect(PDF_ESCORT_FIGHTER_WING.combat.shortRange).toMatch(/one die per fighter.*damage on 3\+/i);
-    expect(PDF_ESCORT_FIGHTER_WING.combat.lossRule).toMatch(/destroyed.*1 or 2/i);
+    expect(PDF_ESCORT_FIGHTER_WING.combat.lossRule).toMatch(/every 1 or 2 rolled destroys one fighter/i);
   });
 });
