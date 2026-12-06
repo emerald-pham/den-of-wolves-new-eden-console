@@ -11,6 +11,8 @@
 // command transport, so no fleet link is needed. The pursuit tracker scenes
 // show its word states (#655) in a ship console's status rail, which a saved
 // offline view cannot, because the pursuit value arrives only from the fleet.
+// The Boa's Scrap Strike source choice (#617) sits in the Boa shuttle console's
+// workspace, from a prepared view: its choice needs a live Wolf attack member view.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
@@ -25,6 +27,7 @@ import NebulaJumpPanel from '../src/components/NebulaJumpPanel';
 import PursuitTracker from '../src/components/PursuitTracker';
 import { WolfCommanderTargetingPanelView } from '../src/components/WolfCommanderTargetingPanel';
 import { WolfRangeActionPanelView } from '../src/components/WolfRangeActionPanel';
+import { WolfRangeSupportActionPanelView } from '../src/components/WolfRangeSupportActionPanel';
 import { createCommandClient } from '../src/lib/commandClient';
 import { CommandClientContext } from '../src/lib/commandClientContext';
 import { createInMemoryCommandTransport } from '../src/lib/inMemoryCommandTransport';
@@ -194,6 +197,30 @@ function battleSheetScene(): React.ReactElement {
   );
 }
 
+// The Boa holder's Medium Range Scrap Strike choice, as ShuttleConsoleTemplate places it in
+// the Boa console's workspace, with live contacts to target.
+function boaSupportScene(): React.ReactElement {
+  const ignore = () => undefined;
+  return (
+    <main className="ship-console ship-console--gameplay shuttle-console">
+      <section className="ship-console__identity" aria-labelledby="shuttle-name">
+        <h1 className="ship-console__name" id="shuttle-name"
+          style={{ '--ship-name-longest-word': 3 } as React.CSSProperties}>BOA</h1>
+      </section>
+      <section className="console-workspace" aria-label="Boa workspace">
+        <WolfRangeSupportActionPanelView onUse={ignore} onPass={ignore} view={{
+          type: 'wolf-range-support-action-choice-view', sessionId: 's1', attackId: 'attack-1', turn: 2, revision: 4,
+          range: 'medium-range', sourceId: 'boa', actorRoleId: 'capybara-recycler', choiceStatus: 'pending',
+          eligible: true, actionAvailable: true, scrapAvailable: 3, deadlineAt: '2026-12-01T12:10:00.000Z',
+          contacts: [
+            { contactId: 'local-contact-1', targetShipId: 'aegis', available: true },
+            { contactId: 'local-contact-2', targetShipId: 'refinery-124', available: true },
+          ] }} />
+      </section>
+    </main>
+  );
+}
+
 type TrackerScene = 'tracker-holding' | 'tracker-deciding' | 'tracker-offered';
 
 function trackerScene(scene: TrackerScene) {
@@ -211,7 +238,7 @@ function trackerScene(scene: TrackerScene) {
 }
 
 export function mountLargeTextPanel(host: HTMLElement,
-  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet' | 'nebula' | TrackerScene): void {
+  scene: 'candidate' | 'gm-secret-roll' | 'focus-dialog' | 'battle-sheet' | 'nebula' | 'boa-support' | TrackerScene): void {
   const transport = createInMemoryCommandTransport((callable) => {
     if (scene === 'nebula' && callable === 'getNebulaJumpWorkspace') return NEBULA_WORKSPACE;
     throw Object.assign(new Error('No reply in this harness.'), { code: 'functions/unavailable' });
@@ -219,6 +246,7 @@ export function mountLargeTextPanel(host: HTMLElement,
   const ui = scene.startsWith('tracker-') ? trackerScene(scene as TrackerScene)
     : scene === 'candidate' ? candidateScene()
     : scene === 'nebula' ? nebulaScene()
+    : scene === 'boa-support' ? boaSupportScene()
     : scene === 'focus-dialog' ? focusDialogScene()
       : scene === 'battle-sheet' ? battleSheetScene() : gmSecretRollScene();
   createRoot(host).render(
