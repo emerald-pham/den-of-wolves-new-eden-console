@@ -164,3 +164,25 @@ test('the socket lister keeps a path whose own name ends like a Linux type suffi
   assert.equal(open.has('/tmp/odd name type=STREAM'), true);
   assert.equal(open.has('/tmp/odd name'), true);
 });
+
+test('cleanup keeps a socket lsof lists as its path followed by a space and any unexpected suffix', async () => {
+  // Linux lsof name forms vary by version and options. Any listed name that is a known socket path followed by a
+  // space counts as that socket being open, whatever follows, a slash included.
+  for (const [form, nameOf] of [
+    ['endpoint suffix', (path) => `${path} type=STREAM ->INO=8812 4242,node,12u`],
+    ['suffix with a path', (path) => `${path} peer=/tmp/elsewhere.sock`],
+  ]) {
+    const dir = join(fixtureDir(), 'emulator temp folder');
+    mkdirSync(dir);
+    const held = join(dir, 'fire_emu_00000000000000f2.sock');
+    await orphanSocket(held, 30);
+    const listing = ['p4242', 'f12', `n${nameOf(held)}`, ''].join('\n');
+
+    const result = storage.removeStaleEmulatorSockets(dir, {
+      now: NOW, openSocketPaths: () => storage.listOpenSocketPaths(() => listing),
+    });
+
+    assert.deepEqual(result, { removed: [], keptLive: 1, keptRecent: 0 }, form);
+    assert.equal(existsSync(held), true, form);
+  }
+});

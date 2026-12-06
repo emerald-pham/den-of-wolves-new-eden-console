@@ -61,7 +61,7 @@ const LSOF_LINUX_SOCKET_SUFFIX = / type=[A-Za-z_]+(?: \([A-Za-z_]+\))?$/;
 
 /**
  * Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer.
- * Each name is kept as listed and also without a Linux type suffix, so the open set only ever grows:
+ * Each name is kept as listed, without a Linux type suffix, and cut at each space, so the open set only ever grows:
  * a path that really ends like a suffix is still matched, and a live socket is never missed.
  */
 export function listOpenSocketPaths(runLsof = runLsofUnixSockets) {
@@ -72,6 +72,11 @@ export function listOpenSocketPaths(runLsof = runLsofUnixSockets) {
     const name = line.slice(1);
     paths.add(name);
     paths.add(name.replace(LSOF_LINUX_SOCKET_SUFFIX, ''));
+    // #617 N4: lsof name forms vary by version and options, so a known socket path followed by a space and
+    // anything else counts too: every prefix that ends where a space begins is added.
+    for (let space = name.indexOf(' '); space > 0; space = name.indexOf(' ', space + 1)) {
+      paths.add(name.slice(0, space));
+    }
   }
   return paths;
 }
