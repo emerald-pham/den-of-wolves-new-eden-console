@@ -13,6 +13,7 @@ import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/g
 import { parseMacawRepairLedger } from '@/lib/macawRepairLedger';
 import type { MacawRepairCallableStaleReply } from '../../functions/src/macawRepairCallable';
 import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -92,12 +93,8 @@ function currentCapybaraScrap(session: GameSession): number | null {
 function hasLiveCoordination(session: GameSession): boolean {
   const cycle = session.currentTurn;
   const phase = session.turnPhase;
-  const deadlineValue = phase?.openAirspaceEndsAt;
-  if (typeof deadlineValue !== 'string') return false;
-  const deadline = Date.parse(deadlineValue);
   return session.phase === 'active' && Number.isSafeInteger(cycle) && (cycle as number) >= 1 &&
-    phase?.turn === cycle && phase?.airspace?.state === 'lifted' && phase?.timerPause === undefined &&
-    Number.isFinite(deadline) && sessionServerNow() < deadline;
+    phase?.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 function hasCurrentMacawHolderAuthority(
