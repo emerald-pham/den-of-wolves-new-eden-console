@@ -7545,7 +7545,8 @@ body {
   position: fixed;
   inset: 0;
   z-index: 79;
-  background: color-mix(in srgb, var(--cic-void) 97%, transparent);
+  /* Opaque, so no console text reads faintly through the dialog's transparent plot (Ticket 617). */
+  background: var(--cic-void);
   overscroll-behavior: contain;
   touch-action: none;
 }
