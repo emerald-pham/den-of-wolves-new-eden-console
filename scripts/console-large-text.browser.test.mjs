@@ -7057,3 +7057,48 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.99, 0.5.98 typography review S1): the Wolf Cult card's "Other Wolf agent" line kept the
+// card's 0.85rem lines, so at 320 px with 200% text only about 12 characters fit a line and any
+// longer word in the agent's name split mid-word. With a 14- and a 17-letter name, the line keeps
+// whole words on 320 and 390 px phones with 200% text, and at default text it keeps 13.6px.
+const WOLF_CULT_LONG_NAME = {...WOLF_CULT_CARD, name: 'wolf-cult-long-name', live: {...WOLF_CULT_CARD.live,
+  store: [['wolfCultIntelligence', 'setWolfCultIntelligence', {...WOLF_CULT_CARD.live.store[0][2],
+    agentDisplayName: 'Christopherson Featherstonehaugh'}]]}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Wolf Cult card's Other Wolf agent line keeps a 17-letter surname whole on 320 and 390 px phones with 200% text and keeps 13.6px at default text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px'], [NARROW_PHONE, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(WOLF_CULT_LONG_NAME, viewport, async (page) => {
+          await applyLiveState(page, WOLF_CULT_LONG_NAME.live);
+          const dialog = page.getByRole('dialog', {name: 'Private result'});
+          if (await dialog.isVisible()) {
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state: 'hidden', timeout: 5_000});
+          }
+          const line = page.locator('.role-brief__wolf-cult-agent').first();
+          try { await line.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the Other Wolf agent line is not shown`); return;
+          }
+          await line.scrollIntoViewIfNeeded();
+          await page.locator('.role-brief__rules--wolf-cult-intelligence').first().screenshot({
+            path: `${EVIDENCE}/wolf-cult-long-name-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const text = (await line.textContent()).trim();
+          if (text !== 'Other Wolf agent // Christopherson Featherstonehaugh (Shepherd Engineer)') {
+            problems.push(`${at}: the line reads "${text}"`);
+          }
+          if (rootFontSize === '32px') {
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.role-brief__wolf-cult-agent',
+              '.role-brief__rules--wolf-cult-intelligence')).map((split) => `${at}: ${shownSplit(split)}`));
+          } else {
+            const size = await line.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+            if (Math.abs(size - 13.6) > 0.05) problems.push(`${at}: the line is ${size}px at default text, not 13.6px`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
