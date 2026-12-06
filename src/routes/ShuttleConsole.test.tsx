@@ -13,6 +13,7 @@ import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -4397,4 +4398,88 @@ it('closes a Blacksmith repair with its reason once the held Coordination window
   expect(submit).toBeDisabled();
   await user.click(submit);
   expect(blacksmithRepairCalls()).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses a new service
+// recharge and a new Blacksmith repair, so the console closes each with the server's line beside it.
+function pauseFleetForPursuitEmergency(): void {
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({ ...current, ...pursuitEmergencyPause(current.currentTurn ?? 1) }));
+}
+
+it('closes a new service recharge with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('closes a Blacksmith repair with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(blacksmithRepairCalls()).toEqual([]);
+});
+
+// #679 round 11: the server already refuses a new shuttle cargo transfer while a pursuit emergency
+// holds the fleet; the console now closes it with the server's line, and an exact retry of an
+// uncertain request stays open, as the server replays it.
+it('closes a new shuttle cargo transfer with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  for (const name of ['Load shuttle', 'Unload shuttle']) {
+    const button = within(cargo).getByRole('button', { name });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  }
+  expect(within(cargo).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain cargo transfer while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry exact cargo request' });
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
 });

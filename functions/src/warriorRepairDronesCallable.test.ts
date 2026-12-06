@@ -5,6 +5,7 @@ import { activeVesselIdsForRoles } from './gameSetup';
 import { recommendedRoleIds } from './roleConfiguration';
 import { advanceSmallShipMaintenance, emptySmallShipState } from './smallShip';
 import { coordinationWindowCases } from './testing/coordinationWindowCases';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -538,6 +539,13 @@ it('advances the vessel action revision of the Warrior host only (#623)', async 
 });
 
 coordinationWindowCases({
+  name: 'Warrior Repair Drones', mock,
+  run: (data, uid) => repairWarriorWithDrones.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #679 round 11: the pursuit emergency pause refuses a new request as every other crew action does.
+pursuitEmergencyPauseCases({
   name: 'Warrior Repair Drones', mock,
   run: (data, uid) => repairWarriorWithDrones.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },

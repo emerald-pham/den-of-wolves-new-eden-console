@@ -182,11 +182,12 @@ export function isFleetPartitionHold(cause: unknown): boolean {
 export const GM_ACCESS_PASSWORD_REFUSED_REASON = 'gm-access-password-refused';
 const GM_ACCESS_PASSWORD_REFUSED = 'GM access password not accepted. Check the password and try again.';
 
-const PURSUIT_EMERGENCY_PAUSE =
+/** The server's pursuit emergency refusals; a console closed by the pause says the same line (#679). */
+export const PURSUIT_EMERGENCY_PAUSE =
   'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
-const PURSUIT_EMERGENCY_OFFERED_PAUSE = 'Gameplay is paused until pursuit drops below 10. ' +
+export const PURSUIT_EMERGENCY_OFFERED_PAUSE = 'Gameplay is paused until pursuit drops below 10. ' +
   'The facilitator offered an emergency jump; take it from a Jump Drive console.';
-const SPLIT_FLEET_RULING_PAUSE =
+export const SPLIT_FLEET_RULING_PAUSE =
   'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
 
 /**

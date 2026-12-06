@@ -6,6 +6,7 @@ import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { GameSession } from '@/types/game';
 
 import WarriorRepairDronesPanel from './WarriorRepairDronesPanel';
@@ -359,6 +360,20 @@ it('closes Warrior Repair Drones with their reason once the held Coordination wi
 
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   expect(within(panel).getByText('Repair Drones are available during the current Coordination cycle.')).toBeVisible();
+  const repair = within(panel).getByRole('button', { name: 'Repair selected consoles' });
+  expect(repair).toBeDisabled();
+  fireEvent.click(repair);
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 11: the server now pauses Warrior Repair Drones for a pursuit emergency, as it pauses
+// every crew action, so the console closes with the server's line beside it.
+it('closes Warrior Repair Drones with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
   const repair = within(panel).getByRole('button', { name: 'Repair selected consoles' });
   expect(repair).toBeDisabled();
   fireEvent.click(repair);
