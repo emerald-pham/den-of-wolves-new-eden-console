@@ -4,6 +4,8 @@ import { changedPaths, UNKNOWN_DIFF } from './ci-changed-paths.mjs';
 
 const HEAD = 'a'.repeat(40);
 const BEFORE = 'b'.repeat(40);
+// The one before commit the shared fixture's fetch can find.
+const FETCHED = 'c'.repeat(40);
 const MERGE_BASE = 'd'.repeat(40);
 
 function fixture(overrides = {}) {
