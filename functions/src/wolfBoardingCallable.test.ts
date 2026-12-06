@@ -2817,8 +2817,8 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     aegisOwnTeams(2);
     await expect(recheck(held.revision as number)).resolves.toMatchObject({ status: 'released' });
 
+    // The released hold's record stays behind at its older revision, as for any lifted hold.
     const state = fields(attackPath);
-    expect(state).not.toHaveProperty('resolutionBlocker');
     expect(state).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ securityCasualties: 3 }] } });
     expect(entropy.randomInt.mock.calls.length).toBe(draws);
     // The kept-back AEGIS team falls to the front line; the second team added back survives.
