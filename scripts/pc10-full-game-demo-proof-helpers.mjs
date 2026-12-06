@@ -314,6 +314,7 @@ export async function waitForFullGameDemoPresentationActor(options) {
       }
       resume?.bind(current); return ready;
     }
+    // eslint-disable-next-line no-constant-condition -- a polling loop whose exits decide the outcome; kept as written
     while (true) {
       await inspect();
       await withinBudget(() => onSample?.(current));

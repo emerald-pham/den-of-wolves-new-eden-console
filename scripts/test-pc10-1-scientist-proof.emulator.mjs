@@ -269,6 +269,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         await assertFails(getDoc(clientDoc(client(uid), `sessions/${id}/wolfAgentDetectorAudits/detect-1`)));
         await assertFails(getDoc(clientDoc(client(uid), `sessions/${id}/commandReceipts/detect-1`)));
       }
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the binding omits updatedAt from the forged write
       const { updatedAt: _updatedAt, ...forged } = stored;
       await assertFails(setDoc(clientDoc(client(scientist), reportPath), { ...forged, reportedWolf: !stored.reportedWolf }));
       // Losing the Endeavour also closes the Scientist's own report until authority returns.

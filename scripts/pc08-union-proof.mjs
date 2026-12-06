@@ -14,15 +14,6 @@ function expectedAttackCraftIds(activeRoleIds, enabledUnionCraftIds = []) {
     (craft.enabledMode === 'standard' || enabledUnion.has(craft.id)))
     .map(craft => craft.id).sort();
 }
-const rolesByHost = {
-  aegis: ['admiral', 'executive-officer', 'wing-commander'],
-  dione: ['dione-captain', 'dione-engineer', 'dione-president'],
-  icebreaker: ['icebreaker-captain', 'icebreaker-engineer', 'icebreaker-miner'],
-  capybara: ['capybara-captain', 'capybara-recycler'],
-  shepherd: ['shepherd-captain', 'shepherd-engineer', 'shepherd-scientist'],
-  quellon: ['quellon-captain', 'quellon-engineer', 'quellon-explorer'],
-  'refinery-124': ['refinery-124-captain', 'refinery-124-engineer', 'refinery-124-pdf-colonel'],
-};
 const fighterWingHosts = {
   'fighter-wing-alpha': { ownerRoleId: 'wing-commander', hostShipId: 'aegis' },
   'fighter-wing-bravo': { ownerRoleId: 'wing-commander', hostShipId: 'aegis' },
@@ -60,11 +51,6 @@ async function runUnionScenario() {
     assert.ok(['FAILED_PRECONDITION', 'PERMISSION_DENIED', 'INVALID_ARGUMENT'].includes(reply.error.status),
       name + ' returned an unexpected denial.');
     return reply;
-  }
-  async function hostOf(actor) {
-    const player = await u.db.doc('sessions/' + u.sessionId + '/players/' + actor.localId).get();
-    const group = await u.db.doc('sessions/' + u.sessionId + '/fleetGroups/' + player.get('fleetGroupId')).get();
-    return group.get('memberShipIds')?.[actor.localId] ?? null;
   }
   async function dockingHost(shuttleId) {
     const current = (await u.session.get()).get('shuttleDockings') ?? [];

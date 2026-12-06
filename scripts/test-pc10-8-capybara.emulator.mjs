@@ -492,6 +492,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
     const recycler = byRole('capybara-recycler');
     {
       const before = await now();
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the read throws if the session has no shuttle control, so it stays as written
       const control = before.shuttleControl.macaw;
       const targetShipId = 'capybara';
       const damage = new Set(before.shipDamage?.[targetShipId]?.damagedSystemIds ?? []);
@@ -919,7 +920,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       record(`attack ${number} resolved`, { cycle: attack.cycle, fleetDamage: attack.fleetDamage, targeting: attack.targeting });
       await acknowledgeAlerts(`after attack ${number}`);
       await delay(2_000);
-      attack.destroyedShips = FLEET.filter((shipId) => false);
+      attack.destroyedShips = FLEET.filter(() => false);
       for (const shipId of FLEET) if ((await now()).shipDamage?.[shipId]?.destroyed) attack.destroyedShips.push(shipId);
       if (attack.destroyedShips.includes('capybara')) {
         // A genuine combat outcome: the Capybara stages after combat cannot continue in this session.
