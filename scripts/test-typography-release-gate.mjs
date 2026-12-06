@@ -218,6 +218,7 @@ test('the typography candidate still uses version-bound consent and the referenc
 
 
 test('CI installs locked parser dependencies before the unconditional typography contract', () => {
+  // eslint-disable-next-line no-regex-spaces -- the YAML-indent matcher stays byte-for-byte as written
   const steps = ci.split(/^      - /m).slice(1);
   const installIndex = steps.findIndex(step => /^\s*run: npm ci --prefer-offline --no-audit\s*$/m.test(step));
   const contractIndex = steps.findIndex(step => step.startsWith('name: Typography release-gate contract'));
@@ -228,6 +229,7 @@ test('CI installs locked parser dependencies before the unconditional typography
 });
 
 test('PR verification retains merge integration and trusted reusable verification keeps its exact ref', () => {
+  // eslint-disable-next-line no-regex-spaces -- the YAML-indent matcher stays byte-for-byte as written
   const checkout = ci.split(/^      - /m).slice(1).find(step => step.startsWith('uses: actions/checkout@'));
   assert.ok(checkout?.includes('ref: ${{ inputs.ref || github.sha }}'),
     'PR verification retains its synthetic merge; the trusted exact-main ref takes priority');
@@ -236,6 +238,7 @@ test('PR verification retains merge integration and trusted reusable verificatio
 
 test('exact-SHA typography verification also exercises the production-built cycle briefing consumer', () => {
   assert.equal(packageJson.scripts['test:cycle-briefing:browser'], 'node scripts/test-cycle-briefing-render.mjs');
+  // eslint-disable-next-line no-regex-spaces -- the YAML-indent matcher stays byte-for-byte as written
   const step = ci.split(/^      - /m).slice(1).find(step => step.startsWith('name: Production-built cycle briefing typography'));
   assert.ok(step, 'the real consumer regression must be wired into CI rather than left as local-only evidence');
   assert.ok(step.includes("if: steps.change_scope.outputs.typography == 'true'"));

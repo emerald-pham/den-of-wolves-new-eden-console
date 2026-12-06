@@ -17,8 +17,10 @@ function concurrencyFor(github) {
   assert.ok(block, 'CI must declare its concurrency policy');
   const evaluate = (expression) => runInNewContext(expression, { github }, { timeout: 1000 });
   return {
+    // eslint-disable-next-line no-regex-spaces -- the YAML-indent matcher stays byte-for-byte as written
     group: /^  group: (.+)$/m.exec(block)?.[1]
       .replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => evaluate(expression)),
+    // eslint-disable-next-line no-regex-spaces -- the YAML-indent matcher stays byte-for-byte as written
     cancel: evaluate(/^  cancel-in-progress: \$\{\{\s*(.*?)\s*\}\}$/m.exec(block)?.[1]),
   };
 }

@@ -492,6 +492,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
     const recycler = byRole('capybara-recycler');
     {
       const before = await now();
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the read throws if the session has no shuttle control, so it stays as written
       const control = before.shuttleControl.macaw;
       const targetShipId = 'capybara';
       const damage = new Set(before.shipDamage?.[targetShipId]?.damagedSystemIds ?? []);

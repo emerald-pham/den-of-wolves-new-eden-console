@@ -18,6 +18,7 @@ const f = await createPc07AuthenticatedSession('PC09 authenticated deduction pre
 });
 
 try {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the read throws if the fixture has no wolf agent, so it stays as written
   const targetUid = f.loyaltyActors.wolfAgent.localId;
   const result = await runPc09DeductionPrelude(f, { directory });
   assert.equal(result.arrestOutcome, undefined, 'Emulator fixture accounts do not attest physical attendance.');
