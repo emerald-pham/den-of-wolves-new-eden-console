@@ -1735,7 +1735,7 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
       turnPhase: {
         ...liveSession.turnPhase!,
         timerPause: {
-          window: 'open', remainingMs: 60_000, pausedAt: '2099-09-21T12:01:00.000Z',
+          window: 'open', remainingMs: 0, pausedAt: '2099-09-21T12:01:00.000Z',
         },
       },
     });
