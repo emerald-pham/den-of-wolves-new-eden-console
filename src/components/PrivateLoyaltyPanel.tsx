@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { IntelligenceInvestigation, Player, PrivateLoyalty, WolfCultIntelligence } from '@/types/game';
-import { roleTitle } from '@/lib/personName';
+import { inlineRoleName, inlineRoleTitle } from '@/lib/personName';
 import FocusDialog from './FocusDialog';
 import { findConsoleRole } from '@/data/roles';
 import { androidProofAction } from '@/lib/androidProofService';
@@ -35,7 +35,9 @@ function isCurrentAndroidCard(
 
 function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
   if (loyalty.kind === 'friend' && loyalty.partnerRoleId) {
-    return findConsoleRole(loyalty.partnerRoleId)?.name ?? replacementRoleFor(loyalty.partnerRoleId)?.name;
+    // #645: the partner line uses " // ", so a printed name that carries it reads inline.
+    const name = findConsoleRole(loyalty.partnerRoleId)?.name ?? replacementRoleFor(loyalty.partnerRoleId)?.name;
+    return name === undefined ? undefined : inlineRoleName(name);
   }
   // #645: no non-Friend card names a partner today; if one ever carries a partner, it reads as
   // neutral text, never the partner's account uid.
@@ -48,9 +50,8 @@ function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
  */
 function wolfCultAgentLabel(intelligence: WolfCultIntelligence): string {
   const name = intelligence.agentDisplayName ?? null;
-  // Review 645 N5: the line already reads "Other Wolf agent // …", so a printed role name that carries the same
-  // separator ("Capybara Captain // base small ship") reads with a comma here; roleTitle stays as printed elsewhere.
-  const role = roleTitle(intelligence.agentRoleId ?? null)?.split(' // ').join(', ');
+  // Review 645 N5: the line already reads "Other Wolf agent // …", so the role reads inline (the shared formatter).
+  const role = inlineRoleTitle(intelligence.agentRoleId ?? null);
   if (name && role) return `${name} (${role})`;
   return name ?? role ?? 'ask a facilitator to send your Wolf intel again';
 }

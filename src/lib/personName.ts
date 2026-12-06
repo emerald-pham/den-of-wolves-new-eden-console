@@ -5,6 +5,9 @@ import { findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import { normalizeDisplayName } from '@/lib/displayName';
 import type { Seat } from '@/types/game';
+import { inlineRoleName } from './inlineRoleName';
+
+export { inlineRoleName };
 
 /** A ship or craft by its printed name ("AEGIS", "Refinery 124", "Starlight"), never by its id (#645). */
 export function vesselName(shipId: string | null | undefined): string {
@@ -40,6 +43,15 @@ export function roleTitle(roleId: string | null | undefined): string | undefined
   return ship ? `${ship} ${replacement.name}` : replacement.name;
 }
 
+/**
+ * #645: roleTitle for a line or label that uses the UI's " // " separator: "Capybara Captain, base small ship"
+ * rather than "Capybara Captain // base small ship". roleTitle itself stays as printed.
+ */
+export function inlineRoleTitle(roleId: string | null | undefined): string | undefined {
+  const title = roleTitle(roleId);
+  return title === undefined ? undefined : inlineRoleName(title);
+}
+
 export type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
   replacementRoleId?: string | null; seatId?: string | null }>;
 
@@ -58,7 +70,8 @@ export function personName(
   if (readable.readerUid && uid === readable.readerUid) return 'you';
   const seat = readable.seats?.find((candidate) => candidate.holderUid === uid);
   const player = readable.players?.find((candidate) => candidate.uid === uid);
-  const role = roleTitle(player?.replacementRoleId ?? player?.assignedRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
+  // A person's name sits beside " // " on every screen that prints it, so the role reads inline (#645).
+  const role = inlineRoleTitle(player?.replacementRoleId ?? player?.assignedRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
   if (player) {
     const name = normalizeDisplayName(player.displayName);
     return role ? `${name} (${role})` : name;
