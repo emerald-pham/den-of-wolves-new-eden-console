@@ -508,3 +508,25 @@ it('closes a field-upgrade purchase with its reason once the held Coordination w
   await user.click(purchase);
   expect(purchases()).toEqual([]);
 });
+
+// #679 round 7 (mutant C-ENDEAVOUR-SERVICE-0): a stale reply during a hold with time left keeps
+// its retry, as the server would still take the fresh request.
+it('keeps a stale field-upgrade retry while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.upgrade.mockResolvedValueOnce(staleReply());
+  const held = heldCoordinationPhase(3, 300_000);
+  const view = renderPanel(purchaseState, makeSession({ turnPhase: held }));
+  await user.click(await screen.findByLabelText('Shepherd // Reactor // 7 materials'));
+  await user.click(screen.getByRole('button', { name: 'Purchase selected upgrades' }));
+  expect(await screen.findByText(/Waiting for the live purchase projection before retrying/i)).toBeVisible();
+
+  const newerSession = makeSession({ turnPhase: held, shuttleControl: { endeavour: { ...control, revision: 5 } } });
+  const currentPurchaseState = { ...purchaseState, upgradeRevision: 7 };
+  act(() => setScientist(newerSession));
+  view.rerender(wrap(<EndeavourFieldUpgradePanel control={newerSession.shuttleControl!.endeavour!}
+    workspace={workspace} purchaseState={currentPurchaseState} onRefresh={mocks.refresh} />));
+  const retry = screen.getByRole('button', { name: /Retry selected upgrades with current state/i });
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(purchases()).toHaveLength(2));
+});

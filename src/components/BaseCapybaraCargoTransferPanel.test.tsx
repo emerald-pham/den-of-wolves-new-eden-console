@@ -401,3 +401,30 @@ it('closes a cargo transfer with its reason once the held Coordination window ha
   fireEvent.click(button);
   expect(transport.calls).toEqual([]);
 });
+
+// #679 round 7 (mutant C-CAPYBARA-STALE-MATCH): a stale reply during a hold with time left keeps
+// its retry, as the server would still take the fresh request.
+it('keeps a stale cargo retry while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  requestIds = ['stale-request-id', 'fresh-request-id'];
+  transport.handle(staleResult());
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '1' } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  expect(await within(panel).findByText(/cargo changed/i)).toBeInTheDocument();
+
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    baseCapybaraCargo: {
+      revision: 5,
+      inventory: { securityTeams: 1, ore: 2, fuel: 3, food: 4, water: 5, materials: 6 },
+    },
+  } as GameSession));
+  const retry = within(panel).getByRole('button', { name: 'Retry with current revision' });
+  expect(retry).toBeEnabled();
+  transport.handle(committed());
+  fireEvent.click(retry);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toMatchObject({ requestId: 'fresh-request-id', expectedRevision: 5 });
+});
