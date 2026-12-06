@@ -482,16 +482,20 @@ Baseline version 29 raises the landing gzip JavaScript ceiling from 503,484 to
 0.5.99 release. The release head `936bc54ce`, built locally with
 `VITE_CASTING_ENABLED=1` as CI builds (Node 22.12 on macOS), measures 506,025
 gzip bytes and 1,854,982 raw bytes across 37 landing chunks (largest chunk
-345,481 bytes): 2,541 gzip and 4,524 raw bytes over version 28 locally. Since
-0.5.98's local 502,893 gzip and 1,848,435 raw bytes, that is 3,132 gzip and
-6,547 raw bytes, the 0.5.99 lanes' own client code in the landing graph: the
+345,481 bytes): 2,541 gzip and 4,524 raw bytes over version 28 locally. The
+final 0.5.98 `main` (`76b3c7a25`), built the same way, measures 502,933 gzip and
+1,848,464 raw bytes across 35 landing chunks, so the growth is 3,092 gzip and
+6,518 raw bytes, the 0.5.99 lanes' own client code in the landing graph: the
 two new landing chunks `phaseWindow` (#679's closed-window client gates) and
 `useServerClock` (#617's server-time clock), the closed-window notices and
 plain-language copy (#679, #681), printed names in facilitator records (#645),
 not an import mistake. The new gzip ceiling is
 the local figure plus 473 bytes for the CI host plus the usual 1,500-byte
 margin. The raw ceiling, unchanged since version 20, is the local figure plus
-the same 1,500-byte margin; raw bytes do not differ on the CI host. If CI still
+the same 1,500-byte margin; raw bytes do not differ on the CI host. That is
+500 bytes looser than the 1,000-byte raw margin of versions 18 to 20 (strict
+parity would be 1,855,982), and within the 1,249 to 3,456 bytes of headroom
+that versions 7 to 16 left. If CI still
 fails on gzip, the next calibration takes the CI-host figure from the failing
 assertion, plus 1,500. The largest chunk, startup, render-update and
 mobile-frame budgets are unchanged.
