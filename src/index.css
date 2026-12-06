@@ -8715,7 +8715,10 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-console .away-mission-start-panel > label { display: grid; gap: 0.35rem; min-width: 0; }
   .gm-console .away-mission-start-panel__roster legend,
   .gm-console .away-mission-start-panel__participant,
-  .gm-console .away-mission-start-panel__leader { font-size: min(1em, 4.6vw); }
+  .gm-console .away-mission-start-panel__leader,
+  .gm-console .away-mission-start-panel__receipt dd { font-size: min(1em, 4.6vw); }
+  /* The start log's values name participants (ticket 645), so they take the full row width. */
+  .gm-console .away-mission-start-panel__receipt dd { margin-inline-start: 0; }
   /* The replacement panel (ticket 620) sets its hint, note and actions at 0.875rem to 1rem;
      inside the console its gutters drop to 8px and its text stops where "Connectivity" and
      "replacement" still fit a line. */

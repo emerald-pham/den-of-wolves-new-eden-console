@@ -1937,8 +1937,8 @@ The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
 The lanes' independent risk reviews and the passenger parity check are
 recorded with their approved heads. The release security review is APPROVED
 WITH NOTES on `f12710aaf`. The release typography review found two items
-(CHANGES REQUIRED on `eeacb8666`), both fixed test-first; its verdict is
-pending the reviewer's delta check. Per-lane heads, the deploy and rollback notes (the #596
+(CHANGES REQUIRED on `eeacb8666`), both fixed test-first; its final verdict
+is APPROVED on `36261f98a`. Per-lane heads, the deploy and rollback notes (the #596
 rules floor, the #645 Functions-only refusals and old-tab behaviour, the #666
 rollback), the test history and the native rerun-or-waiver record are in the
 [0.5.97 execution record](RELEASE_0_5_97_EXECUTION_RECORD.md). The local CI
@@ -1946,4 +1946,43 @@ mirror passed; in the native record, four runners failed their one rerun on
 dice or timing and are stopped for the coordinator's decision. The typography
 review judged the #617 live large-text failure flaky and not caused by this
 release. Exact-commit
+CI, deployment and gameplay on the live site are not yet verified.
+
+### Release 0.5.98 candidate — 2026-12-05
+
+Version 0.5.98 is built as one integration branch
+(`integration/release-0598-20261205`) on the live 0.5.97 release. It ships:
+
+- Printed names: away missions, mission cards and facilitator records name
+  people, ships and missions by their printed names, fleet messages speak of
+  your part of the fleet or the whole fleet, and the facilitator reads each
+  fleet group by its ships (#645).
+- The Wolf Cult leader's card names the other Wolf agent by name and role,
+  written by the server at delivery; a mutiny keeps the card's role current;
+  the facilitator's form shows and prefills the intel last delivered; scout
+  taxi notes name their ship (#645, assumption 645-WC-A1, provisional).
+- Every Wolf attack deadline shows the time left (#617, assumption 617-A1,
+  provisional).
+- Large-text follow-ups across the consoles, and the 0.5.97 typography
+  review's Q1–Q3 and N1 (#617).
+- The P.D.F. relay record keeps the ships its part held when the relay was
+  sent (#672).
+- Not player-facing: the briefing clear reads the members only for a clear
+  that commits (#666); runner reliability with bounded dice retries and
+  `proofs:affected` listing the HTTP runners (#530, #657); tooling hygiene.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+The lanes' independent risk reviews and the runner reliability "not a
+weakening" review are recorded with their approved heads. Local release
+validation is recorded: the CI mirror passed after one large-text repair, P637
+passed under v28, and the native record found two stale Capybara runner pins
+(repaired, reviewed not a weakening) and a doubled Capybara role name
+(repaired); #617 live large text is inconclusive and the PC07 member history
+runner fails on `main` too. The release security and typography reviews are
+APPROVED WITH NOTES on `fade878f8` with no must-fix item; their follow-ups
+(#681, and the two #617 large-text items) are for 0.5.99. Per-lane heads, the deploy and rollback
+notes (the #645 Wolf Cult re-send, the #672 record shapes, the #666 callable),
+the test history and the native rerun-or-waiver record are in the
+[0.5.98 execution record](RELEASE_0_5_98_EXECUTION_RECORD.md). Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
