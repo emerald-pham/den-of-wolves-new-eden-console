@@ -496,24 +496,6 @@ try {
       { headers: { Authorization: `Bearer ${eo.idToken}` } });
     assert.equal(reply.status, 403, 'Ordinary direct reads cannot disclose private authority.');
   }
-  // #596: a destroyed Dione is no claim but the ground the member read stands on, so it is checked
-  // here, after every claim that does not need it, and recorded as a dice miss for a fresh attempt.
-  if (hostDestroyedByAttack(finalSession.shipDamage, 'dione')) {
-    const receipt = finalState.calculationReceipt;
-    assert.ok(hostDestroyedByAttackReceipt(finalSession.shipDamage, receipt, 'dione'),
-      'The session records the Dione destroyed, but the attack receipt did not destroy it: a failure, not a dice miss.');
-    throw new DicePreconditionMiss('the attack leaves dione intact (the member read of the Maliades it carries)', {
-      attempt: freshProcessAttempt(), attackId: finalState.attackId,
-      targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
-      fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
-  }
-  const member = await command(eo, 'getCurrentMemberSession');
-  assert.ok(member.session);
-  assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
-  assert.ok(member.session.maliadesState, 'The member reads the surviving Dione\'s Maliades through its operational view.');
-  assert.equal(JSON.stringify(member.session.maliadesState).includes('rolls'), false);
-  checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
-
   // P605a: this is the ordinary player's live ShipPlot, hydrated from the
   // actual P433a member view and gated by the current local navigation sample.
   const dradis = page.locator('.wolf-attack-dradis');
@@ -653,6 +635,24 @@ try {
   p605a = { visibleTargetIds: projectionAndVisibility.targetIds, eligibleRows: safeRows.length,
     renderedRows: renderedRows.length, unknownBearingRows: renderedRows.filter(row => row.bearing === 'Unknown').length,
     dradisScreens };
+  // #596: a destroyed Dione is no claim but the ground the member read stands on, so it is checked
+  // here, after every claim that does not need it, P605a included, and recorded as a dice miss for a
+  // fresh attempt.
+  if (hostDestroyedByAttack(finalSession.shipDamage, 'dione')) {
+    const receipt = finalState.calculationReceipt;
+    assert.ok(hostDestroyedByAttackReceipt(finalSession.shipDamage, receipt, 'dione'),
+      'The session records the Dione destroyed, but the attack receipt did not destroy it: a failure, not a dice miss.');
+    throw new DicePreconditionMiss('the attack leaves dione intact (the member read of the Maliades it carries)', {
+      attempt: freshProcessAttempt(), attackId: finalState.attackId,
+      targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
+      fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
+  }
+  const member = await command(eo, 'getCurrentMemberSession');
+  assert.ok(member.session);
+  assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
+  assert.ok(member.session.maliadesState, 'The member reads the surviving Dione\'s Maliades through its operational view.');
+  assert.equal(JSON.stringify(member.session.maliadesState).includes('rolls'), false);
+  checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
   assert.deepEqual(browserErrors, []);
   assert.deepEqual(f.heartbeatFailures, []);
   await writeFile(evidencePath, `${JSON.stringify({ kind: 'normal-authenticated-local-emulator-ui-http-composed-gameplay',
