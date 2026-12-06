@@ -8,10 +8,10 @@ const at = (iso: string) => Date.parse(iso);
 
 describe('deadlineTimeLeft', () => {
   it('counts whole minutes down, never promising a minute the player does not have', () => {
-    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:05:00.000Z'))).toBe('5 min left');
-    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:07:00.001Z'))).toBe('2 min left');
-    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:08:59.000Z'))).toBe('1 min left');
-    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T08:40:00.000Z'))).toBe('90 min left');
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:05:00.000Z'))).toBe('5\u00a0min left');
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:07:00.001Z'))).toBe('2\u00a0min left');
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T10:08:59.000Z'))).toBe('1\u00a0min left');
+    expect(deadlineTimeLeft(DEADLINE, at('2026-10-04T08:40:00.000Z'))).toBe('90\u00a0min left');
   });
 
   // Round 2: at 320 px with 200% text the number and its unit must stay on one line, so they are
