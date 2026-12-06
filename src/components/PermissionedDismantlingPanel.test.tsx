@@ -795,3 +795,21 @@ it('keeps the request retry open after an unknown outcome while a pursuit emerge
   await waitFor(() => expect(sent('proposePermissionedDismantling')).toHaveLength(2));
   expect(sent('proposePermissionedDismantling')[1]).toEqual(sent('proposePermissionedDismantling')[0]);
 });
+
+// #679 round 13 (R1012-N2): revoking a consent only withdraws a request, so the server allows it
+// during a pursuit emergency pause and the console keeps Revoke open.
+it('keeps revoking a consent open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, handlers) => {
+    handlers.onInbox({ ...macawInbox, status: 'consented', consentId: 'macaw-consent' });
+    return vi.fn();
+  });
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
+    currentPlayerUid="recycler" />);
+
+  const revoke = screen.getByRole('button', { name: 'Revoke consent' });
+  expect(revoke).toBeEnabled();
+  await user.click(revoke);
+  await waitFor(() => expect(sent('revokePermissionedDismantlingConsent')).toHaveLength(1));
+});
