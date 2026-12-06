@@ -793,6 +793,34 @@ it('#645: names each observed Wolf by name, role and printed loyalty card, never
   expect(actor).not.toHaveTextContent(/wolf-player|cult-gone|wolf-agent|wolf-cult/);
 });
 
+it('#645: names each automatic procedure receipt actor by name and role, or facilitator console, never by uid', async () => {
+  const { subscribeGmActionAuditDetails } = await import('@/lib/firestore');
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'player-alice', sessionId: 's1', role: 'player', displayName: 'Alice',
+      assignedRoleId: 'dione-engineer', seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  const detail = { revision: 2, choice: {}, result: {}, createdAt: '2026-11-14T12:00:00.000Z' };
+  vi.mocked(subscribeGmActionAuditDetails).mockImplementation((_sessionId, onDetails) => {
+    onDetails([
+      { ...detail, requestId: 'repair-1', action: 'blacksmith-repair', actorUid: 'player-alice', resolutionSource: 'server-rules' },
+      { ...detail, requestId: 'click-1', action: 'ship-unrest-adjustment', actorUid: 'u1', resolutionSource: 'facilitator' },
+      { ...detail, requestId: 'repair-2', action: 'blacksmith-repair', actorUid: 'left-the-game', resolutionSource: 'server-rules' },
+    ] as never);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const receipts = await screen.findByRole('region', { name: 'Automatic procedure receipts' });
+  await waitFor(() => expect(within(receipts).getByRole('article', { name: /repair-1/ }))
+    .toHaveTextContent('actor Alice (Dione Engineer)'));
+  expect(within(receipts).getByRole('article', { name: /click-1/ })).toHaveTextContent('actor facilitator // Bridge laptop');
+  expect(within(receipts).getByRole('article', { name: /repair-2/ })).toHaveTextContent('actor another crew member');
+  expect(receipts).not.toHaveTextContent(/player-alice|left-the-game|actor u1/);
+});
+
 it('shows the latest Wolf clue only in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
   vi.mocked(subscribeGmWolfClueDisclosure).mockImplementation((_sessionId, onDisclosure) => {
