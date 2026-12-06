@@ -1189,6 +1189,21 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       wolfAgentRecipients.some((entry) => entry.uid === current) ? current : currentAgent);
   }, [wolfAgentRecipients]);
 
+  // #645: a re-send (after this deploy, a re-role or a mutiny) repeats the delivered facts, so each
+  // newly delivered revision fills the fields the facilitator has left empty once; a restored draft
+  // or their own typing is kept.
+  const filledWolfCultRevision = useRef<number | null>(null);
+  useEffect(() => {
+    if (!gmWolfCultIntelligence || filledWolfCultRevision.current === gmWolfCultIntelligence.revision) return;
+    filledWolfCultRevision.current = gmWolfCultIntelligence.revision;
+    setWolfCultFortressCoordinate((current) => current || gmWolfCultIntelligence.fortressCoordinate);
+    setWolfCultSuppliesCoordinate((current) => current || gmWolfCultIntelligence.suppliesCoordinate);
+    setWolfCultCodeWord((current) => current.trim() ? current : gmWolfCultIntelligence.codeWord);
+    if (wolfAgentRecipients.some((entry) => entry.uid === gmWolfCultIntelligence.agentUid)) {
+      setWolfCultAgentUid(gmWolfCultIntelligence.agentUid);
+    }
+  }, [gmWolfCultIntelligence, wolfAgentRecipients]);
+
   useEffect(() => {
     setWolfConsoleActorUid((current) =>
       wolfConsoleRecipients.some((entry) => entry.uid === current)
@@ -5357,7 +5372,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     disabled={endgameEvaluation || wolfCultIntelMutation}
                     onChange={(event) => setWolfCultAgentUid(event.target.value)}
                   >
-                    {wolfAgentRecipients.map((entry) => <option key={entry.uid} value={entry.uid}>{entry.uid}</option>)}
+                    {wolfAgentRecipients.map((entry) => <option key={entry.uid} value={entry.uid}>{playerName(entry.uid)}</option>)}
                   </select>
                   <label htmlFor="wolf-cult-code-word">Code word</label>
                   <input
@@ -5377,9 +5392,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   </button>
                   <p className="gm-player-roster__note" role="status" aria-live="polite">
                     {wolfCultIntelMessage ?? (gmWolfCultIntelligence
-                      ? `Current delivery // revision ${gmWolfCultIntelligence.revision} // ${gmWolfCultIntelligence.recipientUid}`
+                      ? `Current delivery // revision ${gmWolfCultIntelligence.revision} // ${playerName(gmWolfCultIntelligence.recipientUid)}`
                       : 'No Wolf Cult intelligence has been delivered.')}
                   </p>
+                  {gmWolfCultIntelligence && (
+                    <div className="gm-wolf-cult-intelligence__delivered" role="group" aria-label="Delivered Wolf intel">
+                      <p>Active Wolf fortress // {gmWolfCultIntelligence.fortressCoordinate}</p>
+                      <p>Abandoned supplies // {gmWolfCultIntelligence.suppliesCoordinate}</p>
+                      <p>Other Wolf agent // {playerName(gmWolfCultIntelligence.agentUid)}</p>
+                      <p>Code word // {gmWolfCultIntelligence.codeWord}</p>
+                    </div>
+                  )}
                 </div>
               )}
             </section>

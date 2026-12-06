@@ -8008,6 +8008,20 @@ body {
   font: 16px/1.4 var(--cic-mono);
 }
 
+/* Ticket 645: the delivered facts the facilitator re-sends, one per line under the status line; a long name
+   or code word wraps on a phone. */
+.gm-wolf-cult-intelligence__delivered {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--cic-ink);
+  font: 0.875rem/1.45 var(--cic-mono);
+}
+
+.gm-wolf-cult-intelligence__delivered p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .gm-wolf-cult-intelligence__form button {
   min-height: 44px;
   width: fit-content;
