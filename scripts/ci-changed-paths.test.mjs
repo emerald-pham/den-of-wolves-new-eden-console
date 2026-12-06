@@ -109,6 +109,20 @@ test('uses origin/main merge-base when a force-push before commit cannot be fetc
   ]);
 });
 
+test('falls back to the origin/main merge-base when an absent before commit is not the one the fetch can find', () => {
+  // The shared fixture's own fetch: it succeeds only for FETCHED, so this before commit stays missing.
+  const missing = 'f'.repeat(40);
+  const { calls, result } = fixture({ pushBeforeSha: missing });
+  assert.deepEqual(result.paths, ['src/example.ts']);
+  assert.equal(result.source, 'merge-base');
+  assert.deepEqual(calls, [
+    ['exists', missing],
+    ['fetch', missing],
+    ['merge-base', 'origin/main', HEAD],
+    ['diff', MERGE_BASE, HEAD],
+  ]);
+});
+
 test('uses a full-gate sentinel when neither before nor merge-base is available', () => {
   const { calls, result } = fixture({
     revisionExists: () => false,
