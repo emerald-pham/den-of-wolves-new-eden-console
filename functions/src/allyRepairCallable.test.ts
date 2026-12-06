@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { callableRequest } from './testing/requests';
 import { coordinationWindowCases } from './testing/coordinationWindowCases';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -384,6 +385,13 @@ it('advances the vessel action revision of the Ally host only (#623)', async () 
 });
 
 coordinationWindowCases({
+  name: 'Ally repair', mock,
+  run: (data, uid) => repairConsolesFromAlly.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #679 round 11: the pursuit emergency pause refuses a new request as every other crew action does.
+pursuitEmergencyPauseCases({
   name: 'Ally repair', mock,
   run: (data, uid) => repairConsolesFromAlly.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },

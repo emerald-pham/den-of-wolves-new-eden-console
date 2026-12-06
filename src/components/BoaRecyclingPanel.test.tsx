@@ -8,6 +8,7 @@ import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import { acceptCallableSessionAuthority } from '@/lib/sessionSnapshotAuthority';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import BoaRecyclingPanel from './BoaRecyclingPanel';
@@ -347,6 +348,21 @@ it('closes a Boa exchange with its reason once the held Coordination window has 
 
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   expect(within(panel).getByText('Boa recycling is available during a live Coordination Phase.')).toBeVisible();
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
+  const submit = within(panel).getByRole('button', { name: 'Recycle 6 Water for 1 Scrap' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses this callable before
+// the Coordination window is read, so the console closes with the server's line beside it.
+it('closes a Boa exchange with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  renderBoa();
+
+  const panel = screen.getByRole('region', { name: 'Boa recycling' });
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
   fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
   const submit = within(panel).getByRole('button', { name: 'Recycle 6 Water for 1 Scrap' });
   expect(submit).toBeDisabled();

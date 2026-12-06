@@ -4,6 +4,7 @@ import type { CallableRequest } from 'firebase-functions/v2/https';
 import type { ShipResourceInventory } from './resources';
 import { advanceSmallShipMaintenance, emptySmallShipState, type SmallShipMaintenanceInput } from './smallShip';
 import { coordinationWindowCases } from './testing/coordinationWindowCases';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -393,6 +394,13 @@ it('advances the vessel action revision of the Gorgoneion host only (#623)', asy
 });
 
 coordinationWindowCases({
+  name: 'Gorgoneion Repair Drones', mock,
+  run: (data, uid) => repairGorgoneionWithDrones.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #679 round 11: the pursuit emergency pause refuses a new request as every other crew action does.
+pursuitEmergencyPauseCases({
   name: 'Gorgoneion Repair Drones', mock,
   run: (data, uid) => repairGorgoneionWithDrones.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },

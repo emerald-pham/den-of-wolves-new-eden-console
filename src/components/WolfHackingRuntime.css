@@ -1,10 +1,17 @@
+/* The alert sits below the app header, but never so low that its box runs
+   past the bottom of the screen: with 200% text the header can be taller than
+   a phone or short-landscape screen, and a fixed box below it would be out of
+   reach (ticket 681). */
 .wolf-hacking-alert {
+  --wolf-alert-header-clearance: calc(env(safe-area-inset-top) + var(--app-header-height, 4.25rem) + 0.65rem);
+  --wolf-alert-max-height: min(44dvh, 28rem);
   position: fixed;
   z-index: 20;
-  inset-block-start: calc(env(safe-area-inset-top) + var(--app-header-height, 4.25rem) + 0.65rem);
+  inset-block-start: min(var(--wolf-alert-header-clearance),
+    calc(100dvh - var(--wolf-alert-max-height) - max(0.75rem, env(safe-area-inset-bottom))));
   inset-inline-end: max(0.75rem, env(safe-area-inset-right));
   width: min(34rem, calc(100vw - 1.5rem));
-  max-height: min(44dvh, 28rem);
+  max-height: var(--wolf-alert-max-height);
   overflow: auto;
   padding: 1rem 1.1rem 1.1rem;
   border: 1px solid var(--cic-amber);
@@ -23,6 +30,7 @@
 
 .wolf-hacking-alert__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
@@ -80,7 +88,7 @@
   .wolf-hacking-alert {
     inset-inline: max(0.5rem, env(safe-area-inset-left));
     width: auto;
-    max-height: min(52dvh, 25rem);
+    --wolf-alert-max-height: min(52dvh, 25rem);
     padding: 0.8rem;
     font-size: 0.75rem;
   }
@@ -92,8 +100,8 @@
 
 @media (max-height: 32rem) and (orientation: landscape) {
   .wolf-hacking-alert {
-    inset-block-start: calc(env(safe-area-inset-top) + var(--app-header-height, 3rem) + 0.35rem);
-    max-height: min(45dvh, 15rem);
+    --wolf-alert-header-clearance: calc(env(safe-area-inset-top) + var(--app-header-height, 3rem) + 0.35rem);
+    --wolf-alert-max-height: min(45dvh, 15rem);
     padding: 0.55rem 0.75rem;
   }
 
