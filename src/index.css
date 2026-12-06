@@ -6647,7 +6647,6 @@ body {
   text-transform: uppercase;
 }
 
-.aegis-doctrine > p,
 .aegis-craft dd {
   margin: 0.5rem 0 0;
   color: var(--cic-muted);
@@ -6656,6 +6655,15 @@ body {
 }
 
 .aegis-system > p {
+  margin: 0.5rem 0 0;
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+/* Ticket 617: the Combat doctrine cards' rules are System rules, so they read as the ship
+   systems' rules above do, in 0.875rem bone-white ink. */
+.aegis-doctrine > p {
   margin: 0.5rem 0 0;
   color: var(--cic-ink);
   font-size: 0.875rem;
