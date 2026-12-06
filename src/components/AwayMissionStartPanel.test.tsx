@@ -684,7 +684,7 @@ it('names participants, the source ship, carriers and the recorder without uids,
   const receipt = screen.getByRole('region', { name: /mission start receipts/i });
   expect(receipt).toHaveTextContent('Mission Leader Alice (AEGIS Wing Commander) // started');
   expect(receipt.querySelectorAll('dd')[1]).toHaveTextContent('participants Alice (AEGIS Wing Commander)');
-  expect(receipt).toHaveTextContent('Available carriersStarlight');
+  expect(receipt).toHaveTextContent('Available carriersI.C.S.S. Starlight');
   expect(receipt).toHaveTextContent('Recorded byMorgan // bridge // request request-1');
   expect(panel.textContent).not.toMatch(raw);
   for (const option of panel.querySelectorAll('option')) expect(option.textContent).not.toMatch(raw);
