@@ -1,4 +1,5 @@
 import { phaseForSession } from './turnPhase';
+import { sessionServerNow } from './useServerClock';
 import type { GameSession } from '@/types/game';
 
 const MAINTENANCE_OVERDUE_MS = 5 * 60_000;
@@ -17,7 +18,7 @@ function earlier(left: number | undefined, right: number): number {
  */
 export function nextGmClockUpdate(
   session: GmClockSession | null | undefined,
-  now = Date.now(),
+  now = sessionServerNow(),
   additionalUpdates: readonly number[] = [],
 ): number | undefined {
   let next: number | undefined;

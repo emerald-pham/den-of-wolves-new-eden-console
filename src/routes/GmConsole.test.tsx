@@ -764,6 +764,48 @@ it('wakes the console sabotage controls at eligibility and expiry boundaries', a
   }
 });
 
+// #617 round 3 (617-A1 extension, 0.5.99): the facilitator console's clock reads the session's
+// server-time floor. The session root was last written by the server 4 s after this device's clock,
+// so the observation has 6 s left, not 10; the server still decides when the visit is eligible.
+it('counts the Wolf console observation from the server-time floor when this device clock runs behind', async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.setSystemTime(now);
+    useSessionStore.getState().setSession({
+      ...useSessionStore.getState().session!,
+      updatedAt: new Date(now + 4_000).toISOString(),
+      phase: 'active', currentTurn: 2, activeVesselIds: ['aegis', 'dione'],
+      shipDamage: { dione: { damagedSystemIds: ['storage'], destroyed: false } },
+    });
+    useSessionStore.getState().setGmInstance(local);
+    useSessionStore.getState().setGmLoyaltyCensus({
+      revision: 4,
+      entries: [{ uid: 'wolf-player', kind: 'wolf-agent', suspicion: 1 }],
+    });
+    vi.mocked(startWolfConsoleVisit).mockResolvedValue({
+      status: 'observing', type: 'wolf-console-visit', sessionId: 's1', visitId: 'visit-floor',
+      cycle: 2, actorUid: 'wolf-player', coverRoleId: 'dione-engineer', targetShipId: 'dione',
+      startedAt: new Date(now).toISOString(),
+      eligibleAt: new Date(now + 10_000).toISOString(),
+      expiresAt: new Date(now + 60_000).toISOString(),
+    });
+    streamInstances([local]);
+    renderConsole();
+
+    const panel = screen.getByRole('region', { name: 'Wolf console sabotage observation' });
+    fireEvent.change(within(panel).getByLabelText('Visited ship'), { target: { value: 'dione' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Start 10-second observation' }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(panel).toHaveTextContent('OBSERVING // 6 seconds remain');
+    await act(async () => { vi.advanceTimersByTime(6_000); });
+    expect(panel).toHaveTextContent('ELIGIBLE');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('#645: names each observed Wolf by name, role and printed loyalty card, never by uid or card id', async () => {
   useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
@@ -5970,6 +6012,30 @@ it('flags maintenance cycles that remain incomplete for five minutes', async () 
   streamInstances([local]);
   useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
+    maintenanceCycles: {
+      aegis: {
+        step: 3, revision: 3, results: {}, charges: [], refuelled: [],
+        startedAt: '2026-01-01T00:00:00.000Z',
+      },
+    },
+  });
+
+  renderConsole();
+
+  const alert = await screen.findByRole('alert', { name: /overdue maintenance/i });
+  expect(alert).toHaveTextContent(/aegis.*incomplete for 6 minutes/i);
+  vi.useRealTimers();
+});
+
+// #617 round 3: overdue maintenance is measured on the same floor. This device reads 4 minutes
+// after the cycle began, but the session root was last written at 6 minutes.
+it('flags overdue maintenance from the server-time floor when this device clock runs behind', async () => {
+  vi.setSystemTime('2026-01-01T00:04:00.000Z');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    updatedAt: '2026-01-01T00:06:00.000Z',
     maintenanceCycles: {
       aegis: {
         step: 3, revision: 3, results: {}, charges: [], refuelled: [],
