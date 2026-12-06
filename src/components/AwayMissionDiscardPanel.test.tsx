@@ -162,3 +162,41 @@ it('names the member\'s own part of the fleet on a private mission card instead 
   expect(panel).toHaveTextContent('Your part of the fleet: Shepherd // B // 6798 // cycle 4');
   expect(panel).not.toHaveTextContent(/fleet-\d|fleet group/i);
 });
+
+// #645 F2: a private mission card reads by its system and its Mission Leader by role,
+// never by the mission id or an account uid; the facilitator's readiness list likewise.
+it('heads a private mission card by its system and names the Mission Leader by role (#645)', () => {
+  const store = useSessionStore.getState();
+  store.setSession({ id: 's1', setupRevision: 1 } as never);
+  store.setMe({ uid: 'alice', sessionId: 's1', role: 'player' } as never);
+  store.setAwayMissionHandPointer({
+    sessionId: 's1', participantUid: 'alice', missionId: 'mission-arrival-fleet-2-B-3825', handId: 'hand-1',
+    phase: 'awaiting-card-selection', revision: 0, discarded: false,
+    groupId: 'fleet-2', chart: 'B', coordinate: '3825', siteCode: 'O', sourceCycle: 3,
+    participantCount: 2, missionLeaderUid: 'Xy7fLeaderUid', missionLeaderRoleId: 'dione-engineer',
+  });
+
+  render(<AwayMissionDiscardPanel />);
+
+  const card = screen.getByRole('article', { name: 'Private away mission card // system O' });
+  expect(within(card).getByRole('heading', { name: 'Mission // system O' })).toBeVisible();
+  expect(card).toHaveTextContent('Mission Leader // Dione Engineer');
+  expect(document.body.innerHTML).not.toMatch(/mission-arrival|Xy7fLeaderUid/);
+});
+
+it('lists the facilitator\'s missions awaiting discards by their systems, not their ids (#645)', () => {
+  const store = useSessionStore.getState();
+  store.setSession({ id: 's1', setupRevision: 1 } as never);
+  store.setMe({ uid: 'gm1', sessionId: 's1', role: 'gm' } as never);
+  store.setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm1' } as never);
+  store.setGmAwayMissionHandPointers([{
+    sessionId: 's1', participantUid: 'alice', missionId: 'mission-arrival-fleet-1-A-5143', handId: 'hand-1',
+    phase: 'awaiting-card-selection', revision: 0, discarded: false, siteCode: 'L', coordinate: '5143',
+  }]);
+
+  render(<AwayMissionDiscardPanel />);
+
+  const panel = screen.getByRole('region', { name: /away mission discard readiness/i });
+  expect(panel).toHaveTextContent('Mission // system L // 1 participant');
+  expect(panel.innerHTML).not.toMatch(/mission-arrival/);
+});
