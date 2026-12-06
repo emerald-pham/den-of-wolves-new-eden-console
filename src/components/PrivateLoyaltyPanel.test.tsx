@@ -322,7 +322,8 @@ it('shows a Press holder card with its private partner pointer when present', ()
   const panel = screen.getByRole('region', { name: /private loyalty card/i });
   expect(panel).toHaveTextContent('Fleet Loyalist');
   expect(panel).toHaveTextContent('Suspicion // 5');
-  expect(panel).toHaveTextContent('Partner assignment // press-partner-uid');
+  expect(panel).toHaveTextContent('Partner assignment // another crew member');
+  expect(panel).not.toHaveTextContent('press-partner-uid');
 });
 
 it('lets the Android holder voluntarily disclose proof and records the committed state', async () => {
