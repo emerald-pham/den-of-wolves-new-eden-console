@@ -13,7 +13,7 @@ it('shows authoritative source, actor, and time when the projection supplies the
 
   const attribution = screen.getByRole('region', { name: 'Decision attribution' });
   expect(attribution).toHaveTextContent('Decision source // Printed facilitator reference');
-  expect(attribution).toHaveTextContent('Decision actor // facilitator // gm-1');
+  expect(attribution).toHaveTextContent('Decision actor // facilitator');
   expect(attribution.querySelector('time')).toHaveAttribute('dateTime', '2026-01-01T00:00:00.000Z');
 });
 

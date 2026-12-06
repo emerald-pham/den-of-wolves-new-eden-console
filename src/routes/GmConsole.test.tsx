@@ -522,8 +522,8 @@ it('shows the facilitator-only loyalty census without exposing private card extr
   renderConsole();
 
   const census = screen.getByRole('region', { name: 'Private loyalty census' });
-  expect(census).toHaveTextContent('u2');
-  expect(census).toHaveTextContent('wolf-agent');
+  expect(census).toHaveTextContent('Crew member 1');
+  expect(census).toHaveTextContent('Wolf Agent');
   expect(census).toHaveTextContent('10');
   expect(census).not.toHaveTextContent(/brief|notes|link|proof/i);
 });
@@ -830,9 +830,9 @@ it('shows the complete Wolf action receipt only in the facilitator console', asy
 
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('COMMITTED // Cycle 3 // revision 1');
-  expect(receipt).toHaveTextContent('u2');
-  expect(receipt).toHaveTextContent('dione-engineer');
-  expect(receipt).toHaveTextContent('philia');
+  expect(receipt).toHaveTextContent('Actoranother crew member');
+  expect(receipt).toHaveTextContent('CoverDione Engineer');
+  expect(receipt).toHaveTextContent('CraftF.S. Philia');
   expect(receipt).toHaveTextContent('ACTIVE');
   expect(receipt).toHaveTextContent('Projection revision5');
   expect(receipt).toHaveTextContent('Requestwolf-supply-1');
@@ -916,7 +916,7 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   renderConsole();
 
   const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
-  expect(history).toHaveTextContent('Cycle 3 // u2 // dione-engineer');
+  expect(history).toHaveTextContent('Cycle 3 // another crew member // Dione Engineer');
   expect(history).toHaveTextContent('8 + 2 = 10; d6 6; total 16; Wolf activity with hint.');
   expect(history).toHaveTextContent('Point out the wolf activity, and give a hint.');
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
@@ -938,7 +938,7 @@ it('renders and saves facilitator notes and hydrates the hidden Wolf assignment'
   renderConsole();
 
   const census = await screen.findByRole('region', { name: 'Private loyalty census' });
-  expect(within(census).getByLabelText('Facilitator note for u2')).toHaveValue('Watch the transfer window');
+  expect(within(census).getByLabelText('Facilitator note for Crew member 1')).toHaveValue('Watch the transfer window');
   await user.click(within(census).getByRole('button', { name: 'Save note' }));
   expect(setFacilitatorCensusNote).toHaveBeenCalledWith('u2', 'Watch the transfer window');
   expect(await screen.findByRole('region', { name: 'Private Wolf assignment' })).toHaveTextContent('Admiral');
@@ -1031,7 +1031,7 @@ it('refills the census note form from an expired queued census note, without sen
   renderConsole();
 
   const census = await screen.findByRole('region', { name: 'Private loyalty census' });
-  await waitFor(() => expect(within(census).getByLabelText('Facilitator note for u2')).toHaveValue('Watch the transfer window'));
+  await waitFor(() => expect(within(census).getByLabelText('Facilitator note for Crew member 1')).toHaveValue('Watch the transfer window'));
   expect(readSessionDraft(facilitatorDraft('census-note:u2'), (value) => value)).toBeNull();
   expect(setFacilitatorCensusNote).not.toHaveBeenCalled();
 });
@@ -1303,7 +1303,7 @@ it('records a facilitator-attributed Civil Unrest response with grievance links 
   expect(within(panel).getByRole('textbox', { name: 'Facilitator-recorded President response' })).toHaveValue(responseA.presidentResponse);
   expect(within(panel).getByRole('textbox', { name: 'Facilitator-recorded Civil Unrest consequence' })).toHaveValue(responseA.consequence);
   expect(panel).toHaveTextContent('Decision source // Facilitator response on behalf of the President');
-  expect(panel).toHaveTextContent('Decision actor // facilitator // gm-1');
+  expect(panel).toHaveTextContent('Decision actor // facilitator');
   expect(panel).toHaveTextContent('Decision time //');
   await user.click(within(panel).getByRole('button', { name: 'Record private Civil Unrest resolution' }));
   await waitFor(() => expect(recordCivilUnrestResolution).toHaveBeenCalledWith(
@@ -1778,7 +1778,7 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   await user.keyboard('{Enter}');
   await waitFor(() => expect(setReplacementEligibility).toHaveBeenCalledWith('u2', 'dead', 0, 0));
   expect(within(panel).getByRole('region', { name: 'Decision attribution' })).toHaveTextContent(
-    'Decision actor // facilitator // u1',
+    'Decision actor // facilitator // Bridge laptop',
   );
   expect(within(panel).getByRole('region', { name: 'Decision attribution' })).toHaveTextContent(
     'Decision time // 9/20/2026',
@@ -3872,7 +3872,7 @@ it('shows the pursuit failure outcome and freezes cycle and setup mutations', as
   expect(setupControls().getByRole('button', { name: /disable capybara/i })).toBeDisabled();
   expect(setupControls().getByRole('button', { name: /disable dione/i })).toBeDisabled();
   const census = screen.getByRole('region', { name: /private loyalty census/i });
-  expect(within(census).getByLabelText(/facilitator note for u2/i)).toBeDisabled();
+  expect(within(census).getByLabelText(/facilitator note for crew member 1/i)).toBeDisabled();
   expect(within(census).getAllByRole('button', { name: /save note/i })[0]).toBeDisabled();
   const cultIntel = screen.getByRole('region', { name: /wolf cult intelligence delivery/i });
   expect(within(cultIntel).getByLabelText(/active wolf fortress coordinate/i)).toBeDisabled();
@@ -5520,7 +5520,7 @@ describe('#620 review 8: the escape record repair preview and record', () => {
       'Escape record repaired in Cycle 3 // returned to the escape choice for the Dione. ' +
       'Replaced record: {"status":"pending","revision":"two"}');
     expect(within(panel).getByRole('region', { name: 'Decision attribution' }))
-      .toHaveTextContent('Decision actor // facilitator // gm-2');
+      .toHaveTextContent('Decision actor // facilitator');
     expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
   });
 });
