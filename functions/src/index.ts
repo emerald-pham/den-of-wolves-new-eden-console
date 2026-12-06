@@ -854,7 +854,7 @@ import {
   requireWolfConsoleVisitWindow,
   resolveWolfConsoleSabotage as resolveWolfConsoleSabotageTarget,
 } from './wolfConsoleSabotage';
-import { resolveWolfSuspicionClue } from './wolfSuspicionClue';
+import { WOLF_CLUE_TIERS, resolveWolfSuspicionClue, wolfClueTierForTotal } from './wolfSuspicionClue';
 import {
   authorizeRefineryFighterBayLaunch,
   type RefineryFighterBayAttackAuthority,
@@ -40153,15 +40153,10 @@ function isPendingWolfHackingAlert(
     'type', 'state', 'alertId', 'sessionId', 'requestId', 'action', 'source', 'cycle',
     'actorUid', 'actorRoleId', 'auditId', 'revision', 'clueTier', 'clueInstruction', 'createdAt',
   ];
-  const clueInstructions: Readonly<Record<string, string>> = {
-    none: 'Nothing.',
-    'natural-change': 'Point the change out to someone, framed as natural or accidental.',
-    'wolf-activity': 'Point out the wolf activity to someone.',
-    'wolf-activity-hint': 'Point out the wolf activity, and give a hint.',
-    'strong-hint': 'Give someone a strong hint.',
-    'traitor-name': "Give someone the traitor's name.",
-  };
-  if (clueInstructions[value.clueTier as string] !== value.clueInstruction) return false;
+  // A stored alert keeps the clue sentence of the release that wrote it, so
+  // only its band and shape are checked here; the history must repeat it.
+  if (!(WOLF_CLUE_TIERS as readonly string[]).includes(value.clueTier as string) ||
+      (value.clueInstruction as string).length > 160) return false;
   const actionKeys = value.action === 'sabotage-console'
     ? [
         'visitId', 'targetShipId', 'targetSystemId', 'targetSystemName', 'mode',
@@ -40220,13 +40215,8 @@ function pendingHackingAlertMatchesHistory(
   const expectedIncrement = alert.action === 'sabotage-console'
     ? alert.mode === 'chosen' ? 4 : 2
     : 2;
-  const expectedClue = Number.isSafeInteger(total)
-    ? (total as number) <= 6 ? ['none', 'Nothing.']
-      : (total as number) <= 11 ? ['natural-change', 'Point the change out to someone, framed as natural or accidental.']
-        : (total as number) <= 15 ? ['wolf-activity', 'Point out the wolf activity to someone.']
-          : (total as number) <= 19 ? ['wolf-activity-hint', 'Point out the wolf activity, and give a hint.']
-            : (total as number) <= 23 ? ['strong-hint', 'Give someone a strong hint.']
-              : ['traitor-name', "Give someone the traitor's name."]
+  const expectedClueTier = Number.isSafeInteger(total)
+    ? wolfClueTierForTotal(total as number)
     : null;
   if (!history.exists || !isRecord(storedHistory) ||
       Object.keys(storedHistory).some((key) => !historyKeys.includes(key)) ||
@@ -40245,8 +40235,7 @@ function pendingHackingAlertMatchesHistory(
       !Number.isSafeInteger(roll) || (roll as number) < 1 || (roll as number) > 6 ||
       !Number.isSafeInteger(total) ||
       (total as number) !== (newSuspicion as number) + (roll as number) ||
-      !expectedClue || expectedClue[0] !== alert.clueTier ||
-      expectedClue[1] !== alert.clueInstruction) return false;
+      !expectedClueTier || expectedClueTier !== alert.clueTier) return false;
   if (alert.action === 'sabotage-console') {
     return history.get('visitId') === alert.visitId &&
       history.get('targetShipId') === alert.targetShipId &&
