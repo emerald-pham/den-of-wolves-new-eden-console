@@ -463,3 +463,34 @@ it('explains that a replacement build waits while a Wolf attack holds the wings 
   )).toBeVisible();
   expect(build).toBeDisabled();
 });
+
+// #617 round 4: a player's Team action closes with the Team deadline on the server clock (#679),
+// though the airspace stays restricted until it lifts. The console counts it on the session's
+// server-time floor and says why beside the control.
+function endTeamTimeOnTheServerFloor() {
+  const now = Date.now();
+  const current = useSessionStore.getState().session;
+  if (!current?.turnPhase) throw new Error('Expected a session with a phase clock.');
+  // This device still reads 30 s of Team time; the server last wrote the session 90 s ahead.
+  act(() => useSessionStore.getState().setSession({
+    ...current,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: { ...current.turnPhase!, teamPhaseEndsAt: new Date(now + 30_000).toISOString() },
+  }));
+}
+
+it('closes a fighter build when Team time ends on the server-time floor, before the airspace lifts (#617)', () => {
+  stageWingConstruction();
+  endTeamTimeOnTheServerFloor();
+  const alpha = renderWingCard();
+  expect(within(alpha).getByRole('button', { name: /build 1 fighter/i })).toBeDisabled();
+  expect(within(alpha).getByText('Build unavailable // Team time ended; fighter builds are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.')).toBeVisible();
+});
+
+it('closes the fighter-wing exchange when Team time ends on the server-time floor (#617)', () => {
+  stageWingExchange();
+  endTeamTimeOnTheServerFloor();
+  const panel = renderExchange();
+  expect(within(panel).getByRole('button', { name: 'Move 1 fighter from Alpha to Bravo' })).toBeDisabled();
+  expect(within(panel).getByText('Exchange unavailable // Team time ended; fighter-wing exchanges are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.')).toBeVisible();
+});

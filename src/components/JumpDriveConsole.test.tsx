@@ -727,3 +727,33 @@ it('counts the integrity lockout from the server-time floor when this device clo
     vi.useRealTimers();
   }
 });
+
+// #617 round 4: an ordinary player jump closes with the Coordination window on the server clock
+// (#679), though the airspace stays lifted until the cycle advances. The console counts it on the
+// session's server-time floor and says why beside the launch control.
+it('closes an ordinary jump with the Coordination window on the server-time floor and says why (#617)', async () => {
+  const user = userEvent.setup();
+  const now = Date.now();
+  // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  useSessionStore.setState({
+    session: {
+      id: 's1', currentTurn: 3, updatedAt: new Date(now + 90_000).toISOString(),
+      turnPhase: {
+        turn: 3, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+        openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      },
+    } as never,
+    me: { uid: 'captain-1', sessionId: 's1', role: 'player' } as never,
+  });
+  renderConsole();
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+  const launch = screen.getByRole('button', { name: /jump to 1000/i });
+  expect(launch).toBeDisabled();
+  expect(launch).toHaveAccessibleDescription(
+    /Coordination window closed \/\/ Jumps are only available during Coordination Phase\. Wait for the next cycle\./,
+  );
+  expect(screen.getByText('Coordination window closed // Jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+});

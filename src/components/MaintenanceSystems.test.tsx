@@ -879,3 +879,42 @@ it('shows normalised copy instead of the server text when a maintenance step is 
   expect(await screen.findByText('This command is not available to the current station.')).toBeVisible();
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+// #617 round 4: a player's Team action closes with the Team deadline on the server clock (#679).
+// During a Coordination Wolf attack the airspace stays restricted, so the stored airspace alone
+// would leave these controls open. The console counts the deadline on the session's server-time
+// floor and says why beside the controls.
+function coordinationWolfAttackSession(overrides: Partial<GameSession> = {}): GameSession {
+  const now = Date.now();
+  // This device still reads 30 s of Team time; the server last wrote the session 90 s ahead.
+  return {
+    ...session,
+    currentTurn: 1,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: new Date(now + 30_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+    ...overrides,
+  };
+}
+
+it('closes the maintenance steps when Team time ends on the server-time floor during a Wolf attack (#617)', () => {
+  useSessionStore.setState({ session: coordinationWolfAttackSession({
+    maintenanceCycles: { aegis: { step: 1, revision: 1, turn: 1, results: {}, charges: [], refuelled: [] } },
+  }) });
+  render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
+  expect(screen.getByRole('button', { name: 'Check storage' })).toBeDisabled();
+  expect(screen.getByText('Team time ended // Maintenance is only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+});
+
+it('closes the Dione VIP draw when Team time ends on the server-time floor during a Wolf attack (#617)', async () => {
+  useSessionStore.setState({ session: coordinationWolfAttackSession({
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
+    maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+  }) });
+  render(<DioneVipCards shipId="dione" cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }} damaged={false} />);
+  expect(await screen.findByRole('button', { name: 'Draw private VIP card' })).toBeDisabled();
+  expect(screen.getByText('Team time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+});

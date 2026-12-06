@@ -198,3 +198,24 @@ describe('Deep Nebula long-jump panel', () => {
     expect(help).toHaveTextContent('Scout enough and every ship gets through.');
   });
 });
+
+// #617 round 4: an ordinary player's long jump closes with the Coordination window on the server
+// clock (#679), though the airspace stays lifted until the cycle advances. The console counts it
+// on the session's server-time floor and says why beside the control.
+it('closes the long jump with the Coordination window on the server-time floor and says why (#617)', async () => {
+  const now = Date.now();
+  // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  install(admiral, {
+    ...session,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: {
+      ...session.turnPhase!,
+      teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+    },
+  } as GameSession);
+  render(<NebulaJumpPanel />);
+  expect(await screen.findByRole('button', { name: /attempt aegis long jump/i })).toBeDisabled();
+  expect(screen.getByText('Coordination window closed // Long jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+  expect(attempts()).toEqual([]);
+});

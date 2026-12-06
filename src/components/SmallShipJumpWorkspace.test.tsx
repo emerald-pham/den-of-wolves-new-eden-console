@@ -227,6 +227,29 @@ describe('Small Ship Jump Drive workspace', () => {
   });
 
   // A client guard's copy reaches the player word for word, so each one says what to do next.
+  // #617 round 4: a small-craft jump closes with the Coordination window on the server clock
+  // (#679), though the airspace stays lifted until the cycle advances. The console counts it on
+  // the session's server-time floor and says why beside the control.
+  it('closes the jump with the Coordination window on the server-time floor and says why (#617)', async () => {
+    const user = userEvent.setup();
+    const now = Date.now();
+    // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+    useSessionStore.getState().setSession({
+      ...session,
+      updatedAt: new Date(now + 90_000).toISOString(),
+      turnPhase: {
+        ...session.turnPhase!,
+        teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+        openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+      },
+    });
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Known destination' }), '5143');
+    expect(screen.getByRole('button', { name: 'Execute jump' })).toBeDisabled();
+    expect(screen.getByText('Coordination window closed // Small-craft jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+    expect(jumps()).toEqual([]);
+  });
+
   it('tells a player whose Captain replacement is still pending how to reach the Jump Drive (#540)', async () => {
     installCaptain({ replacementStatus: 'awaiting-re-role' });
     render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
