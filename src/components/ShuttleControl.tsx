@@ -52,6 +52,7 @@ import {
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import { useSessionServerClock } from '@/lib/useServerClock';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -260,6 +261,7 @@ export default function ShuttleControl({ control }: Props) {
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const resumeGeneration = useResumeGeneration();
   const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
+  const serverNow = useSessionServerClock();
   const [players, setPlayers] = useState<readonly Player[]>([]);
   // #624: the GM-only full roster, null until a server roster (which always
   // carries the facilitator's own record) has arrived.
@@ -647,7 +649,8 @@ export default function ShuttleControl({ control }: Props) {
     if (!Number.isFinite(arrivesAt)) return;
     let timer: number | undefined;
     const checkArrivalTime = () => {
-      const remaining = arrivesAt - Date.now();
+      // The same server-time floor as the attack deadline (617-A1); the server decides the arrival.
+      const remaining = arrivesAt - serverNow();
       if (remaining <= 0) {
         if (currentArrivalKeyRef.current === currentArrivalKey &&
             isCurrentSessionAuthority(checkpoint)) setArrivalReadyKey(currentArrivalKey);
@@ -660,7 +663,7 @@ export default function ShuttleControl({ control }: Props) {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [canRequestDeparture, connection, control.shuttleId, currentArrivalKey,
-    me.uid, session.id, snapshotFreshness, transit]);
+    me.uid, serverNow, session.id, snapshotFreshness, transit]);
   useEffect(() => {
     if (!arrivalReady || !transit || !canRequestDeparture ||
         transit.holderUid !== me.uid || arrivalComplete || busy) return;

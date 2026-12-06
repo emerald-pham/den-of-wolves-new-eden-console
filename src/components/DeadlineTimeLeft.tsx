@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEADLINE_REACHED_TEXT, deadlineTimeLeft, serverNowAtLeast, type ServerTimeReference } from '@/lib/deadlineTimeLeft';
+import { DEADLINE_REACHED_TEXT, deadlineTimeLeft } from '@/lib/deadlineTimeLeft';
+import { useServerClock } from '@/lib/useServerClock';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { TurnTimerPause } from '@/types/game';
@@ -28,21 +29,16 @@ function useDeadlineTimeLeft(deadlineAt: string, serverTime?: string): string | 
     const phase = phaseForSession(state.session);
     return phase?.timerPause ? phase.openAirspaceEndsAt : undefined;
   });
-  const [reference, setReference] = useState<ServerTimeReference | undefined>(() =>
-    serverTime ? { serverTime, receivedAtMs: Date.now() } : undefined);
-  useEffect(() => {
-    setReference((current) => current?.serverTime === serverTime ? current
-      : serverTime ? { serverTime, receivedAtMs: Date.now() } : undefined);
-  }, [serverTime]);
+  const serverNow = useServerClock(serverTime);
   const read = useCallback(() => deadlineTimeLeft(
     deadlineAt,
-    serverNowAtLeast(Date.now(), reference),
+    serverNow(),
     holdReason === null ? undefined : {
       ...(holdReason === 'emergency' ? {} : { reason: holdReason }),
       ...(typeof holdPausedAt === 'string' ? { pausedAt: holdPausedAt } : {}),
       ...(heldWindowEndsAt === undefined ? {} : { windowEndsAt: heldWindowEndsAt }),
     },
-  ), [deadlineAt, reference, holdReason, holdPausedAt, heldWindowEndsAt]);
+  ), [deadlineAt, serverNow, holdReason, holdPausedAt, heldWindowEndsAt]);
   const [text, setText] = useState(read);
 
   useEffect(() => {
