@@ -49,10 +49,15 @@ export function emulatorSocketInventory(dir = tmpdir(), { now = Date.now(), minA
   return { total: sockets.length, stale: sockets.filter((socket) => now - socket.mtimeMs >= minAgeMs).length };
 }
 
-/** Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer. */
-export function listOpenSocketPaths() {
-  const output = execFileSync('lsof', ['-n', '-P', '-U', '-F', 'n'],
+/** The `lsof -n -P -U -F n` listing of open Unix sockets. Throws when lsof cannot answer. */
+function runLsofUnixSockets() {
+  return execFileSync('lsof', ['-n', '-P', '-U', '-F', 'n'],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+/** Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer. */
+export function listOpenSocketPaths(runLsof = runLsofUnixSockets) {
+  const output = runLsof();
   return new Set(output.split('\n').filter((line) => line.startsWith('n/')).map((line) => line.slice(1)));
 }
 
