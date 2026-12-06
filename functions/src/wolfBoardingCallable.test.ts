@@ -5,6 +5,7 @@ import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
 import { SHIP_DAMAGE_DECKS } from './shipDamage';
 import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
+import { craftStartingManifestForSetup } from './craftOwnership';
 
 type Fields = Record<string, unknown>;
 const testState = vi.hoisted(() => {
@@ -61,6 +62,8 @@ import {
   advanceWolfAttackLifecycle,
   commitWolfBoardingDefenceChoice,
   commitWolfBoardingSpecialChoice,
+  getBoardingSecurityTeamLocations,
+  getWolfBoardingDefenceChoice,
   getWolfBoardingSpecialChoice,
   syncWolfAttackAudienceProjection,
   transferShuttleControlCommand,
@@ -2216,5 +2219,199 @@ describe('the Wolf Cult card follows an agent killed in a boarding', () => {
 
     expect([...testState.documents]).toEqual(saved);
     expect(cardWrites()).toEqual([]);
+  });
+});
+
+// #596 (596-A4..A7): a ship's boarding defence may use the Security Teams carried by a craft docked at it. The
+// crew chooses how many from each holder, the server deducts them from that holder in the commit transaction,
+// and losses come back off the holder whose team died. The crew's offer is the facilitator's own count.
+describe('#596 Security Teams of craft docked at the boarded ship', () => {
+  const roles = ['admiral', 'executive-officer', 'dione-engineer', 'icebreaker-captain', 'quellon-captain',
+    'shepherd-captain', 'refinery-124-captain'];
+  const manifestPath = `${sessionPath}/craftOwnership/manifest`;
+  const cargo = (shuttleId: string) => ((fields(sessionPath).shuttleCargo as Record<string, Fields>)[shuttleId] ?? {});
+  const shipTeams = (shipId: string) => ((fields(sessionPath).shipResources as Record<string, Fields>)[shipId])!.securityTeams;
+  /** AEGIS 4 teams, Dione 2; the Philia carries 3 and is docked at `philiaHost`; the Pallas stays at AEGIS. */
+  function dockedCraftFixture(philiaHost: 'aegis' | 'dione' = 'aegis') {
+    completeBoardingFixture();
+    const start = initialShuttleDockingsForRoles(roles);
+    const visits = [...initialShuttleVisitsForDockings(start), ...philiaHost === 'aegis' ? [
+      { id: 'philia-departed-dione', shuttleId: 'philia', shipId: 'dione', action: 'departed', occurredAt: '2026-10-03T11:00:00.000Z' },
+      { id: 'philia-docked-aegis', shuttleId: 'philia', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T11:00:01.000Z' },
+    ] : []];
+    patch(sessionPath, {
+      activeRoleIds: roles,
+      shipResources: { aegis: { securityTeams: 4 }, dione: { securityTeams: 2 }, icebreaker: { securityTeams: 0 },
+        quellon: { securityTeams: 0 }, shepherd: { securityTeams: 0 }, 'refinery-124': { securityTeams: 0 } },
+      shuttleDockings: start.map((docking) => docking.shuttleId === 'philia'
+        ? { ...docking, shipId: philiaHost, dockedAt: '2026-10-03T11:00:01.000Z' } : docking),
+      shuttleVisitLog: visits,
+      shuttleCargo: { philia: { securityTeams: 3, food: 1 } },
+    });
+    put(manifestPath, { vesselMode: 'none', startingCraft: craftStartingManifestForSetup(roles, 'none', start) });
+    put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
+    put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
+  }
+  function seatDioneCrew() {
+    put(`${sessionPath}/players/dione-1`, { uid: 'dione-1', role: 'player', connected: true,
+      assignedRoleId: 'dione-engineer', activeConsoleRoleId: 'dione-engineer', fleetGroupId: 'fleet-1' });
+    const groupPath = `${sessionPath}/fleetGroups/fleet-1`;
+    patch(groupPath, { vesselIds: ['aegis', 'dione'], memberUids: [...fields(groupPath).memberUids as string[], 'dione-1'],
+      memberShipIds: { ...fields(groupPath).memberShipIds as Fields, 'dione-1': 'dione' } });
+    patch(sessionPath, { shuttleControl: { ...fields(sessionPath).shuttleControl as Fields,
+      philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'dione-1', holderUid: 'dione-1', revision: 0 } } });
+  }
+  const defencePayload = (extra: Fields = {}) => ({ sessionId: 's1', requestId: 'craft-defence-1', expectedTurn: 1,
+    expectedRevision: fields(attackPath).revision, targetShipId: 'aegis', securityTeams: 2,
+    craftSecurityTeams: { philia: 2 }, ...extra });
+  const snapshotDocs = () => structuredClone([...testState.documents]);
+
+  it('offers the crew the docked craft teams beside the ship\'s own, in the facilitator\'s count', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+
+    const view = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'));
+    const facilitator = await getBoardingSecurityTeamLocations.run(
+      request({ sessionId: 's1', instanceId: 'gm-instance' }, 'gm-1')) as { ships: Fields[] };
+
+    expect(view).toMatchObject({ type: 'wolf-boarding-defence-choice-view', targetShipId: 'aegis',
+      availableSecurityTeams: 4, dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] });
+    expect(facilitator.ships).toContainEqual({ shipId: 'aegis', shipSecurityTeams: 4, boardingEligibleTeams: 7 });
+  });
+
+  it('offers no craft teams for a craft docked at another ship', async () => {
+    dockedCraftFixture('dione');
+    await skipCommanderAndRelocation();
+
+    const view = await getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'));
+
+    expect(view).toMatchObject({ availableSecurityTeams: 4 });
+    expect(view).not.toHaveProperty('dockedCraftSecurityTeams');
+  });
+
+  it('commits teams from the ship and from the craft docked at it, taking each from its own holder', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+
+    const committed = await commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'xo-1'));
+
+    expect(committed).toMatchObject({ status: 'committed', securityTeams: 2, craftSecurityTeams: { philia: 2 } });
+    expect(shipTeams('aegis')).toBe(2);
+    expect(cargo('philia')).toEqual({ securityTeams: 1, food: 1 });
+    expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: {
+      securityTeams: 4, availableBefore: 7, shipSecurityTeams: 2, shipAvailableBefore: 4,
+      craftSecurityTeams: { philia: 2 }, craftAvailableBefore: { philia: 3 } } } });
+    await expect(getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'))).resolves.toMatchObject({
+      choiceStatus: 'committed', availableSecurityTeams: 4, chosenSecurityTeams: 2,
+      dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3, chosenSecurityTeams: 2 }] });
+  });
+
+  it('replays the exact craft commit without a second deduction, and refuses the same request with other craft teams', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    const payload = defencePayload();
+    const committed = await commitWolfBoardingDefenceChoice.run(request(payload, 'xo-1'));
+    const before = snapshotDocs();
+
+    await expect(commitWolfBoardingDefenceChoice.run(request(payload, 'xo-1'))).resolves.toEqual(committed);
+    expect([...testState.documents]).toEqual(before);
+    await expect(commitWolfBoardingDefenceChoice.run(request({ ...payload, craftSecurityTeams: { philia: 1 } }, 'xo-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('refuses craft teams from a craft docked at another ship, or more than the craft carries, and changes nothing', async () => {
+    dockedCraftFixture('dione');
+    await skipCommanderAndRelocation();
+    const before = snapshotDocs();
+    await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(before);
+
+    dockedCraftFixture('aegis');
+    await skipCommanderAndRelocation();
+    const docked = snapshotDocs();
+    await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 4 } }), 'xo-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(docked);
+  });
+
+  it('refuses craft teams from a craft docked in the other part of a split fleet', async () => {
+    dockedCraftFixture('dione');
+    seatDioneCrew();
+    patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis'],
+      memberUids: ['xo-1'], memberShipIds: { 'xo-1': 'aegis' } });
+    put(`${sessionPath}/fleetGroups/fleet-2`, { id: 'fleet-2', vesselIds: ['dione'],
+      memberUids: ['dione-1'], memberShipIds: { 'dione-1': 'dione' } });
+    patch(`${sessionPath}/players/dione-1`, { fleetGroupId: 'fleet-2' });
+    await skipCommanderAndRelocation();
+    const before = snapshotDocs();
+
+    await expect(getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1')))
+      .resolves.not.toHaveProperty('dockedCraftSecurityTeams');
+    await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('refuses another ship\'s crew and a player with no berth, and changes nothing', async () => {
+    dockedCraftFixture();
+    seatDioneCrew();
+    await skipCommanderAndRelocation();
+    const before = snapshotDocs();
+
+    await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'dione-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'commander-1')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('reads everything before its first write when it commits craft teams', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    testState.get.mockClear(); testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'xo-1'));
+
+    expect(testState.get.mock.calls.map(([target]) => (target as { path: string }).path)).toContain(manifestPath);
+    const lastRead = Math.max(...testState.get.mock.invocationCallOrder);
+    const firstWrite = Math.min(...[testState.set, testState.update, testState.remove]
+      .flatMap((write) => write.mock.invocationCallOrder));
+    expect(lastRead).toBeLessThan(firstWrite);
+  });
+
+  it('returns surviving teams to each holder and takes a craft team\'s loss off the craft', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'xo-1'));
+    // Defence dice in team order: the AEGIS's two teams, then the Philia's two. The Philia's first team rolls a 1.
+    entropy.randomInt.mockReturnValueOnce(5).mockReturnValueOnce(5).mockReturnValueOnce(0).mockReturnValueOnce(5);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect((fields(attackPath).boardingLockedDefence as Fields[])[0]).toMatchObject({ lockedRolls: [6, 6, 1, 6] });
+    await special('xo-1', { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] }, 'craft-eo-reroll');
+    await special('xo-1', { kind: 'reroll', source: 'pallas', targetShipId: 'aegis', dieIndexes: [] }, 'craft-pallas-reroll');
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    expect(shipTeams('aegis')).toBe(4);
+    expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
+  });
+
+  it('defends with the ship\'s and the docked craft\'s teams when the whole crew lost their fleet link', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    patch(`${sessionPath}/players/xo-1`, { connected: false });
+    testState.documents.set(`${sessionPath}/seats/executive-officer`,
+      { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: { status: 'defaulted',
+      reason: 'crew-lapsed', securityTeams: 7, availableBefore: 7, shipSecurityTeams: 4,
+      craftSecurityTeams: { philia: 3 } } } });
+    expect(shipTeams('aegis')).toBe(0);
+    expect(cargo('philia')).toEqual({ securityTeams: 0, food: 1 });
   });
 });
