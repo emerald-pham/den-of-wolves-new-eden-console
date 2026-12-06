@@ -2802,8 +2802,8 @@ it('liberates the Ancient Space Station exactly once when its last Wolf force is
 });
 
 // #599: Station survivors keep their damage across repeated Station attacks.
-// Rule source (den-of-wolves-new-eden skill, P — Ancient Space Station): any
-// Wolves who survive attack again immediately until they are all destroyed.
+// Rule source (den-of-wolves-new-eden skill, P — Ancient Space Station): Wolves
+// left standing keep attacking straight away, and only stop once none remain.
 // The Battlestation (6 damage) cannot be hurt at short range, so a fleet that
 // can put at most 4 on it in one attack could never liberate the Station if
 // its damage reset between attacks.
