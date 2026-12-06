@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { phaseWindowClosedNotice } from '@/lib/phaseWindow';
 import './SmallShipJumpPanel.css';
 
 export interface SmallShipJumpPanelDestination {
@@ -43,6 +44,8 @@ export interface SmallShipJumpPanelProps {
   readonly onCharge: () => void;
   readonly onRetryCharge: () => void;
   readonly onJump: () => void;
+  /** #617 round 4: the Coordination window has closed on the server-time floor. */
+  readonly coordinationClosed?: boolean;
   readonly onRetryJump: () => void;
   readonly onRefresh: () => void;
 }
@@ -68,6 +71,7 @@ export default function SmallShipJumpPanel({
   onCharge,
   onRetryCharge,
   onJump,
+  coordinationClosed = false,
   onRetryJump,
   onRefresh,
 }: SmallShipJumpPanelProps) {
@@ -82,7 +86,7 @@ export default function SmallShipJumpPanel({
     Number.isSafeInteger(projection.cycleRevision) && charges.length < 2 && !charges.includes('jump-drive');
   const canJump = projection?.viewer === 'captain' && projection.phase === 'coordination' &&
     projection.hostShipId !== null && projection.currentCoordinate !== null && projection.charged === true &&
-    destination !== undefined && hasHostFuel && Number.isSafeInteger(projection.cycleRevision);
+    destination !== undefined && hasHostFuel && Number.isSafeInteger(projection.cycleRevision) && !coordinationClosed;
 
   return (
     <section className="console-workspace extra-ship-workspace__procedure small-ship-jump-panel" aria-label={accessibleName}>
@@ -143,7 +147,8 @@ export default function SmallShipJumpPanel({
             <p>The craft is independent at its recorded arrival coordinate. Ask the facilitator to dock it with a co-located active host before its next jump.</p>
           )}
           {destination && !hasHostFuel && <p role="alert">The current host fuel ledger cannot fund this route.</p>}
-          <button type="button" className="console-workspace__button" disabled={!canJump || busy || pendingJump} aria-describedby={`${id}-jump-help`} onClick={onJump}>
+          {coordinationClosed && <p id={`${id}-window-closed`} role="note">{phaseWindowClosedNotice('open', 'Small-craft jumps are')}</p>}
+          <button type="button" className="console-workspace__button" disabled={!canJump || busy || pendingJump} aria-describedby={`${id}-jump-help${coordinationClosed ? ` ${id}-window-closed` : ''}`} onClick={onJump}>
             Execute jump
           </button>
           {pendingJump && (

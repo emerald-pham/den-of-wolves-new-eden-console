@@ -3,6 +3,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { findConsoleRole } from '@/data/roles';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import {
   nebulaJumpAction, nebulaJumpWorkspaceRead, type NebulaEdition, type NebulaJumpReply, type NebulaOutcome,
   type NebulaWorkspace, type NebulaWorkspaceShip,
@@ -75,6 +76,9 @@ export default function NebulaJumpPanel() {
   const [retry, setRetry] = useState<Pending>();
   const [busy, setBusy] = useState(false);
   const edition: NebulaEdition = workspace?.edition ?? 'home';
+  // #617 round 4: an ordinary player's long jump closes with the Coordination window on the server
+  // clock (#679), though the airspace stays lifted until the cycle advances. A retry keeps its timing.
+  const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', visible);
 
   const reload = useCallback(async () => {
     const outcome = await commands.read(nebulaJumpWorkspaceRead());
@@ -137,11 +141,14 @@ export default function NebulaJumpPanel() {
             <li key={ship.shipId}>
               <span>{resultLine(ship, edition)}</span>
               {ship.shipId === ownShipId && !ship.result && ship.blocker && <span> {ship.blocker}</span>}
+              {ship.shipId === ownShipId && ship.canAttempt && ship.revision !== undefined && !retry && coordinationClosed && (
+                <p className="decision-guidance" role="note">{phaseWindowClosedNotice('open', 'Long jumps are')}</p>
+              )}
               {ship.shipId === ownShipId && ship.canAttempt && ship.revision !== undefined && !retry && (
                 <button
                   className="cic-action-button"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || coordinationClosed}
                   onClick={() => void send({ shipId: ship.shipId, revision: ship.revision! })}
                 >
                   {`Attempt ${shipName(ship.shipId)} long jump // ${ship.fuelCost ?? 0} fuel`}

@@ -24,6 +24,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { phaseForSession } from '@/lib/turnPhase';
+import { usePhaseWindowClosed } from '@/lib/phaseWindow';
 import {
   buildFighter as buildFighterAction,
   exchangeFighterWings,
@@ -185,7 +186,7 @@ function liveStateLabel(
 }
 
 function fighterBuildGuidance({ hasServerSnapshot, connection, writable, constructionTurnAvailable,
-  teamPhaseAvailable, wolfAttackActive, constructionBayDamaged, constructionBayCharged, maintenance,
+  teamPhaseAvailable, teamTimeEnded, wolfAttackActive, constructionBayDamaged, constructionBayCharged, maintenance,
   fighterWingCount, capacity, materials }: {
   readonly hasServerSnapshot: boolean;
   readonly wolfAttackActive: boolean;
@@ -193,6 +194,7 @@ function fighterBuildGuidance({ hasServerSnapshot, connection, writable, constru
   readonly writable: boolean;
   readonly constructionTurnAvailable: boolean;
   readonly teamPhaseAvailable: boolean;
+  readonly teamTimeEnded: boolean;
   readonly constructionBayDamaged: boolean | null;
   readonly constructionBayCharged: boolean;
   readonly maintenance: MaintenanceCycle | undefined;
@@ -205,6 +207,7 @@ function fighterBuildGuidance({ hasServerSnapshot, connection, writable, constru
   if (!writable) return 'Build unavailable // read-only view. Next actor // the current entitled console actor uses their own console; a GM observer needs explicit Write access.';
   if (!constructionTurnAvailable) return 'Build unavailable // Cycle 1 required. Next actor // GM completes the normal start.';
   if (!teamPhaseAvailable) return 'Build unavailable // Team Phase required. Next actor // Wing Commander waits for Team Phase; GM controls cycle advancement.';
+  if (teamTimeEnded) return 'Build unavailable // Team time ended; fighter builds are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.';
   if (wolfAttackActive) return 'Build unavailable // Wolf attack active; the wings are at the combat table. Next actor // Wing Commander waits for the attack to resolve.';
   if (constructionBayDamaged === null) return 'Build unavailable // awaiting Construction Bay state. Next actor // Wing Commander waits for the current server state.';
   if (constructionBayDamaged) return 'Build unavailable // Construction Bay damaged. Next actor // an Engineering shuttle repairs it.';
@@ -222,13 +225,14 @@ function fighterBuildGuidance({ hasServerSnapshot, connection, writable, constru
  * the server's guards so a disabled control always says what to wait for.
  */
 function fighterWingExchangeBlocker({ hasServerSnapshot, connection, writable, currentTurn, phase,
-  wolfAttackActive, counts, capacity, sourceWingId }: {
+  teamTimeEnded, wolfAttackActive, counts, capacity, sourceWingId }: {
   readonly hasServerSnapshot: boolean;
   readonly wolfAttackActive: boolean;
   readonly connection: 'idle' | 'connecting' | 'live' | 'offline';
   readonly writable: boolean;
   readonly currentTurn: number | undefined;
   readonly phase: TurnPhase | undefined;
+  readonly teamTimeEnded: boolean;
   readonly counts: Readonly<Record<FighterWingId, { readonly count: number; readonly revision: number } | undefined>>;
   readonly capacity: 4 | 6;
   readonly sourceWingId: FighterWingId;
@@ -238,6 +242,7 @@ function fighterWingExchangeBlocker({ hasServerSnapshot, connection, writable, c
   if (!writable) return 'Exchange unavailable // read-only view. Next actor // the Wing Commander uses their own console; a GM observer needs explicit Write access.';
   if (currentTurn === 0) return 'Exchange unavailable // Cycle 1 required. Next actor // GM completes the normal start.';
   if (!phase || phase.airspace.state !== 'restricted') return 'Exchange unavailable // Team Phase required. Next actor // Wing Commander waits for the next Team Phase; GM controls cycle advancement.';
+  if (teamTimeEnded) return 'Exchange unavailable // Team time ended; fighter-wing exchanges are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.';
   if (phase.timerPause) return 'Exchange unavailable // Team Phase clock paused. Next actor // GM resumes the clock.';
   if (wolfAttackActive) return 'Exchange unavailable // Wolf attack active; the wings are at the combat table. Next actor // Wing Commander waits for the attack to resolve.';
   const targetWingId = otherFighterWing(sourceWingId);
@@ -499,6 +504,11 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
     Boolean(session && sessionSnapshotFreshness === 'server') && connection === 'live');
   // #645 round 2: a taxi passenger's session holds none of the AEGIS's wings, bays, upgrades or stores.
   const away = useAwayFromConsoleShip('aegis', 'AEGIS');
+  // #617 round 4: a player's build and exchange close with the Team deadline on the server clock
+  // (#679), though the airspace stays restricted until it lifts. Facilitator corrections keep their timing.
+  const me = useSessionStore((state) => state.me);
+  const teamTimeEnded = usePhaseWindowClosed(session?.turnPhase, 'restricted',
+    Boolean(session) && me?.role !== 'gm' && session?.currentTurn !== 0);
   const starlight = console.craft[0];
   if (!starlight) return null;
   const hasServerSnapshot = Boolean(session && sessionSnapshotFreshness === 'server');
@@ -573,7 +583,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
               materials={resources?.materials}
               canBuild={Boolean(
                 access.writable && connection === 'live' && hasServerSnapshot &&
-                constructionBayCharged && constructionBayDamaged === false && teamPhaseAvailable &&
+                constructionBayCharged && constructionBayDamaged === false && teamPhaseAvailable && !teamTimeEnded &&
                 !wolfAttackActive && constructionTurnAvailable && craft.fighterWing &&
                 fighterWingCounts?.[craft.fighterWing.countId] &&
                 fighterWingCounts[craft.fighterWing.countId]!.count <
@@ -597,7 +607,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
               snapshotLabel={snapshotLabel}
               fighterCapacity={craft.fighterWing?.capacity ?? console.fighterCapacity}
               buildGuidance={fighterBuildGuidance({ hasServerSnapshot, connection, writable: access.writable,
-                constructionTurnAvailable, teamPhaseAvailable, wolfAttackActive, constructionBayDamaged, constructionBayCharged,
+                constructionTurnAvailable, teamPhaseAvailable, teamTimeEnded, wolfAttackActive, constructionBayDamaged, constructionBayCharged,
                 maintenance, fighterWingCount: craft.fighterWing ? fighterWingCounts?.[craft.fighterWing.countId] : undefined,
                 capacity: constructionBayUpgraded
                   ? (craft.fighterWing?.capacity ?? console.fighterCapacity).upgraded
@@ -611,7 +621,7 @@ function WingCommanderConsole({ galacticCoordinate, fuel, damage, navigationLogs
             away={away}
             blockerFor={(sourceWingId) => fighterWingExchangeBlocker({
               hasServerSnapshot, connection, writable: access.writable, currentTurn: session?.currentTurn,
-              phase: phaseForSession(session), wolfAttackActive, counts: exchangeCounts, capacity: exchangeCapacity, sourceWingId,
+              phase: phaseForSession(session), teamTimeEnded, wolfAttackActive, counts: exchangeCounts, capacity: exchangeCapacity, sourceWingId,
             })}
             onExchange={exchangeFighterWings}
           />

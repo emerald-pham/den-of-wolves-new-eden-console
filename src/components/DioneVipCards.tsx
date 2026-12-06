@@ -4,6 +4,7 @@ import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { phaseForSession } from '@/lib/turnPhase';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import { drawVipCardAction, rerollVipUnrestAction, transferVipCardAction } from '@/lib/vipCardService';
 import type { Player, VipHand } from '@/types/game';
 
@@ -73,19 +74,23 @@ export default function DioneVipCards({
   }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, resumeGeneration, role, session?.id]);
 
   const currentPhase = session ? phaseForSession(session) : undefined;
+  // #617 round 4: a player's VIP draw and reroll close with the Team deadline on the server clock
+  // (#679), including during a Coordination Wolf attack, when the airspace stays restricted.
+  const teamTimeEnded = usePhaseWindowClosed(session?.turnPhase, 'restricted',
+    Boolean(session) && me?.role !== 'gm' && session?.currentTurn !== 0);
   const coordination = currentPhase?.airspace.state === 'lifted';
   const isDione = shipId === 'dione';
   const availableCards = hand?.cards.filter((card) => card.status === 'available') ?? [];
   const recipients = players.filter((player) => player.uid !== me?.uid && player.role === 'player');
   const drawBlocked = !isDione || !access.writable || pending || !session || !me || connection !== 'live' ||
-    session.currentTurn === 0 || coordination || damaged || cycle?.step !== 5 ||
+    session.currentTurn === 0 || coordination || teamTimeEnded || damaged || cycle?.step !== 5 ||
     !cycle.charges.includes('vip-lounge');
   const transferBlocked = !access.writable || pending || !session || !me || connection !== 'live' ||
     session.currentTurn === 0 || !coordination || availableCards.length === 0 || !targetUid || !cardId;
   const rerollOpen = cycle?.step === 4 && cycle.unrestRolls !== undefined &&
     cycle.unrestBeforeCheck !== undefined && cycle.results?.['4'] === undefined;
   const rerollBlocked = !access.writable || pending || !session || !me || connection !== 'live' ||
-    session.currentTurn === 0 || coordination || !rerollOpen ||
+    session.currentTurn === 0 || coordination || teamTimeEnded || !rerollOpen ||
     !rerollCardId || !availableCards.some(card => card.id === rerollCardId) ||
     (rerollDieIndex !== '0' && rerollDieIndex !== '1');
 
@@ -127,6 +132,8 @@ export default function DioneVipCards({
       ? 'The charged K♣ Lounge draws one of the nine named cards during maintenance step 5.'
       : 'Your active console keeps this private hand available across ships.'}</p>
     {error && <p role="alert">{error}</p>}
+    {teamTimeEnded && !coordination && (showDioneDraw || (rerollOpen && availableCards.length > 0)) &&
+      <p role="note">{phaseWindowClosedNotice('restricted', 'VIP draws and rerolls are')}</p>}
     {showDioneDraw && <>
       <button className="cic-action-button" type="button" disabled={drawBlocked} onClick={() => void draw()}>
         {pending ? 'Drawing…' : 'Draw private VIP card'}

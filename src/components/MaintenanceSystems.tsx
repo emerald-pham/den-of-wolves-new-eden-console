@@ -12,6 +12,7 @@ import { EXECUTIVE_SYSTEMS } from '@/data/roleProcedures';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import type { DamageDraw } from '@/types/game';
 import { phaseForSession } from '@/lib/turnPhase';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { isSupportedShipPopulation, shipRationSchedule } from '@/data/shipPopulation';
@@ -118,8 +119,13 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
     phaseForSession(session)?.airspace.state !== 'restricted';
   const maintenanceRollbackHelpId = `${shipId}-maintenance-rollback-phase-help`;
   // #645 round 2: no maintenance step runs on a ship in another part, and the server refuses one from there.
+  // #617 round 4: a player's maintenance closes with the Team deadline on the server clock (#679),
+  // including during a Coordination Wolf attack, when the airspace stays restricted. Facilitator
+  // corrections keep their timing.
+  const teamTimeEnded = usePhaseWindowClosed(session?.turnPhase, 'restricted',
+    Boolean(session) && me?.role !== 'gm' && !awaitingMaintenanceStart);
   const blocked = Boolean(visited) || !access.writable || pending || !session || !me || connection !== 'live' ||
-    awaitingMaintenanceStart;
+    awaitingMaintenanceStart || teamTimeEnded;
   const disabled = (at: number) => blocked || step !== at ||
     (at === 0 && cycle?.turn === currentTurn) || (damage?.destroyed === true && at !== 7) ||
     (shipId === 'aegis' && at === 7 && cycle?.results['7'] !== undefined);
@@ -236,6 +242,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
         }}>{confirmBegin ? 'ARE YOU SURE?' : `Begin Maintenance Cycle: Cycle ${currentTurn}`}</button>
       {visited && <p role="status">Maintenance unavailable {awayFromConsoleShip(visited, name)}</p>}
       {awaitingMaintenanceStart && <p role="status">Maintenance begins on Cycle 1</p>}
+      {teamTimeEnded && !visited && <p role="note">{phaseWindowClosedNotice('restricted', 'Maintenance is')}</p>}
       {cycle?.results['0'] && <p role="status">{cycle.results['0']}</p>}
       {error && <p role="alert">{error}</p>}
       <ol aria-label={`${name} maintenance sequence`}>
@@ -267,7 +274,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
             {step === 4 && <button aria-describedby={`${id}-riot-help`} className="cic-action-button" disabled={disabled(4)} onClick={() => void execute('riot')}>Run riot check</button>}
             {step === 4 && cycle?.unrestRolls && <VipHostMaintenanceRerollControl
               shipId={shipId} shipLabel={name} cycle={currentTurn} maintenanceCycle={cycle}
-              canUseGrant={!visited && access.writable && connection === 'live'}
+              canUseGrant={!visited && access.writable && connection === 'live' && !teamTimeEnded}
               away={visited ? awayFromConsoleShip(visited, name) : undefined}
               {...(access.roleId ? { consoleRoleId: access.roleId } : {})} />}
             {step === 5 && <p>Charge consoles with the reactor, then resolve the consoles marked 5 when charged.</p>}
