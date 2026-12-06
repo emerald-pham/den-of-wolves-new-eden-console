@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
+import {createServer as createNetServer} from 'node:net';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 
 const directory = process.env.PC08_SCENE_EVIDENCE_DIR;
 assert.ok(directory, 'An external evidence directory is required.');
+// Vite reads port 0 as unset and falls back to 5173, which the repository config makes strict, so the
+// check failed whenever anything else held 5173. Ask the system for a free port instead.
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = createNetServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => {const {port} = probe.address(); probe.close(() => resolve(port));});
+});
 const labels = ['1 DRADIS and shuttles', '2 Weapons', '3 Fleet fighters', '4 Boarding defence', '5 Results and recovery'];
 
 test('PC08 return control opens the real parent at phone and desktop sizes', async () => {
-  const server = await createServer({server: {host: '127.0.0.1', port: 0}, logLevel: 'silent'});
+  const server = await createServer({server: {host: '127.0.0.1', port: await freePort()}, logLevel: 'silent'});
   let browser;
   const cases = [];
   try {
@@ -59,7 +67,7 @@ test('PC08 return control opens the real parent at phone and desktop sizes', asy
 });
 
 test('PC08 real-presenter review is isolated and usable in eight viewport and motion cases', async () => {
-  const server = await createServer({server: {host: '127.0.0.1', port: 0}, logLevel: 'silent'});
+  const server = await createServer({server: {host: '127.0.0.1', port: await freePort()}, logLevel: 'silent'});
   let browser;
   const cases = [];
   try {
