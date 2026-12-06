@@ -50,7 +50,7 @@ export interface SmallShipJumpPanelProps {
   readonly onRefresh: () => void;
 }
 
-function vesselName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
+function smallCraftName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
   return smallShipId === 'gorgoneion' ? 'Gorgoneion' : 'Base Capybara';
 }
 
@@ -91,7 +91,7 @@ export default function SmallShipJumpPanel({
   return (
     <section className="console-workspace extra-ship-workspace__procedure small-ship-jump-panel" aria-label={accessibleName}>
       <header className="console-workspace__header">
-        <p className="eyebrow">{vesselName(smallShipId)} // Jump Drive // {authorityLabel}</p>
+        <p className="eyebrow">{smallCraftName(smallShipId)} // Jump Drive // {authorityLabel}</p>
         <h3>Small-craft FTL procedure</h3>
       </header>
       <p>
