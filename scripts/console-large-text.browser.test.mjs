@@ -6667,7 +6667,7 @@ const RAW3_SCENES = [
   {name: '645-r3-roster-escape', route: '/console', state: refineryEscape('refinery-124-pdf-colonel'),
     ready: '[aria-label="Your ship"] h2', region: '[aria-label="Your ship"]', lines: '[aria-label="Your ship"] h2, [aria-label="Your ship"] p',
     expect: async (page) => {
-      const shown = (await page.locator('[aria-label="Your ship"] h2').innerText()).replace(/\s+/g, ' ').trim();
+      const shown = (await page.locator('[aria-label="Your ship"] h2').textContent()).replace(/\s+/g, ' ').trim();
       return shown === 'REFINERY 124 destroyed' ? [] : [`the roster's escape notice reads "${shown}"`];
     }},
   {name: '645-r3-pdf-relay', route: '/ships/refinery-124/roles/refinery-124-pdf-colonel',
@@ -6675,7 +6675,7 @@ const RAW3_SCENES = [
     ready: '.pdf-news-relay', region: '.pdf-news-relay', lines: '.pdf-news-relay label, .pdf-news-relay button, .pdf-news-relay p',
     expect: async (page) => {
       const relay = page.locator('.pdf-news-relay');
-      const label = (await relay.locator('label', {has: page.locator('textarea')}).first().innerText()).split('\n')[0].trim();
+      const label = (await relay.locator('label.pdf-news-relay__field').innerText()).trim();
       return [...(label === 'News for the whole fleet' ? [] : [`the relay field reads "${label}"`]),
         ...(await relay.getByRole('button', {name: 'Relay to the whole fleet', exact: true}).count() === 1 ? []
           : ['no "Relay to the whole fleet" button'])];
@@ -6707,7 +6707,10 @@ for (const engineName of ['chromium', 'webkit']) {
             const readings = await page.locator(scene.region).evaluateAll((panels) => panels.flatMap((panel) => [panel.innerText,
               ...[panel, ...panel.querySelectorAll('[aria-label], [title]')].flatMap((node) => [node.getAttribute('aria-label'),
                 node.getAttribute('title')]).filter(Boolean)]));
-            for (const value of readings) if (RAW3_LEAK.test(value)) problems.push(`${at}: reads "${value.replace(/\s+/g, ' ').slice(0, 140)}"`);
+            for (const value of readings) {
+              const flat = value.replace(/\s+/g, ' '); const hit = flat.search(RAW3_LEAK);
+              if (hit >= 0) problems.push(`${at}: reads "…${flat.slice(Math.max(0, hit - 60), hit + 60)}…"`);
+            }
             problems.push(...(await rawIdLayoutProblems(page, scene.region, scene.lines)).map((problem) => `${at}: ${problem}`));
             await page.locator(scene.region).first().scrollIntoViewIfNeeded();
             await page.screenshot({path: `${EVIDENCE}/${scene.name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
