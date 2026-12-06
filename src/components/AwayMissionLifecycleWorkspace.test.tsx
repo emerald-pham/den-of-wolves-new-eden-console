@@ -409,3 +409,19 @@ describe('AwayMissionLifecycleWorkspace', () => {
     )).toBeVisible();
   });
 });
+
+// #645 F2: the drop-off status line names a ship that left play by its printed name, not its id.
+it('names a ship that left play by its printed name in the drop-off status line (#645)', () => {
+  const sessionId = 'drop-off-printed-name';
+  setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+  useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+    shipActionClosures: { 'refinery-124': { reason: 'reached-new-eden', via: 'ring', cycle: 3 } } } as never });
+  publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+    ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+    requestCounts: [], legalDropOffShipIds: ['refinery-124', 'icebreaker'],
+  } as never);
+  render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+  expect(screen.getByText(/^Refinery 124 reached New Eden in Cycle 3 \/\/ It takes no mission drop-off\.$/)).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/refinery-124/i);
+});
