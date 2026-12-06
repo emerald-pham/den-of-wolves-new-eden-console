@@ -9,6 +9,7 @@ import type {
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfForceFieldChoicePanel.css';
 import { clockTime } from '@/lib/clockTime';
+import { DeadlineTimeLeft } from './DeadlineTimeLeft';
 
 function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
@@ -30,8 +31,11 @@ export function WolfForceFieldChoicePanelView({
   onPass,
   busy = false,
   message,
+  serverTime,
 }: Readonly<{
   view: WolfForceFieldChoiceReadResult;
+  /** #617: the member projection's server time, a floor for this device's clock. */
+  serverTime?: string | undefined;
   onChoose: (targetShipId: WolfAttackTargetId) => void;
   onPass: () => void;
   busy?: boolean;
@@ -69,6 +73,7 @@ export function WolfForceFieldChoicePanelView({
       </header>
       <p className="wolf-force-field__deadline">
         Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
+        <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={serverTime} />
       </p>
       {view.choiceStatus === 'selected' ? (
         <p className="wolf-force-field__notice" role="status">
@@ -147,7 +152,7 @@ export default function WolfForceFieldChoicePanel({
   }
 
   const displayMessage = error ?? message;
-  return <WolfForceFieldChoicePanelView view={view} busy={busy}
+  return <WolfForceFieldChoicePanelView view={view} busy={busy} serverTime={memberView.serverTime}
     {...(displayMessage ? { message: displayMessage } : {})}
     onChoose={(targetShipId) => runMutation(
       () => commitWolfForceFieldChoice(view.turn, view.revision, targetShipId),

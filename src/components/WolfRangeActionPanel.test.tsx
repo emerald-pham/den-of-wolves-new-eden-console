@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import type { WolfRangeActionChoiceView } from '@/types/game';
@@ -374,4 +374,23 @@ it('shows no Commander dial note when the operator\'s targets match the cards (D
 
   expect(screen.getByRole('list', { name: 'Wolf contacts' })).toHaveTextContent('Wolf contact 2 — Wolf Cruiser — attacking DIONE');
   expect(screen.queryByText(/Commander dial/)).not.toBeInTheDocument();
+});
+
+// #617 attack-status follow-up 1: the deadline also says how long is left, ticking without a
+// live announcement, and claims no outcome once it passes.
+it('shows the time left beside the attack deadline and counts it down', () => {
+  vi.useFakeTimers({ now: new Date('2026-10-03T12:07:30.000Z') });
+  try {
+    const view = render(<WolfRangeActionPanelView view={pendingView} onUseActions={vi.fn()} onPass={vi.fn()}
+      onAssignTargets={vi.fn()} serverTime="2026-10-03T12:07:00.000Z" />);
+    const line = view.container.querySelector('time[datetime="2026-10-03T12:10:00.000Z"]')!.closest('p')!;
+    expect(line).toHaveTextContent(/^Attack deadline .+ \/\/ 2 min left$/);
+    expect(line.closest('[aria-live]')).toBeNull();
+    act(() => { vi.advanceTimersByTime(91_000); });
+    expect(line).toHaveTextContent(/\/\/ under a minute left$/);
+    act(() => { vi.advanceTimersByTime(59_000); });
+    expect(line).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });
