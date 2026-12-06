@@ -5,7 +5,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { shipActionClosureFor } from '@/lib/shipActionClosures';
 import type { MemberNebulaLoss } from '@/types/game';
 import EscapeRepairNotice from '@/components/EscapeRepairNotice';
-import { vesselName } from '@/lib/personName';
+import { roleTitle, vesselName } from '@/lib/personName';
 
 /**
  * What the crew's open Deep Nebula die did (613-A-parity): the face, the
@@ -93,7 +93,7 @@ export default function EscapeState() {
             : nebulaLoss
               ? escapeState.status === 'pending' ? 'CONSOLES OPEN' : 'AWAITING YOUR NEXT ROLE'
               : escapeState.status === 'pending' ? 'READY TO FLEE' : 'FLED // AWAITING GM'}</dd></div>
-          <div><dt>Identity</dt><dd>{me.replacementRoleId ?? me.assignedRoleId ?? 'Printed role retained'}</dd></div>
+          <div><dt>Identity</dt><dd>{roleTitle(me.replacementRoleId ?? me.assignedRoleId) ?? 'Printed role retained'}</dd></div>
         </dl>
         {totalFleetLoss ? (
           <p className="gm-player-roster__note" role="status">
