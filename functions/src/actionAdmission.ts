@@ -2210,8 +2210,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
     callSite: 'Caller must be the current Warrior Captain replacement role (replacementRoleId ' +
       '\'warrior-captain\', no pending replacementStatus, no seat or active console); Warrior must be ' +
-      'admitted, docked at the expected host and not in mutiny; live unpaused Coordination window ' +
-      'only; no GM path.' +
+      'admitted, docked at the expected host and not in mutiny; live Coordination window only (a ' +
+      'hold with time left keeps it open, #679); no GM path.' +
       ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Warrior Captain replacement.',
