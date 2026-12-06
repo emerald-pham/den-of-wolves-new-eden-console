@@ -114,6 +114,13 @@ export function WolfBoardingDefencePanelView({
             docked here.
           </p>
         )}
+        {docked.length > 0 && (
+          // #596 (596-A8): the Militia Leader's front line reaches only the ship's own teams and committed craft teams.
+          <p className="wolf-boarding-defence__notice">
+            Teams kept aboard a docked craft stay out of the fight. Front-line losses from the Rosal Militia Leader fall
+            on the {shipName}’s own teams first, then on the craft teams committed.
+          </p>
+        )}
         <label className="wolf-boarding-defence__choice">
           {docked.length > 0
             ? `Security Teams committed from the ${shipName} (${view.availableSecurityTeams} aboard)`
