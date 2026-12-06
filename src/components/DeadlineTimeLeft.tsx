@@ -14,12 +14,19 @@ type HoldReason = NonNullable<TurnTimerPause['reason']> | 'emergency';
  * - It is never a live region: a screen reader reads the current value when it reaches the line.
  * - When a hidden tab becomes visible it reads the clock at once, so a throttled timer cannot
  *   leave it behind; the text always comes from the clock, never from counted ticks.
- * - It stops at the deadline, while the shared clock is held, and on unmount.
+ * - It stops at the deadline, while the shared clock is held, and on unmount. During a hold it shows
+ *   the time left frozen at the hold's start where that is exact, and otherwise names the hold.
  */
 function useDeadlineTimeLeft(deadlineAt: string, serverTime?: string): string | undefined {
   const holdReason = useSessionStore((state): HoldReason | null => {
     const pause = phaseForSession(state.session)?.timerPause;
     return pause ? pause.reason ?? 'emergency' : null;
+  });
+  // The hold record's server-written start and the open window's end it froze (617-A1, 0.5.99).
+  const holdPausedAt = useSessionStore((state) => phaseForSession(state.session)?.timerPause?.pausedAt);
+  const heldWindowEndsAt = useSessionStore((state) => {
+    const phase = phaseForSession(state.session);
+    return phase?.timerPause ? phase.openAirspaceEndsAt : undefined;
   });
   const [reference, setReference] = useState<ServerTimeReference | undefined>(() =>
     serverTime ? { serverTime, receivedAtMs: Date.now() } : undefined);
@@ -30,8 +37,12 @@ function useDeadlineTimeLeft(deadlineAt: string, serverTime?: string): string | 
   const read = useCallback(() => deadlineTimeLeft(
     deadlineAt,
     serverNowAtLeast(Date.now(), reference),
-    holdReason === null ? undefined : holdReason === 'emergency' ? {} : { reason: holdReason },
-  ), [deadlineAt, reference, holdReason]);
+    holdReason === null ? undefined : {
+      ...(holdReason === 'emergency' ? {} : { reason: holdReason }),
+      ...(typeof holdPausedAt === 'string' ? { pausedAt: holdPausedAt } : {}),
+      ...(heldWindowEndsAt === undefined ? {} : { windowEndsAt: heldWindowEndsAt }),
+    },
+  ), [deadlineAt, reference, holdReason, holdPausedAt, heldWindowEndsAt]);
   const [text, setText] = useState(read);
 
   useEffect(() => {
