@@ -138,7 +138,7 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
       )}
       {inMutiny && (
         <p className="small-ship-operations__status" role="status">
-          Mutiny lock // ordinary operations remain unavailable until the GM installs a new captain.
+          Mutiny lock // ordinary operations remain unavailable until the facilitator installs a new captain.
         </p>
       )}
       <label>Host ship

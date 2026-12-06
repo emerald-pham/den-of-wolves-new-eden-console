@@ -570,3 +570,13 @@ describe('requestScout closes a new request with the Coordination deadline (#679
     expect(mock.set).not.toHaveBeenCalled();
   });
 });
+
+// #681 round 3: the shared ship-action guard names the facilitator, like every other mutiny refusal.
+it('tells the Explorer a mutinous home ship stays out of use until the facilitator installs a new captain', async () => {
+  mock.documents.get('sessions/s1')!.shipUnrest = { quellon: 8 };
+  await expect(requestScout.run(request({
+    sessionId: 's1', requestId: 'scout-mutiny-copy', entitlementId: 'hummingbird', targetCoordinate: '5143',
+  }, 'explorer'))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This ship is in mutiny and stays out of use until the facilitator installs a new captain.' });
+  expect(mock.documents.has('sessions/s1/scoutRequests/scout-mutiny-copy')).toBe(false);
+});

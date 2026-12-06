@@ -66,7 +66,7 @@ export function resolveStarlightFirstScan(input: Readonly<
   }
   const distance = jumpDistanceBetween(originCoordinate, input.targetCoordinate);
   if (distance === null || distance > 2) {
-    throw new Error('Starlight may scout only a printed system within two jumps of current AEGIS position.');
+    throw new Error('Starlight may scout only a printed system no more than two jumps from AEGIS\'s current position.');
   }
   return Object.freeze({
     type: 'scout-request',

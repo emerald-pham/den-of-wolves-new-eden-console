@@ -2394,7 +2394,7 @@ function requireUsableShip(
   const unrest = shipUnrest(session.get('shipUnrest'))[shipId] ?? 0;
   if (isShipInMutiny(shipMutinyForSession(session, shipId), unrest)) {
     throw commandError('failed-precondition',
-      'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
+      'This ship is in mutiny and stays out of use until the facilitator installs a new captain.', 'conflict');
   }
   const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
   if (closed) throw commandError('failed-precondition', closed, 'conflict');
@@ -48479,7 +48479,7 @@ export const runVoyage33Maintenance = onCall<{
           if (isVoyage33InMutiny(state)) {
             throw commandError(
               'failed-precondition',
-              'Voyage 33-0 is in mutiny; crew captain replacement is required.',
+              'Voyage 33-0 is in mutiny and stays out of use until the facilitator confirms a new crew captain.',
               'conflict',
             );
           }

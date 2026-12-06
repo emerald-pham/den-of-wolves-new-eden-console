@@ -28,7 +28,7 @@ const PROCEDURE_GUIDANCE: Readonly<Record<ScoutEntitlementId, string>> = {
     'A second, distinct request in the same cycle requires Starlight to be fuelled in AEGIS\'s shuttle bay during that cycle.',
   ].join(' '),
   endeavour: 'Choose any printed system on the chart; Endeavour has unlimited range. One request per cycle.',
-  'comms-officer': "Choose a printed system within one jump of AEGIS's current position on the chart. One request per cycle.",
+  'comms-officer': "Choose a printed system no more than one jump from AEGIS's current position on the chart. One request per cycle.",
   hummingbird: [
     'Choose a printed system no more than three jumps from Quellon\'s current position on the printed chart.',
     'Hummingbird allows one request per cycle.',
