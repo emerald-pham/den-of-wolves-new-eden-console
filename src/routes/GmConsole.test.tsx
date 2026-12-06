@@ -6708,7 +6708,7 @@ it('names the homing beacon\'s target part by its ships, not its group id', asyn
       groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
       arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
       newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Beacon clue instruction.',
     });
     return vi.fn();
   });
