@@ -703,8 +703,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       assert.equal(replay.status, 200, `The exact retry is answered: ${replay.error?.message}`);
       assert.equal(g32.exactRetry.revisionAfter, committedCycle.revision, 'The exact retry writes nothing new.');
       // The Colonel now sends the draft deliberately: exactly one relay.
-      await members[PDF].page.getByRole('button', { name: /^Relay to (?:the whole fleet|your part of the fleet)$/ }).click();
-      await members[PDF].page.getByText(/^Relayed to (?:the whole fleet|your part of the fleet)\. (?:Not handed to the Press\.|Handed to the Press; the Press decides whether to publish it\.)$/).waitFor({ timeout: 60_000 });
+      // #645: the confirmation names the audience the clicked button named, read from its accessible name.
+      // This run has no Press and the hand-off box stays unticked, so the draft is not handed to the Press.
+      const relayAudiences = [];
+      for (const audience of ['the whole fleet', 'your part of the fleet']) {
+        if (await members[PDF].page.getByRole('button', { name: `Relay to ${audience}`, exact: true }).count() === 1) {
+          relayAudiences.push(audience);
+        }
+      }
+      assert.equal(relayAudiences.length, 1, `Exactly one relay button names its audience: ${relayAudiences.join(', ')}`);
+      const [relayAudience] = relayAudiences;
+      await members[PDF].page.getByRole('button', { name: `Relay to ${relayAudience}`, exact: true }).click();
+      await members[PDF].page.getByText(new RegExp(`^Relayed to ${relayAudience}\\. Not handed to the Press\\.$`))
+        .waitFor({ timeout: 60_000 });
       g32.auditsAfterSend = await relayAudits();
       assert.equal(g32.auditsAfterSend, g32.auditsBefore + 1, 'One deliberate relay writes one relay.');
       g32.draftAfterSend = await relayText.first().inputValue();
