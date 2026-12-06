@@ -4223,6 +4223,9 @@ const NEBULA_WORKSPACE_LIVE = {type: 'nebula-jump-workspace', groupId: 'fleet-1'
     {shipId: 'dione', status: 'awaiting', canAttempt: true, fuelCost: 3, revision: 5},
     {shipId: 'refinery-124', status: 'lost', canAttempt: false, result: {outcome: 'lost', face: 1, fuelSpent: 3, cycle: 4}},
     {shipId: 'shepherd', status: 'destroyed', canAttempt: false}]};
+// The Nebula preparation note itself, by its role and its heading: the panel can hold other
+// notes too, such as the closed-window notice beside a ship's long jump button.
+const nebulaPreparationNote = (page) => page.locator(NEBULA_PANEL).getByRole('note', {name: 'Nebula preparation', exact: true});
 const NEBULA_SHIP = {name: 'dione-nebula', route: '/ships/dione/roles/dione-captain',
   state: liveSession('dione-captain'), ready: '.ship-console__name',
   live: {session: {currentGroupCandidateReveals: {groupId: 'fleet-1', revision: 3, candidateReveals: [{code: 'O', title: 'Deep Nebula'}]}},
@@ -4255,7 +4258,7 @@ async function nebulaPanelWordProblems(engine, engineName, sfMonoWidth) {
   for (const viewport of [NARROW_PHONE, {width: 360, height: 800}, PHONE]) {
     await withConsolePage(NEBULA_SHIP, viewport, async (page) => {
       await applyLiveState(page, NEBULA_SHIP.live);
-      const panel = page.locator(`${NEBULA_PANEL} [role="note"]`);
+      const panel = nebulaPreparationNote(page);
       if (!await panel.waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
         problems.push(`${engineName} ${viewport.width}px: the Nebula preparation note is not shown`);
         return;
@@ -4336,7 +4339,7 @@ test('the Deep Nebula panel\'s rules, note and result lines are spaced at least 
   for (const rootFontSize of ['16px', '32px']) {
     await withConsolePage(NEBULA_SHIP, PHONE, async (page) => {
       await applyLiveState(page, NEBULA_SHIP.live);
-      await page.locator(`${NEBULA_PANEL} [role="note"]`).waitFor({state: 'visible', timeout: 10_000});
+      await nebulaPreparationNote(page).waitFor({state: 'visible', timeout: 10_000});
       problems.push(...(await page.evaluate((panel) => [...document.querySelectorAll(
         `${panel} p:not(.ship-resources__eyebrow), ${panel} li > span`)].flatMap((element) => {
         const style = getComputedStyle(element);
