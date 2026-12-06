@@ -34,7 +34,7 @@ describe('GM aftermath receipt view', () => {
     expect(within(receipt).getByText(/Warrior Salvage Drones.*2 materials/i)).toBeVisible();
     expect(within(receipt).getByText(/Macaw.*1 Scrap.*AEGIS/i)).toBeVisible();
     expect(within(receipt).getByText(/repair storage on AEGIS/i)).toBeVisible();
-    expect(within(receipt).getByText(/surviving threat.*fighter-wing/i)).toBeVisible();
+    expect(within(receipt).getByText('Surviving threat // Wolf contact 4 // Wolf Fighter Wing')).toBeVisible();
     expect(within(receipt).queryByText(/private preparation|damage deck order|facilitator notes/i)).not.toBeInTheDocument();
   });
 
