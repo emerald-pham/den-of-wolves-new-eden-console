@@ -40,7 +40,7 @@ export function roleTitle(roleId: string | null | undefined): string | undefined
   return ship ? `${ship} ${replacement.name}` : replacement.name;
 }
 
-type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
+export type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
   replacementRoleId?: string | null; seatId?: string | null }>;
 
 /**

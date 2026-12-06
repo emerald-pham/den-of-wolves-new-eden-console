@@ -3,11 +3,18 @@ import './AutomaticProcedureReceiptsPanel.css';
 import { subscribeGmActionAuditDetails, type GmActionAuditDetail } from '@/lib/firestore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { ActionAuditDetailValue } from '../../functions/src/actionAudit';
+import { personName, type NamedPlayer } from '@/lib/personName';
 
 interface Props {
   readonly sessionId: string | undefined;
   readonly isGm: boolean;
+  /** #645: the facilitator's roster, so a receipt names its actor; the uid is never shown. */
+  readonly players?: readonly NamedPlayer[];
+  /** Facilitator consoles, so a ruling names the console that made it. */
+  readonly facilitators?: readonly Readonly<{ uid: string; name: string }>[];
 }
+
+type ActorName = (uid: string) => string;
 
 function actionLabel(action: string): string {
   const words = action.replace(/-/g, ' ');
@@ -59,7 +66,7 @@ function DetailList({ label, values, reply = false }: {
   );
 }
 
-function Receipt({ detail }: { readonly detail: GmActionAuditDetail }) {
+function Receipt({ detail, actorName }: { readonly detail: GmActionAuditDetail; readonly actorName: ActorName }) {
   const id = useId();
   return (
     <li>
@@ -69,7 +76,7 @@ function Receipt({ detail }: { readonly detail: GmActionAuditDetail }) {
         </h5>
         <p className="gm-console__hint">
           {detail.resolutionSource.replace(/-/g, ' ')} // committed revision {detail.revision} // actor{' '}
-          <code className="automatic-receipts-panel__identifier">{detail.actorUid}</code>
+          <span className="automatic-receipts-panel__identifier">{actorName(detail.actorUid)}</span>
           {detail.createdAt ? ` // ${detail.createdAt}` : ''}
         </p>
         <DetailList label="Choice" values={detail.choice} />
@@ -80,7 +87,8 @@ function Receipt({ detail }: { readonly detail: GmActionAuditDetail }) {
 }
 
 /** One audience's receipts under its own heading, newest first. */
-function ReceiptGroup({ title, empty, details, announce }: {
+function ReceiptGroup({ title, empty, details, announce, actorName }: {
+  readonly actorName: ActorName;
   readonly title: string;
   readonly empty: string;
   readonly details: readonly GmActionAuditDetail[];
@@ -94,7 +102,7 @@ function ReceiptGroup({ title, empty, details, announce }: {
         ? <p className="gm-console__status" role={announce ? 'status' : undefined}>{empty}</p>
         : (
           <ul className="automatic-receipts-panel__list">
-            {details.map((detail) => <Receipt detail={detail} key={detail.requestId} />)}
+            {details.map((detail) => <Receipt detail={detail} actorName={actorName} key={detail.requestId} />)}
           </ul>
         )}
     </section>
@@ -106,7 +114,7 @@ function ReceiptGroup({ title, empty, details, announce }: {
  * (counter clicks, repairs and rule calls) kept under their own heading. It reads the server-written
  * choice and committed result; players never open this read path.
  */
-export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm }: Props) {
+export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm, players = [], facilitators = [] }: Props) {
   const [details, setDetails] = useState<readonly GmActionAuditDetail[]>([]);
   // Rules end this listener while the facilitator is expired; it reopens on each accepted resume.
   const resumeGeneration = useResumeGeneration();
@@ -124,6 +132,11 @@ export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm }: Pro
   }, [isGm, resumeGeneration, sessionId]);
 
   if (!isGm) return null;
+  const actorName: ActorName = (uid) => {
+    const console = facilitators.find((candidate) => candidate.uid === uid);
+    if (console) return console.name ? `facilitator // ${console.name}` : 'facilitator';
+    return personName(uid, { players });
+  };
   return (
     <section
       className="gm-console__module automatic-receipts-panel cic-frame"
@@ -135,12 +148,14 @@ export default function AutomaticProcedureReceiptsPanel({ sessionId, isGm }: Pro
         empty="No automatic procedure receipts yet."
         details={details.filter((detail) => detail.resolutionSource !== 'facilitator')}
         announce
+        actorName={actorName}
       />
       <ReceiptGroup
         title="Facilitator rulings"
         empty="No facilitator rulings yet."
         details={details.filter((detail) => detail.resolutionSource === 'facilitator')}
         announce={false}
+        actorName={actorName}
       />
     </section>
   );
