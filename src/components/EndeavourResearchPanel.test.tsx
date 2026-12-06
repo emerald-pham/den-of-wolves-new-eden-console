@@ -1062,3 +1062,30 @@ it('offers Refresh after a refused read while live, before any workspace has loa
   expect(await within(panel).findByRole('list', { name: 'Research progress' })).toBeVisible();
   expect(mocks.read).toHaveBeenCalledTimes(2);
 });
+
+it('closes both Advance choices while reconnecting and says why beside them, then reopens them once live (#682)', async () => {
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+  await within(panel).findByRole('list', { name: 'Research progress' });
+  const standard = within(panel).getByRole('button', { name: 'Advance standard research' });
+  const ore = within(panel).getByRole('button', { name: 'Advance with 5 Shepherd ore' });
+  expect(standard).toBeEnabled();
+  expect(ore).toBeEnabled();
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting');
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+
+  for (const button of [standard, ore]) {
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(RESEARCH_WAITING);
+  }
+
+  goLive();
+
+  await waitFor(() => expect(standard).toBeEnabled());
+  expect(ore).toBeEnabled();
+  expect(standard).not.toHaveAccessibleDescription(RESEARCH_WAITING);
+  expect(mocks.advance).not.toHaveBeenCalled();
+});
