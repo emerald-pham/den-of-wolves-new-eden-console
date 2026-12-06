@@ -140,10 +140,10 @@ export default function FleetGroupWorkspace() {
       // A revision that has not caught up is retried quietly; a spent budget says why the plot waits.
       if (delay !== undefined) {
         if (error instanceof CommandFailure && error.error.kind === 'rate-limited') {
-          setNavigationNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.'));
+          setNavigationNotice(caughtErrorMessage(error, 'Ship positions are unavailable.'));
         }
         retry = setTimeout(() => sample(attempt + 1), delay);
-      } else setNavigationNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.'));
+      } else setNavigationNotice(caughtErrorMessage(error, 'Ship positions are unavailable.'));
     });
     sample(0);
     return () => { current = false; if (retry) clearTimeout(retry); };
@@ -180,7 +180,7 @@ export default function FleetGroupWorkspace() {
         const input = value as { coordinate: string; recipientShipIds: 'all' | readonly string[] };
         const reply = await actions.share(input.coordinate, input.recipientShipIds); if (activeKey.current !== key) return;
         const count = Array.isArray(reply.recipientShipIds) ? reply.recipientShipIds.length : 0;
-        setNotice(`System ${reply.coordinate} shared with ${count} ship${count === 1 ? '' : 's'} in this group.`);
+        setNotice(`System ${reply.coordinate} shared with ${count} ship${count === 1 ? '' : 's'} travelling with you.`);
       }
       if (kind === 'taxi') {
         const reply = await actions.transferTaxi(value as Parameters<typeof actions.transferTaxi>[0]); if (activeKey.current !== key) return;
@@ -198,7 +198,7 @@ export default function FleetGroupWorkspace() {
       // is not, so that client guard says nothing about the command: drop it, as the remount at base did.
       // A server refusal still shows, and the in-place re-read after the resume lists what was committed.
       if (heldNow.current && error instanceof ClientGuardError) return;
-      setNotice(caughtErrorMessage(error, 'Group action failed.'));
+      setNotice(caughtErrorMessage(error, 'The fleet action failed.'));
     }
     finally { if (activeKey.current === key) setBusy(false); }
   };

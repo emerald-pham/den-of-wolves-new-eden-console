@@ -92,17 +92,17 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
       <h3>Ship positions</h3>
       {navigation ? <>
         <p>Position sample // {new Date(navigation.sampledAt).toLocaleTimeString()}</p>
-        <ul aria-label="Current group ships">{navigation.ships.map(ship => <li key={ship.shipId}>
+        <ul aria-label="Ship coordinates">{navigation.ships.map(ship => <li key={ship.shipId}>
           {shipLabel(ship.shipId)} // {ship.coordinate}
         </li>)}</ul>
-        {navigation.transits.length > 0 && <ul aria-label="Current group shuttle transits">{navigation.transits.map(transit =>
+        {navigation.transits.length > 0 && <ul aria-label="Shuttles in transit">{navigation.transits.map(transit =>
           <li key={transit.shuttleId}>{shipLabel(transit.shuttleId)} in transit // {shipLabel(transit.destinationShipId)} // sampled {new Date(transit.sampledAt).toLocaleTimeString()}</li>)}</ul>}
       </> : positionsWithheld ? <p role="status">Your role no longer serves a ship, so ship positions are not shown. They return
         when the facilitator gives you a role aboard a ship.</p>
-        : <p role="status">Current group positions are unavailable until a fresh server sample arrives.</p>}
+        : <p role="status">Ship positions are unavailable until a fresh server sample arrives.</p>}
     </section>
-    <ul aria-label="Current group announcements">{notes.map(note => <li key={note.id}><p>{note.text}</p>
-      <small>{note.actorUid === actorUid ? 'You' : 'Group participant'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
+    <ul aria-label="Fleet notes">{notes.map(note => <li key={note.id}><p>{note.text}</p>
+      <small>{note.actorUid === actorUid ? 'You' : 'Another crew member'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
     <label>Note to {noteAudience}<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
     <div className="fleet-group-workspace__actions">
       <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send note</button>
@@ -111,7 +111,7 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
     </div>
     {canShare && onShare && <section className="fleet-group-workspace__tool" aria-label="Share scanned system">
       <h3>Share a scanned system</h3>
-      <p>Choose a coordinate known to your ship and one or more ships in this current group. Other groups and their locations stay hidden.</p>
+      <p>Choose a coordinate known to your ship and one or more ships travelling with you. Ships elsewhere in the fleet, and their locations, stay hidden.</p>
       <label>Scanned system to share<select aria-label="Scanned system to share" value={coordinate} disabled={busy || scannedCoordinates.length === 0}
         onChange={event => setCoordinate(event.target.value)}>
         {scannedCoordinates.map(value => <option key={value} value={value}>{value}</option>)}
@@ -124,14 +124,14 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
           <input type="checkbox" aria-label={shipLabel(ship.shipId)} checked={recipientShipIds.includes(ship.shipId)}
             onChange={() => toggle(recipientShipIds, ship.shipId, setRecipientShipIds)} />{shipLabel(ship.shipId)}
         </label>)}
-      </fieldset> : <p>Current group recipients are unavailable until a fresh server sample arrives.</p>}
+      </fieldset> : <p>Recipient ships are unavailable until a fresh server sample arrives.</p>}
       <button type="button" disabled={busy || !shareReady} {...hold} onClick={command(() => onShare(coordinate, shareRecipients))}>
         Share scanned system
       </button>
     </section>}
     {onTaxi && taxiShuttles.length > 0 && <section className="fleet-group-workspace__tool" aria-label="Scout taxi transfer">
       <h3>Scout taxi // one round trip</h3>
-      <p>One eligible shuttle attempt can carry up to two connected group members or one or two fuel units. The server checks current range, phase, shuttle authority, fuel, and membership before committing.</p>
+      <p>One eligible shuttle attempt can carry up to two connected crew members or one or two fuel units. The server checks current range, phase, shuttle authority, fuel, and membership before committing.</p>
       <label>Taxi shuttle<select aria-label="Taxi shuttle" value={shuttleId} disabled={busy} onChange={event => setShuttleId(event.target.value as FleetTaxiShuttleId)}>
         {taxiShuttles.map(id => <option key={id} value={id}>{shipLabel(id)}</option>)}
       </select></label>
@@ -146,11 +146,11 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
       {payloadKind === 'fuel' ? <label>Fuel units<select aria-label="Fuel units" value={fuelUnits} disabled={busy}
         onChange={event => setFuelUnits(Number(event.target.value) as 1 | 2)}><option value={1}>1 unit</option><option value={2}>2 units</option>
       </select></label> : <fieldset disabled={busy}>
-        <legend>Connected members of this group</legend>
+        <legend>Connected crew travelling with you</legend>
         {taxiPlayers.length ? taxiPlayers.map(player => <label key={player.uid}>
           <input type="checkbox" aria-label={player.label} checked={passengerUids.includes(player.uid)} disabled={!passengerUids.includes(player.uid) && passengerUids.length >= 2}
             onChange={() => toggle(passengerUids, player.uid, setPassengerUids)} />{player.label}
-        </label>) : <p>No connected passengers are available in your current group.</p>}
+        </label>) : <p>No connected passengers are travelling with you.</p>}
       </fieldset>}
       <button type="button" disabled={busy || !taxiReady} {...hold} onClick={command(() => onTaxi({ shuttleId: shuttleId as FleetTaxiShuttleId,
         targetShipId: destinationShipId, payload: payloadKind === 'fuel'
