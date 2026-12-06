@@ -368,7 +368,7 @@ it('rejects Team Phase, insufficient materials, and malformed repair history wit
 });
 
 it.each([
-  ['paused', { timerPause: { window: 'open', remainingMs: 60_000, pausedAt: '2099-09-21T12:01:00.000Z' } }],
+  ['paused-spent', { timerPause: { window: 'open', remainingMs: 0, pausedAt: '2099-09-21T12:01:00.000Z' } }],
   ['expired', { openAirspaceEndsAt: '2000-01-01T00:00:00.000Z' }],
 ])('rejects a %s Coordination window without mutation', async (_label, phasePatch) => {
   const session = mock.documents.get('sessions/s1')!;

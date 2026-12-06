@@ -225,9 +225,9 @@ it.each([
   ['expired Coordination window', (stored: Fields) => {
     (stored.turnPhase as Fields).openAirspaceEndsAt = '2000-01-01T00:00:00.000Z';
   }],
-  ['paused Coordination window', (stored: Fields) => {
+  ['paused Coordination window with no time left', (stored: Fields) => {
     (stored.turnPhase as Fields).timerPause = {
-      window: 'open', remainingMs: 60_000, pausedAt: '2099-09-24T12:01:00.000Z',
+      window: 'open', remainingMs: 0, pausedAt: '2099-09-24T12:01:00.000Z',
     };
   }],
   ['malformed Coordination clock', (stored: Fields) => {
