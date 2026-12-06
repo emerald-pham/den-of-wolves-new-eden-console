@@ -2338,8 +2338,10 @@ body {
   font: 0.8rem var(--cic-mono);
 }
 
+/* Ticket 617: the select keeps its 10rem minimum only while its card has the room, so with
+   200% text on a phone it stops at the card's edge instead of reaching past the frame. */
 .small-ship-operations__card select {
-  min-width: 10rem;
+  min-width: min(10rem, 100%);
   min-height: 44px;
   max-width: 100%;
   border: 1px solid var(--cic-rule);
