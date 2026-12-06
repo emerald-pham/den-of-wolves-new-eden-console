@@ -4542,3 +4542,33 @@ it('withdraws the stale recharge retry with current revisions while a pursuit em
   expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
   expect(sentShuttleCommands()).toHaveLength(1);
 });
+
+// #679 round 13 (R1012-N2): a stale cargo retry is a new request with a fresh id, which the server
+// refuses during a pursuit emergency pause, so the console closes it with the server's line.
+it('closes the stale cargo retry with current revision while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands((payload) => staleCargoReply(payload, 4));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+  }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry cargo transfer with current revision' });
+  expect(retry).toBeEnabled();
+
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeDisabled();
+  expect(retry).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  await user.click(retry);
+  expect(sentShuttleCommands()).toHaveLength(1);
+});
