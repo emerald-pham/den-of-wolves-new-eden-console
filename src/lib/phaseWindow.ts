@@ -22,6 +22,16 @@ export function phaseWindowDeadlinePassed(turnPhase: unknown, window: AirspaceWi
   return !(now < windowDeadline(phase, window));
 }
 
+/**
+ * #679 round 7: whether lifted Coordination still takes a new timed console request at `now`, as
+ * the server's timed callables decide it: a hold with time left keeps it open, past the original
+ * deadline too; a hold with none left, a passed deadline or an unreadable clock closes it.
+ */
+export function liftedCoordinationOpen(turnPhase: unknown, now: number): boolean {
+  const phase = turnPhaseState(turnPhase);
+  return phase?.airspace.state === 'lifted' && !phaseWindowDeadlinePassed(phase, 'open', now);
+}
+
 /** The longest delay a browser or Node timer keeps (2^31 - 1 ms, about 24.8 days). */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 

@@ -57,6 +57,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { recycleWithBoa } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 
 const command = {
   sessionId: 's1', requestId: 'boa-recycling-1', recipeId: 'food',
@@ -309,4 +310,11 @@ describe('Boa recycling while a Wolf attack holds one part of a split fleet (#65
       expect(mock.update).not.toHaveBeenCalled();
     }
   });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Boa recycling', mock,
+  run: (data, uid) => recycleWithBoa.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

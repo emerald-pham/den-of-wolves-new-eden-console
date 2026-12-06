@@ -4,6 +4,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { parseChacauRepairLedger } from './chacauRepairLedger';
 import type { GameSession, Player } from '@/types/game';
 import { sessionServerNow } from './useServerClock';
+import { liftedCoordinationOpen } from './phaseWindow';
 
 const CHACAU_ENGINEER_ROLE_ID = 'refinery-124-engineer';
 
@@ -84,12 +85,9 @@ function currentChacauDockings(
 function hasLiveCoordination(session: GameSession): boolean {
   const cycle = session.currentTurn;
   const phase = session.turnPhase;
-  const deadlineValue = phase?.openAirspaceEndsAt;
-  if (!phase || typeof deadlineValue !== 'string') return false;
-  const deadline = Date.parse(deadlineValue);
+  if (!phase) return false;
   return session.phase === 'active' && Number.isSafeInteger(cycle) && (cycle as number) >= 1 &&
-    phase.turn === cycle && phase.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && sessionServerNow() < deadline;
+    phase.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 /** Recheck the exact actor, Chacau holder, group, host and live phase after async results. */

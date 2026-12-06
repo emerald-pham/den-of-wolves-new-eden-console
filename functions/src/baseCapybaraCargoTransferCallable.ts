@@ -16,7 +16,7 @@ import { isResourceShipId } from './resources';
 import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { replacementRoleAvailable, replacementRoleFor } from './replacementRoles';
 import { vesselModeForConfiguration } from './gameSetup';
-import { turnPhaseState } from './turnZero';
+import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
 import { withVesselStateRevisions } from './vesselStateRevisions';
 
@@ -228,11 +228,10 @@ export const transferBaseCapybaraCargo = onCall<{
       const currentCycle = session.get('currentTurn');
       const turnPhase = turnPhaseState(session.get('turnPhase'));
       const currentTime = Date.now();
-      const openAirspaceEndsAt = turnPhase ? Date.parse(turnPhase.openAirspaceEndsAt) : Number.NaN;
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
       if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
           !turnPhase || turnPhase.turn !== currentCycle || turnPhase.airspace.state !== 'lifted' ||
-          turnPhase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) ||
-          currentTime >= openAirspaceEndsAt) {
+          phaseWindowDeadlinePassed(turnPhase, 'open', currentTime)) {
         failClosed('Base Capybara Cargo Transfer requires the current live Coordination cycle.');
       }
       const vesselMode = requireBaseVesselMode(session);

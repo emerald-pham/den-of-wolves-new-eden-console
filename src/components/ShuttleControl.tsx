@@ -53,7 +53,7 @@ import {
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useSessionServerClock } from '@/lib/useServerClock';
-import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -419,7 +419,8 @@ export default function ShuttleControl({ control }: Props) {
   const rechargedThisCycle = rechargeEntry?.cycle === session.currentTurn;
   const rechargePhaseOpen = session.phase === 'active' &&
     (session.currentTurn ?? 0) >= 1 && session.turnPhase?.turn === session.currentTurn &&
-    session.turnPhase?.airspace.state === 'lifted' && session.turnPhase.timerPause === undefined;
+    session.turnPhase?.airspace.state === 'lifted';
+  // #679 round 7: a hold with time left stays open; coordinationClosed decides the window, holds included.
   const rechargeDeadlineClosed = rechargePhaseOpen && coordinationClosed;
   const rechargeWindowOpen = rechargePhaseOpen && !coordinationClosed;
   const rechargeRecoveryOption = rechargeRecovery
@@ -532,11 +533,9 @@ export default function ShuttleControl({ control }: Props) {
     ? (hostDamage?.damagedSystemIds ?? []).filter((id) => !repairedOnHost.includes(id)) : [],
   [control.shuttleId, docking, hostDamage?.damagedSystemIds, repairedOnHost]);
   const repairMaterials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairDeadline = airspaceDeadline;
   const repairWindowOpen = session.phase === 'active' &&
-    session.turnPhase?.turn === session.currentTurn && session.turnPhase?.airspace.state === 'lifted' &&
-    session.turnPhase.timerPause === undefined && Number.isFinite(repairDeadline) &&
-    currentClockTime < repairDeadline;
+    session.turnPhase?.turn === session.currentTurn &&
+    liftedCoordinationOpen(session.turnPhase, currentClockTime);
   const repairResetKey = JSON.stringify([
     blacksmithRepairRevision, control.revision, control.shuttleId, docking?.shipId, session.currentTurn,
   ]);
