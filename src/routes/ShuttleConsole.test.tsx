@@ -4483,3 +4483,25 @@ it('still sends the exact retry of an uncertain cargo transfer while a pursuit e
   await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
   expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
 });
+
+// #679 round 13 (R1012-N2): the server replays an exact recharge request during a pursuit emergency
+// pause, so its retry stays open; this pins the round 11 behaviour.
+it('keeps the exact retry of an uncertain service recharge open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands(() => { throw callableTimeout(); },
+    (payload) => rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.', 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  const retry = await within(panel).findByRole('button', { name: 'Retry exact recharge request' });
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});
