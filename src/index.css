@@ -8081,6 +8081,12 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* Ticket 617 (0.5.98 typography review S1): on a phone the line stops where a 17-letter surname such
+   as FEATHERSTONEHAUGH still fits, as names do on the facilitator console. Default text keeps 0.85rem. */
+@media (max-width: 42rem) {
+  .role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent { font-size: min(0.85rem, 5.5vw); }
+}
+
 .gm-arbour-vision .gm-player-roster__hint,
 .gm-arbour-vision .gm-player-roster__note {
   font-size: 14px;
