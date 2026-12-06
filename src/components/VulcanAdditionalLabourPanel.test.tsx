@@ -123,9 +123,11 @@ it('still sends the exact retry of an uncertain Additional Labour order after th
   act(() => closeLabourCoordination());
   transport.handle((_callable, payload) => ({ status: 'replayed', ...payload,
     message: 'Hydroponics: spent 1 water, generated 3 food.' }));
-  const use = screen.getByRole('button', { name: /use additional labour/i });
-  expect(use).toBeEnabled();
-  await user.click(use);
+  // Review R4-N2: the open control reads as the retry it is, as on the other consoles.
+  const retry = screen.getByRole('button', { name: 'Retry same order' });
+  expect(retry).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /use additional labour/i })).not.toBeInTheDocument();
+  await user.click(retry);
   await waitFor(() => expect(transport.calls).toHaveLength(2));
   expect(transport.calls[1]!.payload.requestId).toBe(transport.calls[0]!.payload.requestId);
 });
