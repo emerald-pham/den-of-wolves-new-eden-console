@@ -25,7 +25,7 @@ export default defineShuttle({
     {
       name: 'Away missions',
       phase: 'Away mission',
-      effect: 'Can join away missions and gives +3 to any science check it contributes to.',
+      effect: 'Can join away missions and gives science checks +3 when it contributes.',
     },
   ],
 });
