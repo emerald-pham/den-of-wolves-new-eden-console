@@ -795,6 +795,12 @@ it('shows the latest Wolf clue only in the facilitator console', async () => {
 
 it('shows the complete Wolf action receipt only in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
+  // The facilitator holds the roster, so they read who acted by name.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
   vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
     onReceipt({
       type: 'wolf-action-receipt',
@@ -830,7 +836,7 @@ it('shows the complete Wolf action receipt only in the facilitator console', asy
 
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('COMMITTED // Cycle 3 // revision 1');
-  expect(receipt).toHaveTextContent('Actoranother crew member');
+  expect(receipt).toHaveTextContent('ActorAliceCoverDione Engineer');
   expect(receipt).toHaveTextContent('CoverDione Engineer');
   expect(receipt).toHaveTextContent('CraftF.S. Philia');
   expect(receipt).toHaveTextContent('ACTIVE');
@@ -898,6 +904,12 @@ it('shows homing-beacon pressure as eligible only after the next cycle starts', 
 
 it('shows durable Wolf suspicion history in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
+  // The facilitator holds the roster, so they read who acted by name.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
   vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
     onHistory([{
       type: 'wolf-suspicion-history', status: 'committed',
@@ -916,7 +928,7 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   renderConsole();
 
   const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
-  expect(history).toHaveTextContent('Cycle 3 // another crew member // Dione Engineer');
+  expect(history).toHaveTextContent('Cycle 3 // Alice // Dione Engineer');
   expect(history).toHaveTextContent('8 + 2 = 10; d6 6; total 16; Wolf activity with hint.');
   expect(history).toHaveTextContent('Point out the wolf activity, and give a hint.');
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
@@ -1281,7 +1293,7 @@ it('records a facilitator-attributed Civil Unrest response with grievance links 
     grievanceRevisions: [
       { shipId: 'dione', revision: 2 }, { shipId: 'icebreaker', revision: null },
       { shipId: 'shepherd', revision: null }, { shipId: 'quellon', revision: null }, { shipId: 'refinery-124', revision: null },
-    ], recordedBy: 'facilitator', actorUid: 'gm-1', updatedAt: '2026-01-01T00:00:00.000Z',
+    ], recordedBy: 'facilitator', actorUid: 'u1', updatedAt: '2026-01-01T00:00:00.000Z',
   };
   let publishCrisis: ((state: CrisisStateProjection | null) => void) | undefined;
   let publishResolution: ((resolution: CivilUnrestResolution | null) => void) | undefined;
@@ -1303,7 +1315,7 @@ it('records a facilitator-attributed Civil Unrest response with grievance links 
   expect(within(panel).getByRole('textbox', { name: 'Facilitator-recorded President response' })).toHaveValue(responseA.presidentResponse);
   expect(within(panel).getByRole('textbox', { name: 'Facilitator-recorded Civil Unrest consequence' })).toHaveValue(responseA.consequence);
   expect(panel).toHaveTextContent('Decision source // Facilitator response on behalf of the President');
-  expect(panel).toHaveTextContent('Decision actor // facilitator');
+  expect(within(panel).getByText('Decision actor // facilitator // Bridge laptop', { exact: true })).toBeInTheDocument();
   expect(panel).toHaveTextContent('Decision time //');
   await user.click(within(panel).getByRole('button', { name: 'Record private Civil Unrest resolution' }));
   await waitFor(() => expect(recordCivilUnrestResolution).toHaveBeenCalledWith(
@@ -5512,15 +5524,15 @@ describe('#620 review 8: the escape record repair preview and record', () => {
     showPlayer({ assignedRoleId: 'dione-captain',
       escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
       escapeRepair: { requestId: 'repair-1', outcome: 'restored', shipId: 'dione',
-        replaced: '{"status":"pending","revision":"two"}', actorUid: 'gm-2', cycle: 3,
+        replaced: '{"status":"pending","revision":"two"}', actorUid: 'u1', cycle: 3,
         recordedAt: '2026-12-03T14:00:00.000Z' } }, { dione: destroyed });
     const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
     await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
     expect(panel).toHaveTextContent(
       'Escape record repaired in Cycle 3 // returned to the escape choice for the Dione. ' +
       'Replaced record: {"status":"pending","revision":"two"}');
-    expect(within(panel).getByRole('region', { name: 'Decision attribution' }))
-      .toHaveTextContent('Decision actor // facilitator');
+    expect(within(within(panel).getByRole('region', { name: 'Decision attribution' }))
+      .getByText('Decision actor // facilitator // Bridge laptop', { exact: true })).toBeInTheDocument();
     expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
   });
 });
