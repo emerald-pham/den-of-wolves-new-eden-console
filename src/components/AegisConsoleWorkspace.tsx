@@ -204,9 +204,9 @@ function fighterBuildGuidance({ hasServerSnapshot, connection, writable, constru
 }): string {
   if (!hasServerSnapshot) return 'Build unavailable // awaiting live server state. Next actor // Wing Commander reconnects for the current build state.';
   if (connection !== 'live') return 'Build unavailable // reconnect required. Next actor // Wing Commander restores the live connection.';
-  if (!writable) return 'Build unavailable // read-only view. Next actor // the current entitled console actor uses their own console; a GM observer needs explicit Write access.';
-  if (!constructionTurnAvailable) return 'Build unavailable // Cycle 1 required. Next actor // GM completes the normal start.';
-  if (!teamPhaseAvailable) return 'Build unavailable // Team Phase required. Next actor // Wing Commander waits for Team Phase; GM controls cycle advancement.';
+  if (!writable) return 'Build unavailable // read-only view. Next actor // the current entitled console actor uses their own console; a facilitator observer needs explicit Write access.';
+  if (!constructionTurnAvailable) return 'Build unavailable // Cycle 1 required. Next actor // the facilitator completes the normal start.';
+  if (!teamPhaseAvailable) return 'Build unavailable // Team Phase required. Next actor // Wing Commander waits for Team Phase; the facilitator controls cycle advancement.';
   if (teamTimeEnded) return 'Build unavailable // Team Time ended; fighter builds are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.';
   if (wolfAttackActive) return 'Build unavailable // Wolf attack active; the wings are at the combat table. Next actor // Wing Commander waits for the attack to resolve.';
   if (constructionBayDamaged === null) return 'Build unavailable // awaiting Construction Bay state. Next actor // Wing Commander waits for the current server state.';
@@ -239,11 +239,11 @@ function fighterWingExchangeBlocker({ hasServerSnapshot, connection, writable, c
 }): string | null {
   if (!hasServerSnapshot) return 'Exchange unavailable // awaiting live server state. Next actor // Wing Commander reconnects for the current wing counts.';
   if (connection !== 'live') return 'Exchange unavailable // reconnect required. Next actor // Wing Commander restores the live connection.';
-  if (!writable) return 'Exchange unavailable // read-only view. Next actor // the Wing Commander uses their own console; a GM observer needs explicit Write access.';
-  if (currentTurn === 0) return 'Exchange unavailable // Cycle 1 required. Next actor // GM completes the normal start.';
-  if (!phase || phase.airspace.state !== 'restricted') return 'Exchange unavailable // Team Phase required. Next actor // Wing Commander waits for the next Team Phase; GM controls cycle advancement.';
+  if (!writable) return 'Exchange unavailable // read-only view. Next actor // the Wing Commander uses their own console; a facilitator observer needs explicit Write access.';
+  if (currentTurn === 0) return 'Exchange unavailable // Cycle 1 required. Next actor // the facilitator completes the normal start.';
+  if (!phase || phase.airspace.state !== 'restricted') return 'Exchange unavailable // Team Phase required. Next actor // Wing Commander waits for the next Team Phase; the facilitator controls cycle advancement.';
   if (teamTimeEnded) return 'Exchange unavailable // Team Time ended; fighter-wing exchanges are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.';
-  if (phase.timerPause) return 'Exchange unavailable // Team Phase clock paused. Next actor // GM resumes the clock.';
+  if (phase.timerPause) return 'Exchange unavailable // Team Phase clock paused. Next actor // the facilitator resumes the clock.';
   if (wolfAttackActive) return 'Exchange unavailable // Wolf attack active; the wings are at the combat table. Next actor // Wing Commander waits for the attack to resolve.';
   const targetWingId = otherFighterWing(sourceWingId);
   const wingName = fighterWingCallsign;

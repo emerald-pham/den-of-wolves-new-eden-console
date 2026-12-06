@@ -46,7 +46,7 @@ export function DradisAirspaceTimer({ phase }: { readonly phase: TurnPhase | und
       data-tone={paused && !automatic ? 'red' : 'blue'}>
       <span>{label}{paused ? automatic ? ' // Session hold' : ' // Emergency hold' : ''}</span>
       <strong>{time}</strong>
-      {paused && <small>{automatic ? 'Resumes on reconnect' : 'GM resume required'}</small>}
+      {paused && <small>{automatic ? 'Resumes on reconnect' : 'Facilitator resume required'}</small>}
     </div>
   );
 }

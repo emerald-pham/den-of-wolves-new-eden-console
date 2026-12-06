@@ -145,7 +145,7 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
         <select aria-label={`${vessel.name} host ship`} value={selectedHost}
           disabled={currentHost !== null || pending || inMutiny}
           onChange={(event) => setHostShipId(event.target.value)}>
-          <option value="">Choose an active host</option>
+          <option value="">Choose host</option>
           {SHIPS.filter((ship) => activeHostShipIds.includes(ship.id)).map((ship) => <option key={ship.id} value={ship.id}>{ship.name}</option>)}
         </select>
       </label>

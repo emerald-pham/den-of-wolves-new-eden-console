@@ -714,6 +714,17 @@ describe('presence lease', () => {
     expect(read('sessions/s1/seats/admiral')).toMatchObject({ status: 'claimed', holderUid: 'u1' });
   });
 
+  // #681: a player reads this refusal, so it names the facilitator, not the GM.
+  it('tells a player awaiting a re-role that the facilitator assigns the new role before a station', async () => {
+    session({ phase: 'active', activeRoleIds: ['admiral'] });
+    player({ assignedRoleId: 'admiral', replacementStatus: 'awaiting-re-role', activeConsoleRoleId: null });
+
+    await expect(refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'admiral' }))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'A facilitator must assign your new role before you can select another station.',
+    });
+  });
+
   it('does not let a replaced player reclaim the historical console role', async () => {
     session({ phase: 'active', activeRoleIds: ['admiral'] });
     player({

@@ -67,6 +67,24 @@
   font: 16px/1.4 var(--cic-mono);
 }
 
+/* Ticket 617: WebKit sizes a native select itself and drops its 44px minimum, and a closed select
+   shows one line. The Boa target draws its own arrow, as the facilitator's phone selects do, so it
+   keeps its 44px touch target and wraps a long choice at spaces in every engine. */
+.wolf-range-support__target select {
+  height: auto;
+  padding-right: calc(0.5rem + 1.1em);
+  white-space: normal;
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
+    linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
+  background-position:
+    right calc(0.5rem + 0.35em) center,
+    right 0.5rem center;
+  background-size: 0.35em 0.35em;
+  background-repeat: no-repeat;
+}
+
 .wolf-range-support__buttons { display: flex; flex-wrap: wrap; gap: 0.55rem; }
 .wolf-range-support button { min-height: 44px; }
 .wolf-range-support button:disabled { color: var(--cic-muted); cursor: not-allowed; }

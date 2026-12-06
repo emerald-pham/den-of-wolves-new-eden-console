@@ -2332,7 +2332,7 @@ it('applies the capital-ship identity and survivor instruments to AEGIS', () => 
     .getByRole('list', { name: 'Survivor Population steps' });
   expect(within(track).getAllByRole('listitem')).toHaveLength(9);
   expect(within(track).getByText('2,500').closest('li')).toHaveAttribute('aria-current', 'step');
-  expect(within(track).getByLabelText('0 — GM alert threshold')).toBeInTheDocument();
+  expect(within(track).getByLabelText('0 — facilitator alert threshold')).toBeInTheDocument();
 });
 
 it.each([

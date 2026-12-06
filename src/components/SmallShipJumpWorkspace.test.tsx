@@ -373,3 +373,82 @@ describe('Small Ship Jump Drive workspace during a pursuit emergency (#679)', ()
     expect(jumps()[1]?.requestId).toBe(jumps()[0]?.requestId);
   });
 });
+
+// #682: after a reload the store restores the session from cache but not the connection, so the
+// workspace mounts while the session is not live and the command client refuses its read.
+const PROJECTION_WAITING = 'Waiting for the live session. The movement projection loads once the fleet link returns.';
+const workspaceReads = () => transport.calls.filter((call) => call.callable === 'getSmallShipJumpWorkspace');
+
+function goLive() {
+  act(() => {
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+  });
+}
+
+describe('Small Ship Jump Drive workspace across a reload or reconnect (#682)', () => {
+  it('waits for the live session after a reload, then reads the projection with no route change', async () => {
+    useSessionStore.getState().setConnection('offline');
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+
+    expect(within(workspace).getByText(PROJECTION_WAITING)).toBeVisible();
+    expect(within(workspace).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(workspace).queryByText('Loading current server movement projection…')).not.toBeInTheDocument();
+    expect(workspaceReads()).toHaveLength(0);
+
+    goLive();
+
+    expect(await within(workspace).findByRole('combobox', { name: 'Known destination' })).toBeVisible();
+    expect(workspaceReads()).toHaveLength(1);
+    expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeEnabled();
+    expect(within(workspace).queryByText(PROJECTION_WAITING)).not.toBeInTheDocument();
+  });
+
+  it('closes Refresh while reconnecting and reads the projection again once the session is live', async () => {
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await within(workspace).findByRole('combobox', { name: 'Known destination' });
+    expect(workspaceReads()).toHaveLength(1);
+
+    act(() => {
+      useSessionStore.getState().setConnection('connecting');
+      useSessionStore.getState().setSessionSnapshotFreshness('cache');
+    });
+
+    expect(within(workspace).getByText(PROJECTION_WAITING)).toBeVisible();
+    expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeDisabled();
+    expect(workspaceReads()).toHaveLength(1);
+
+    goLive();
+
+    await waitFor(() => expect(workspaceReads()).toHaveLength(2));
+    expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeEnabled();
+    expect(within(workspace).queryByText(PROJECTION_WAITING)).not.toBeInTheDocument();
+  });
+
+  it('offers Refresh after a refused read while live, before any projection has loaded', async () => {
+    const user = userEvent.setup();
+    let refused = false;
+    transport = createInMemoryCommandTransport((callable) => {
+      if (callable !== 'getSmallShipJumpWorkspace') throw new Error(`No reply for ${callable}`);
+      if (!refused) {
+        refused = true;
+        throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+      }
+      return workspaceProjection;
+    });
+    client = createCommandClient(transport);
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await within(workspace).findByRole('alert');
+    expect(within(workspace).queryByRole('combobox', { name: 'Known destination' })).not.toBeInTheDocument();
+
+    await user.click(within(workspace).getByRole('button', { name: 'Refresh movement projection' }));
+
+    expect(await within(workspace).findByRole('combobox', { name: 'Known destination' })).toBeVisible();
+    expect(workspaceReads()).toHaveLength(2);
+    expect(within(workspace).queryByRole('alert')).not.toBeInTheDocument();
+  });
+});

@@ -178,13 +178,13 @@ it('explains awaiting CIC authentication before the GM starts Cycle 1', async ()
 
   await userEvent.setup().click(screen.getByRole('button', { name: /^Settings$/ }));
   const settings = screen.getByRole('dialog', { name: 'Session settings' });
-  expect(within(settings).getByText('Awaiting CIC authentication means waiting for the GM to start the game.')).toBeVisible();
+  expect(within(settings).getByText('Awaiting CIC authentication means waiting for the facilitator to start the game.')).toBeVisible();
 
   act(() => useSessionStore.getState().setSession({ ...session, currentTurn: 1 }));
   expect(indicator).toHaveTextContent('In session');
   expect(indicator).toHaveAttribute('data-status', 'green');
   expect(indicator).toHaveAttribute('title', 'Fleet link connected // session active');
-  expect(within(settings).queryByText('Awaiting CIC authentication means waiting for the GM to start the game.')).not.toBeInTheDocument();
+  expect(within(settings).queryByText('Awaiting CIC authentication means waiting for the facilitator to start the game.')).not.toBeInTheDocument();
 });
 
 it('defaults to a connected light for five seconds before revealing offline reality', async () => {

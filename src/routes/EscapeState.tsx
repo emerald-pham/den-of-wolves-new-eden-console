@@ -92,7 +92,7 @@ export default function EscapeState() {
             ? 'PRESERVED FOR ENDGAME'
             : nebulaLoss
               ? escapeState.status === 'pending' ? 'CONSOLES OPEN' : 'AWAITING YOUR NEXT ROLE'
-              : escapeState.status === 'pending' ? 'READY TO FLEE' : 'FLED // AWAITING GM'}</dd></div>
+              : escapeState.status === 'pending' ? 'READY TO FLEE' : 'FLED // AWAITING FACILITATOR'}</dd></div>
           <div><dt>Identity</dt><dd>{roleTitle(me.replacementRoleId ?? me.assignedRoleId) ?? 'Printed role retained'}</dd></div>
         </dl>
         {totalFleetLoss ? (

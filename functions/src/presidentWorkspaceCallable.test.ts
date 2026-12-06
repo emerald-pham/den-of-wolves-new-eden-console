@@ -511,6 +511,14 @@ it.each(['lobby', 'casting', 'briefing'])('rejects %s publication without a writ
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+// #681: a player reads this refusal, so it names the facilitator, not the GM.
+it('tells a Cycle 0 player to wait for the facilitator', async () => {
+  mock.currentTurn = 0;
+  await expect(recordPresidentActionCommand.run(request())).rejects.toMatchObject({
+    message: 'Cycle 0 is for setup. Wait for the facilitator to advance to Cycle 1.',
+  });
+});
+
 it('rejects Cycle 0 publication without a write', async () => {
   mock.currentTurn = 0;
   await expect(recordPresidentActionCommand.run(request())).rejects.toMatchObject({

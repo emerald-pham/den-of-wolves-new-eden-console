@@ -1479,7 +1479,7 @@ const FLEET_TICKER_COPY = {
   turnZero: 'AIRSPACE CONTROL // AIRSPACE CLOSED',
   airspaceClosed: 'AIRSPACE CONTROL // AIRSPACE CLOSED',
   airspaceOpen: 'AIRSPACE CONTROL // AIRSPACE OPEN',
-  emergency: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // GM RESUME REQUIRED',
+  emergency: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // FACILITATOR RESUME REQUIRED',
   emptySession: 'AIRSPACE CONTROL // FLEET CLOCKS ON HOLD // RESUMES WHEN CREW RECONNECT',
   redAlertDefault: 'RED ALERT // WOLF ATTACK IMMINENT ALL HANDS TO BATTLE STATIONS. NON-CREW MUST SHELTER IN PLACE UNTIL ALERT LIFTED',
   standDown: 'AEGIS // RED ALERT CANCELLED BY AEGIS, STAND DOWN, STAND DOWN ALL BATTLESTATIONS. REPEAT, STAND DOWN, STAND DOWN ALL BATTLESTATIONS. RED ALERT CANCELLED BY AEGIS.',
@@ -4462,7 +4462,7 @@ function requirePlayerReplacementSettled(player: DocumentSnapshot): void {
   if (player.get('replacementStatus') != null) {
     throw commandError(
       'failed-precondition',
-      'A GM must assign your new role before you can take another ship action.',
+      'A facilitator must assign your new role before you can take another ship action.',
       'conflict',
     );
   }
@@ -4874,7 +4874,7 @@ function requireTurnOneForGameplay(session: DocumentSnapshot): void {
   if (sessionTurn(session.get('currentTurn')) === 0) {
     throw commandError(
       'failed-precondition',
-      'Cycle 0 is for setup. Wait for the GM to advance to Cycle 1.',
+      'Cycle 0 is for setup. Wait for the facilitator to advance to Cycle 1.',
       'invalid-phase',
     );
   }
@@ -42404,7 +42404,7 @@ export const refreshPresence = onCall<{
       if (player.get('replacementStatus') != null) {
         throw commandError(
           'failed-precondition',
-          'A GM must assign your new role before you can select another station.',
+          'A facilitator must assign your new role before you can select another station.',
           'conflict',
         );
       }
@@ -48083,7 +48083,7 @@ async function requireSmallShipCaptainAuthority(
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   if (!isActiveSessionMember(player)) {
-    throw new HttpsError('permission-denied', 'An active small-craft Captain or GM is required.');
+    throw new HttpsError('permission-denied', 'An active small-craft Captain or facilitator is required.');
   }
   requirePlayerShipActionAuthority(player);
   if (player.get('role') === 'gm') {
@@ -48138,10 +48138,10 @@ function smallShipCaptainActor(uid: string, command: FacilitatorActor<DocumentSn
 function smallShipCaptainDenials(id: SmallShipId): Readonly<Partial<Record<AdmissionDenial, string>>> {
   const captain = `The active ${SMALL_SHIP_RULES[id].name} Captain replacement role is required.`;
   return {
-    'missing-player': 'An active small-craft Captain or GM is required.',
-    'kicked': 'An active small-craft Captain or GM is required.',
-    'disconnected': 'An active small-craft Captain or GM is required.',
-    'stale-presence': 'An active small-craft Captain or GM is required.',
+    'missing-player': 'An active small-craft Captain or facilitator is required.',
+    'kicked': 'An active small-craft Captain or facilitator is required.',
+    'disconnected': 'An active small-craft Captain or facilitator is required.',
+    'stale-presence': 'An active small-craft Captain or facilitator is required.',
     'not-player-role': captain,
     'not-console-holder': captain,
   };
@@ -49018,7 +49018,7 @@ function vulcanCaptainHolderUid(player: DocumentSnapshot, uid: string): string |
     player.get('activeConsoleRoleId') === null ? uid : undefined;
 }
 
-const VULCAN_CAPTAIN_OR_GM_REQUIRED = 'An active Vulcan Captain or GM is required.';
+const VULCAN_CAPTAIN_OR_GM_REQUIRED = 'An active Vulcan Captain or facilitator is required.';
 
 /** Additional Labour refusals keep the wording its players already see. */
 const VULCAN_LABOUR_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
@@ -49313,7 +49313,7 @@ type MaintenanceAuthority = Readonly<{
   snapshot: DocumentSnapshot;
 }>;
 
-const MAINTENANCE_OFFICER_REQUIRED = 'An active ship officer or GM is required.';
+const MAINTENANCE_OFFICER_REQUIRED = 'An active ship officer or facilitator is required.';
 
 /**
  * The maintenance rules for a caller already known to be an active ship
@@ -49704,7 +49704,7 @@ export const runMaintenance = onCall<{
       const unrestAlerts = { ...(snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
       const populationAlerts = { ...(snapshot.get('populationAlerts') ?? {}) } as Record<string, StoredPopulationAlert>;
       if (unrestAlerts[data.shipId] || populationAlerts[data.shipId]) {
-        throw commandError('failed-precondition', 'A GM must acknowledge the ship alert first.', 'invalid-phase');
+        throw commandError('failed-precondition', 'A facilitator must acknowledge the ship alert first.', 'invalid-phase');
       }
       const serverTime = stableOccurredAt;
       const activeRoleIds = sessionActiveRoleIds(snapshot);

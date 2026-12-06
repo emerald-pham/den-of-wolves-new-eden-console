@@ -24,6 +24,16 @@ export function hostDestroyedByAttack(shipDamage, shipId) {
 }
 
 /**
+ * True only when the session records the host destroyed and the attack's own receipt
+ * dealt that destruction. A session that marks a host destroyed without the receipt
+ * destroying it is a product failure, never a dice miss.
+ */
+export function hostDestroyedByAttackReceipt(shipDamage, receipt, shipId) {
+  return hostDestroyedByAttack(shipDamage, shipId) &&
+    (receipt?.fleetDamage ?? []).some((entry) => entry?.target === shipId && entry?.state?.destroyed === true);
+}
+
+/**
  * Maintenance halves a ship's stores (rounding the loss down) when its Storage is
  * damaged. True only when the stores would cover the printed rations but the
  * halving a Storage damage card dealt leaves too little; a shortfall without

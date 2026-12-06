@@ -61,7 +61,7 @@ export default function SiteAccessGate({ children, access: providedAccess, onUnl
           </p>
         )}
         <button type="submit" className="landing__button">Unlock</button>
-        <p id="site-access-help" className="site-access__help">Ask your GM for the site password.</p>
+        <p id="site-access-help" className="site-access__help">Ask your facilitator for the site password.</p>
       </form>
     </main>
   );

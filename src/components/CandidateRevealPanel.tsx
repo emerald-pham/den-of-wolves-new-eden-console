@@ -29,7 +29,7 @@ function RingLeftBehindNotice({ sessionId, uid, cycle }: { readonly sessionId: s
     <section className="candidate-reveal-panel cic-frame" aria-label="Left behind at the Ancient Jump Ring">
       <p className="ship-resources__eyebrow">Left behind at the Ancient Jump Ring</p>
       <p>Your ship stayed behind when the Ring was sabotaged from the far side. Its New Eden actions are over,
-        and its result stays in the debrief. Ask the GM what your crew does next.</p>
+        and its result stays in the debrief. Ask the facilitator what your crew does next.</p>
       <Link className="cic-action-button" to="/roles">Return to Roles</Link>
       <button className="cic-action-button" type="button" onClick={acknowledge}>Acknowledge</button>
     </section>

@@ -491,7 +491,7 @@ it('broadcasts an emergency timer hold as a fleetwide Airspace Control bulletin'
   render(<FleetBroadcast />);
 
   expect(screen.getByRole('status', {
-    name: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // GM RESUME REQUIRED',
+    name: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // FACILITATOR RESUME REQUIRED',
   })).toBeVisible();
 });
 it('lists the game and web app credits when the finale is live', () => {

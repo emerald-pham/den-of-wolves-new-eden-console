@@ -5603,6 +5603,65 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99 round 5, runner review N3): the facilitator must read each small ship's Host ship
+// select. Its box stayed inside the card, but its shown choice ("Choose an active host", 166 px)
+// was cut off in a 151 px select at 320 px with default text, and at 200% text (332 px) in 183 px
+// at 320 px and 246 px at 390 px, in both engines. Every small-ship card's Host ship select shows
+// its whole chosen text, on one line or wrapped at spaces, on 320 and 390 px phones, at default and
+// 200% text, on wide desktop and in short landscape.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, each facilitator small-ship card's Host ship select shows its whole chosen text on 320 and 390 px phones at default and 200% text, on wide desktop and in short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of SMALL_SHIP_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(SMALL_SHIP_GM, viewport, async (page) => {
+          const capybara = page.locator('.small-ship-operations__card').filter({has: page.locator(':scope > label > select:not([disabled])')}).first();
+          await capybara.scrollIntoViewIfNeeded();
+          await capybara.screenshot({path: `${EVIDENCE}/gm-small-ship-host-choice-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const hosts = await page.locator('.small-ship-operations__card > label > select').count();
+          if (hosts === 0) problems.push(`${at}: no small-ship Host ship select is shown`);
+          problems.push(...(await measureChosenText(page, '.small-ship-operations__card > label')).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99 round 5 addendum, from the PC08 scene check): the Boa holder's Scrap Strike target
+// select is a touch target, so like the repo's other selects it is at least 44 px tall. WebKit lays
+// out a native select at its own height and ignores min-height, so the select stood under 44 px
+// there. On a 320 px phone at default and 200% text, in Chromium and WebKit, the Boa target select
+// is at least 44 px tall, stays inside its panel and shows its whole chosen text.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Boa's Scrap Strike target select is at least 44 px tall, inside its panel and shows its whole choice on a 320 px phone at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const rootFontSize of ['16px', '32px']) {
+        const at = `${NARROW_PHONE.width}x${NARROW_PHONE.height} root ${rootFontSize}`;
+        await withHarnessPanel('boa-support', NARROW_PHONE, (page) => page.getByRole('combobox', {name: 'Boa target', exact: true}), async (page) => {
+          const panel = page.getByRole('region', {name: 'Boa Scrap Strike Medium Range choice', exact: true});
+          await panel.screenshot({path: `${EVIDENCE}/boa-target-select-${engineName}-${NARROW_PHONE.width}x${NARROW_PHONE.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const {select, frame} = await panel.evaluate((section) => {
+            const box = section.querySelector('select').getBoundingClientRect();
+            const style = getComputedStyle(section);
+            const outer = section.getBoundingClientRect();
+            return {select: {left: box.left, right: box.right, height: box.height},
+              frame: {left: outer.left + parseFloat(style.borderLeftWidth), right: outer.right - parseFloat(style.borderRightWidth)}};
+          });
+          if (select.height < 44 - 0.5) problems.push(`${at}: the Boa target select is ${select.height.toFixed(1)}px tall, under 44px`);
+          if (select.left < frame.left - 0.5 || select.right > frame.right + 0.5) {
+            problems.push(`${at}: the Boa target select spans ${Math.round(select.left)}-${Math.round(select.right)}px, past its panel (${Math.round(frame.left)}-${Math.round(frame.right)}px)`);
+          }
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...(await measureChosenText(page, '.wolf-range-support__target')).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.99, from the 0.5.98 typography review): the Wing Commander's Combat doctrine cards
 // are System rules, so their rules text reads at least 0.875rem in bone-white ink (docs/AESTHETICS.md,
 // System reference readability), never 0.6rem (9.6px at default text, 19.2px at 200%) in muted
