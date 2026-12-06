@@ -3215,6 +3215,52 @@ it('disables departure as soon as the airspace deadline passes without a session
   }
 });
 
+// #617 round 2 (617-A1 extension, 0.5.99): the departure gate reads the session's server-time
+// floor. This device clock reads 30 s before the window ends, but the session's server-written time
+// is already 10 s past it. The client sends nothing; the server would refuse a late departure anyway.
+it('keeps departure closed once the server-time floor has passed the airspace deadline, though this device clock runs behind', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-28T12:00:00.000Z'));
+  let unmount: () => void = () => undefined;
+  try {
+    const state = useSessionStore.getState();
+    state.setSession({
+      ...state.session!, phase: 'active', currentTurn: 2,
+      updatedAt: '2026-09-28T12:00:40.000Z',
+      activeRoleIds: ['wing-commander', 'icebreaker-miner'],
+      activeVesselIds: ['aegis', 'icebreaker'],
+      turnPhase: {
+        turn: 2,
+        teamPhaseEndsAt: '2026-09-28T11:59:00.000Z',
+        openAirspaceEndsAt: '2026-09-28T12:00:30.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      },
+      shuttleDockings: [
+        { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-09-28T11:00:00.000Z' },
+      ],
+      shuttleControl: { starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1',
+        holderUid: 'u1', revision: 4,
+      } },
+    });
+    state.setMe({ ...state.me!, assignedRoleId: 'wing-commander',
+      activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+    state.setConnection('live');
+    state.setSessionSnapshotFreshness('server');
+    ({ unmount } = render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+      <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+    </Routes></MemoryRouter>));
+
+    expect(screen.getByRole('combobox', { name: 'Destination ship' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Request departure' })).toBeDisabled();
+    expect(screen.getByText('Departure requests open when airspace is open.')).toBeVisible();
+    expect(sentShuttleCommands()).toEqual([]);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
 it('lets the SNN holder request departure during AEGIS-authorized restricted airspace', async () => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
