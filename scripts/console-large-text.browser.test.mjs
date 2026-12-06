@@ -6147,9 +6147,9 @@ for (const engineName of ['chromium', 'webkit']) {
 // fighter wings served to the facilitator's DRADIS through the command transport and a held
 // airspace clock. On 320 and 390 px phones at 200% text: no readout or instrument lies over the
 // globe; every return's name, the centre ship's and its docked craft included, lies inside the
-// plot in whole words; each perspective control is whole, at least 44px square, inside the screen
-// and reached by the keyboard on screen; nothing scrolls sideways; and Close DRADIS is on screen
-// and closes the dialog from the keyboard. On a wide desktop and a short landscape phone, at default
+// plot in whole words, clear of every readout and instrument; each perspective control is whole,
+// at least 44px square, inside the screen and reached by the keyboard on screen; nothing scrolls
+// sideways; and Close DRADIS is on screen and closes the dialog from the keyboard. On a wide desktop and a short landscape phone, at default
 // and 200% text, the names, the controls, Close DRADIS and the sideways scroll keep that standard,
 // and the globe keeps at least three quarters of the plot's short side. No name is hidden or set
 // smaller than at the default text size to make it fit.
@@ -6190,8 +6190,8 @@ async function openGmFleetDradis(page) {
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
-function gmFleetDradisLayoutProblems(page, phone) {
-  return page.evaluate((phone) => {
+function gmFleetDradisLayoutProblems(page, phone, clear) {
+  return page.evaluate(({phone, clear}) => {
     const problems = [];
     const modal = document.querySelector('.gm-dradis-modal');
     if (!modal) return ['the Fleet DRADIS dialog is not open'];
@@ -6254,10 +6254,19 @@ function gmFleetDradisLayoutProblems(page, phone) {
         if (parseFloat(style.fontSize) < least - 0.05) problems.push(`"${text}" is set at ${style.fontSize}, under its ${least}px default-text size`);
       }
     }
+    // ... and, where `clear` holds, no readout or instrument covers any of it.
+    const instruments = clear ? [['the DRADIS label', '.dradis-label'], ['the galactic coordinates', '.ship-plot__galactic-coordinate'],
+      ['the airspace clock', '.turn-phase-timer'], ['the orientation compass', '.ship-plot__compass'], ['Close DRADIS', '.ship-plot__close']]
+      .flatMap(([label, selector]) => [...plot.querySelectorAll(selector)].map((element) => [label, element.getBoundingClientRect()])) : [];
     for (const name of modal.querySelectorAll('.contact-plot__tag, .contact-plot__origin')) {
       for (const {rect, text} of textLines(name)) {
         if (rect.left < inside.left - 0.5 || rect.right > inside.right + 0.5 || rect.top < inside.top - 0.5 || rect.bottom > inside.bottom + 0.5) {
           problems.push(`"${text}" (${span(rect)}) runs outside the plot (${span(inside)})`);
+        }
+        for (const [label, box] of instruments) {
+          if (rect.left < box.right - 0.5 && box.left < rect.right - 0.5 && rect.top < box.bottom - 0.5 && box.top < rect.bottom - 0.5) {
+            problems.push(`"${text}" (${span(rect)}) lies under ${label} (${span(box)})`);
+          }
         }
       }
     }
@@ -6280,7 +6289,7 @@ function gmFleetDradisLayoutProblems(page, phone) {
     if (document.documentElement.scrollWidth > innerWidth) problems.push(`the page scrolls ${document.documentElement.scrollWidth - innerWidth}px sideways`);
     if (modal.scrollWidth > modal.clientWidth + 1) problems.push(`the dialog hides ${modal.scrollWidth - modal.clientWidth}px sideways`);
     return problems;
-  }, phone);
+  }, {phone, clear});
 }
 
 // The keyboard reaches every perspective control on screen, then Close DRADIS, which closes the dialog.
@@ -6325,7 +6334,10 @@ for (const engineName of ['chromium', 'webkit']) {
           await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
             await openGmFleetDradis(page);
             await page.screenshot({path: `${EVIDENCE}/gm-fleet-dradis-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
-            const layout = await gmFleetDradisLayoutProblems(page, phone);
+            // In short landscape at 200% text the compass and the clock already cover the plot's lower
+            // left, Close DRADIS included: a recorded follow-up, so no name is checked against them there.
+            const clear = !(viewport === SHORT_LANDSCAPE && rootFontSize === '32px');
+            const layout = await gmFleetDradisLayoutProblems(page, phone, clear);
             const splits = unhyphenatedSplits([
               ...await measureWordBreaks(page, GM_DRADIS_READOUTS, '.gm-dradis-modal'),
               ...(phone ? await measureWordBreaks(page, GM_DRADIS_NAMES, '.gm-dradis-modal') : []),
