@@ -37,7 +37,7 @@ import { ApproachingVesselResponseWorkspaceView } from '@/components/Approaching
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';
 import { normalizeDisplayName } from '@/lib/displayName';
-import { inlineRoleTitle, personName, roleTitle, vesselName } from '@/lib/personName';
+import { inlineRoleName, inlineRoleTitle, personName, roleTitle, vesselName } from '@/lib/personName';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 import { nextGmClockUpdate } from '@/lib/gmClock';
 import { sessionServerNow, useSessionServerClock } from '@/lib/useServerClock';
@@ -4938,7 +4938,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     onChange={(event) => setReplacementRoleId(event.target.value)}
                   >
                     {replacementRoles.map((role) => (
-                      <option key={role.id} value={role.id}>{role.name} // {role.vesselName}</option>
+                      <option key={role.id} value={role.id}>{inlineRoleName(role.name)} // {role.vesselName}</option>
                     ))}
                   </select>
                   <button
