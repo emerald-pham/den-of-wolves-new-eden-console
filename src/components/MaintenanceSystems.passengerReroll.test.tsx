@@ -69,3 +69,24 @@ it('keeps the VIP Host reroll for crew aboard the AEGIS', async () => {
   expect(within(reroll).getByRole('button', { name: 'Reroll one maintenance die' })).toBeEnabled();
   expect(within(reroll).queryByText(/unavailable aboard/)).not.toBeInTheDocument();
 });
+
+// #617 round 6 (review R5-S1): a player's VIP Host reroll closes with the Team deadline on the
+// server-time floor (#679), even during a Coordination Wolf attack, when the airspace stays restricted.
+function endTeamTime() {
+  const now = Date.now();
+  const current = useSessionStore.getState().session!;
+  // This device still reads 30 s of Team time; the server last wrote the session 90 s ahead.
+  useSessionStore.setState({ session: { ...current, updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: { turn: 4, teamPhaseEndsAt: new Date(now + 30_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 600_000).toISOString(),
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } } });
+}
+
+it('closes the VIP Host reroll for crew aboard the AEGIS once Team Time ends (#617)', async () => {
+  seat('aegis', 'fleet-1');
+  endTeamTime();
+  renderLane();
+
+  const reroll = await screen.findByRole('region', { name: 'VIP Host maintenance reroll' });
+  expect(within(reroll).getByRole('button', { name: 'Reroll one maintenance die' })).toBeDisabled();
+});
