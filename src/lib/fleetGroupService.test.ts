@@ -161,3 +161,15 @@ it('never tells a member about another fleet group when their plot or notes go a
   await expect(misdirected.readNavigation()).rejects.toThrow('The server returned another part of the fleet. Refresh before using the plot.');
   await expect(misdirected.readNavigation('aegis')).rejects.toThrow('Players cannot choose another part of the fleet.');
 });
+
+// #645 (0.5.99): the note and share guards a member reads never call the fleet a "group".
+it('words a member\'s unavailable notes and share guard without a bare group', async () => {
+  context = { ...context, groupId: 'fleet-1', live: true, role: undefined } as typeof context;
+  const astray = createFleetGroupActions(() => context, vi.fn().mockResolvedValue({ groupId: 'fleet-2', messages: [] }),
+    () => 'request-5');
+  await expect(astray.read()).rejects.toThrow(/^Fleet notes are unavailable\.$/);
+  const malformed = createFleetGroupActions(() => context,
+    vi.fn().mockResolvedValue({ groupId: 'fleet-1', messages: [{ id: 'n1' }] }), () => 'request-6');
+  await expect(malformed.read()).rejects.toThrow(/^Fleet notes are unavailable\.$/);
+  await expect(malformed.share('14', 'all')).rejects.toThrow(/^Choose a known system and one or more ships travelling with you\.$/);
+});

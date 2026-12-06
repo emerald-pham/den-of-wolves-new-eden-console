@@ -484,3 +484,35 @@ it('names the ship a retired mission arrival came from by its printed name', asy
   const notice = await screen.findByText(/Current ship positions confirmed/);
   expect(notice).toHaveTextContent(/Away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the REFINERY 124, was retired/);
 });
+
+// #645 (0.5.99): member copy never calls the fleet a "group" (docs/PLAYER_COPY_LEXICON.md), in its
+// lines, notices or the labels a screen reader announces.
+const bareGroupWords = (root: HTMLElement) => [root.textContent ?? '',
+  ...[...root.querySelectorAll('[aria-label]')].map((node) => node.getAttribute('aria-label') ?? '')]
+  .filter((words) => /\bgroups?\b/i.test(words));
+
+it('words a member\'s fleet panel, its labels and its share notice without a bare group', async () => {
+  seed(); const { container } = render(<FleetGroupWorkspace />);
+  expect(await screen.findByText('Hold here.')).toBeVisible();
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+  expect(await screen.findByText('System 1413 shared with 1 ship travelling with you.')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Taxi payload'), { target: { value: 'players' } });
+  expect(bareGroupWords(container)).toEqual([]);
+});
+
+it('words a member\'s unavailable plot, recipients and passengers without a bare group', async () => {
+  mocks.roster = [];
+  mocks.readNavigation.mockReset().mockRejectedValue(new Error('navigation shard unavailable'));
+  try {
+    seed(); const { container } = render(<FleetGroupWorkspace />);
+    expect(await screen.findByText('Ship positions are unavailable.')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Taxi payload'), { target: { value: 'players' } });
+    expect(screen.getByText('No connected passengers are travelling with you.')).toBeVisible();
+    expect(bareGroupWords(container)).toEqual([]);
+  } finally {
+    mocks.roster = [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2',
+      assignedRoleId: 'quellon-engineer' }];
+  }
+});
