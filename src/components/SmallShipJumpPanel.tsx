@@ -91,6 +91,13 @@ export default function SmallShipJumpPanel({
     projection.hostShipId !== null && projection.currentCoordinate !== null && projection.charged === true &&
     destination !== undefined && hasHostFuel && Number.isSafeInteger(projection.cycleRevision) && !jumpClosedNotice;
 
+  const refresh = (
+    <button type="button" className="console-workspace__button" disabled={busy || waitingForLive}
+      aria-describedby={waitingForLive ? `${id}-waiting` : undefined} onClick={onRefresh}>
+      Refresh movement projection
+    </button>
+  );
+
   return (
     <section className="console-workspace extra-ship-workspace__procedure small-ship-jump-panel" aria-label={accessibleName}>
       <header className="console-workspace__header">
@@ -107,6 +114,8 @@ export default function SmallShipJumpPanel({
       </p>}
       {loading && <p className="console-workspace__status" role="status">Loading current server movement projection…</p>}
       {error && <p className="console-workspace__error" role="alert">{error}</p>}
+      {/* #682: a read refused while live, before any projection loaded, can be tried again here. */}
+      {!projection && error && !loading && !waitingForLive && refresh}
       {resultMessage && <p className="console-workspace__status" role="status" aria-label={resultStatusLabel}>{resultMessage}</p>}
       {projection && projection.viewer === 'gm' && (
         <p>Facilitator movement projection: {projection.currentCoordinate ?? 'coordinate unavailable'} // revision {projection.movementRevision}.</p>
@@ -162,10 +171,7 @@ export default function SmallShipJumpPanel({
               Retry exact jump
             </button>
           )}
-          <button type="button" className="console-workspace__button" disabled={busy || waitingForLive}
-            aria-describedby={waitingForLive ? `${id}-waiting` : undefined} onClick={onRefresh}>
-            Refresh movement projection
-          </button>
+          {refresh}
           <details>
             <summary>Arrival knowledge recorded for this Captain</summary>
             <p>{projection.arrivalCoordinates?.length ? projection.arrivalCoordinates.join(' // ') : 'No private jump arrivals recorded.'}</p>
