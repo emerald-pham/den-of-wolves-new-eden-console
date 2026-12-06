@@ -763,7 +763,7 @@ async function legacyPointerRedactions(
     const legacy = safeLegacySecretThresholdProjection(record, participantUid);
     if (!isRecord(pointer) || !legacy || pointer.sessionId !== sessionId || pointer.missionId !== missionId ||
         pointer.participantUid !== participantUid || pointer.handId !== p403.handIds[index] ||
-        !sameJson(pointer.lifecyclePublicState, legacy)) return;
+        !sameJson(withCurrentTaskWording(pointer.lifecyclePublicState, legacy), legacy)) return;
     const redacted = safePublicProjection(record, participantUid);
     if (!redacted) fail('failed-precondition', 'The away-mission projection could not be validated.');
     writes.push(() => transaction.update(pointerRefs[index]!, { lifecyclePublicState: redacted }));
@@ -1138,8 +1138,10 @@ function requireStoredLifecycleRecord(
     // only that exact canonical representation; replies still use the
     // redacted projector.
     const legacyPublic = safeLegacySecretThresholdProjection(record, participant.uid);
-    const publicProjectionMatches = sameJson(pointer.lifecyclePublicState, expectedPublic) ||
-      (legacyPublic !== null && sameJson(pointer.lifecyclePublicState, legacyPublic));
+    const publicProjectionMatches =
+      sameJson(withCurrentTaskWording(pointer.lifecyclePublicState, expectedPublic), expectedPublic) ||
+      (legacyPublic !== null &&
+        sameJson(withCurrentTaskWording(pointer.lifecyclePublicState, legacyPublic), legacyPublic));
     const initialCard = expectedPrivate.cards.find(({ id }) => id === p403.cardIds[index]);
     if (!sameJson(hand.lifecyclePrivateState, expectedPrivate) ||
         !publicProjectionMatches ||
@@ -1578,6 +1580,34 @@ function isRecord(value: unknown): value is Data {
 function hasExactKeys(value: Data, expected: readonly string[]): boolean {
   const allowed = new Set(expected);
   return Object.keys(value).length === expected.length && Object.keys(value).every((key) => allowed.has(key));
+}
+
+/** Longest stored task label a pointer may hold; current catalog labels are under 100 characters. */
+const MAX_STORED_TASK_LABEL_LENGTH = 500;
+
+/**
+ * A pointer's task labels are copied from the server's mission-card catalog
+ * when the pointer is written, so a pointer written by an earlier release can
+ * hold that release's wording (#681). Match stored tasks to the expected
+ * projection by id and order; a stored label only has to be a bounded,
+ * non-empty string, and it takes the current wording for the comparison. Any
+ * other difference, including a changed id, order or count, still fails the
+ * comparison. The next pointer write stores the current wording.
+ */
+function withCurrentTaskWording(stored: unknown, expected: AwayMissionPublicState): unknown {
+  if (!isRecord(stored) || !Array.isArray(stored.opportunities) ||
+      stored.opportunities.length !== expected.opportunities.length) return stored;
+  return {
+    ...stored,
+    opportunities: stored.opportunities.map((task: unknown, index) => {
+      const current = expected.opportunities[index]!;
+      return isRecord(task) && hasExactKeys(task, ['id', 'label']) && task.id === current.id &&
+        typeof task.label === 'string' && task.label.trim().length > 0 &&
+        task.label.length <= MAX_STORED_TASK_LABEL_LENGTH
+        ? current
+        : task;
+    }),
+  };
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
