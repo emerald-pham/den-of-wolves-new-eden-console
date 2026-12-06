@@ -2338,8 +2338,10 @@ body {
   font: 0.8rem var(--cic-mono);
 }
 
+/* Ticket 617: the select keeps its 10rem minimum only while its card has the room, so with
+   200% text on a phone it stops at the card's edge instead of reaching past the frame. */
 .small-ship-operations__card select {
-  min-width: 10rem;
+  min-width: min(10rem, 100%);
   min-height: 44px;
   max-width: 100%;
   border: 1px solid var(--cic-rule);
@@ -4918,6 +4920,8 @@ body {
 .gm-configuration-effects dd { margin: 0; color: var(--cic-cyan); overflow-wrap: anywhere; }
 .private-loyalty-panel {
   display: grid;
+  /* Ticket 617: one column the panel's width, never its widest child's (0.5.98 typography review S2). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.35rem;
   width: min(100% - 2rem, 42rem);
   margin: 0.75rem auto;
@@ -4965,6 +4969,7 @@ body {
 
 .private-loyalty-panel__wolf-action {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
   min-width: 0;
   padding-top: 0.8rem;
@@ -4996,6 +5001,19 @@ body {
 }
 
 .private-loyalty-panel__wolf-action .cic-action-button { min-height: 44px; }
+
+/* Ticket 617: with enlarged text on a phone, the private card's side gutters, padding and action
+   button insets stop at their default-text size, and its headings stop where their longest word
+   (INTELLIGENCE) still fits, so the card stays on a 320px phone. Default text is unchanged. */
+@media (max-width: 42rem) {
+  .private-loyalty-panel {
+    width: min(100% - min(2rem, 32px), 42rem);
+    padding: min(0.8rem, 12.8px);
+  }
+  .private-loyalty-panel h2 { font-size: min(1rem, 6.5vw); }
+  .private-loyalty-panel__wolf-action h3 { font-size: min(1.17rem, 8.5vw); }
+  .private-loyalty-panel .cic-action-button { padding-inline: min(1rem, 16px); }
+}
 .gm-start-receipt {
   display: grid;
   gap: 0.55rem;
@@ -6501,6 +6519,14 @@ body {
   text-transform: uppercase;
 }
 
+/* Ticket 617: the Combat doctrine notice is a rule to read, so it reads as the doctrine
+   cards' rules do, in 0.875rem bone-white ink, inside its cyan notice rule. */
+.aegis-doctrine__notice {
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
 .console-workspace__status {
   display: flex;
   flex-wrap: wrap;
@@ -6631,11 +6657,11 @@ body {
   text-transform: uppercase;
 }
 
-.aegis-doctrine > p,
+/* Ticket 617: a craft card's values are System reference text, in 0.875rem bone-white ink. */
 .aegis-craft dd {
   margin: 0.5rem 0 0;
-  color: var(--cic-muted);
-  font-size: 0.6rem;
+  color: var(--cic-ink);
+  font-size: 0.875rem;
   line-height: 1.55;
 }
 
@@ -6646,7 +6672,18 @@ body {
   line-height: 1.55;
 }
 
+/* Ticket 617: the Combat doctrine cards' rules are System rules, so they read as the ship
+   systems' rules above do, in 0.875rem bone-white ink. */
+.aegis-doctrine > p {
+  margin: 0.5rem 0 0;
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
 .aegis-system dt { font-size: 0.75rem; }
+/* Ticket 617: a craft card's labels are amber System reference labels, at the 0.75rem floor. */
+.aegis-craft dt { font-size: 0.75rem; }
 .aegis-system dd { font-size: 0.875rem; line-height: 1.55; overflow-wrap: anywhere; }
 
 .aegis-system dl,
@@ -8042,21 +8079,44 @@ body {
   font: 0.875rem/1.4 var(--cic-mono);
 }
 
+/* Ticket 617: the heading and the code word grow with the text size (18px and 16px at default
+   text). On a phone the heading stops where INTELLIGENCE still fits, at or above the eyebrow's size. */
 .role-brief__rules--wolf-cult-intelligence h3 {
-  font-size: 18px;
+  font-size: 1.125rem;
   line-height: 1.3;
 }
 
 .role-brief__rules--wolf-cult-intelligence > p:last-child {
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 42rem) {
+  .role-brief__rules--wolf-cult-intelligence h3 { font-size: min(1.125rem, 9vw); }
 }
 
 /* Ticket 645 review S2: the other Wolf agent's self-chosen name may have no spaces. `anywhere` (not
    `break-word`) also lowers the line's minimum width, which the card's grid sizes itself by. */
 .role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent {
   overflow-wrap: anywhere;
+}
+
+/* Ticket 617 (0.5.98 typography review S1): on a phone the line stops where a 17-letter surname such
+   as FEATHERSTONEHAUGH still fits, as names do on the facilitator console. Default text keeps 0.85rem. */
+@media (max-width: 42rem) {
+  .role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent { font-size: min(0.85rem, 5.5vw); }
+}
+
+/* Ticket 617: the form's "Cult leader //" and status lines read at the delivered facts' size,
+   not the roster-note size (0.66rem); a long name wraps. With enlarged text on a phone they stop
+   where the delivered facts do (6vw). */
+.gm-wolf-cult-intelligence__form > .gm-player-roster__note {
+  font: 0.875rem/1.45 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+@container gm-console (width < 15rem) {
+  .gm-console .gm-wolf-cult-intelligence__form > .gm-player-roster__note { font-size: min(0.875rem, 6vw); }
 }
 
 .gm-arbour-vision .gm-player-roster__hint,
@@ -8733,6 +8793,20 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
      "replacement" still fit a line. */
   .gm-console .gm-casting-board { padding-inline: 8px; }
   .gm-console .gm-casting-board__header h3 { font-size: min(0.9rem, 5.2vw); }
+  /* The Voyage 33-0 workspace (ticket 617): its panels' and readout tiles' insets drop to
+     8px, and its headings, labels and notes stop where FACILITATOR, COORDINATION,
+     POPULATION and destination. still fit a line. */
+  .gm-console :is(.voyage33-movement, .voyage33-maintenance, .voyage33-maintenance__readouts p,
+    .voyage33-maintenance__notice, .voyage33-maintenance__feedback, .voyage33-maintenance__result,
+    .voyage33-maintenance__receipt) { padding-inline: 8px; }
+  .gm-console .voyage33-movement__header h3,
+  .gm-console .voyage33-maintenance__header h3 { font-size: min(1.17em, 6vw); }
+  .gm-console :is(.voyage33-movement__eyebrow, .voyage33-movement__label, .voyage33-movement__connection,
+    .voyage33-movement__action h4, .voyage33-maintenance__eyebrow, .voyage33-maintenance__step,
+    .voyage33-maintenance__readouts span) { font-size: min(0.68rem, 4.6vw); }
+  .gm-console :is(.voyage33-movement__identity, .voyage33-movement__note, .voyage33-movement__guidance,
+    .voyage33-movement__outcome, .voyage33-movement__readout strong) { font-size: min(0.78rem, 6vw); }
+  .gm-console .voyage33-maintenance__readouts strong { font-size: min(0.85rem, 6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-player-roster__hint, .gm-player-roster__note, .gm-casting-board__header > span) { font-size: min(0.875rem, 4.6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-casting-board__assign select, .gm-casting-board__action) { padding-inline: 8px; font-size: min(1rem, 5vw); }
   /* A closed native select shows one line, so these selects draw their own arrow and wrap

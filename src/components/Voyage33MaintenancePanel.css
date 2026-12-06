@@ -38,6 +38,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Fixed prose shows no id, so its words stay whole; server results, receipts and
+   feedback can carry an id and keep wrapping anywhere. */
+.voyage33-maintenance__identity,
+.voyage33-maintenance__notice {
+  overflow-wrap: break-word;
+}
+
 .voyage33-maintenance__readouts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));

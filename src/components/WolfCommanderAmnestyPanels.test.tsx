@@ -220,3 +220,26 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+// #617 round 3 (#645 printed names): a small craft's captain reads their craft by its printed name,
+// never its id, both while the private offer loads and in the offer's target line.
+it.each([
+  ['gorgoneion', 'Gorgoneion'],
+  ['macaw', 'S.A.N.S. Macaw'],
+])('names the %s captain\'s craft by its printed name, never its id', async (craftId, printed) => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', currentTurn: 4,
+      ownerUid: 'gm1', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+    { uid: 'captain', sessionId: 's1', displayName: 'Craft captain', role: 'player', seatId: null,
+      assignedRoleId: null, replacementRoleId: `${craftId}-captain`, joinedAt: '2026-01-01T00:00:00.000Z' },
+  );
+  let answer: (view: unknown) => void = () => undefined;
+  mocks.get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  render(<WolfAmnestyCaptainPanel shipId={craftId} />);
+
+  expect(await screen.findByRole('status')).toHaveTextContent(`Checking for a private offer to ${printed}…`);
+  answer({ type: 'wolf-amnesty-view', sessionId: 's1', offer: { ...currentOffer, targetShipId: craftId } });
+  const target = (await screen.findByText('Target ship')).nextElementSibling;
+  expect(target).toHaveTextContent(printed);
+  expect(screen.queryByText(new RegExp(`\\b${craftId}\\b`))).not.toBeInTheDocument();
+});
