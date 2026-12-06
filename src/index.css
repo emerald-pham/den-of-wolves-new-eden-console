@@ -1567,6 +1567,10 @@ body {
     padding-left: max(min(1rem, 16px), env(safe-area-inset-left));
   }
   .role-brief { padding: clamp(min(1.1rem, 17.6px), 4vw, min(2.25rem, 36px)); }
+  /* The role title stops at 12vw, where a ten-letter word (ICEBREAKER, GORGONEION) still fits
+     the brief on a 320px phone at 200% text, so the brief never grows past the screen; at
+     default text it keeps its 1.8rem floor (ticket 617, from ticket 645). */
+  .role-brief h1 { font-size: min(clamp(1.8rem, 5vw, 3.3rem), 12vw); }
   .wolf-commander-panel { padding: min(1rem, 16px); }
   .wolf-commander-panel__header { flex-wrap: wrap; }
   .wolf-commander-panel__header > div { flex: 1 1 0; }
