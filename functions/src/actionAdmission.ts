@@ -351,8 +351,8 @@ export const ACTION_ADMISSION = {
       'a live Coordination window.',
     openQuestion: 'Macaw dismantling refuses an open pursuit emergency window ' +
       '(requirePursuitEmergencyWindowAbsent), while repairConsolesFromMacaw has no explicit pursuit ' +
-      'check (only the timerPause/live-window check). A target-revision mismatch returns a stale ' +
-      'reply rather than throwing.',
+      'check (only the live-window check, which a hold with time left keeps open, #679). A ' +
+      'target-revision mismatch returns a stale reply rather than throwing.',
     ownReceipt: 'Its receipt at permissionedDismantlingReceipts/{requestId} is a typed domain record ' +
       '(type, ids, actorUid and a string requestFingerprint, no fingerprint object) that replays only while the ' +
       'consumed proposal, consent and inbox reward still match it; the module always stores a fingerprint object ' +

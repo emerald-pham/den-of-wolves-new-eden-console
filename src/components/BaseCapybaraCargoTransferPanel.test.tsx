@@ -2,6 +2,7 @@ import { beforeEach, expect, it } from 'vitest';
 import { act, fireEvent, render as renderUi, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
 import type { BaseCapybaraCargoTransferStaleResult } from '@/lib/baseCapybaraCargoService';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
@@ -371,4 +372,59 @@ it('treats a code-less transport failure as unknown: normalised copy and an exac
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry exact cargo request' }));
   await waitFor(() => expect(transport.calls).toHaveLength(2));
   expect(sent(1)?.requestId).toBe('first-request-id');
+});
+
+// #679 round 7: the server takes a Capybara cargo transfer while a hold keeps Coordination time
+// left, even past the original deadline, and refuses it once the held window has none. The panel
+// mirrors it.
+it('sends a cargo transfer while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  render(<BaseCapybaraCargoTransferPanel />);
+
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  expect(within(panel).queryByText('Cargo Transfer is available during the current Coordination cycle.')).not.toBeInTheDocument();
+  fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '2' } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(await within(panel).findByText(/2 Food loaded onto Capybara from AEGIS/i)).toBeInTheDocument();
+});
+
+it('closes a cargo transfer with its reason once the held Coordination window has no time left (#679)', () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 0) });
+  render(<BaseCapybaraCargoTransferPanel />);
+
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  expect(within(panel).getByText('Cargo Transfer is available during the current Coordination cycle.')).toBeVisible();
+  fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '2' } });
+  const button = within(panel).getByRole('button', { name: 'Transfer cargo' });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 7 (mutant C-CAPYBARA-STALE-MATCH): a stale reply during a hold with time left keeps
+// its retry, as the server would still take the fresh request.
+it('keeps a stale cargo retry while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  requestIds = ['stale-request-id', 'fresh-request-id'];
+  transport.handle(staleResult());
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '1' } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  expect(await within(panel).findByText(/cargo changed/i)).toBeInTheDocument();
+
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    baseCapybaraCargo: {
+      revision: 5,
+      inventory: { securityTeams: 1, ore: 2, fuel: 3, food: 4, water: 5, materials: 6 },
+    },
+  } as GameSession));
+  const retry = within(panel).getByRole('button', { name: 'Retry with current revision' });
+  expect(retry).toBeEnabled();
+  transport.handle(committed());
+  fireEvent.click(retry);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toMatchObject({ requestId: 'fresh-request-id', expectedRevision: 5 });
 });

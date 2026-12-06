@@ -52,6 +52,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { repairConsolesFromMacaw } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 import { planFleetTaxiTransfer } from './fleetGroupOperations';
 import type { FleetGroupRecord } from './fleetGroups';
 
@@ -474,4 +475,11 @@ describe('a Macaw repair while a Wolf attack holds one part of a split fleet (#6
       expect(mock.update).not.toHaveBeenCalled();
     }
   });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Macaw repair', mock,
+  run: (data, uid) => repairConsolesFromMacaw.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

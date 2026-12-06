@@ -9558,9 +9558,8 @@ export const repairConsolesFromBlacksmith = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Blacksmith repair is available only during a live Coordination window.',
@@ -9855,9 +9854,8 @@ export const repairConsolesFromPhilia = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Philia Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Philia repair is available only during a live Coordination window.',
@@ -10094,9 +10092,8 @@ export const repairConsolesFromMacaw = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Macaw repair is available only during a live Coordination window.',
@@ -10291,9 +10288,8 @@ export const recycleWithBoa = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Boa recycling is available only during a live Coordination window.',
@@ -10556,9 +10552,8 @@ export const repairConsolesFromChacau = onCall(async request => {
       if (!Number.isSafeInteger(currentCycle) || !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination state is unavailable.', 'invalid-phase');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError('failed-precondition', 'Chacau repair is available only during a live Coordination window.', 'invalid-phase');
       }
       return { currentCycle: currentCycle as number };
@@ -10903,9 +10898,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Endeavour upgrades are available only during a live Coordination window.',
