@@ -6987,3 +6987,60 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.99, #645 Wolf Cult lane follow-up 8): the facilitator's Wolf Cult form kept its status
+// line and its "Cult leader //" line at the roster-note size, 0.66rem (10.56px at default text),
+// under delivered facts and labels at 0.875rem. At default text and with 200% text, on a 320 px phone
+// and a desktop, both lines read at least at the delivered facts' size, stay inside the form and keep
+// whole words, and the form stays on the screen.
+const GM_WOLF_CULT_FORM = gmState('gm-wolf-cult-form', ['.gm-wolf-cult-intelligence'], {live: {store: [
+  ['gmLoyaltyCensus', 'setGmLoyaltyCensus', {revision: 7, entries: [{uid: 'p-admiral', kind: 'wolf-cult', suspicion: 15},
+    {uid: 'p-engineer', kind: 'wolf-agent', suspicion: 0}]}],
+  ['gmWolfCultIntelligence', 'setGmWolfCultIntelligence', {sessionId: 'console-text', recipientUid: 'p-admiral', revision: 4,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid: 'p-engineer', codeWord: 'NIGHTFALL', label: 'WOLF INTEL'}],
+]}});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Wolf Cult form status and Cult leader lines read at the delivered facts' size at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(GM_WOLF_CULT_FORM, viewport, async (page) => {
+          await applyLiveState(page, GM_WOLF_CULT_FORM.live);
+          const form = page.locator('.gm-wolf-cult-intelligence__form').first();
+          try {
+            await form.locator('.gm-wolf-cult-intelligence__delivered').waitFor({state: 'visible', timeout: 15_000});
+          } catch { problems.push(`${at}: the Wolf Cult form and its delivered facts are not shown`); return; }
+          await form.scrollIntoViewIfNeeded();
+          await form.screenshot({path: `${EVIDENCE}/gm-wolf-cult-form-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const facts = await form.evaluate((element) => {
+            const size = (node) => Number.parseFloat(getComputedStyle(node).fontSize);
+            const box = element.getBoundingClientRect();
+            const lines = [...element.querySelectorAll(':scope > p')].map((line) => {
+              const own = line.getBoundingClientRect();
+              return {text: line.textContent.trim().slice(0, 40), size: size(line),
+                inside: own.left >= box.left - 1 && own.right <= box.right + 1 && line.scrollWidth <= line.clientWidth + 1};
+            });
+            return {delivered: size(element.querySelector('.gm-wolf-cult-intelligence__delivered p')), lines};
+          });
+          if (!facts.lines.some((line) => line.text.startsWith('Cult leader //')) ||
+              !facts.lines.some((line) => line.text.startsWith('Current delivery //'))) {
+            problems.push(`${at}: the form shows ${JSON.stringify(facts.lines.map((line) => line.text))}, not the Cult leader and status lines`);
+          }
+          for (const line of facts.lines) {
+            if (line.size + 0.05 < facts.delivered) problems.push(`${at}: "${line.text}" is ${line.size}px, under the delivered facts' ${facts.delivered}px`);
+            if (!line.inside) problems.push(`${at}: "${line.text}" reaches past the form`);
+          }
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.gm-wolf-cult-intelligence__form > p', '.gm-wolf-cult-intelligence'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+          const edges = await form.evaluate((element) => { const box = element.getBoundingClientRect();
+            return {left: box.left, right: box.right}; });
+          if (edges.left < -0.5 || edges.right > viewport.width + 0.5) {
+            problems.push(`${at}: the form spans ${Math.round(edges.left)}-${Math.round(edges.right)}px on a ${viewport.width}px screen`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
