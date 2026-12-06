@@ -51,10 +51,12 @@ export default function EndeavourResearchChoices({
   const selectedTrack = workspace?.tracks.find((track) => track.trackId === selectedTrackId &&
     !track.complete && !chosenTracks.has(track.trackId));
   const standardDisabled = !liveTeamPhase || !selectedTrack || standardUsed >= 3 || loading || busyFunding !== null ||
-    pendingAttempt || staleBlocksNewChoice;
+    pendingAttempt || staleBlocksNewChoice || waitingForLive;
   const oreDisabled = !liveTeamPhase || !selectedTrack || oreUsed >= 2 ||
     (workspace?.shepherdOre ?? 0) < 5 || loading || busyFunding !== null ||
-    pendingAttempt || staleBlocksNewChoice;
+    pendingAttempt || staleBlocksNewChoice || waitingForLive;
+  // #682: a choice closed while the session is not live names why beside it.
+  const waitingDescription = waitingForLive ? waitingId : undefined;
 
   return <section className="console-workspace__section endeavour-research-panel"
     aria-label="Endeavour research controls" aria-busy={loading || busyFunding !== null}>
@@ -109,11 +111,11 @@ export default function EndeavourResearchChoices({
       </p>}
       <div className="console-workspace__actions">
         <button type="button" className="cic-action-button" disabled={standardDisabled}
-          onClick={() => onAdvance('standard')}>
+          aria-describedby={waitingDescription} onClick={() => onAdvance('standard')}>
           {busyFunding === 'standard' ? 'Advancing research…' : 'Advance standard research'}
         </button>
         <button type="button" className="cic-action-button" disabled={oreDisabled}
-          onClick={() => onAdvance('shepherd-ore')}>
+          aria-describedby={waitingDescription} onClick={() => onAdvance('shepherd-ore')}>
           {busyFunding === 'shepherd-ore' ? 'Advancing research…' : 'Advance with 5 Shepherd ore'}
         </button>
         {refresh}
