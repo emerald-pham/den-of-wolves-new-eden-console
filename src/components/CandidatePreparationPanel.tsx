@@ -109,7 +109,7 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
   const ended = session?.phase === 'success' || session?.phase === 'failure' || session?.phase === 'debrief' ||
     session?.phase === 'closed' || session?.phase === 'retained-empty';
   const readBlocker = !started && connection === 'live' && freshness === 'server'
-    ? 'Awaiting GM start // candidate operations open from Cycle 1.'
+    ? "Awaiting the facilitator's start // candidate operations open from Cycle 1."
     : 'Reconnect to receive current candidate actions and original results.';
   // #623: a member follows its per-part cursor, so another part's writes cause no re-read.
   const changeSignal = session?.memberSessionCursor ?? session?.updatedAt;
@@ -153,8 +153,8 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
     try {
       await setGmShipConsoleWriteGrant(grantShip, true, { shipId: grantShip, sessionId: session!.id,
         uid: me!.uid, instanceId: gmInstance.id, claimedAt: gmInstance.claimedAt });
-      setMessage(`GM vessel control enabled // ${grantShip}.`); setRefresh(value => value + 1);
-    } catch (cause) { setMessage(caughtErrorMessage(cause, 'GM vessel control unavailable.')); }
+      setMessage(`Facilitator vessel control enabled // ${vesselName(grantShip)}.`); setRefresh(value => value + 1);
+    } catch (cause) { setMessage(caughtErrorMessage(cause, 'Facilitator vessel control unavailable.')); }
     finally { setBusy(false); }
   }
   async function chooseCandidateEdition(value: string) {
@@ -189,10 +189,10 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
     </div>}
     {ready && ended && <p id={readinessId}>Game ended // original candidate results remain available.</p>}
     {isGm && canMakeChoices && grantShip && <div className="candidate-preparation__action">
-      <label>GM candidate vessel<select value={grantShip} disabled={busy} onChange={event => setGmShipId(event.target.value)}>
-        {gmShips.map(shipId => <option key={shipId} value={shipId}>{shipId}</option>)}</select></label>
-      <button className="cic-action-button" type="button" disabled={busy} onClick={() => void enableGmControl()}>Enable GM candidate ship control</button>
-      <p>Current scoped control // {gmInstance?.shipConsoleWriteGrant?.shipId ?? 'choose a vessel and enable control'}.</p>
+      <label>Facilitator candidate vessel<select value={grantShip} disabled={busy} onChange={event => setGmShipId(event.target.value)}>
+        {gmShips.map(shipId => <option key={shipId} value={shipId}>{vesselName(shipId)}</option>)}</select></label>
+      <button className="cic-action-button" type="button" disabled={busy} onClick={() => void enableGmControl()}>Enable facilitator candidate ship control</button>
+      <p>Current scoped control // {gmInstance?.shipConsoleWriteGrant?.shipId ? vesselName(gmInstance.shipConsoleWriteGrant.shipId) : 'choose a vessel and enable control'}.</p>
     </div>}
     {!ready ? <p id={readinessId}>{readBlocker}</p> : !currentWorkspace ?
       <p>Receiving current candidate operations…</p> : currentWorkspace.paths.length === 0 ?
