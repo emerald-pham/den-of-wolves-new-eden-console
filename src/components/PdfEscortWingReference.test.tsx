@@ -51,12 +51,20 @@ describe('PDF launch reader gameplay readiness', () => {
         await act(async () => useSessionStore.getState().setSession({ ...session, updatedAt: String(update) }));
       }
       expect(mocks.read).not.toHaveBeenCalled();
-      expect(screen.getByText(/Awaiting GM start.*Cycle 1/)).toBeVisible();
+      expect(screen.getByText(/Awaiting the facilitator’s start.*Cycle 1/)).toBeVisible();
       expect(screen.getByRole('button', { name: 'Launch PDF Escort Wing' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Launch PDF Escort Wing' })).toHaveAccessibleDescription(/Awaiting GM start.*Cycle 1/);
+      expect(screen.getByRole('button', { name: 'Launch PDF Escort Wing' })).toHaveAccessibleDescription(/Awaiting the facilitator’s start.*Cycle 1/);
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     },
   );
+
+  // #681: the P.D.F. Colonel reads this blocker, so it names the facilitator, not the GM.
+  it('waits for the facilitator\'s live game state when the current cycle is unreadable', async () => {
+    ready('active', 1.5);
+    render(<PdfEscortWingReference writable />);
+    await act(async () => {});
+    expect(screen.getByText('Current cycle unavailable // await the facilitator’s live game state.')).toBeVisible();
+  });
 
   it.each(['success', 'failure', 'debrief', 'closed', 'retained-empty'] as const)(
     'does not query or report a false server error during %s', async phase => {

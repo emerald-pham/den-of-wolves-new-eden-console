@@ -746,7 +746,7 @@ it.each([
   });
 
 // #645 (risk review S1, N3): coverage the launches lacked. Each test pins one check the head already makes.
-const PENDING_RE_ROLE = { code: 'failed-precondition', message: 'A GM must assign your new role before you can take another ship action.' };
+const PENDING_RE_ROLE = { code: 'failed-precondition', message: 'A facilitator must assign your new role before you can take another ship action.' };
 
 /** Move one member into another part, berthed on the given ship, as a scout taxi stores it. */
 function taxiMember(uid: string, groupId: string, shipId: string): void {

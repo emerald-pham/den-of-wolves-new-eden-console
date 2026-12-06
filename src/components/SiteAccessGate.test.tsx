@@ -19,7 +19,7 @@ describe('SiteAccessGate', () => {
     const field = screen.getByLabelText('Site password');
     expect(field).toHaveAttribute('type', 'password');
     expect(screen.getByRole('button', { name: 'Unlock' })).toBeInTheDocument();
-    expect(screen.getByText('Ask your GM for the site password.')).toBeInTheDocument();
+    expect(screen.getByText('Ask your facilitator for the site password.')).toBeInTheDocument();
     expect(screen.queryByText('Console content')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toEqual([]);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -43,7 +43,7 @@ describe('SiteAccessGate', () => {
 
     await user.type(field, 'wolf pack 8{Enter}');
     expect(field).toHaveAccessibleDescription(/Incorrect site password/);
-    expect(field).toHaveAccessibleDescription(/Ask your GM for the site password\./);
+    expect(field).toHaveAccessibleDescription(/Ask your facilitator for the site password\./);
     const firstAlert = screen.getByRole('alert');
     expect(firstAlert.closest('form')).toBe(field.closest('form'));
 

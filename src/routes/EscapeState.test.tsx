@@ -233,3 +233,10 @@ it('names the reader\'s retained role by its ship and printed title', () => {
   renderRoute();
   expect(screen.getByText('Identity').nextElementSibling).toHaveTextContent(/^AEGIS Admiral$/);
 });
+
+// #681: the crew reads its escape status, so it waits for the facilitator, not the GM.
+it('tells a crew that has fled it is awaiting the facilitator', () => {
+  useSessionStore.getState().setMe({ ...player, escapeState: { ...player.escapeState, status: 'fled', fleeRequestId: 'flee-1' } });
+  renderRoute();
+  expect(screen.getByText('FLED // AWAITING FACILITATOR')).toBeVisible();
+});

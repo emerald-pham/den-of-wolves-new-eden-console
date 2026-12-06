@@ -111,7 +111,7 @@ const player: Player = {
 
 function expectOnlyTheGate(): void {
   expect(screen.getByLabelText('Site password')).toBeInTheDocument();
-  expect(screen.getByText('Ask your GM for the site password.')).toBeInTheDocument();
+  expect(screen.getByText('Ask your facilitator for the site password.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /create a session/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /settings/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: /role select/i })).not.toBeInTheDocument();
