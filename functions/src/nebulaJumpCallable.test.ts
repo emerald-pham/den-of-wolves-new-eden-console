@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -130,7 +130,11 @@ function provision(): void {
   put('sessions/s1', {
     phase: 'active', currentTurn: 4, chartId: 'A', chartSelectionLocked: true, configurationLocked: true,
     activeVesselIds: ['aegis', 'dione'], activeRoleIds: ['admiral', 'dione-captain'],
-    turnPhase: { turn: 4, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    // A whole phase clock: #679 refuses an ordinary jump when the deadline cannot be read.
+    turnPhase: {
+      turn: 4, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
     shipResources: {
       aegis: { ore: 0, fuel: 10, food: 8, water: 6, materials: 1, securityTeams: 9 },
       dione: { ore: 0, fuel: 10, food: 8, water: 6, materials: 1, securityTeams: 9 },
@@ -461,7 +465,11 @@ describe('Deep Nebula threshold and fleet success (N2.1)', () => {
 function nextCoordinationCycle(): void {
   patchSession({
     currentTurn: 5,
-    turnPhase: { turn: 5, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    // #679: a well-formed phase clock, as the server always stores; an ordinary jump reads its deadline.
+    turnPhase: {
+      turn: 5, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
     maintenanceCycles: {
       aegis: { turn: 5, step: 0, charges: ['jump-drive'], results: {} },
       dione: { turn: 5, step: 0, charges: ['jump-drive'], results: {} },
@@ -1178,5 +1186,81 @@ describe('An ended role reads no part\'s Deep Nebula workspace (#645)', () => {
 
     await expect(getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1')))
       .resolves.toMatchObject({ ships: [{ shipId: 'aegis' }, { shipId: 'dione' }] });
+  });
+});
+
+// #679: the stored airspace stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so an ordinary player Nebula jump closes by the server clock.
+describe('attemptNebulaJump closes an ordinary player attempt with the Coordination deadline (#679)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function clockAt(instant: string, timerPause?: Fields): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    patchSession({ turnPhase: {
+      turn: 4, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      ...(timerPause ? { timerPause } : {}),
+    } });
+  }
+
+  function readyToReach(): void {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 4);
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses a player attempt that arrives %s without a roll or write', async (_label, instant) => {
+    readyToReach();
+    clockAt(instant);
+    const before = structuredClone(session());
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+    });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(before);
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+
+  // attemptNebulaJump declares its crew rule after the receipt, so its phase
+  // preconditions answer first, as they already do for a Team Phase attempt.
+  it('refuses another ship\'s crew inside the window and after the deadline without a roll or write', async () => {
+    readyToReach();
+    clockAt('2026-09-06T12:19:59.999Z');
+    const before = structuredClone(session());
+    await expect(attempt('dione-1')).rejects.toMatchObject({ code: 'permission-denied' });
+    clockAt('2026-09-06T12:25:00.000Z');
+    await expect(attempt('dione-1', { requestId: 'dione-late-nebula' })).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+    });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session().shipJumpStates).toEqual(before.shipJumpStates);
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+
+  it('commits a player attempt inside the server transaction a millisecond before the deadline', async () => {
+    readyToReach();
+    clockAt('2026-09-06T12:19:59.999Z');
+    await expect(attempt('admiral-1')).resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
+    expect(session()).toMatchObject({ shipJumpStates: { aegis: { lastJumpTurn: 4 } } });
+  });
+
+  it('keeps a player attempt open while a hold freezes time left past the old deadline', async () => {
+    readyToReach();
+    clockAt('2026-09-06T12:40:00.000Z',
+      { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
+    await expect(attempt('admiral-1')).resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
+  });
+
+  it('leaves the facilitator\'s attempt unchanged after the deadline', async () => {
+    readyToReach();
+    put('sessions/s1/gmInstances/gm-bridge/private/shipConsoleWriteGrant', {
+      type: 'gm-ship-console-write-grant', sessionId: 's1', instanceId: 'gm-bridge', uid: 'gm-1', shipId: 'aegis',
+    });
+    clockAt('2026-09-06T12:25:00.000Z');
+    await expect(attempt('gm-1', { requestId: 'gm-late-nebula', instanceId: 'gm-bridge' }))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
   });
 });

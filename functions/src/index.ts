@@ -654,6 +654,8 @@ import {
 import {
   extendActiveTurnPhase,
   isTurnPhaseTimerActive,
+  openAirspaceDeadlinePassed,
+  teamPhaseDeadlinePassed,
   pauseActiveTurnPhase,
   resumePausedTurnPhase,
   startTurnPhase,
@@ -4874,13 +4876,34 @@ function requireTurnOneForGameplay(session: DocumentSnapshot): void {
   }
 }
 
+const AIRSPACE_WINDOW_CLOSED_WORDING = 'The airspace window has closed. Wait for the next cycle.';
+
 function requireLiveAirspaceWindow(phase: ActiveTurnPhase): void {
   if (phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
-    throw commandError(
-      'failed-precondition',
-      'The airspace window has closed. Wait for the next cycle.',
-      'invalid-phase',
-    );
+    throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
+  }
+}
+
+/**
+ * #679: whatever the stored airspace state, which stays lifted after the
+ * deadline until the facilitator advances the cycle, the window closes by the
+ * server clock (`openAirspaceDeadlinePassed`, which fails closed).
+ */
+function requireBeforeAirspaceDeadline(phase: ActiveTurnPhase): void {
+  if (openAirspaceDeadlinePassed(phase, Date.now())) {
+    throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
+  }
+}
+
+/**
+ * #679: an ordinary Coordination action also closes at the open-airspace
+ * deadline by the server clock, with `requireActionPhase`'s own wording. A
+ * held timer keeps it open; a missing phase fails closed.
+ */
+function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: ActionId, now: number): void {
+  const phase = turnPhaseState(session.get('turnPhase'));
+  if (!phase || openAirspaceDeadlinePassed(phase, now)) {
+    throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
 
@@ -4907,8 +4930,10 @@ function requireActionPhase(
     actorScope,
     turnPhase,
   });
-  if (decision.allowed) return;
-  if (decision.reason === 'unknown-phase') {
+  if (decision.allowed) {
+    // #679: a closed Team window answers as the stored phase's wrong-phase refusal does.
+    if (!playerTeamWindowClosed(action, actorScope, turnPhase)) return;
+  } else if (decision.reason === 'unknown-phase') {
     throw commandError('failed-precondition', 'No current server phase is available.', 'invalid-phase');
   }
   const label = ACTION_METADATA[action].requiredPhase === 'team' ? 'Team' : 'Coordination';
@@ -4917,6 +4942,20 @@ function requireActionPhase(
     `${action} is only available during ${label} Phase.`,
     'invalid-phase',
   );
+}
+
+/**
+ * #679: a player's Team action closes with the Team deadline on the server
+ * clock. The stored airspace stays restricted after that deadline until
+ * something lifts it, and a Coordination Wolf attack locks it restricted on
+ * purpose, so the state alone admits both. Holds are decided as
+ * teamPhaseDeadlinePassed decides them. Facilitator corrections keep their
+ * timing. A phase without a readable clock is closed (fail closed).
+ */
+function playerTeamWindowClosed(action: ActionId, actorScope: ActorScope, turnPhase: unknown): boolean {
+  if (actorScope !== 'player' || ACTION_METADATA[action].requiredPhase !== 'team') return false;
+  const phase = turnPhaseState(turnPhase);
+  return !phase || teamPhaseDeadlinePassed(phase, Date.now());
 }
 
 /**
@@ -23110,7 +23149,15 @@ export const jumpShip = onCall<{
             }
             requireActiveGameplayPhase(session, true);
           } else {
-            requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+            const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+            requireActionPhase(session, 'jump', actorScope);
+            // #679: a player's jump closes with the Coordination deadline, including the
+            // failure-based emergency jump, which needs no offer (assumption 679-A1). The
+            // facilitator's jump keeps its timing; the offered pursuit emergency is the
+            // branch above.
+            if (actorScope === 'player') {
+              requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
+            }
           }
           requireHostMissionMovementAvailable(session, change.shipId);
           requireNavigableShip(session, change.shipId);
@@ -24053,7 +24100,10 @@ export const attemptNebulaJump = onCall<{
         }),
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
-          requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+          requireActionPhase(session, 'jump', actorScope);
+          // #679: the stored airspace stays lifted past the deadline until the cycle advances.
+          if (actorScope === 'player') requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
           // An arrived or lost ship hears its retained result from the step below.
           requireUsableShip(session, shipId, ['reached-new-eden', 'lost-in-nebula']);
         },
@@ -41208,7 +41258,7 @@ export const unlockPressAirspace = onCall<{ sessionId?: unknown; instanceId?: un
         'invalid-phase',
       );
     }
-    requireLiveAirspaceWindow(phase);
+    requireBeforeAirspaceDeadline(phase);
     // A late command can be the first live request after the team deadline.
     // Heal the shared clock before evaluating a restriction-only exception.
     if (

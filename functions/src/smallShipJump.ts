@@ -10,7 +10,7 @@ import { jumpFuelCost, jumpLengthBetween, resolveJumpAttempt, type JumpLength } 
 import { isExtraShipStateMapValid } from './extraShipAdmission';
 import { isSmallShipInMutiny, parseSmallShipState, type SmallShipId, type SmallShipState } from './smallShip';
 import { shipDamage } from './shipDamage';
-import { turnPhaseState } from './turnZero';
+import { openAirspaceDeadlinePassed, turnPhaseState } from './turnZero';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { requireSignedInUid } from './actor';
@@ -240,7 +240,7 @@ function currentTurn(session: Pick<DocumentSnapshot, 'get'>): number {
   return value;
 }
 
-function coordinationTurn(session: DocumentSnapshot): number {
+function coordinationTurn(session: DocumentSnapshot, now: Date): number {
   requireActiveSession(session);
   const turn = currentTurn(session);
   const phase = turnPhaseState(session.get('turnPhase'));
@@ -250,7 +250,9 @@ function coordinationTurn(session: DocumentSnapshot): number {
   const decision = decideActionAuthorization({
     action: 'jump', actorScope: 'player', turnPhase: session.get('turnPhase'),
   });
-  if (!decision.allowed || phaseFromTurnPhase(session.get('turnPhase')) !== 'coordination') {
+  // #679: the stored airspace stays lifted after the deadline until the cycle advances.
+  if (!decision.allowed || phaseFromTurnPhase(session.get('turnPhase')) !== 'coordination' ||
+      openAirspaceDeadlinePassed(phase, now.getTime())) {
     return precondition('Small-craft jumps are only available during Coordination Phase.');
   }
   return turn;
@@ -554,7 +556,7 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
             },
             preconditions: () => {
               dependencies.requireSmallShipMode(session, parsed.smallShipId);
-              const turn = coordinationTurn(session);
+              const turn = coordinationTurn(session, operationTime);
               const state = smallShipState(session, parsed.smallShipId);
               const hostShipId = requireActiveHost(session, state, parsed.hostShipId);
               // Only the Captain jumps, and only from the docked craft's part of a split fleet (#647).

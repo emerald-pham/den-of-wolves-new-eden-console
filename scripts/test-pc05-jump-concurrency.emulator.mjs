@@ -126,7 +126,13 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         batch.set(sessionRef, {
           phase: 'active',
           currentTurn: 1,
-          turnPhase: { state: 'lifted' },
+          // #679: a whole phase clock, as the server stores it; an ordinary player jump reads its deadline.
+          turnPhase: {
+            turn: 1,
+            teamPhaseEndsAt: new Date(Date.now() - 60_000).toISOString(),
+            openAirspaceEndsAt: new Date(Date.now() + 20 * 60_000).toISOString(),
+            airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+          },
           chartId: 'A',
           chartSelectionLocked: true,
           dioneEnabled: true,
