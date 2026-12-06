@@ -340,8 +340,11 @@ claim that does not need it still runs on that attempt. Keep the decision betwee
 a miss and a failure in a pure, unit-tested function, such as
 `ordinaryBranchBlockers` in `scripts/pc09-aftermath-proof.mjs` or the rules in
 [`scripts/runner-dice-preconditions.mjs`](../../scripts/runner-dice-preconditions.mjs).
-Docking, windows, stores, actors and wiring are never dice. The proof preflight
-runs these tests.
+Docking, windows, stores, actors and wiring are never dice. The one exception is
+a ration shortfall that only an attack's Storage damage caused
+(`fullRationsLostToStorageDamage`). Check a server count the dice decide against
+the locked dice before calling it a miss, as `fighterCountDrift` does. The proof
+preflight runs these tests.
 
 A missed attempt's failure files move into `attempt-N-precondition-not-met/`
 beside the evidence, so a passing attempt never sits next to a stale failure. A
