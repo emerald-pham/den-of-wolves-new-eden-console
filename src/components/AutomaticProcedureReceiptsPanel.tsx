@@ -3,7 +3,9 @@ import './AutomaticProcedureReceiptsPanel.css';
 import { subscribeGmActionAuditDetails, type GmActionAuditDetail } from '@/lib/firestore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { ActionAuditDetailValue } from '../../functions/src/actionAudit';
-import { personName, type NamedPlayer } from '@/lib/personName';
+import { personName, roleTitle, shipSystemName, vesselName, type NamedPlayer } from '@/lib/personName';
+import { findVessel } from '@/data/ships';
+import { SHUTTLECRAFT } from '@/data/shuttles';
 
 interface Props {
   readonly sessionId: string | undefined;
@@ -21,28 +23,68 @@ function actionLabel(action: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function valueText(value: ActionAuditDetailValue): string {
-  if (value === null) return 'none';
-  if (Array.isArray(value)) return value.map((entry) => valueText(entry)).join(', ');
-  if (typeof value === 'object') {
-    return Object.entries(value).map(([key, entry]) => `${key}: ${valueText(entry)}`).join('; ');
+/** What a recorded field names, so its value prints by the game's printed names (#645). */
+type FieldKind = 'vessel' | 'system' | 'person' | 'role';
+function fieldKind(key: string): FieldKind | undefined {
+  if (/(?:^(?:ship|vessel|craft|shuttle)|(?:Ship|Vessel|Craft|Shuttle))Ids?$/.test(key)) return 'vessel';
+  if (/(?:^s|S)ystemIds?$/.test(key)) return 'system';
+  if (/(?:^u|U)ids?$/.test(key)) return 'person';
+  if (/(?:^r|R)oleIds?$/.test(key)) return 'role';
+  return undefined;
+}
+
+/** The receipt's printed context: its ship, for consoles, and the facilitator's roster, for people. */
+type PrintContext = Readonly<{ shipId: string | undefined; person: ActorName }>;
+
+function recordShipId(values: Readonly<Record<string, ActionAuditDetailValue>>): string | undefined {
+  const ship = Object.entries(values).find(([key, value]) => typeof value === 'string' && fieldKind(key) === 'vessel' &&
+    /(?:^s|S)hipId$/.test(key));
+  return ship?.[1] as string | undefined;
+}
+
+function printedId(kind: FieldKind | undefined, id: string, context: PrintContext): string {
+  if (kind === 'vessel') {
+    return findVessel(id) || SHUTTLECRAFT.some((craft) => craft.id === id) ? vesselName(id) : id;
   }
-  return String(value);
+  if (kind === 'system') {
+    const name = shipSystemName(context.shipId, id);
+    return name === 'an unlisted console' ? id : name;
+  }
+  if (kind === 'person') return context.person(id);
+  if (kind === 'role') return roleTitle(id) ?? id;
+  return id;
 }
 
 /**
- * Facilitator copy for recorded field names: the game's round is a cycle, and a
- * reply's revision is not the audit's committed revision shown in the heading.
+ * Facilitator copy for recorded field names (#645): words, never camel-case keys; an id field reads by
+ * what it names ("host ship", "systems", "holder"). The game's round is a cycle, and a reply's revision
+ * is not the audit's committed revision shown in the heading.
  */
 function fieldLabel(key: string, reply: boolean): string {
   if (key === 'turn') return 'cycle';
   if (reply && key === 'revision') return 'reply revision';
-  return key;
+  const named = fieldKind(key) === undefined ? key : key.replace(/(?:Id|Uid|id|uid)(s?)$/, '$1');
+  return (named || key).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
 }
 
-function DetailList({ label, values, reply = false }: {
+function valueText(value: ActionAuditDetailValue, key: string, context: PrintContext): string {
+  if (value === null) return 'none';
+  if (typeof value === 'boolean') return value ? 'yes' : 'no';
+  if (Array.isArray(value)) return value.map((entry) => valueText(entry, key, context)).join(', ');
+  if (typeof value === 'object') {
+    // Array.isArray does not narrow a readonly array, so the record is named here.
+    const record = value as Readonly<Record<string, ActionAuditDetailValue>>;
+    const inner = { ...context, shipId: recordShipId(record) ?? context.shipId };
+    return Object.entries(record).map(([entryKey, entry]) =>
+      `${fieldLabel(entryKey, false)}: ${valueText(entry, entryKey, inner)}`).join('; ');
+  }
+  return typeof value === 'string' ? printedId(fieldKind(key), value, context) : String(value);
+}
+
+function DetailList({ label, values, context, reply = false }: {
   readonly label: string;
   readonly values: Readonly<Record<string, ActionAuditDetailValue>>;
+  readonly context: PrintContext;
   readonly reply?: boolean;
 }) {
   const id = useId();
@@ -57,7 +99,7 @@ function DetailList({ label, values, reply = false }: {
             {entries.map(([key, value]) => (
               <div key={key}>
                 <dt>{fieldLabel(key, reply)}</dt>
-                <dd>{valueText(value)}</dd>
+                <dd>{valueText(value, key, context)}</dd>
               </div>
             ))}
           </dl>
@@ -68,6 +110,7 @@ function DetailList({ label, values, reply = false }: {
 
 function Receipt({ detail, actorName }: { readonly detail: GmActionAuditDetail; readonly actorName: ActorName }) {
   const id = useId();
+  const context: PrintContext = { shipId: recordShipId(detail.choice) ?? recordShipId(detail.result), person: actorName };
   return (
     <li>
       <article className="automatic-receipts-panel__receipt" aria-labelledby={id}>
@@ -79,8 +122,8 @@ function Receipt({ detail, actorName }: { readonly detail: GmActionAuditDetail; 
           <span className="automatic-receipts-panel__identifier">{actorName(detail.actorUid)}</span>
           {detail.createdAt ? ` // ${detail.createdAt}` : ''}
         </p>
-        <DetailList label="Choice" values={detail.choice} />
-        <DetailList label="Committed result" values={detail.result} reply />
+        <DetailList label="Choice" values={detail.choice} context={context} />
+        <DetailList label="Committed result" values={detail.result} context={context} reply />
       </article>
     </li>
   );
