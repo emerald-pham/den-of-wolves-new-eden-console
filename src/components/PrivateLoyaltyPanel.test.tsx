@@ -620,3 +620,11 @@ it('never shows a partner uid on a non-Friend card', () => {
   expect(screen.queryByText(/Xy7fPartnerUid/)).not.toBeInTheDocument();
   expect(screen.getByText('Partner assignment // another crew member')).toBeInTheDocument();
 });
+
+// #645 round 3: the Friend card's partner line already uses " // ", so the printed role reads with a comma.
+it('names a Friend partner who is the base small-ship Capybara Captain without repeating the separator', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'friend', suspicion: 0, partnerRoleId: 'capybara-small-captain' });
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.getByRole('region', { name: /private loyalty card/i }))
+    .toHaveTextContent('Friend trust // partner role // Capybara Captain, base small ship');
+});

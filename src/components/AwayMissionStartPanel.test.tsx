@@ -689,3 +689,29 @@ it('names participants, the source ship, carriers and the recorder without uids,
   expect(panel.textContent).not.toMatch(raw);
   for (const option of panel.querySelectorAll('option')) expect(option.textContent).not.toMatch(raw);
 });
+
+// #645 round 3: the Mission Leader choice reads "name // role", so the printed role reads with a comma.
+it('offers a base small-ship Capybara Captain as Mission Leader without repeating the separator', async () => {
+  const user = userEvent.setup();
+  render(<AwayMissionStartPanel
+    session={{
+      ...sessionWithDockedGorgoneion,
+      smallShipStates: {
+        'capybara-small': {
+          id: 'capybara-small', hostShipId: 'aegis', dockingRevision: 1,
+          population: 2_000, unrest: 0,
+          cycle: { step: 0, revision: 0, results: {}, charges: [] },
+        },
+      },
+    } as never}
+    players={[...players, {
+      ...gorgoneionCaptain, uid: 'base-capy-captain', displayName: 'Base Capybara Captain',
+      replacementRoleId: 'capybara-small-captain',
+    }] as never}
+    instanceId="bridge"
+    isGm
+  />);
+  await user.click(screen.getByRole('checkbox', { name: /^Base Capybara Captain \/\/ / }));
+  expect(within(screen.getByRole('combobox', { name: 'Mission Leader' }))
+    .getByRole('option', { name: 'Base Capybara Captain // Capybara Captain, base small ship' })).toBeInTheDocument();
+});

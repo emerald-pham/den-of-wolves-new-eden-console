@@ -1033,6 +1033,30 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
 });
 
+// #645 round 3: the history line uses " // ", so a printed role that carries it reads with a comma.
+it('names a base small-ship Capybara Captain in the Wolf suspicion history without repeating the separator', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
+    onHistory([{
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-2', cycle: 4,
+      actorUid: 'u2', actorRoleId: 'capybara-small-captain',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      disclosure: 'Point out the wolf activity, and give a hint.',
+      auditId: 'wolf-supply-sabotage-wolf-supply-2',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }]);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
+  expect(history).toHaveTextContent(/^Wolf suspicion \/\/ private historyCycle 4 \/\/ .+ \/\/ Capybara Captain, base small ship8 \+ 2/);
+});
+
 it('renders and saves facilitator notes and hydrates the hidden Wolf assignment', async () => {
   const user = userEvent.setup();
   useSessionStore.getState().setGmInstance(local);
