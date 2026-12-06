@@ -985,7 +985,8 @@ async function openHarnessPanel(devServer, scene, viewport, ready, check, {rootF
       const {mountLargeTextPanel} = await import('/scripts/large-text-panels-harness.tsx');
       mountLargeTextPanel(document.getElementById('root'), scene);
     }, scene);
-    await page.locator(ready).first().waitFor({state: 'visible', timeout: 30_000});
+    // A selector waits for its first match; a locator function waits for exactly the element it names.
+    await (typeof ready === 'function' ? ready(page) : page.locator(ready).first()).waitFor({state: 'visible', timeout: 30_000});
     await page.evaluate(async () => {
       await document.fonts.ready;
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -1740,7 +1741,7 @@ async function nebulaPanelTextSizes(page) {
 test('the Deep Nebula panel labels read at least 0.75rem, and its text doubles with a 200% root font (#613)', async () => {
   const sizes = {};
   for (const rootFontSize of ['16px', '32px']) {
-    await withHarnessPanel('nebula', PHONE, `${NEBULA_PANEL} [role="note"]`, async (page) => {
+    await withHarnessPanel('nebula', PHONE, nebulaPreparationNote, async (page) => {
       sizes[rootFontSize] = await nebulaPanelTextSizes(page);
     }, {rootFontSize});
   }
