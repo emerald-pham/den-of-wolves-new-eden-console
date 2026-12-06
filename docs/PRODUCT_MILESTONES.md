@@ -1974,8 +1974,13 @@ Version 0.5.98 is built as one integration branch
 The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
 
 The lanes' independent risk reviews and the runner reliability "not a
-weakening" review are recorded with their approved heads; the release security
-and typography reviews are pending. Per-lane heads, the deploy and rollback
+weakening" review are recorded with their approved heads. Local release
+validation is recorded: the CI mirror passed after one large-text repair, P637
+passed under v28, and the native record found two stale Capybara runner pins
+(repaired, reviewed not a weakening) and a doubled Capybara role name
+(repaired); #617 live large text is inconclusive and the PC07 member history
+runner fails on `main` too. The release security and typography reviews are
+pending. Per-lane heads, the deploy and rollback
 notes (the #645 Wolf Cult re-send, the #672 record shapes, the #666 callable),
 the test history and the native rerun-or-waiver record are in the
 [0.5.98 execution record](RELEASE_0_5_98_EXECUTION_RECORD.md). Exact-commit

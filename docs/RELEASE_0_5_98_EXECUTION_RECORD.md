@@ -74,7 +74,12 @@ Exact-commit CI, deployment and live-site gameplay are not part of this record.
 | `cf5e4b03d` | `package.json` and root lockfile 0.5.97 → 0.5.98 |
 | `e5b958087` | `src/changelog.ts`: the 0.5.98 entry (7 lines and the progress line, built from the lanes' latest proposed lines as the brief selects them); the 0.5.97 entry is frozen under its version. Copy consistency passed; the version, progress, header and changelog display tests passed 71/71 |
 | `509cecfab` | docs only: the 0.5.97 record and milestone entry give the release typography review's final verdict, APPROVED on `36261f98a` |
-| this commit | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.98 candidate — 2026-12-05" |
+| `f2ef4b8f6` | this record, and `docs/PRODUCT_MILESTONES.md` "Release 0.5.98 candidate — 2026-12-05" |
+| `150f689a7` | test only: the `GmConsole.test.tsx` homing beacon receipt fixture's instruction is neutral text, so the release adds no run from the private library; the test asserts the part line only |
+| `0b0d71e87` | `src/index.css`: on phones the facilitator's mission start log values take the full row and stop at 4.6vw (red: the console large-text gate, below) |
+| `23eaf2ed9` | test only: the PC10.8 Capybara runner reads the loss screen by the printed name (below; reviewed NOT A WEAKENING) |
+| `15930d01d`, `f56feaa01` | `roleTitle` names a role whose printed title already carries its ship once ("Capybara Recycler"); red, then fix |
+| this commit | this record's release validation, and the milestone entry |
 
 The version bump leaves the CI fingerprint unchanged (`npm run ci:fingerprint`:
 `a3eb96cb…`, recorded by the runner reliability lane in `961ad3c4b`). No test
@@ -153,6 +158,7 @@ The integration merge resolutions:
 | #672 relay record part ships (`risk-review-672-relay-record-part-ships.md`) | `80c5581a8` | **APPROVED WITH NOTES**; S1–S3, N1–N5 | S1 `13de78940`, S2 `546c9a000`, N1 `02edce9ee`, N2 `6c475bf3a`, test only and coordinator-checked. S3 is the proofs table carried below. N3 (a malformed pair hides the whole relay) and N4, N5 need no change |
 | #530/#657 runner reliability (`review-0598-runner-reliability.md`) | `ca3492ae2`, `2485ceb49`, `7950d59f2` | NOT A WEAKENING WITH NOTES, twice; re-check 2 **NOT A WEAKENING on `7950d59f2`** | Round-1 F1–F3, F5, F6 and round-2 R1, R2, R4 resolved (mutations killed; R3 and the Bravo option declined, which the reviewer accepts). Round 4 (`7950d59f2..aa2fd1fbe`) is runner-only additions, coordinator-checked. The reviewer confirmed the fingerprint change `37f18f94…` → `a3eb96cb…` |
 | #645 Wolf Cult agent name (`risk-review-645-wolf-cult-agent-name.md`) | `a1ec4b986`, `e03b54318` | **APPROVED WITH NOTES on `a1ec4b986`**; R1, S1–S4, N1–N8. Re-check **APPROVED WITH NOTES on `e03b54318`**; R2-S1, R2-N1–R2-N5 | R1: the merge and pin `5d29bde7b`. S1: mutiny moves the card's role (red `2755b5921`, fix `c44f8777f`). S2: long names (red `171e264ee`, fix `ff88ee914`, comment `bfa9f3858`). S3 and N6: the facilitator form (red `c2d0344d3`, fix `e54b58979`). S4: the scout taxi runner passed on `75cbc6852`. Round 3 repairs R2-S1, R2-N1, R2-N2, R2-N3, R2-N4 (above). R2-N5: the `resolveShipMutiny` runners are waived (below). Round 3 is coordinator-checked |
+| Capybara runner pin (`23eaf2ed9`), independent Opus reviewer | `23eaf2ed9` | **NOT A WEAKENING** | The pin follows the escape screen's printed name since `106bd080a`; the crew panel pins, still in capitals, are unchanged; no check removed |
 | Release security review (`origin/main..` release head) | — | pending | — |
 | Release typography review (built candidate against live 0.5.97) | — | pending | — |
 
@@ -316,7 +322,23 @@ result. No unit, Functions, rules or browser test was skipped or deleted.
 - **#617 large-text:** none. The class rename in `e61db358c` keeps the
   existing `aesthetic.test.ts` cap check unchanged.
 
-**Changed in release validation:** see [Release validation](#release-validation).
+**Changed in release validation:**
+- **`150f689a7`, test only.** The `GmConsole.test.tsx` homing beacon receipt
+  fixture's instruction text was a seven-word run from the private library
+  (the private-source check found it). It is now neutral text and the test
+  asserts the part line only, which is what #645 changed. The assertion of the
+  behaviour under test is unchanged.
+- **`0b0d71e87`, no test changed.** The existing console large-text gate was
+  the red: 2 of 224 failed ("Christopherso / n" split at 320 px with 200% text,
+  both engines). Green after the fix: the two cases, then 224/224.
+- **`23eaf2ed9`, runner pin.** `scripts/test-pc10-8-capybara.emulator.mjs`
+  expected "CAPYBARA lost…" in capitals on the loss screen's heading and roll
+  line. `106bd080a` (#645) made the escape screen use the printed name
+  "Capybara", so both Capybara runs failed on that pin. The two pins now read
+  the printed name; nothing else changed. Independent review: NOT A WEAKENING.
+- **`15930d01d` then `f56feaa01`.** A new `personName.test.ts` case: a role
+  whose printed title already carries its ship is named once. Red on
+  "Capybara Capybara Captain", green after the fix (10/10).
 
 ## Native proofs carried from the lanes
 
@@ -397,7 +419,21 @@ Not built here:
 - **#530:** committing all four Bravo fighters at Short Range would raise the
   fighter-build precondition to about 80%; R3 (fund the AEGIS so Storage damage
   cannot block full rations); the 40 existing lint errors in the Capybara
-  runner and the repository's existing `lint:scripts` errors.
+  runner and the repository's existing `lint:scripts` errors (150 on the
+  release head).
+- **Found in release validation:**
+  - `test-pc07-member-history-http` fails on `main` (`blacksmithRepairs` is
+    undefined in `getCurrentMemberSession`); repair the runner or its fixture.
+  - `test-617-live-large-text` at 320 px: WebKit's 3 px sideways scroll on the
+    grievance and candidate steps and the Chromium candidate reveal wait, seen
+    in 0.5.97 and here; the runner's cleanup hook can hang.
+  - `test-pc08-dradis-shuttle-airspace-http`: the short-landscape name check
+    can measure before the plot settles (F3); take a screenshot on failure and
+    wait for a settled plot.
+  - The facilitator console region for a Capybara role reads "Capybara
+    Capybara Captain console" (`FleetRoleConsoleTemplate`'s label, pinned in
+    `FleetSystemsWorkspace.test.tsx`); it is on `main` and is a different path
+    from `roleTitle`.
 
 **Owner decisions** (recorded, not built): 617-A1 (the time-left clock
 source); 645-WC-A1; the Wolf Commander's part labels; and the open items in the
@@ -406,9 +442,163 @@ the private-source run in `1114ef281`).
 
 ## Release validation
 
-Pending; recorded in a later commit.
+Local only, on Node 22.12.0, with emulator row 1 from `emulators:configure -- auto`
+(PC11 on its own slot). Heavy suites and natives ran one at a time, each
+started below a 1-minute load of 8 with the release's heavy-slot locks; every
+native run started between 1.7 and 6.3. Raw logs are in the session notes
+(`validation-logs/` and `validation-logs/s9/`).
+
+**CI mirror (`verify` steps).** Steps 3–16 ran on `e5b958087` to `f2ef4b8f6`,
+steps 17–29 on `150f689a7`. Step 29 (console large text) failed 2 of 224, and
+`0b0d71e87` repairs it (above). The rerun on `0b0d71e87` repeated the steps
+the fix or the test change can reach (typography release gate, fingerprint,
+copy, unit, font, typography browser, large text) and ran steps 30–38. Every
+step then passed:
+- the contract suites: typography release gate 14/14, proof preflight, the
+  PC10 base proofs 22/22, branch cleanup 39/39, deploy batching 32/32, CI
+  handoff 84/84, automerge 108/108 and tooling 65/65;
+- `roadmap:check`, prompt tracker 68/68, `coordination:docs`, the threat model
+  (9/9; 8 threats mapped to 12 controls), `ci:fingerprint` (`a3eb96cb…`, as
+  recorded) and copy consistency;
+- lint (0 errors, 24 existing warnings);
+- unit 5163/5163, Functions 7114/7114 and rules 247/247;
+- the casting build, the built site-access gate and font consistency 69/69;
+- Red Alert 1/1, the PC10 base browser proofs 12/12, the typography browser
+  gate (56 PC01 cases, 7 surfaces, 4 viewports, normal and reduced motion),
+  cycle briefing (6 renders, 2 held 200% checks, 6 GM sign-in checks) and site
+  access 10/10;
+- console large text 224/224 ("WebKit: 81 ran, 0 skipped"; no
+  `large-text-panels-vite-*` folder leaked), console notices 1/1, and the
+  ticker browser gate (761 s; both lifecycle proofs, normal and reduced);
+- the bundle size check, the Functions build and artifact, PC10.1 emulator 1/1,
+  1/1 and 3/3, `git diff --check` and the PC11 live base contract 20/20.
+
+`lint:scripts`, which `ci.yml` does not run, reports 150 existing errors on the
+release head against 156 on `main` (`26094bebe`): none new, six fixed. The
+final checks after this record are listed at the end of this section.
+
+**P637.** On `0b0d71e87`, built with `VITE_CASTING_ENABLED=1`: landing gzip
+503,366 bytes (502,893 plus the 473-byte page), which passes the v28 ceiling of
+503,484, so no v29; raw 1,848,435 bytes; 35 chunks, the largest 346,435. Local
+p95 figures: landing 117.12 ms, route 147.1 ms, DRADIS 35.2 ms, attack 35.1 ms,
+mission hand 35.2 ms, mobile frame 16.7 ms, with 0 long frames.
+
+**S9 native record.** Runs are unseeded. Each runner recorded its head as its
+source, and every run started on a clean tree except the 623 contention runner,
+which started with `f56feaa01`'s change staged before its commit (the same
+content). The always-run set and the first part of the `proofs:affected` list
+ran on `0b0d71e87`; from the 623 contention runner onward, and every rerun,
+on `f56feaa01`. `23eaf2ed9` changes one runner and `f56feaa01` changes only
+the doubled name of a Capybara role, which only the Capybara runners reach;
+both Capybara runners passed on `f56feaa01`.
+
+`proofs:affected` (rerun on `0b0d71e87`, same list) names 74 entries, the 13
+writes it cannot trace, 26 files it cannot analyse and 60 client files. The
+HTTP and browser runners it does not list were added by hand, as were the
+brief's always-run set and the #645 and #596 render checks.
+
+| Runner | Result | Time | Notes |
+|---|---|---|---|
+| PC07 unavailable EO and Press, PC07 clock, PC08 boarding carryover | pass | 130 s, 23 s, 68 s | — |
+| PC09 positive (ordinary return rebuild) | pass | 240 s | first run |
+| PC11 launch | pass | 92 s | first run |
+| PC09 composed attack, aftermath branches, Wolf Agent Detector (HTTP) | pass | 273 s, 252 s, 38 s | the aftermath branches in one run, on the runner's attempt 2 (its bounded fresh-session retry after a dice precondition miss) |
+| PC06 scout taxi, #666 release on clear, split Wolf attack, PC08 composed attack | pass | 16 s, 100 s, 124 s, 163 s | — |
+| **PC08 DRADIS shuttle airspace (HTTP)** | **failed once; passed on rerun; passes on `26094bebe`** | 327 s; 488 s; 464 s | below |
+| Command receipt (the three `functions/src/*.emulator.test.ts` files) | pass | 46 s | 3 files, 109 tests |
+| GM P.D.F. news relays | pass | 61 s | — |
+| #596 boarding lapse render; #645 Wolf Cult agent and GM form renders, Chromium and WebKit | pass | 156 s; 14–40 s each | — |
+| Base game (`test-pc10-7-base-game`) | pass | 2604 s | session `XESoTsooIG7aDnSShVeY`, debrief reached |
+| **Capybara, default** | **failed (stale runner pin); passed after `23eaf2ed9`** | 1863 s; 2260 s | below |
+| **Capybara, STAYS** | **failed (stale runner pin); passed after `23eaf2ed9`** | 1752 s; 2269 s | below |
+| **#617 live large text** | **failed twice; stopped; passes on `26094bebe`** | 2289 s (hung, stopped); 69 s | below |
+| **PC07 member history (HTTP)** | **fails; stale on `main`** | 24 s | fails identically on `26094bebe`; below |
+| **PC10.3 all-player disconnect** | **failed once (timing); passed on rerun** | 222 s; 202 s | below |
+| **#596 range wait render** | **failed once (timeout); passed on rerun** | 395 s; 707 s | below |
+| 55 other `proofs:affected` and HTTP runners | pass | 4–724 s | 623 contention; GM facilitator responsibility; PC05 jump concurrency; PC06 fleet groups, jump system, maintenance refuel, Starlight refuel, voyage host sync, voyage maintenance, demo and scene layout; PC07 airspace, full attack, navigation, normal UI, split and scene layout; PC08 tour session recovery and union shuttle proof; PC09 authenticated recovery, crisis election, deduction prelude, DRADIS recovery, executive workspace, threats, Voyage hooks and P station producer auth; PC10.1 explorer discovery and scientist proof; PC10.2 attack scrap; PC10.3 attack reconnect, mission privacy, mission reconnect, private audiences, projection reconnect, reconnect, role reassignment, stale actions and station loss; PC10.5 attack unheld craft and station (724 s); PC10.6 nebula and Ring v1; PC10.7 base sparse (700 s), Battle Sheet Admiral and craft; PC10.8 Capybara isolation and sparse; ticker live short landscape; PC10 election GM navigation 4/4; #596 GM range section render; #645 aboard ship and passenger console truth renders, Chromium and WebKit |
+
+**Failed runs and their diagnoses.** No failure points to a product defect left
+in this release. Each was diagnosed before any rerun; the two runner pins and
+the doubled role name are repaired above.
+- **PC08 DRADIS shuttle airspace, run 1 (`0b0d71e87`):** "short-landscape keeps
+  each visible name fully inside the plot", full motion. The rerun on
+  `f56feaa01` passed, and the same runner passed on `26094bebe` (0.5.97 on
+  `main`, its own emulator row); both passing runs had 6 of 6 names inside the
+  plot at short landscape and desktop. No plot module, plot style or ambient
+  code changed in this release, and the runner's only change (`b7ad34d23`)
+  drops an unused binding. The runner keeps the default text size, so the
+  release's large-text work cannot reach it. **Verdict: not a large-text
+  regression.** It is an intermittent settled-measurement race of the kind
+  the 0.5.96 runner review called F3 (the plot hides overflow while the resize
+  morph settles). It cannot be proven to be F3 exactly, because the runner
+  takes no screenshot on failure. Flagged under Follow-ups.
+- **Capybara default and STAYS, run 1:** both failed at the loss screen on
+  "CAPYBARA lost…" in capitals. `106bd080a` (#645) made the escape screen use
+  the printed name, so the pin was stale on every run. Repaired in `23eaf2ed9`
+  (reviewed NOT A WEAKENING). Both then passed on `f56feaa01` (attempt 1,
+  success cycle 6, debrief, 0 heartbeat failures). Diagnosing it also found the
+  doubled "Capybara Capybara Recycler" role name, fixed in `f56feaa01`.
+- **#617 live large text:** run 1 failed in Chromium at 320 px
+  (".candidate-reveal-panel is not shown"), then hung in its cleanup hook for
+  37 minutes; I stopped my own processes and the emulators shut down. Run 2
+  failed in WebKit at 320 px: the page scrolls 3 px sideways on the grievance
+  and candidate steps, the same signature as 0.5.97's first run, which that
+  release judged flaky. The runner passed 1/1 on `26094bebe`. **Inconclusive,
+  stopped and not run a third time:** the release typography review should
+  check WebKit at 320 px with 200% text in the real shell on these two steps.
+- **PC07 member history:** `blacksmithRepairs` is undefined in
+  `getCurrentMemberSession`. It fails the same way on `26094bebe`;
+  `functions/src/memberSession.ts` is unchanged here. Stale on `main`, not a
+  0.5.98 regression; flagged under Follow-ups.
+- **PC10.3 all-player disconnect, run 1:** the timing check "The rest of the
+  roster was seen well after the miner went silent" needs more than 10 s on a
+  15 s stagger and fell short. No reconnect or presence code changed. Passed on
+  run 2.
+- **#596 range wait render, run 1:** timed out waiting for the "GM joined"
+  button while opening the third facilitator, after 25 checks had passed.
+  `RoleSelect` is unchanged. Passed on run 2.
+
+**Waived, with reasons:**
+- `functions/src/candidatePathsCallable.emulator.test.ts`: run by the command
+  receipt runner.
+- The tooling files and their tests (`proofs-affected`, `local-storage`,
+  `local-ci-handoff`, `render-view-filter`, the dice precondition tests,
+  `proof-tooling-ci`): run by the CI mirror.
+- `scripts/console-large-text.browser.test.mjs`: the CI mirror's large-text
+  gate, 224/224.
+- PC10.1 candidate discovery, fieldwork reload reconnect and the scientist
+  fieldwork proof: `test:pc10-1:emulator` on `0b0d71e87`.
+- The library scripts (PC10 base gameplay composed post-combat, combat choice
+  readiness, politics and Press proof, specialist gameplay, endgame continue
+  consumer bundle): the PC10 base proofs step and the base game and Capybara
+  runners, which import them.
+- `scripts/pc10-printed-ship-names`: the `personName` unit tests and the
+  runners that use it.
+- The 13 untraced writes: the `commandReceipt.ts` envelope is unchanged and the
+  command receipt runner passed; `appendGroupNote` and `recordCommandWrites`
+  are reached by the scout taxi runner, which passed; the `resolveShipMutiny`
+  writes are waived per R2-N5 (above); the turn interstitial handler is
+  reached by the #666 release-on-clear runner, the PC07 clock runner and every
+  runner that clears a turn interstitial, all of which passed.
+- The 60 client files: judged by hand against the browser runners and render
+  checks above, which cover the screens they change.
+
+**Private-source check.** On `f56feaa01`: no seven-word run from the private
+library in the release diff or in any commit message.
+
+**Final checks on this commit.** Recorded in the PR body: fingerprint, copy
+consistency, lint, unit, font consistency, `git diff --check`, the web build,
+`repositoryGuidance.test.ts`, `coordination:docs` and the private-source check.
 
 ## Proof gaps
 
 - **Local only.** Exact-commit GitHub CI, the deployment and live-site gameplay
   are not verified here.
+- **#617 live large text** is inconclusive on this head (above); the release
+  typography review checks WebKit at 320 px with 200% text in the real shell.
+- **The PC08 DRADIS failure** is judged a measurement race from two passing
+  runs and an unchanged plot; no screenshot of the failure exists.
+- **PC07 member history** does not prove the member history here; it fails on
+  `main` too.
+- Runs before the 623 contention runner used `0b0d71e87`, without
+  `f56feaa01`'s role name change, which only the Capybara runners reach.
