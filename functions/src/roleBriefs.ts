@@ -13,8 +13,8 @@ import { voyage33MotivationForRole } from './voyageArrival';
 const COMMON_ROLE_RULES_BASE = [
   'Keep this brief private. Do not show, photograph, or read another player\'s brief.',
   'Each cycle has a Team Phase followed by a Coordination Phase. Work with your team during the first phase, then coordinate fleet movement and actions during the second.',
-  'Your facilitator runs each Wolf attack in stages: targeting first, then the Long, Medium and Short Range strikes, then Boarding. Follow the current vessel and shuttle sheets for exact actions.',
-  'The fleet wins by bringing as many survivors as it can to New Eden. The facilitator and server-authoritative console state decide results; this brief never grants permission to change shared state.',
+  'Your facilitator runs each Wolf attack in order: targeting, then the Long, Medium and Short Range steps, then Boarding. Follow the current vessel and shuttle sheets for exact actions.',
+  'The fleet\'s objective is to bring as many survivors as it can to New Eden. The facilitator and server-authoritative console state decide results; this brief never grants permission to change shared state.',
 ].join(' ');
 
 /** Base-game copy retained as a named fixture for projection tests. */
@@ -49,7 +49,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'dione-captain': {
     roleName: 'Captain',
     vesselName: 'Dione',
-    text: 'Lead the Dione team, decide ship policy, and speak for the ship to the rest of the fleet. Protect the Dione\'s large survivor population while securing the food and water the ship consumes.',
+    text: 'Lead the Dione team, decide ship policy, and be the ship\'s voice in fleet talks. Protect the Dione\'s large survivor population while securing the food and water the ship consumes.',
   },
   'dione-engineer': {
     roleName: 'Engineer',
@@ -64,7 +64,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'icebreaker-captain': {
     roleName: 'Captain',
     vesselName: 'Icebreaker',
-    text: 'Lead the Icebreaker team, decide ship policy, and speak for the ship to the rest of the fleet. Use the ship\'s materials and strytium production to secure food, water, and repairs.',
+    text: 'Lead the Icebreaker team, decide ship policy, and be the ship\'s voice in fleet talks. Use the ship\'s materials and strytium production to secure food, water, and repairs.',
   },
   'icebreaker-engineer': {
     roleName: 'Engineer',
@@ -79,7 +79,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'shepherd-captain': {
     roleName: 'Captain',
     vesselName: 'Shepherd',
-    text: 'Lead the Shepherd team, decide ship policy, and speak for the ship to the rest of the fleet. Use Shepherd\'s food production and Endeavour upgrades to secure water and repairs.',
+    text: 'Lead the Shepherd team, decide ship policy, and be the ship\'s voice in fleet talks. Use Shepherd\'s food production and Endeavour upgrades to secure water and repairs.',
   },
   'shepherd-engineer': {
     roleName: 'Engineer',
@@ -94,7 +94,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'quellon-captain': {
     roleName: 'Captain',
     vesselName: 'Quellon',
-    text: 'Lead the Quellon team, decide ship policy, and speak for the ship to the rest of the fleet. Trade Quellon\'s water production and Hummingbird scouting for food, repairs, and political consideration.',
+    text: 'Lead the Quellon team, decide ship policy, and be the ship\'s voice in fleet talks. Trade Quellon\'s water production and Hummingbird scouting for food, repairs, and political consideration.',
   },
   'quellon-engineer': {
     roleName: 'Engineer',
@@ -109,7 +109,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'refinery-124-captain': {
     roleName: 'Captain',
     vesselName: 'Refinery 124',
-    text: 'Lead the Refinery 124 team, decide ship policy, and speak for the ship to the rest of the fleet. Use the refinery\'s fuel production and military support to secure food, water, and repairs.',
+    text: 'Lead the Refinery 124 team, decide ship policy, and be the ship\'s voice in fleet talks. Use the refinery\'s fuel production and military support to secure food, water, and repairs.',
   },
   'refinery-124-engineer': {
     roleName: 'Engineer',
@@ -164,7 +164,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   commissar: {
     roleName: 'Commissar',
     vesselName: 'Icebreaker',
-    text: 'If the captain agrees, purge survivors the way ship damage would remove them, then lower unrest by 1. Use this choice carefully and only through the authoritative console.',
+    text: 'If the captain agrees, purge survivors the way ship damage would remove them, then lower unrest by 1. You may do this at most once per ship each cycle. Use this choice carefully and only through the authoritative console.',
   },
   'rosal-militia-leader': {
     roleName: 'Rosal Militia Leader',
@@ -194,7 +194,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'warrior-captain': {
     roleName: 'Warrior Captain',
     vesselName: 'RSS Warrior',
-    text: 'Turn salvage from Wolf attacks and away missions into materials and repairs for damaged ships. Keep the Warrior and its Rosal survivors safe, and make sure Rosal is still heard.',
+    text: 'Gather materials by salvaging after Wolf attacks and on away missions, and use the repair drones to mend consoles on the ship you dock with. Protect the Warrior\'s Rosal survivors and keep Rosal heard.',
   },
   'vulcan-captain': {
     roleName: 'Vulcan Captain',
