@@ -199,7 +199,7 @@ it('uses explicit authoritative Red Alert state without changing pursuit severit
   const tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
   expect(tracker).toHaveAttribute('data-red-alert', 'false');
   expect(tracker).toHaveAttribute('data-threat-level', 'critical');
-  expect(tracker).toHaveTextContent('PURSUIT // GROUP-LOCAL');
+  expect(tracker).toHaveTextContent('PURSUIT // THE FLEET');
   expect(tracker).not.toHaveTextContent('RED ALERT ACTIVE');
 
   rerender(
@@ -214,7 +214,7 @@ it('uses explicit authoritative Red Alert state without changing pursuit severit
   );
   expect(tracker).toHaveAttribute('data-red-alert', 'true');
   expect(tracker).toHaveAttribute('data-threat-level', 'critical');
-  expect(tracker).toHaveTextContent('PURSUIT // GROUP-LOCAL // RED ALERT ACTIVE');
+  expect(tracker).toHaveTextContent('PURSUIT // THE FLEET // RED ALERT ACTIVE');
 
   rerender(
     <PursuitTracker
