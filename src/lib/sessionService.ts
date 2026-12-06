@@ -7870,8 +7870,15 @@ function wolfBoardingDefenceChoiceReadReply(value: unknown): WolfBoardingDefence
   }
   const allowed = new Set([
     'type', 'sessionId', 'turn', 'revision', 'targetShipId', 'boardingParties',
-    'availableSecurityTeams', 'choiceStatus', 'chosenSecurityTeams', 'deadlineAt',
+    'availableSecurityTeams', 'choiceStatus', 'chosenSecurityTeams', 'deadlineAt', 'dockedCraftSecurityTeams',
   ]);
+  const craftShape = (entry: unknown) => typeof entry === 'object' && entry !== null && !Array.isArray(entry) &&
+    Object.keys(entry).every((key) => key === 'shuttleId' || key === 'securityTeams') &&
+    typeof (entry as Record<string, unknown>).shuttleId === 'string' &&
+    Number.isSafeInteger((entry as Record<string, unknown>).securityTeams) &&
+    ((entry as Record<string, unknown>).securityTeams as number) > 0;
+  const docked = reply.dockedCraftSecurityTeams;
+  if (docked !== undefined && (!Array.isArray(docked) || docked.length === 0 || !docked.every(craftShape))) return null;
   const targetIds: readonly WolfAttackTargetId[] = [
     'aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124', 'capybara',
   ];
@@ -7895,6 +7902,9 @@ function wolfBoardingDefenceChoiceReadReply(value: unknown): WolfBoardingDefence
     availableSecurityTeams: reply.availableSecurityTeams as number,
     choiceStatus: reply.choiceStatus,
     ...(reply.chosenSecurityTeams === undefined ? {} : { chosenSecurityTeams: reply.chosenSecurityTeams as number }),
+    ...(Array.isArray(docked) ? { dockedCraftSecurityTeams: docked.map((entry) => ({
+      shuttleId: (entry as Record<string, unknown>).shuttleId as string,
+      securityTeams: (entry as Record<string, unknown>).securityTeams as number })) } : {}),
     deadlineAt: reply.deadlineAt,
   };
 }
@@ -7904,10 +7914,14 @@ function wolfBoardingDefenceChoiceResultReply(value: unknown): WolfBoardingDefen
   const reply = value as Record<string, unknown>;
   const allowed = new Set([
     'status', 'type', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'targetShipId', 'securityTeams', 'currentStep',
+    'craftSecurityTeams',
   ]);
   const targetIds: readonly WolfAttackTargetId[] = [
     'aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124', 'capybara',
   ];
+  const craft = reply.craftSecurityTeams;
+  if (craft !== undefined && (typeof craft !== 'object' || craft === null || Array.isArray(craft) ||
+      !Object.values(craft).every((teams) => Number.isSafeInteger(teams) && (teams as number) > 0))) return null;
   if (Object.keys(reply).some((key) => !allowed.has(key)) || reply.status !== 'committed' ||
       reply.type !== 'wolf-boarding-defence-choice' || typeof reply.sessionId !== 'string' ||
       typeof reply.requestId !== 'string' || !reply.requestId || typeof reply.attackId !== 'string' || !reply.attackId ||
@@ -7921,7 +7935,9 @@ function wolfBoardingDefenceChoiceResultReply(value: unknown): WolfBoardingDefen
     requestId: reply.requestId, attackId: reply.attackId,
     turn: reply.turn as number, revision: reply.revision as number,
     targetShipId: reply.targetShipId as WolfAttackTargetId,
-    securityTeams: reply.securityTeams as number, currentStep: 'boarding',
+    securityTeams: reply.securityTeams as number,
+    ...(craft === undefined ? {} : { craftSecurityTeams: { ...craft as Record<string, number> } }),
+    currentStep: 'boarding',
   };
 }
 
@@ -7963,6 +7979,8 @@ export async function getWolfBoardingDefenceChoice(): Promise<WolfBoardingDefenc
 /** Commit the ship crew's explicit 0..available Security Teams defence choice. */
 export async function commitWolfBoardingDefenceChoice(
   turn: number, revision: number, targetShipId: WolfAttackTargetId, securityTeams: number,
+  /** #596: teams from each craft docked at the ship, by craft id. */
+  craftSecurityTeams: Readonly<Record<string, number>> = {},
 ): Promise<WolfBoardingDefenceChoiceResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.replacementStatus != null) {
@@ -7971,17 +7989,25 @@ export async function commitWolfBoardingDefenceChoice(
   if (!Number.isSafeInteger(securityTeams) || securityTeams < 0) {
     throw new ClientGuardError('Choose a whole number of Security Teams from zero through the current ship inventory.');
   }
+  if (Object.values(craftSecurityTeams).some((teams) => !Number.isSafeInteger(teams) || teams < 0)) {
+    throw new ClientGuardError('Choose a whole number of Security Teams from zero through what each docked craft carries.');
+  }
+  const craftChosen = Object.fromEntries(Object.entries(craftSecurityTeams).filter(([, teams]) => teams > 0));
   requireFreshSessionAuthority('Reconnect before choosing boarding defence.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const requestId = commandId();
-  const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, targetShipId, securityTeams };
+  const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, targetShipId, securityTeams,
+    ...(Object.keys(craftChosen).length > 0 ? { craftSecurityTeams: craftChosen } : {}) };
   const call = commandCallable<typeof payload, unknown>('commitWolfBoardingDefenceChoice');
   try {
     const reply = wolfBoardingDefenceChoiceResultReply((await call(payload)).data);
+    const replyCraft = reply?.craftSecurityTeams ?? {};
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
-        reply.revision !== revision + 1 || reply.targetShipId !== targetShipId || reply.securityTeams !== securityTeams) {
+        reply.revision !== revision + 1 || reply.targetShipId !== targetShipId || reply.securityTeams !== securityTeams ||
+        Object.keys(replyCraft).length !== Object.keys(craftChosen).length ||
+        Object.entries(craftChosen).some(([shuttleId, teams]) => replyCraft[shuttleId] !== teams)) {
       throw new ClientGuardError('The server returned an invalid boarding defence receipt.');
     }
     if (!currentBoardingCrewAuthorityIsCurrent(sessionId, checkpoint)) {

@@ -1024,6 +1024,8 @@ export interface WolfBoardingDefenceChoiceView {
   readonly availableSecurityTeams: number;
   readonly choiceStatus: 'pending' | 'committed';
   readonly chosenSecurityTeams?: number;
+  /** #596: craft docked at this ship that carry Security Teams the crew may add; absent when none. */
+  readonly dockedCraftSecurityTeams?: readonly Readonly<{ shuttleId: string; securityTeams: number }>[];
   readonly deadlineAt: string;
 }
 
@@ -1043,6 +1045,8 @@ export interface WolfBoardingDefenceChoiceResult {
   readonly revision: number;
   readonly targetShipId: WolfAttackTargetId;
   readonly securityTeams: number;
+  /** #596: teams committed from each docked craft; absent when none. */
+  readonly craftSecurityTeams?: Readonly<Record<string, number>>;
   readonly currentStep: 'boarding';
 }
 
