@@ -77,6 +77,8 @@ function observeSessionNetwork(browserPage, actor) {
 observeSessionNetwork(page, 'eo');
 observeSessionNetwork(aceBrowser.page, 'ace');
 const setupResourceAllocations = [];
+// The aftermath branches this composed attack proves (the rest are proved by a separate scenario).
+const AFTERMATH_BRANCHES = ['warrior-salvage', 'press-publication', 'member-audience', 'fighter-build'];
 let attackTurn;
 let sessionStoreModuleUrl = '/src/store/useSessionStore.ts';
 let firestoreModuleUrl = '/src/lib/firestore.ts';
@@ -650,6 +652,14 @@ try {
       targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
       fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
   };
+  // #530 (review note A): whenever the aftermath builds fighters, the stored wing counts must be
+  // the launch counts less the locked Short Range losses before any slot is counted, so extra
+  // recorded losses fail here as surely as missing ones fail the fighter-slot miss below.
+  if (AFTERMATH_BRANCHES.includes('fighter-build')) {
+    assert.deepEqual(fighterCountDrift({ launched: launchSession.get('fighterWingCounts'), stored: finalSession.fighterWingCounts,
+      ranges: finalState.calculationReceipt.ranges }), [],
+    'Stored AEGIS fighter counts after the attack must equal launch counts less the locked Short Range losses.');
+  }
   assert.equal(finalState.currentStep, 'resolved');
   assert.equal(finalState.airspaceLocked, false);
   assert.equal(finalSession.turnPhase.airspace.state, 'lifted');
@@ -799,7 +809,7 @@ try {
       // Doctor and the two unique docked Scrap/repair opportunities are proved
       // by a separate finite ordinary scenario. This attack preserves its own
       // server-selected targets and outcomes instead of manufacturing them.
-      requiredBranches: ['warrior-salvage', 'press-publication', 'member-audience', 'fighter-build'] },
+      requiredBranches: AFTERMATH_BRANCHES },
     advanceNextTeam: async ({attackTurn: completedTurn}) => {
         await command(f.gm, 'advanceTurn', {instanceId: f.instanceId, requestId: randomUUID(),
           expectedTurn: completedTurn, overridePhaseTimer: true});
@@ -861,6 +871,33 @@ try {
     s.activeConsoleRoleId === 'wing-commander' && s.connection === 'live' && s.freshness === 'server');
   const beforeUiBuild = (await f.session.get()).data();
   const beforeUiCount = Object.values(beforeUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0);
+  // #530: the console sends the AEGIS revision from its own live snapshot, and the server answers
+  // an older one `stale` (the console says the build was not committed). Click only once this
+  // browser has caught up with the aftermath build and next-Team maintenance, as a player would
+  // see the current strength first, and keep the callable's reply and the console's notice.
+  const browserAegis = () => wingBrowser.page.evaluate(async moduleUrl => {
+    const { useSessionStore } = await import(moduleUrl);
+    const session = useSessionStore.getState().session;
+    return { aegisRevision: session?.vesselActionRevisions?.aegis ?? 0, fighterWingCounts: session?.fighterWingCounts ?? null };
+  }, wingBrowser.moduleUrls().storeModuleUrl).then(({ aegisRevision, fighterWingCounts }) => ({ aegisRevision, wings: wingRows(fighterWingCounts) }));
+  const wingRows = counts => Object.entries(counts ?? {}).map(([wingId, { count, revision }]) => [wingId, count, revision ?? 0]).sort();
+  const serverAegis = { aegisRevision: beforeUiBuild.vesselActionRevisions?.aegis ?? 0, wings: wingRows(beforeUiBuild.fighterWingCounts) };
+  const catchUpDeadline = Date.now() + 30_000;
+  let shownAegis = await browserAegis();
+  while (Date.now() < catchUpDeadline && JSON.stringify(shownAegis) !== JSON.stringify(serverAegis)) {
+    await delay(250);
+    shownAegis = await browserAegis();
+  }
+  assert.deepEqual(shownAegis, serverAegis, 'The Wing Commander console shows the current AEGIS revision and wing strength before building.');
+  const uiBuild = { browserAegisBeforeClick: shownAegis, replies: [], notice: null };
+  const recordBuildReply = async response => {
+    if (!new URL(response.url()).pathname.endsWith('/buildFighter') || response.request().method() !== 'POST') return;
+    // Only the outcome fields; no session, request or actor identity enters the evidence.
+    const result = (await response.json().catch(() => null))?.result ?? null;
+    uiBuild.replies.push({ http: response.status(), result: result && Object.fromEntries(['status', 'wingId', 'count',
+      'fighterWingRevision', 'materials', 'capacity', 'revision', 'currentRevision'].filter(key => key in result).map(key => [key, result[key]])) });
+  };
+  wingBrowser.page.on('response', recordBuildReply);
   await wingBrowser.page.getByRole('button', {name: /Build 1 fighter.*1 material/i}).and(wingBrowser.page.locator(':enabled')).first().click();
   const uiDeadline = Date.now() + 30_000;
   let afterUiBuild;
@@ -869,7 +906,11 @@ try {
     if (Object.values(afterUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0) === beforeUiCount + 1) break;
     await delay(250);
   }
-  assert.equal(Object.values(afterUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0), beforeUiCount + 1);
+  wingBrowser.page.off('response', recordBuildReply);
+  uiBuild.notice = await wingBrowser.page.getByRole('status').filter({ hasText: /Last build/i }).first()
+    .textContent({ timeout: 2_000 }).catch(() => null);
+  assert.equal(Object.values(afterUiBuild.fighterWingCounts).reduce((sum, item) => sum + item.count, 0), beforeUiCount + 1,
+    `The Wing Commander UI build commits one fighter: ${JSON.stringify(uiBuild)}`);
   assert.equal(afterUiBuild.shipResources.aegis.materials, beforeUiBuild.shipResources.aegis.materials - 1);
   await wingBrowser.assertGeometry();
   assert.deepEqual(wingBrowser.errors, []);
@@ -884,7 +925,7 @@ try {
       'explicitly deferred first window and ordinary early cycle advance',
       'explicit optional Wolf/Intel loyalty mode', 'current authenticated fixture resource allocation before printed full rations',
       ...(boarding.some(item => item.kind === 'commander-ruling') ? ['explicit incomplete Commander consequence ruling'] : [])],
-    checks, actions, setupResourceAllocations, ranges, boarding, audience, preparationInputs: { shipIds, targetAssignments: [] }, targetlessResultCount: targetlessResults.length,
+    checks, actions, setupResourceAllocations, ranges, boarding, audience, uiBuild, preparationInputs: { shipIds, targetAssignments: [] }, targetlessResultCount: targetlessResults.length,
     sessionStoreModuleUrl, firestoreModuleUrl, browserErrors, sessionNetwork, aceBrowserErrors: aceBrowser.errors,
     pressBrowserErrors: pressBrowser.errors, heartbeatFailures: f.heartbeatFailures,
     identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2)}\n`);
