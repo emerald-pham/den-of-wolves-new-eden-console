@@ -31,7 +31,7 @@ export default defineShip({
       name: "Shuttle Bay",
       timing: 6,
       id: "shuttle-bay",
-      effect: "In maintenance step 6, refuel one shuttle for 1 fuel. Damaged: cannot refuel. Uses the shared ship manifest.",
+      effect: "In maintenance step 6, 1 fuel gets one shuttle fuelled. Damaged: cannot refuel. Uses the shared ship manifest.",
     },
     {
       name: "Hydroponics",
