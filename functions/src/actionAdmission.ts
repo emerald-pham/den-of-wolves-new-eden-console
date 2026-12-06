@@ -133,7 +133,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the intended recipient; sender must still be active at the offer\'s table and ' +
       'fleet group; the offer\'s stored trade-state revision is compared server-side with the ' +
       'current one (not a client field); escape state is not checked. In-play refusal: ' +
-      'requireTableOpen refuses an offer whose table ship is out of the fleet\'s play.',
+      'requireTableOpen refuses an offer whose table ship is out of the fleet\'s play.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     ownReceipt: 'Its retry key is a domain record, not a request id: the offer and its trade receipt at sameTableTradeReceipts/{offerId}, which stores no fingerprint or reply; the trade policy re-derives the reply. No command receipt, stored ' +
       'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
       'onto the module would add a commandReceipts document and change stored shapes (#481).',
@@ -336,7 +337,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Same sole Gorgoneion Captain check; the request actorUid must equal the caller, ' +
       'hostShipId and dealtCount 0 must match, and the inspected five card IDs must equal the ' +
       'current deck top.' +
-      ' While the fleet is split (#647), Gorgoneion mission support is refused, because the one mission deck serves every part.',
+      ' While the fleet is split (#647), Gorgoneion mission support is refused, because the one mission deck serves every part.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     handlerAuthorization: 'Before the receipt, as before: the caller must be the unique current ' +
       'Gorgoneion Captain replacement (no pending replacement, console, seat or escape).',
   },
@@ -908,7 +910,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Sender and recipient must both be active players with no pending replacement, a ' +
       'current ship table and fleet group, at the same table and in the same fleet group; ' +
       'nonterminal session; escape state is not checked. In-play refusal: requireTableOpen refuses a ' +
-      'table whose ship is out of the fleet\'s play.',
+      'table whose ship is out of the fleet\'s play.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     openQuestion: 'Neither trade callable refuses an escaping player.',
     ownReceipt: 'Its retry key is a domain record, not a request id: the offer document at its offerId, replayed for the same sender, recipient and quantities. No command receipt, stored ' +
       'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
@@ -1532,7 +1535,8 @@ export const ACTION_ADMISSION = {
     ],
     callSite: 'Same small-ship Captain replacement authority as the workspace; the current host ' +
       'coordinate is compared with expectedOrigin like a revision.' +
-      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     handlerAuthorization: 'Before the receipt, as before: the injected small-ship Captain authority (an active ' +
       'player; a pending replacement, then an escaping player, refused; a live GM instance or the craft\'s ' +
       'Captain replacement role), then only the entitled Captain, never a GM, may jump.',
@@ -2369,7 +2373,8 @@ export const ACTION_ADMISSION = {
       'the current Warrior Captain replacement role (no seat or active console), collect-scrap ' +
       'needs the Macaw holder (capybara-captain, active console) or Boa Recycler ' +
       '(capybara-recycler) holding that shuttle control, in a fleet group with the target ship; ' +
-      'pending replacementStatus is refused on every path; no GM path.',
+      'pending replacementStatus is refused on every path; no GM path.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     openQuestion: 'The current-attack path checks only status \'resolved\' and attackId/turn, not ' +
       'airspaceLocked or the parking release condition that wolfAttackBlocksNormalMovement checks.',
     handlerAuthorization: 'Before the receipt, as before: the current Doctor or Warrior Captain ' +
@@ -2492,7 +2497,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the current Highwall shuttle holder (shuttleControl.highwall ' +
       'holderUid, owner icebreaker-miner) with Highwall docked to a ship in the caller\'s fleet ' +
       'group; host ship not in mutiny; needs lifted airspace in the live Coordination window; no GM ' +
-      'path.',
+      'path.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block mining during an attack because attack state keeps airspace restricted.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, an escape ' +
@@ -2578,10 +2584,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must have assignedRoleId and activeConsoleRoleId \'shepherd-scientist\', no ' +
       'pending replacementStatus, hold Endeavour and be in the Shepherd fleet group; target must be ' +
       'another active player with a loyalty secret; live unpaused Team Phase only; no GM path.' +
-      ' While the fleet is split (#647), the tested player must be in the Scientist\'s current part of the fleet.',
-    openQuestion: 'No escape-state check and no pursuit emergency window check, unlike ' +
-      'advanceEndeavourResearchTrack, buildEndeavourScienceDevice and activateEndeavourEcmDevice, ' +
-      'which refuse an escaping Scientist.',
+      ' While the fleet is split (#647), the tested player must be in the Scientist\'s current part of the fleet.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
+    openQuestion: 'No escape-state check, unlike advanceEndeavourResearchTrack, ' +
+      'buildEndeavourScienceDevice and activateEndeavourEcmDevice, which refuse an escaping Scientist.',
     handlerAuthorization: 'Before the receipt, as before: no pending replacement, the Shepherd Scientist assignment ' +
       'and selected console, the Shepherd fleet state (failed-precondition) and fleet group, then the current ' +
       'cycle of active play (failed-precondition), so a retry in another cycle is refused too.',

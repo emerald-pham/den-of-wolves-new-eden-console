@@ -17,6 +17,7 @@ import {
 import { parseSmallShipState } from './smallShip';
 import { readFleetPartsWith, requireFleetPartAdmitted } from './fleetPartAdmission';
 import { isActiveSessionMember, requireSignedInUid } from './actor';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 
 type Data = Record<string, unknown>;
 type TransactionSnapshot = Readonly<{
@@ -421,6 +422,9 @@ export function createApplyGorgoneionMissionSupportCallable(
               if (!session.exists) throw new HttpsError('not-found', 'No such session.');
             },
             preconditions: () => {
+              // #679 round 13: arranging the mission deck pauses with the fleet for a pursuit
+              // emergency; a replay skips this, so an arrangement committed before still replays.
+              requirePursuitEmergencyWindowAbsent(session);
               context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
               if (hasSupportAction(context.deckData)) {
                 failClosed('Gorgoneion mission support has already been used.');

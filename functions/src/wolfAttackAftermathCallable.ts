@@ -20,6 +20,7 @@ import { parseSmallShipState, isSmallShipInMutiny } from './smallShip';
 import { SHUTTLE_CARGO_TYPES } from './shuttleCargoTransfer';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { admitActor } from './actor';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { parseRetainedShuttles } from './retainedShuttles';
 import {
@@ -387,6 +388,9 @@ export const resolveWolfAttackAftermath = onCall<{
         authorize: () => currentAftermathActor(actor, uid, command, sessionData),
         denialWording: aftermathDenialWording(command),
         preconditions: () => {
+          // #679 round 13: the aftermath pauses with the fleet for a pursuit emergency; a pickup
+          // stays collectible past the cycle, and a replay skips this.
+          requirePursuitEmergencyWindowAbsent(session);
           // Carried Scrap from an attack a later attack replaced stays collectable.
           if (!(collectsScrap && !isCurrentAttack && session.get('phase') === 'active')) requireCurrentResolvedAttack();
         },

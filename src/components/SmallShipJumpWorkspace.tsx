@@ -14,6 +14,7 @@ import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import { turnPhaseState } from '@/lib/turnPhase';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 import { useSessionStore } from '@/store/useSessionStore';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
@@ -46,9 +47,13 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   const gated = hasSession && projection?.phase === 'coordination';
   const windowClosed = usePhaseWindowClosed(turnPhase, 'open', gated);
   const clockHeld = gated && turnPhaseState(turnPhase)?.timerPause !== undefined;
+  // #679 round 13: the server also refuses a new jump while a pursuit emergency holds the fleet. A
+  // small craft has no emergency jump of its own, so its jump waits with the rest of the crew.
+  const fleetPause = useSessionStore((state) => fleetPauseNotice(state.session));
   const jumpClosedNotice = windowClosed
     ? phaseWindowClosedNotice('open', 'Small-craft jumps are')
-    : clockHeld ? 'Coordination clock paused // Small-craft jumps wait until the facilitator resumes the clock.' : undefined;
+    : clockHeld ? 'Coordination clock paused // Small-craft jumps wait until the facilitator resumes the clock.'
+      : fleetPause;
   const coordinationClosed = jumpClosedNotice !== undefined;
 
   const load = useCallback(async () => {
