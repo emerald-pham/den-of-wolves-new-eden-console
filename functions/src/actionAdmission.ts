@@ -348,7 +348,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the original proposer who still holds the engineering-craft control docked at ' +
       'the target; the consenting player must still be active on the target ship; Macaw adds the ' +
       'Capybara Captain console, no pending replacement, fleet-group and pursuit-window checks and ' +
-      'a live Coordination window.',
+      'a live Coordination window (a hold with time left keeps it open, #679).',
     openQuestion: 'Macaw dismantling refuses an open pursuit emergency window ' +
       '(requirePursuitEmergencyWindowAbsent), while repairConsolesFromMacaw has no explicit pursuit ' +
       'check (only the live-window check, which a hold with time left keeps open, #679). A ' +
@@ -2094,7 +2094,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must hold the active Joint Engineering Union role ' +
       '(replacementRoleId/assignedRoleId/activeConsoleRoleId resolves to it) and be the Ally ' +
       'shuttle-control holder, be in a fleet group containing the requested host ship, and act only ' +
-      'in a live, unpaused Coordination window; a pending replacement (replacementStatus) is not ' +
+      'in a live Coordination window (a hold with time left keeps it open, #679); a pending ' +
+      'replacement (replacementStatus) is not ' +
       'checked; no GM path.',
     handlerAuthorization: 'The active Joint Engineering Union role, no pending escape (refused as ' +
       'permission-denied), and a fleet group containing the requested host ship.',
@@ -2178,8 +2179,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
     callSite: 'Caller must be the current Gorgoneion Captain replacement role (replacementRoleId ' +
       '\'gorgoneion-captain\', no pending replacementStatus, no seat or active console); Gorgoneion ' +
-      'must be admitted, docked at the expected host and not in mutiny; live unpaused Coordination ' +
-      'window only; no GM path.' +
+      'must be admitted, docked at the expected host and not in mutiny; live Coordination window ' +
+      'only (a hold with time left keeps it open, #679); no GM path.' +
       ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Gorgoneion Captain replacement.',
