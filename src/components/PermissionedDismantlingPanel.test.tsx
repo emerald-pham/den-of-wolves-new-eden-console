@@ -255,10 +255,10 @@ it('offers Macaw dismantling for one Capybara Scrap and shows the committed Scra
   expect(within(panel).queryByText(/3 materials/i)).not.toBeInTheDocument();
 
   await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
-  expect(await within(panel).findByText(/advanced-hydroponics damaged.*1 scrap.*capybara now has 4/i)).toBeInTheDocument();
+  expect(await within(panel).findByText('Applied // Advanced Hydroponics damaged // 1 Scrap // Capybara now has 4.')).toBeInTheDocument();
 
   await act(async () => handlers?.onInbox({ ...macawInbox, status: 'applied', consentId: 'consent-macaw', scrapAfter: 4 }));
-  expect(within(panel).getByText(/applied.*advanced-hydroponics damaged.*1 scrap.*capybara balance 4/i)).toBeInTheDocument();
+  expect(within(panel).getByText('Applied // Advanced Hydroponics damaged // 1 Scrap // Capybara balance 4.')).toBeInTheDocument();
 });
 
 it('asks a different Capybara player to decide a host request and never lets the Macaw holder approve it', async () => {
@@ -268,7 +268,7 @@ it('asks a different Capybara player to decide a host request and never lets the
   });
   const holderView = render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="capybara"
     currentPlayerUid="captain" />);
-  expect(screen.getByText(/macaw.*advanced-hydroponics.*\+1 scrap.*capybara/i)).toBeInTheDocument();
+  expect(screen.getByText('S.A.N.S. Macaw // Advanced Hydroponics // +1 Scrap to the Capybara // target revision 2')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /grant permission/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /decline request/i })).not.toBeInTheDocument();
   expect(screen.getByText(/you sent this request.*another capybara player/i)).toBeInTheDocument();
