@@ -48,7 +48,9 @@ function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
  */
 function wolfCultAgentLabel(intelligence: WolfCultIntelligence): string {
   const name = intelligence.agentDisplayName ?? null;
-  const role = roleTitle(intelligence.agentRoleId ?? null);
+  // Review 645 N5: the line already reads "Other Wolf agent // …", so a printed role name that carries the same
+  // separator ("Capybara Captain // base small ship") reads with a comma here; roleTitle stays as printed elsewhere.
+  const role = roleTitle(intelligence.agentRoleId ?? null)?.split(' // ').join(', ');
   if (name && role) return `${name} (${role})`;
   return name ?? role ?? 'ask a facilitator to send your Wolf intel again';
 }
