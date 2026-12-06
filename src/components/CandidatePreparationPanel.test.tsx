@@ -150,7 +150,7 @@ it('lets the GM explicitly enable the ordinary scoped ship grant before vessel c
   const user = userEvent.setup(); render(<CandidatePreparationPanel />);
   await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
   expect(screen.getByRole('button', { name: 'Contribute Ring materials' })).toBeDisabled();
-  await user.click(screen.getByRole('button', { name: 'Enable GM candidate ship control' }));
+  await user.click(screen.getByRole('button', { name: 'Enable facilitator candidate ship control' }));
   expect(service.grant).toHaveBeenCalledWith('aegis', true, {
     shipId: 'aegis', sessionId: 's1', uid: 'gm', instanceId: 'instance1', claimedAt: '2026-10-05T12:00:00.000Z' });
 });
@@ -174,7 +174,7 @@ it.each(['lobby', 'casting', 'briefing'] as const)(
     }
     expect(service.read).not.toHaveBeenCalled();
     expect(service.recover).not.toHaveBeenCalled();
-    expect(screen.getByText(/Awaiting GM start.*candidate operations.*Cycle 1/)).toBeVisible();
+    expect(screen.getByText(/Awaiting the facilitator's start.*candidate operations.*Cycle 1/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Refresh candidate operations' })).toBeDisabled();
   },
 );
@@ -190,7 +190,7 @@ it('begins candidate reads after the same original GM receives the real positive
   await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
   expect(service.read).toHaveBeenCalledTimes(1);
   expect(useSessionStore.getState().me?.uid).toBe('gm');
-  expect(screen.queryByText(/Awaiting GM start/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Awaiting the facilitator's start/)).not.toBeInTheDocument();
 });
 
 it('keeps source-valid terminal candidate reads and exact receipt recovery while withholding new choices', async () => {
@@ -318,5 +318,34 @@ it('names the facilitator, never the GM, in the Ring rules players read', async 
   render(<CandidatePreparationPanel />);
   await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
   expect(screen.getByText(/the facilitator may choose far-side sabotage after a paid crossing/i)).toBeInTheDocument();
+  expect(screen.queryByText(/\bGM\b/)).not.toBeInTheDocument();
+});
+// #645 raw values: the facilitator's scoped vessel control names each ship by its printed name, keeps the id
+// as the chosen value, and says "facilitator", not "GM".
+it('names the facilitator candidate vessels by their printed names, keeping each id as its value', async () => {
+  const ring = path('N');
+  ring.ships = [
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+    { shipId: 'refinery-124', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+  ];
+  service.read.mockResolvedValueOnce({ type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
+    revision: 0, edition: 'home', editionLocked: false, paths: [ring] });
+  useSessionStore.setState({ session: { id: 's1', phase: 'active', currentTurn: 6,
+    shipFleetGroupIds: { aegis: 'fleet-1', 'refinery-124': 'fleet-1' } } as never,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'instance1', uid: 'gm', sessionId: 's1', claimedAt: '2026-10-05T12:00:00.000Z' } as never });
+  const user = userEvent.setup(); render(<CandidatePreparationPanel />);
+  await screen.findByRole('heading', { name: 'Ancient Jump Ring' });
+  const vessel = screen.getByRole('combobox', { name: 'Facilitator candidate vessel' });
+  expect([...(vessel as HTMLSelectElement).options].map(option => [option.value, option.textContent]))
+    .toEqual([['aegis', 'AEGIS'], ['refinery-124', 'Refinery 124']]);
+  await user.click(screen.getByRole('button', { name: 'Enable facilitator candidate ship control' }));
+  expect(await screen.findByText('Facilitator vessel control enabled // AEGIS.')).toBeInTheDocument();
+});
+it('tells a player before the start that the facilitator starts candidate operations, never the GM', async () => {
+  useSessionStore.setState(state => ({ session: { ...state.session!, phase: 'briefing', currentTurn: 0 } }));
+  render(<CandidatePreparationPanel />);
+  const lines = await screen.findAllByText("Awaiting the facilitator's start // candidate operations open from Cycle 1.");
+  expect(lines[0]).toBeVisible();
   expect(screen.queryByText(/\bGM\b/)).not.toBeInTheDocument();
 });
