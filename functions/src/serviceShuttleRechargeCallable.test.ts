@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -514,4 +514,59 @@ it('recharges from a shuttle docked in the holder\'s own part of a split fleet (
   ], ['quellon', 'aegis'], 'quellon', 'condor');
   await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'same-part' })))
     .resolves.toMatchObject({ status: 'committed', hostShipId: 'quellon' });
+});
+
+// #679 round 4: the stored airspace stays lifted after the Coordination deadline
+// until the facilitator advances the cycle, so the server clock closes a recharge.
+describe('rechargeHostConsoleFromShuttle closes with the Coordination deadline (#679)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function clockAt(instant: string, timerPause?: Fields): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    mock.documents.get('sessions/s1')!.turnPhase = {
+      turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z', openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      ...(timerPause ? { timerPause } : {}),
+    };
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-21T12:15:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-21T12:20:00.000Z'],
+  ])('refuses a recharge that arrives %s without any write', async (_label, instant) => {
+    clockAt(instant);
+    await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'late-recharge' })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+      });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a caller outside the session after the deadline, writing nothing', async () => {
+    clockAt('2026-09-21T12:20:00.000Z');
+    await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'late-stranger' }, 'stranger')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('commits a millisecond before the deadline with every read before the first write, and replays it exactly after the deadline', async () => {
+    clockAt('2026-09-21T12:14:59.999Z');
+    await expect(rechargeHostConsoleFromShuttle.run(request(command))).resolves.toMatchObject({ status: 'committed' });
+    const firstWrite = Math.min(...mock.set.mock.invocationCallOrder, ...mock.update.mock.invocationCallOrder);
+    expect(Math.max(...mock.get.mock.invocationCallOrder)).toBeLessThan(firstWrite);
+
+    const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+    vi.setSystemTime(new Date('2026-09-21T12:20:00.000Z'));
+    await expect(rechargeHostConsoleFromShuttle.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
+    expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
+
+  it('keeps a recharge open while a hold freezes time left past the old deadline', async () => {
+    clockAt('2026-09-21T12:40:00.000Z', { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-21T12:10:00.000Z' });
+    await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'held-recharge' })))
+      .resolves.toMatchObject({ status: 'committed' });
+  });
 });

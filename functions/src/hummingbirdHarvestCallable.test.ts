@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 const cryptoMock = vi.hoisted(() => ({ randomInt: vi.fn(), randomUUID: vi.fn() }));
@@ -733,4 +733,68 @@ it('replays a Hummingbird harvest roll receipt as the previous release (0.5.87) 
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
+});
+
+// #679 round 4: the stored airspace stays lifted after the Coordination deadline
+// until the facilitator advances the cycle, so the server clock closes a new
+// Hummingbird harvest roll before any dice are drawn. An exact replay of a roll
+// committed in time still replays its dice.
+describe('rollHummingbirdHarvest closes a new roll with the Coordination deadline (#679)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function clockAt(instant: string, timerPause?: Fields): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    mock.documents.get('sessions/s1')!.turnPhase = {
+      turn: 1, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      ...(timerPause ? { timerPause } : {}),
+    };
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses a roll that arrives %s before drawing dice or writing', async (_label, instant) => {
+    clockAt(instant);
+    await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'late-roll' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+    });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another player after the deadline before drawing dice or writing', async () => {
+    clockAt('2026-09-06T12:25:00.000Z');
+    await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'late-stranger' }, 'u2')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('commits a millisecond before the deadline with every read before the first write, and replays the dice after the deadline', async () => {
+    clockAt('2026-09-06T12:19:59.999Z');
+    await expect(rollHummingbirdHarvest.run(request(rollRequest))).resolves.toMatchObject({
+      status: 'committed', harvest: { rolls: [2, 5] },
+    });
+    const firstWrite = Math.min(...mock.set.mock.invocationCallOrder, ...mock.update.mock.invocationCallOrder);
+    expect(Math.max(...mock.get.mock.invocationCallOrder)).toBeLessThan(firstWrite);
+
+    cryptoMock.randomInt.mockClear();
+    const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+    vi.setSystemTime(new Date('2026-09-06T12:25:00.000Z'));
+    await expect(rollHummingbirdHarvest.run(request(rollRequest))).resolves.toMatchObject({
+      status: 'replayed', harvest: { rolls: [2, 5] },
+    });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
+
+  it('keeps a roll open while a hold freezes time left past the old deadline', async () => {
+    clockAt('2026-09-06T12:40:00.000Z', { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
+    await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'held-roll' })))
+      .resolves.toMatchObject({ status: 'committed' });
+  });
 });
