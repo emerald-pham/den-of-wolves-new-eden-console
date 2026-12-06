@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { vesselName } from '@/lib/personName';
 import './SmallShipJumpPanel.css';
 
 export interface SmallShipJumpPanelDestination {
@@ -108,7 +109,7 @@ export default function SmallShipJumpPanel({
         <>
           <dl className="console-workspace__telemetry">
             <div><dt>Current coordinate</dt><dd>{projection.currentCoordinate ?? 'Unavailable'}</dd></div>
-            <div><dt>Docked host</dt><dd>{projection.hostShipId ?? 'Detached'}</dd></div>
+            <div><dt>Docked host</dt><dd>{projection.hostShipId ? vesselName(projection.hostShipId) : 'Detached'}</dd></div>
             <div><dt>Host fuel</dt><dd>{projection.hostFuel ?? 'No docked host'}</dd></div>
             <div><dt>Cycle / phase</dt><dd>{projection.currentTurn} // {projection.phase}</dd></div>
             <div><dt>Jump Drive</dt><dd>{projection.charged ? 'Charged this cycle' : 'Not charged this cycle'}</dd></div>

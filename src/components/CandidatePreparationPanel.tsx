@@ -195,7 +195,7 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
             {path.blockers.length > 0 && <ul aria-label={`${path.title} blockers`}>{path.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>}
             <p className="candidate-preparation__next">Next actor // {path.nextActor}</p>
             <ul className="candidate-preparation__ships">{path.ships.map(ship => <li key={ship.shipId}>
-              <strong>{ship.shipId}</strong> // {ship.summary || ship.result}{ship.blocker && ` // ${ship.blocker}`}</li>)}</ul>
+              <strong>{vesselName(ship.shipId)}</strong> // {ship.summary || ship.result}{ship.blocker && ` // ${ship.blocker}`}</li>)}</ul>
             {canMakeChoices && <CandidateChoices path={path} revision={currentWorkspace.revision} groupId={currentWorkspace.groupId}
               edition={currentWorkspace.edition} busy={busy || !!pending} submit={submit} gm={isGm}
               grantedShipId={gmInstance?.shipConsoleWriteGrant?.shipId} />}
