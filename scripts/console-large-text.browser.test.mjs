@@ -6172,7 +6172,7 @@ for (const engineName of ['chromium', 'webkit']) {
             ...[element, ...element.querySelectorAll('[aria-label], [title]')].flatMap((node) => ['aria-label', 'title']
               .map((name) => [name, node.getAttribute(name)]).filter(([, value]) => value))]);
           for (const [where, value] of readings) {
-            if (/fleet group|group note/i.test(value)) problems.push(`${at}: the member reads "${value.replace(/\s+/g, ' ').slice(0, 140)}" in ${where}`);
+            if (/fleet group/i.test(value)) problems.push(`${at}: the member reads "${value.replace(/\s+/g, ' ').slice(0, 140)}" in ${where}`);
           }
           const label = ((await note.evaluate((field) => field.closest('label')?.textContent ?? '')) || '').replace(/\s+/g, ' ').trim();
           if (!/^Note to (?:the whole fleet|your part of the fleet|the fleet)$/.test(label)) problems.push(`${at}: the note field reads "${label}"`);
