@@ -5921,9 +5921,14 @@ const RAW_ID_SPLIT = {aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1',
 const RAW_ID_FIRST = 'Part with AEGIS, Dione, Icebreaker and Capybara';
 const RAW_ID_SECOND = 'Part with Shepherd, Quellon and Refinery 124';
 const RAW_ID_VIEWPORTS = [[NARROW_PHONE, '32px'], [DESKTOP, '16px'], [{width: 844, height: 390}, '16px']];
-const rawIdGm = (scene, navigation = {}, states = scene.live.states) => ({...scene, name: `645-${scene.name}`,
+// The seats the mission's crew hold, which the facilitator reads, and a member reads in their own part.
+const missionSeat = (roleId, holderUid) => ({id: roleId, sessionId: 'console-text', roleId, label: roleId, factionId: null,
+  status: 'claimed', holderUid, claimedAt: STAMP});
+const RAW_ID_MISSION_SEATS = [missionSeat('quellon-captain', 'p-quellon'), missionSeat('shepherd-engineer', 'p-engineer')];
+const rawIdGm = (scene, navigation = {}, states = scene.live.states, seats) => ({...scene, name: `645-${scene.name}`,
   state: (() => { const state = structuredClone(scene.state);
-    Object.assign(state.session, {activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true}); return state; })(),
+    Object.assign(state.session, {activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true});
+    if (seats) state.seats = seats; return state; })(),
   live: {...scene.live, states, session: {...scene.live.session, shipFleetGroupIds: RAW_ID_SPLIT, ...navigation}}});
 // The partition notice as the workspace now writes it for this split (the shared fixture holds the old wording).
 const RAW_ID_PARTITION_NOTICE = 'Current ship positions confirmed. Colocated groups merge automatically and keep the highest '
@@ -5944,11 +5949,11 @@ const RAW_ID_GM_VIEWS = [
   region: 'section[aria-label="Pursuit emergency decision"]',
   expect: [['section[aria-label="Pursuit emergency decision"] > p:first-of-type',
     [`At-risk groups // ${RAW_ID_FIRST} // ${RAW_ID_SECOND}`]]]},
-  {scene: rawIdGm(GM_MISSIONS), region: '.away-mission-start-panel',
+  {scene: rawIdGm(GM_MISSIONS, {}, GM_MISSIONS.live.states, RAW_ID_MISSION_SEATS), region: '.away-mission-start-panel',
     expect: [['.away-mission-start-panel__opportunity > p:first-of-type', [`${RAW_ID_FIRST} // Chart A // 0412 // source cycle 3`]],
       ['.away-mission-start-panel__receipt h4', [`${RAW_ID_FIRST} // A 0219 // cycle 2`]],
-      ['.away-mission-lifecycle__header > div > p:first-of-type', [`${RAW_ID_FIRST} // mission leader p-quellon // system D`,
-        `${RAW_ID_FIRST} // mission leader p-quellon // system D`]]]},
+      ['.away-mission-lifecycle__header > div > p:first-of-type', [`${RAW_ID_FIRST} // Mission Leader // Quellon Captain`,
+        `${RAW_ID_FIRST} // Mission Leader // Quellon Captain`]]]},
   {scene: rawIdGm(GM_ENDGAME), region: '.endgame-debrief', expect: [['.endgame-debrief__group h4', [RAW_ID_FIRST]]]},
 ];
 
@@ -5956,7 +5961,8 @@ const RAW_ID_GM_VIEWS = [
 const RAW_ID_MEMBER = 'shepherd-engineer';
 const rawIdMemberState = (split) => { const state = preparedSession(RAW_ID_MEMBER);
   Object.assign(state.session, {activeRoleIds: LIVE_ROLES, activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true});
-  state.me.fleetGroupId = split ? 'fleet-2' : 'fleet-1'; return state; };
+  state.me.fleetGroupId = split ? 'fleet-2' : 'fleet-1';
+  state.seats = [missionSeat('quellon-captain', 'p-quellon'), missionSeat(RAW_ID_MEMBER, UID)]; return state; };
 const rawIdMemberSession = (split) => split ? {fleetPartitionRevision: 1, memberSessionScope: {groupId: 'fleet-2',
   vesselIds: ['shepherd', 'quellon', 'refinery-124'], craftIds: []}} : {};
 const rawIdMission = (groupId) => {
@@ -5972,15 +5978,15 @@ const RAW_ID_HAND = {sessionId: 'console-text', participantUid: UID, missionId: 
 const OWN_PART = 'Your part of the fleet: Shepherd, Quellon and Refinery 124';
 const RAW_ID_MEMBER_VIEWS = [
   {name: 'member-mission-split', split: true, mission: rawIdMission('fleet-2'),
-    region: '.away-mission-lifecycle__header', expect: `${OWN_PART} // mission leader p-quellon // system D`},
+    region: '.away-mission-lifecycle__header', expect: `${OWN_PART} // Mission Leader // Quellon Captain`},
   {name: 'member-mission-whole', split: false, mission: rawIdMission('fleet-1'),
-    region: '.away-mission-lifecycle__header', expect: 'The whole fleet // mission leader p-quellon // system D'},
+    region: '.away-mission-lifecycle__header', expect: 'The whole fleet // Mission Leader // Quellon Captain'},
   {name: 'member-card-split', split: true, pointer: rawIdPointer('fleet-2'),
-    region: '.away-mission-private-panel', expect: `${OWN_PART} // A // 0733 // cycle 3 // Mission Leader // p-quellon`},
+    region: '.away-mission-private-panel', expect: `${OWN_PART} // A // 0733 // cycle 3 // Mission Leader // Quellon Captain`},
   {name: 'member-card-other-part', split: true, pointer: rawIdPointer('fleet-1'),
-    region: '.away-mission-private-panel', expect: 'Another part of the fleet // A // 0733 // cycle 3 // Mission Leader // p-quellon'},
+    region: '.away-mission-private-panel', expect: 'Another part of the fleet // A // 0733 // cycle 3 // Mission Leader // Quellon Captain'},
   {name: 'member-card-whole', split: false, pointer: rawIdPointer('fleet-1'),
-    region: '.away-mission-private-panel', expect: 'The whole fleet // A // 0733 // cycle 3 // Mission Leader // p-quellon'},
+    region: '.away-mission-private-panel', expect: 'The whole fleet // A // 0733 // cycle 3 // Mission Leader // Quellon Captain'},
 ];
 // The other part's ships, which a split member must never read.
 const OTHER_PART_SHIPS = /\b(AEGIS|Dione|Icebreaker|Capybara)\b/i;
