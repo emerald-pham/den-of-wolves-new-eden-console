@@ -1026,6 +1026,8 @@ export interface WolfBoardingDefenceChoiceView {
   readonly chosenSecurityTeams?: number;
   /** #596: craft docked at this ship that carry Security Teams the crew may add; absent when none. */
   readonly dockedCraftSecurityTeams?: readonly Readonly<{ shuttleId: string; securityTeams: number }>[];
+  /** #596 review N1: the craft records cannot be read, so only the ship's own teams are offered; absent otherwise. */
+  readonly craftSecurityTeamsUnavailable?: true;
   readonly deadlineAt: string;
 }
 

@@ -36962,6 +36962,8 @@ type WolfBoardingDefenceChoiceView = Readonly<{
   chosenSecurityTeams?: number;
   /** #596: craft docked at this ship that carry Security Teams, each beside the ship's own; absent when none. */
   dockedCraftSecurityTeams?: readonly Readonly<{ shuttleId: string; securityTeams: number }>[];
+  /** #596 review N1: the craft records cannot be read, so only the ship's own teams are offered; absent otherwise. */
+  craftSecurityTeamsUnavailable?: true;
   deadlineAt: string;
 }>;
 
@@ -37510,18 +37512,43 @@ function wolfBoardingDockedCraftTeams(
   manifest: DocumentSnapshot,
   targetShipId: string,
 ): WolfBoardingCraftTeams {
+  return wolfBoardingDockedCraftOffer(session, manifest, targetShipId).craft;
+}
+
+/**
+ * The docked craft offer, and whether the craft records could not be read while the raw ledgers show a craft
+ * docked at the ship carrying teams (#596 review N1), so the crew can be told why none is offered.
+ */
+function wolfBoardingDockedCraftOffer(
+  session: DocumentSnapshot,
+  manifest: DocumentSnapshot,
+  targetShipId: string,
+): Readonly<{ craft: WolfBoardingCraftTeams; unreadable: boolean }> {
   const data = manifest.exists ? manifest.data() : undefined;
-  if (!isRecord(data)) return [];
-  let authority: ReturnType<typeof boardingSecurityTeamAuthorityForSession>;
+  let authority: ReturnType<typeof boardingSecurityTeamAuthorityForSession> | undefined;
   try {
-    authority = boardingSecurityTeamAuthorityForSession(session, data);
+    if (isRecord(data)) authority = boardingSecurityTeamAuthorityForSession(session, data);
   } catch {
-    return [];
+    authority = undefined;
   }
-  return Object.keys(authority.shuttleHostShipIds).sort()
-    .filter((shuttleId) => authority.shuttleHostShipIds[shuttleId] === targetShipId &&
-      (authority.shuttleSecurityTeams[shuttleId] ?? 0) > 0)
-    .map((shuttleId) => ({ shuttleId, securityTeams: authority.shuttleSecurityTeams[shuttleId]! }));
+  if (!authority) return { craft: [], unreadable: wolfBoardingRawDockedCraftMayCarryTeams(session, targetShipId) };
+  const read = authority;
+  return { unreadable: false, craft: Object.keys(read.shuttleHostShipIds).sort()
+    .filter((shuttleId) => read.shuttleHostShipIds[shuttleId] === targetShipId &&
+      (read.shuttleSecurityTeams[shuttleId] ?? 0) > 0)
+    .map((shuttleId) => ({ shuttleId, securityTeams: read.shuttleSecurityTeams[shuttleId]! })) };
+}
+
+/** By the raw docking and cargo ledgers alone, a craft docked at the ship may carry Security Teams. */
+function wolfBoardingRawDockedCraftMayCarryTeams(session: DocumentSnapshot, targetShipId: string): boolean {
+  const cargo = session.get('shuttleCargo');
+  if (cargo === undefined) return false;
+  if (!isRecord(cargo)) return true;
+  const dockings = session.get('shuttleDockings');
+  const docked = Array.isArray(dockings) ? new Set(dockings.flatMap((docking) =>
+    isRecord(docking) && docking.shipId === targetShipId ? [docking.shuttleId] : [])) : undefined;
+  return Object.entries(cargo).some(([shuttleId, inventory]) => (docked === undefined || docked.has(shuttleId)) &&
+    (!isRecord(inventory) || inventory.securityTeams !== undefined && inventory.securityTeams !== 0));
 }
 
 /** A committed defence's split between the ship's own teams and each docked craft (#596). */
@@ -37685,8 +37712,9 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
       chosenSecurityTeams = existing.securityTeams as number;
     }
     // #596: an open choice offers each docked craft's teams beside the ship's own.
-    const dockedCraftSecurityTeams = existing === undefined
-      ? wolfBoardingDockedCraftTeams(session, manifest, berth.targetShipId) : [];
+    const offer = existing === undefined
+      ? wolfBoardingDockedCraftOffer(session, manifest, berth.targetShipId) : { craft: [], unreadable: false };
+    const dockedCraftSecurityTeams = offer.craft;
     const view: WolfBoardingDefenceChoiceView = {
       type: 'wolf-boarding-defence-choice-view', sessionId, turn: inputs.turn, revision: inputs.revision,
       targetShipId: berth.targetShipId, boardingParties,
@@ -37694,6 +37722,7 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
         ? existing.availableBefore as number : wolfBoardingSecurityTeams(session, berth.targetShipId),
       choiceStatus, ...(chosenSecurityTeams === undefined ? {} : { chosenSecurityTeams }),
       ...(dockedCraftSecurityTeams.length > 0 ? { dockedCraftSecurityTeams } : {}),
+      ...(offer.unreadable ? { craftSecurityTeamsUnavailable: true as const } : {}),
       deadlineAt: inputs.deadlineAt,
     };
     return view;
@@ -37814,7 +37843,12 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           throw commandError('failed-precondition', 'The chosen Security Teams exceed the current ship inventory.', 'conflict');
         }
         // #596 (596-A4): only craft docked at this ship, in the facilitator's count, can add teams.
-        const offeredCraft = wolfBoardingDockedCraftTeams(session, manifest, targetShipId);
+        const offer = wolfBoardingDockedCraftOffer(session, manifest, targetShipId);
+        const offeredCraft = offer.craft;
+        if (offer.unreadable && Object.keys(craftSecurityTeams).length > 0) {
+          throw commandError('failed-precondition', 'The craft records cannot be read right now, so only this ' +
+            'ship\'s own Security Teams can defend it.', 'conflict');
+        }
         for (const [shuttleId, teams] of Object.entries(craftSecurityTeams)) {
           const offered = offeredCraft.find((craft) => craft.shuttleId === shuttleId);
           if (!offered) {

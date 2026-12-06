@@ -36,7 +36,7 @@ export function WolfBoardingDefencePanelView({
   const draftKey = view.type === 'wolf-boarding-defence-choice-view'
     ? JSON.stringify([view.sessionId, view.turn, view.revision, view.targetShipId, view.boardingParties,
       view.availableSecurityTeams, view.choiceStatus, view.chosenSecurityTeams ?? null,
-      view.dockedCraftSecurityTeams ?? null])
+      view.dockedCraftSecurityTeams ?? null, view.craftSecurityTeamsUnavailable ?? null])
     : JSON.stringify([view.sessionId, 'unavailable', view.reason]);
   useEffect(() => {
     setSelectedTeams('');
@@ -119,6 +119,12 @@ export function WolfBoardingDefencePanelView({
           <p className="wolf-boarding-defence__notice">
             Teams kept aboard a docked craft stay out of the fight. Front-line losses from the Rosal Militia Leader fall
             on the {shipName}’s own teams first, then on the craft teams committed.
+          </p>
+        )}
+        {view.craftSecurityTeamsUnavailable && (
+          // #596 review N1: the crew reads why no docked craft teams are offered.
+          <p className="wolf-boarding-defence__notice">
+            The craft records cannot be read right now, so only the {shipName}’s own Security Teams are offered.
           </p>
         )}
         <label className="wolf-boarding-defence__choice">

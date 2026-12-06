@@ -7871,6 +7871,7 @@ function wolfBoardingDefenceChoiceReadReply(value: unknown): WolfBoardingDefence
   const allowed = new Set([
     'type', 'sessionId', 'turn', 'revision', 'targetShipId', 'boardingParties',
     'availableSecurityTeams', 'choiceStatus', 'chosenSecurityTeams', 'deadlineAt', 'dockedCraftSecurityTeams',
+    'craftSecurityTeamsUnavailable',
   ]);
   const craftShape = (entry: unknown) => typeof entry === 'object' && entry !== null && !Array.isArray(entry) &&
     Object.keys(entry).every((key) => key === 'shuttleId' || key === 'securityTeams') &&
@@ -7879,6 +7880,7 @@ function wolfBoardingDefenceChoiceReadReply(value: unknown): WolfBoardingDefence
     ((entry as Record<string, unknown>).securityTeams as number) > 0;
   const docked = reply.dockedCraftSecurityTeams;
   if (docked !== undefined && (!Array.isArray(docked) || docked.length === 0 || !docked.every(craftShape))) return null;
+  if (reply.craftSecurityTeamsUnavailable !== undefined && reply.craftSecurityTeamsUnavailable !== true) return null;
   const targetIds: readonly WolfAttackTargetId[] = [
     'aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124', 'capybara',
   ];
@@ -7905,6 +7907,7 @@ function wolfBoardingDefenceChoiceReadReply(value: unknown): WolfBoardingDefence
     ...(Array.isArray(docked) ? { dockedCraftSecurityTeams: docked.map((entry) => ({
       shuttleId: (entry as Record<string, unknown>).shuttleId as string,
       securityTeams: (entry as Record<string, unknown>).securityTeams as number })) } : {}),
+    ...(reply.craftSecurityTeamsUnavailable === true ? { craftSecurityTeamsUnavailable: true as const } : {}),
     deadlineAt: reply.deadlineAt,
   };
 }
