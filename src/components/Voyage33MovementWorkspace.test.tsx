@@ -1209,6 +1209,26 @@ describe('Voyage 33-0 movement workspace during a pursuit emergency (#679)', () 
     expect(transport.calls).toEqual([]);
   });
 
+  it('gives the fleet pause line, not the Coordination reason, when the window opens during Team Phase', () => {
+    const session = sessionFixture('voyage-workspace-paused-team', {
+      turnPhase: phase('team'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+      ...pursuitEmergencyPause(1),
+    });
+    installGm(session);
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const jumps = within(workspace).getAllByRole('button', { name: /^Jump to/i });
+    expect(jumps.length).toBeGreaterThan(0);
+    for (const jump of jumps) {
+      expect(jump).toBeDisabled();
+      expect(jump).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    }
+    expect(within(workspace).queryByText('Movement is available during Coordination Phase.')).not.toBeInTheDocument();
+  });
+
   it('keeps the exact retry of an uncertain jump open while a pursuit emergency holds the fleet', async () => {
     const session = sessionFixture('voyage-workspace-paused-retry', {
       turnPhase: phase('coordination'),
