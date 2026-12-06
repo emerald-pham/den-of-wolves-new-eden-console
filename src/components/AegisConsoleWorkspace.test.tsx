@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import AegisConsoleWorkspace from './AegisConsoleWorkspace';
+import { ConsoleAccessContext } from '@/lib/consoleAccess';
 import { useSessionStore } from '@/store/useSessionStore';
 
 vi.mock(import('@/lib/sessionService'), async (importOriginal) => ({
@@ -180,7 +181,7 @@ it.each([
   ['AEGIS has no materials', { shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 0, securityTeams: 9 } } },
     /build unavailable \/\/ 1 material required/i],
   ['the game has not reached Cycle 1', { currentTurn: 0 },
-    /build unavailable \/\/ cycle 1 required\. next actor \/\/ gm completes the normal start/i],
+    /build unavailable \/\/ cycle 1 required\. next actor \/\/ the facilitator completes the normal start/i],
   ['Team Phase has ended', { turnPhase: {
     turn: 1, teamPhaseEndsAt: '2026-01-01T00:10:00.000Z', openAirspaceEndsAt: '2099-01-01T00:30:00.000Z',
     airspace: { state: 'open', tickerActive: true, pressAccess: true },
@@ -356,7 +357,7 @@ it.each([
     turn: 1, teamPhaseEndsAt: '2099-01-01T00:10:00.000Z', openAirspaceEndsAt: '2099-01-01T00:30:00.000Z',
     airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     timerPause: { window: 'restricted', remainingMs: 60_000, pausedAt: '2026-01-01T00:05:00.000Z' },
-  } }, /exchange unavailable \/\/ team phase clock paused\. next actor \/\/ gm resumes the clock/i],
+  } }, /exchange unavailable \/\/ team phase clock paused\. next actor \/\/ the facilitator resumes the clock/i],
   ['the game has not reached Cycle 1', { currentTurn: 0 }, /exchange unavailable \/\/ cycle 1 required/i],
 ])('explains why the exchange is unavailable when %s', (_case, overrides, guidance) => {
   stageWingExchange(overrides);
@@ -502,4 +503,33 @@ it('keeps the facilitator\'s fighter build open after Team Time ends (#617)', ()
   act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, role: 'gm' }));
   const alpha = renderWingCard();
   expect(within(alpha).getByRole('button', { name: /build 1 fighter/i })).toBeEnabled();
+});
+
+// #681: a Wing Commander reads these lines, so they name the facilitator, never the GM.
+it.each([
+  ['a read-only build view', 'build', false, {},
+    'Build unavailable // read-only view. Next actor // the current entitled console actor uses their own console; a facilitator observer needs explicit Write access.'],
+  ['a build outside Team Phase', 'build', true, { turnPhase: {
+    turn: 1, teamPhaseEndsAt: '2026-01-01T00:10:00.000Z', openAirspaceEndsAt: '2099-01-01T00:30:00.000Z',
+    airspace: { state: 'open', tickerActive: true, pressAccess: true },
+  } }, 'Build unavailable // Team Phase required. Next actor // Wing Commander waits for Team Phase; the facilitator controls cycle advancement.'],
+  ['a read-only exchange view', 'exchange', false, {},
+    'Exchange unavailable // read-only view. Next actor // the Wing Commander uses their own console; a facilitator observer needs explicit Write access.'],
+  ['an exchange before Cycle 1', 'exchange', true, { currentTurn: 0 },
+    'Exchange unavailable // Cycle 1 required. Next actor // the facilitator completes the normal start.'],
+  ['an exchange outside Team Phase', 'exchange', true, { turnPhase: {
+    turn: 1, teamPhaseEndsAt: '2026-01-01T00:10:00.000Z', openAirspaceEndsAt: '2099-01-01T00:30:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+  } }, 'Exchange unavailable // Team Phase required. Next actor // Wing Commander waits for the next Team Phase; the facilitator controls cycle advancement.'],
+] as const)('names the facilitator as the next actor for %s (#681)', (_case, control, writable, overrides, line) => {
+  if (control === 'build') stageWingConstruction(overrides);
+  else stageWingExchange(overrides);
+  render(<MemoryRouter><ConsoleAccessContext.Provider value={{ writable, roleId: 'wing-commander' }}>
+    <AegisConsoleWorkspace roleId="wing-commander" galacticCoordinate="0000" fuel={3} />
+  </ConsoleAccessContext.Provider></MemoryRouter>);
+  const region = control === 'build'
+    ? screen.getByRole('heading', { name: 'Fighter Wing Alpha' }).closest('article')
+    : screen.getByRole('region', { name: 'Fighter Wing exchange' });
+  if (!(region instanceof HTMLElement)) throw new Error('Expected the control region.');
+  expect(within(region).getByText(line)).toBeVisible();
 });

@@ -4607,7 +4607,9 @@ it('lets only the active GM pause and resume a live turn clock with an audit eve
       },
     }),
     fleetTicker: expect.objectContaining({
-      current: expect.objectContaining({ source: 'automatic', sourceId: 'emergency:2:2026-09-06T12:02:00.000Z' }),
+      // #681: every crew reads the fleet ticker, so it names the facilitator, not the GM.
+      current: expect.objectContaining({ source: 'automatic', sourceId: 'emergency:2:2026-09-06T12:02:00.000Z',
+        text: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // FACILITATOR RESUME REQUIRED' }),
     }),
   }));
   expect(mock.set).toHaveBeenCalledWith('sessions/s1/events/pause-event', expect.objectContaining({

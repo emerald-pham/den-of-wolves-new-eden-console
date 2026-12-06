@@ -66,7 +66,7 @@ each adjacent entry is one discrete step, regardless of the numerical gap.
 
 Use outlined square markers and an unmistakable current-step indicator.
 Mark **15,000**, **5,000** and **0** in red, with an accessible text label
-identifying each as a GM alert threshold. Preserve the reference's meaning
+identifying each as a facilitator alert threshold. Preserve the reference's meaning
 without copying its white-paper background. Red here signifies a census
 emergency, an explicit extension of the aesthetic threat palette.
 

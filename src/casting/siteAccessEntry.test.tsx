@@ -28,7 +28,7 @@ describe('casting companion site access', () => {
     await startCastingAfterSiteUnlock(root, start, { reload: vi.fn() });
 
     expect(await screen.findByLabelText('Site password')).toBeInTheDocument();
-    expect(screen.getByText('Ask your GM for the site password.')).toBeInTheDocument();
+    expect(screen.getByText('Ask your facilitator for the site password.')).toBeInTheDocument();
     expect(start).not.toHaveBeenCalled();
     expect(root).toBeEmptyDOMElement();
   });

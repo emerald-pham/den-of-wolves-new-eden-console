@@ -24,7 +24,7 @@ it('shows a paused phase as a red, frozen emergency instrument', () => {
     'Airspace closed // 03:00 remaining // emergency timer paused',
   );
   expect(timer).toHaveAttribute('data-tone', 'red');
-  expect(screen.getByText('GM resume required')).toBeInTheDocument();
+  expect(screen.getByText('Facilitator resume required')).toBeInTheDocument();
 });
 
 it('labels an automatic empty-session hold without implying GM intervention', () => {
@@ -38,7 +38,7 @@ it('labels an automatic empty-session hold without implying GM intervention', ()
   expect(screen.getByRole('status')).toHaveAccessibleName('Airspace closed // 03:00 remaining // awaiting reconnect');
   expect(screen.getByRole('status')).toHaveAttribute('data-tone', 'blue');
   expect(screen.getByText('Resumes on reconnect')).toBeInTheDocument();
-  expect(screen.queryByText('GM resume required')).not.toBeInTheDocument();
+  expect(screen.queryByText('Facilitator resume required')).not.toBeInTheDocument();
 });
 
 // 0.5.99 (617-A1 extension): every countdown reads the same server-time floor as the attack

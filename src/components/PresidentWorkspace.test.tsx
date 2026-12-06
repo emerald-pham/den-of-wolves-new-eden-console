@@ -82,6 +82,13 @@ it('presents a no-confirmation Coordination visit for one active ship with unres
   expect(sent('recordPresidentialVisit')).toEqual([expect.objectContaining({ shipId: 'shepherd' })]);
 });
 
+// #681: the President reads this rule, so it names the facilitator, not the GM.
+it('says the visit needs no extra facilitator confirmation', () => {
+  render(<PresidentWorkspace writable />);
+  expect(screen.getByRole('region', { name: 'Presidential visit' })).toHaveTextContent(
+    'Spend 1 political capital to reduce one active ship\'s unrest by 1. No route, docking, or extra facilitator confirmation is required.');
+});
+
 it('keeps the Coordination visit unavailable during Team phase', () => {
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,

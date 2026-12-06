@@ -139,7 +139,7 @@ export function PresidentWorkspaceView({
     <section aria-label="Presidential visit" className="president-workspace__visit">
       <p>Coordination // one atomic visit</p>
       <h4>Reduce ship unrest</h4>
-      <p>Spend 1 political capital to reduce one active ship&apos;s unrest by 1. No route, docking, or extra GM confirmation is required.</p>
+      <p>Spend 1 political capital to reduce one active ship&apos;s unrest by 1. No route, docking, or extra facilitator confirmation is required.</p>
       {away ? <p>Presidential visit unavailable {away}</p> : visitableShips.length > 0 ? <>
         <label htmlFor="president-visit-ship">Ship to visit</label>
         <select id="president-visit-ship" aria-label="Ship to visit" value={visitShipId}

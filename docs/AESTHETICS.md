@@ -1696,7 +1696,7 @@ for emergencies only: the first and second presses only advance a visible
 three-press sequence, while the third press asks the server to hold or resume
 the shared clock. The interlock is disabled without a live GM connection or
 active phase, and every connected console shows the held readout as
-`EMERGENCY TIMER PAUSED // GM RESUME REQUIRED` in both its DRADIS instrument
+`EMERGENCY TIMER PAUSED // FACILITATOR RESUME REQUIRED` in both its DRADIS instrument
 and the long-gap Airspace Control ticker. This is a server-owned hold, not a
 client countdown or an ordinary-play pause control.
 
