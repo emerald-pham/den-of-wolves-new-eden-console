@@ -6638,7 +6638,7 @@ it('names players, roles and craft in the facilitator roster readouts without ui
   const receipt = screen.getByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('ActorAlice');
   expect(receipt).toHaveTextContent('CoverDione Engineer');
-  expect(receipt).toHaveTextContent('CraftPhilia');
+  expect(receipt).toHaveTextContent('CraftF.S. Philia');
   expect(screen.getByRole('region', { name: 'Private Wolf suspicion history' }))
     .toHaveTextContent('Cycle 3 // Alice // Dione Engineer');
   expect(screen.getByRole('region', { name: 'Latest Wolf suspicion clue' }))
