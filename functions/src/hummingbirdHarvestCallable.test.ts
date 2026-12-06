@@ -816,4 +816,15 @@ describe('rollHummingbirdHarvest closes a new roll with the Coordination deadlin
     await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'held-roll' })))
       .resolves.toMatchObject({ status: 'committed' });
   });
+
+  // Review R4-N1: a lifted phase with no readable clock, the shape stored before #679, is closed.
+  it('refuses a roll when the stored phase has no readable clock, writing nothing', async () => {
+    mock.documents.get('sessions/s1')!.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
+    await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'clockless-roll' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+    });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
 });

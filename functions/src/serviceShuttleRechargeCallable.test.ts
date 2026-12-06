@@ -569,4 +569,14 @@ describe('rechargeHostConsoleFromShuttle closes with the Coordination deadline (
     await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'held-recharge' })))
       .resolves.toMatchObject({ status: 'committed' });
   });
+
+  // Review R4-N1: a lifted phase with no readable clock, the shape stored before #679, is closed.
+  it('refuses a recharge when the stored phase has no readable clock, writing nothing', async () => {
+    mock.documents.get('sessions/s1')!.turnPhase = { turn: 3, airspace: { state: 'lifted' } };
+    await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'clockless-recharge' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+    });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
 });

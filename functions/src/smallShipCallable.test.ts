@@ -1380,4 +1380,15 @@ describe('runVulcanAdditionalLabour closes a player order with the Coordination 
     await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'held-labour' })))
       .resolves.toMatchObject({ status: 'committed' });
   });
+
+  // Review R4-N1: a lifted phase with no readable clock, the shape stored before #679, is closed.
+  it('refuses a Captain order when the stored phase has no readable clock, writing nothing', async () => {
+    clockAt('2026-09-06T12:10:00.000Z');
+    mock.session.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'clockless-labour' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+    });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
 });

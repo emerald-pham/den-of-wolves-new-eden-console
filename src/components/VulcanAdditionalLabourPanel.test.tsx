@@ -123,9 +123,38 @@ it('still sends the exact retry of an uncertain Additional Labour order after th
   act(() => closeLabourCoordination());
   transport.handle((_callable, payload) => ({ status: 'replayed', ...payload,
     message: 'Hydroponics: spent 1 water, generated 3 food.' }));
-  const use = screen.getByRole('button', { name: /use additional labour/i });
-  expect(use).toBeEnabled();
-  await user.click(use);
+  // Review R4-N2: the open control reads as the retry it is, as on the other consoles.
+  const retry = screen.getByRole('button', { name: 'Retry same order' });
+  expect(retry).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /use additional labour/i })).not.toBeInTheDocument();
+  await user.click(retry);
   await waitFor(() => expect(transport.calls).toHaveLength(2));
   expect(transport.calls[1]!.payload.requestId).toBe(transport.calls[0]!.payload.requestId);
+});
+
+// #679 round 5 (review R4-S1): only an order whose outcome is unknown keeps its retry after the
+// deadline. Once the server confirms a refusal, the order is settled and the closed window applies.
+it('closes the Additional Labour retry once the server confirms its refusal after the Coordination window closes (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  });
+  renderPanel();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');
+  await user.click(screen.getByRole('button', { name: /use additional labour/i }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+
+  act(() => closeLabourCoordination());
+  transport.handle(() => {
+    throw Object.assign(new Error('raw refusal'), { code: 'functions/failed-precondition' });
+  });
+  await user.click(screen.getByRole('button', { name: 'Retry same order' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+
+  const use = await screen.findByRole('button', { name: /use additional labour/i });
+  expect(use).toBeDisabled();
+  expect(use).toHaveAccessibleDescription(LABOUR_CLOSED);
+  await user.click(use);
+  expect(transport.calls).toHaveLength(2);
 });
