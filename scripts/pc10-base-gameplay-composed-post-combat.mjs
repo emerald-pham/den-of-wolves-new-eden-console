@@ -683,6 +683,8 @@ export async function runBaseGameplay(context, integration) {
       'The same source carrier remains available at the opportunity.');
     return { ...source, currentTeam };
   }
+  // #645: the mission panel is named by its system, never by its mission id.
+  const missionSiteCodes = new Map();
   async function missionPanel(role, missionId) {
     const surface = await a.select(role, { enter: false });
     if (role !== 'gm') {
@@ -694,7 +696,7 @@ export async function runBaseGameplay(context, integration) {
       await surface.until('The same normally admitted participant opens their private brief', value =>
         value.sameActor && value.sessionId === initial.sessionId && value.connection === 'live' && value.freshness === 'server');
     }
-    const panel = surface.page.getByRole('region', { name: `Away mission // ${missionId}`, exact: true });
+    const panel = surface.page.getByRole('region', { name: `Away mission // system ${missionSiteCodes.get(missionId)}`, exact: true });
     await panel.waitFor();
     return { surface, panel };
   }
@@ -961,6 +963,7 @@ export async function runBaseGameplay(context, integration) {
           'The exact server mission-start receipt must confirm at least one currently offered source carrier.');
         assert.equal(receiptSummary.groupId, candidate.opportunity.groupId);
         assert.equal(receiptSummary.sourceCycle, candidate.opportunity.sourceCycle);
+        missionSiteCodes.set(dealt.missionId, candidate.opportunity.siteCode);
         mission = { id: dealt.missionId, groupId: candidate.opportunity.groupId,
           participantRoleIds: candidate.team.participantRoleIds,
           missionLeaderRoleId: candidate.team.missionLeaderRoleId,

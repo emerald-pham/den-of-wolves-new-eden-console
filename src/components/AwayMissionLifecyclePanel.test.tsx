@@ -73,7 +73,7 @@ describe('AwayMissionLifecyclePanel', () => {
   });
   it('lets a participant see and discard only their own hand and submit every remaining placement', async () => {
     const actions = renderPanel();
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     expect(within(panel).getByText('A♥')).toBeInTheDocument();
     expect(within(panel).queryByText('10♥')).not.toBeInTheDocument();
     expect(within(panel).getAllByRole('status').some((status) => /private discard recorded/i.test(status.textContent ?? ''))).toBe(true);
@@ -92,7 +92,7 @@ describe('AwayMissionLifecyclePanel', () => {
     let settle!: () => void;
     const actions = renderPanel();
     actions.assignCards.mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     fireEvent.change(within(panel).getByLabelText('Opportunity for A♥'), { target: { value: 'D-1' } });
     const submit = within(panel).getByRole('button', { name: 'Submit mission assignments' });
     await act(async () => { fireEvent.click(submit); await Promise.resolve(); });
@@ -189,8 +189,8 @@ describe('AwayMissionLifecyclePanel', () => {
       actorUid: 'alice', isMissionLeader: true, privateState: null,
       publicState: { ...basePublicMission, phase: 'awaiting-card-selection' },
     });
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
-    expect(within(panel).getByText('bob // requested 1 extra card')).toBeInTheDocument();
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
+    expect(within(panel).getByText('Crew member 1 // requested 1 extra card')).toBeInTheDocument();
     expect(within(panel).queryByText(/reason|10♦|A♥/i)).not.toBeInTheDocument();
     expect(within(panel).getByLabelText('Participant for extra card')).toBeInTheDocument();
   });
@@ -200,7 +200,7 @@ describe('AwayMissionLifecyclePanel', () => {
       actorUid: 'gm', isGm: true, isMissionLeader: false, privateState: null,
       publicState: { ...basePublicMission, phase: 'assignments-complete' },
     });
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     expect(within(panel).getByRole('button', { name: 'Add facilitator cards' })).toBeInTheDocument();
     expect(within(panel).queryByText('10♦')).not.toBeInTheDocument();
     expect(within(panel).queryByText('A♥')).not.toBeInTheDocument();
@@ -217,7 +217,7 @@ describe('AwayMissionLifecyclePanel', () => {
         specialRewards: [{ opportunityId: 'D-1', resources: { food: 2, materials: 1 } }],
       },
     });
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     expect(within(panel).getByText(/critical success/i)).toBeInTheDocument();
     expect(within(panel).getByRole('button', { name: 'Drop mission rewards at selected ship' })).toBeInTheDocument();
     expect(within(panel).getByRole('option', { name: 'AEGIS' })).toBeInTheDocument();
@@ -295,7 +295,7 @@ it('lets the Wing Commander retry an interrupted choice with the same request an
   const view = render(<AwayMissionLifecyclePanel {...props as unknown as AwayMissionLifecyclePanelProps}
     publicState={wingPublic as unknown as AwayMissionLifecyclePanelProps['publicState']}
     privateState={wingHand as unknown as AwayMissionLifecyclePanelProps['privateState']} />);
-  const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+  const panel = screen.getByRole('region', { name: 'Away mission // system A' });
 
   fireEvent.change(within(panel).getByLabelText('Opportunity for 4♦'), { target: { value: 'A-1' } });
   await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: 'Submit mission assignments' })); });
@@ -335,7 +335,7 @@ it('shows a resolved Boa reclamation task with its one-Scrap replacement reward 
       rewards: [{ opportunityId: 'D-1', resources: { scrap: 1 } }, { opportunityId: 'D-2', resources: {} }],
     },
   });
-  const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+  const panel = screen.getByRole('region', { name: 'Away mission // system D' });
   const boaTask = within(panel).getByRole('heading', { name: 'D-1' }).closest('article')!;
   expect(within(boaTask as HTMLElement).getByText('Reward // scrap 1')).toBeVisible();
 });
@@ -351,8 +351,8 @@ describe('the away mission part of the fleet (#645)', () => {
       me: { uid: 'bob', sessionId: 's1', role: 'player', fleetGroupId: 'fleet-1' } as never });
     try {
       renderPanel();
-      const header = screen.getByRole('heading', { name: 'Away mission // mission-1' }).parentElement!;
-      expect(header).toHaveTextContent('Your part of the fleet: AEGIS and Dione // mission leader alice // system D');
+      const header = screen.getByRole('heading', { name: 'Away mission // system D' }).parentElement!;
+      expect(header).toHaveTextContent('Your part of the fleet: AEGIS and Dione // Mission Leader // another crew member');
       expect(header).not.toHaveTextContent(/fleet-\d|fleet group/i);
     } finally { useSessionStore.getState().reset(); }
   });
@@ -362,8 +362,8 @@ describe('the away mission part of the fleet (#645)', () => {
       me: { uid: 'gm', sessionId: 's1', role: 'gm', fleetGroupId: 'fleet-2' } as never });
     try {
       renderPanel({ actorUid: 'gm', isGm: true, privateState: null });
-      const header = screen.getByRole('heading', { name: 'Away mission // mission-1' }).parentElement!;
-      expect(header).toHaveTextContent('Part with AEGIS and Dione // mission leader alice // system D');
+      const header = screen.getByRole('heading', { name: 'Away mission // system D' }).parentElement!;
+      expect(header).toHaveTextContent('Part with AEGIS and Dione // Mission Leader // another crew member');
       expect(header).not.toHaveTextContent(/fleet-\d/i);
     } finally { useSessionStore.getState().reset(); }
   });

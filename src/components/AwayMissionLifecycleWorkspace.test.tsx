@@ -108,7 +108,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     const user = userEvent.setup();
     render(<AwayMissionLifecycleWorkspace sessionId="s1" actorUid="bob" actorRoleId="shepherd-scientist" />);
 
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     expect(within(panel).getByText('A♥')).toBeVisible();
     expect(within(panel).getByText('D-1')).toBeVisible();
     expect(mocks.subscribe).toHaveBeenCalledWith('s1', 'bob', expect.any(Function));
@@ -125,7 +125,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     publishReadyState({ ...ownPrivateState, participantUid: 'alice' });
     render(<AwayMissionLifecycleWorkspace sessionId="s1" actorUid="bob" actorRoleId="shepherd-scientist" />);
 
-    expect(screen.queryByRole('region', { name: 'Away mission // mission-1' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Away mission // system D' })).not.toBeInTheDocument();
     expect(screen.queryByText('A♥')).not.toBeInTheDocument();
     expect(mocks.makeActions).not.toHaveBeenCalled();
   });
@@ -265,7 +265,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     };
     render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="bob" actorRoleId="shepherd-scientist" />);
     act(() => deliver({ status: 'ready', missions: [{ publicState, privateState: ownPrivateState }], projectionMissing: false } as never));
-    expect(screen.getByRole('region', { name: 'Away mission // mission-1' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Away mission // system D' })).toBeInTheDocument();
 
     // While every member is away the server expires this member; the rules
     // deny the private mission listener, which reports an error and ends.
@@ -276,7 +276,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     act(() => useSessionStore.setState(state => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
     act(() => deliver({ status: 'ready', missions: [{ publicState: resolvedPublic, privateState: resolvedPrivate }], projectionMissing: false } as never));
 
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     expect(within(panel).getByText('success // total 10')).toBeVisible();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
@@ -310,7 +310,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     expect(screen.queryByText('4♦')).not.toBeInTheDocument();
 
     act(() => publish({ status: 'ready', missions: [{ publicState: resolvedPublic, privateState: wingResult }], projectionMissing: false }));
-    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    const panel = screen.getByRole('region', { name: 'Away mission // system A' });
     expect(within(panel).getByText('success // total 17')).toBeVisible();
     expect(within(within(panel).getByRole('article', { name: 'Private card 4♦' })).getByText('Assigned face down')).toBeVisible();
     expect(within(panel).queryByRole('button', { name: 'Submit mission assignments' })).not.toBeInTheDocument();
@@ -336,9 +336,9 @@ describe('AwayMissionLifecycleWorkspace', () => {
       const user = userEvent.setup();
       render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
 
-      const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+      const panel = screen.getByRole('region', { name: 'Away mission // system D' });
       const choices = within(panel).getByRole('combobox', { name: 'Ship for reward drop-off' });
-      expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['ICEBREAKER']);
+      expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['Icebreaker']);
       expect(screen.getByText(/AEGIS reached New Eden in Cycle 3 \/\/ It takes no mission drop-off\./))
         .toBeVisible();
       await user.click(within(panel).getByRole('button', { name: 'Drop mission rewards at selected ship' }));
@@ -373,7 +373,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
 
     const choices = screen.getByRole('combobox', { name: 'Ship for reward drop-off' });
-    expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+    expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['AEGIS', 'Icebreaker']);
     expect(screen.queryByText(/takes no mission drop-off/)).not.toBeInTheDocument();
   });
 
