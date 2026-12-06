@@ -764,6 +764,35 @@ it('wakes the console sabotage controls at eligibility and expiry boundaries', a
   }
 });
 
+it('#645: names each observed Wolf by name, role and printed loyalty card, never by uid or card id', async () => {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    phase: 'active', currentTurn: 2, activeVesselIds: ['aegis', 'dione'],
+  });
+  useSessionStore.getState().setGmInstance(local);
+  // The facilitator holds the roster; the cult member below has left it, so reads by census row.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'wolf-player', sessionId: 's1', role: 'player', displayName: 'Alice',
+      assignedRoleId: 'dione-engineer', seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmLoyaltyCensus({
+    revision: 4,
+    entries: [
+      { uid: 'wolf-player', kind: 'wolf-agent', suspicion: 1 },
+      { uid: 'cult-gone', kind: 'wolf-cult', suspicion: 0 },
+    ],
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Wolf console sabotage observation' });
+  const actor = within(panel).getByLabelText('Observed Wolf');
+  await waitFor(() => expect(within(actor).getAllByRole('option').map((option) => option.textContent))
+    .toEqual(['Alice (Dione Engineer) // Wolf Agent', 'Crew member 2 // Wolf Cult']));
+  expect(actor).not.toHaveTextContent(/wolf-player|cult-gone|wolf-agent|wolf-cult/);
+});
+
 it('shows the latest Wolf clue only in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
   vi.mocked(subscribeGmWolfClueDisclosure).mockImplementation((_sessionId, onDisclosure) => {
