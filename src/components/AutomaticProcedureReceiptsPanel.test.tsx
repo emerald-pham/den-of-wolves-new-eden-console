@@ -41,11 +41,11 @@ it('shows the facilitator each automatic choice, calculation and committed conse
   expect(receipt).toHaveTextContent('server rules');
   expect(receipt).toHaveTextContent('revision 2');
   const choice = within(receipt).getByRole('group', { name: 'Choice' });
-  expect(choice).toHaveTextContent('hostShipId');
-  expect(choice).toHaveTextContent('icebreaker');
-  expect(choice).toHaveTextContent('reactor, storage');
+  expect(choice).toHaveTextContent('host ship');
+  expect(choice).toHaveTextContent('Icebreaker');
+  expect(choice).toHaveTextContent('Reactor, Storage');
   const result = within(receipt).getByRole('group', { name: 'Committed result' });
-  expect(result).toHaveTextContent('materialsRemaining');
+  expect(result).toHaveTextContent('materials remaining');
   expect(result).toHaveTextContent('1');
 });
 
