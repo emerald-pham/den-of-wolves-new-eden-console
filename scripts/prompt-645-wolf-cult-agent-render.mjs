@@ -2,7 +2,8 @@
 // Rendered check (#645, wolf-cult-agent-name lane) in the real app shell: the dev server's routes, header and
 // the shell-mounted private loyalty panel, on the role brief route. A Wolf Cult holder's card names the other
 // Wolf agent as "Name (Role)" in the panel and in its private result dialog, never by the account id; an older
-// card that recorded no name asks for the intel again. Each line stays whole inside its box at every size.
+// card that recorded no name asks for the intel again. Each line stays whole inside its box at every size,
+// a 39-character name with no spaces included (review S2).
 //
 // Run: node scripts/prompt-645-wolf-cult-agent-render.mjs
 // PROMPT_645_ENGINE=webkit runs WebKit; PROMPT_645_WEBKIT_EXECUTABLE points at an installed WebKit build.
@@ -18,6 +19,7 @@ const ROOT = process.cwd();
 const OUTPUT_DIR = resolve(process.env.PROMPT_645_EVIDENCE_DIR ?? '/tmp/prompt-645-wolf-cult-agent-render');
 const VIEWPORTS = [
   { name: 'narrow-phone', width: 320, height: 740 },
+  { name: 'phone-375', width: 375, height: 812 },
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'short-landscape', width: 844, height: 390 },
 ];
@@ -31,6 +33,10 @@ const STAMP = '2026-12-05T09:00:00.000Z';
 const VIEWS = [
   { name: 'named-agent', agent: { agentDisplayName: 'Bea Okafor', agentRoleId: 'icebreaker-miner' },
     line: 'Other Wolf agent // Bea Okafor (Icebreaker Miner)' },
+  // Review S2: a self-chosen 39-character name with no spaces still wraps inside the card on a phone.
+  { name: 'long-unbroken-name',
+    agent: { agentDisplayName: 'bartholomew_featherstonehaugh_the_third', agentRoleId: 'icebreaker-miner' },
+    line: 'Other Wolf agent // bartholomew_featherstonehaugh_the_third (Icebreaker Miner)' },
   { name: 'older-card', agent: {},
     line: 'Other Wolf agent // ask a facilitator to send your Wolf intel again' },
 ];
