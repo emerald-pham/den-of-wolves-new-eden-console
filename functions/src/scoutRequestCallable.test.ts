@@ -559,4 +559,14 @@ describe('requestScout closes a new request with the Coordination deadline (#679
     clockAt('2026-09-06T12:40:00.000Z', { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
     await expect(requestScout.run(request({ ...scout, requestId: 'held-scout' }))).resolves.toMatchObject({ status: 'requested' });
   });
+
+  // Review R4-N1: a lifted phase with no readable clock, the shape stored before #679, is closed.
+  it('refuses a request when the stored phase has no readable clock, writing nothing', async () => {
+    mock.documents.get('sessions/s1')!.turnPhase = { turn: 2, airspace: { state: 'lifted' } };
+    await expect(requestScout.run(request({ ...scout, requestId: 'clockless-scout' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+    });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
 });
