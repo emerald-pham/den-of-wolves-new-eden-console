@@ -65,7 +65,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-docked-craft-panel-rende
     { name: 'short-landscape', width: 844, height: 390 },
   ];
   const TEXT = [{ name: 'default', root: '' }, { name: '200pct', root: '32px' }];
-  const PANEL = 'section.wolf-boarding-defence';
+  // The crew's open choice is labelled by its ship; the special-choice panel shares the CSS class, not the label.
+  const PANEL = 'section.wolf-boarding-defence[aria-label="AEGIS boarding defence"]';
   const OFFER = /9 Security Teams can defend this ship: 4 aboard the AEGIS, 3 aboard the F\.S\. Philia, docked here and 2 aboard the P\.S\. Condor, docked here\./;
   const FRONT_LINE = /Teams kept aboard a docked craft stay out of the fight\. Front-line losses from the Rosal Militia Leader fall on the AEGIS’s own teams first, then on the craft teams committed\./;
   const UNREADABLE = /The craft records cannot be read right now, so only the AEGIS’s own Security Teams are offered\./;
@@ -286,34 +287,40 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-docked-craft-panel-rende
       for (const [roleId, member] of Object.entries(members)) {
         const { page, engine } = member;
         const viewName = `crew-panel-${name}-${roleId}`;
+        // The first AEGIS defence section on the page; how many are shown is checked below.
+        const panel = page.locator(PANEL).first();
         const shown = await soonOnPage(async () => {
-          const text = (await page.locator(PANEL).innerText()).replace(/\s+/g, ' ');
+          const text = (await panel.innerText()).replace(/\s+/g, ' ');
           return expected.every((pattern) => pattern.test(text)) && absent.every((pattern) => !pattern.test(text));
         }, 90_000);
-        if (!check(`${viewName}-${engine}`, shown, await page.locator(PANEL).innerText().catch(() => null))) {
+        if (!check(`${viewName}-${engine}`, shown, await page.locator(PANEL).allInnerTexts().catch(() => null))) {
           await page.screenshot({ path: join(directory, `missed-${viewName}-${engine}.png`) });
           continue;
         }
-        const selects = page.locator(PANEL).getByRole('combobox');
-        const commit = page.locator(PANEL).getByRole('button', { name: 'Commit defence' });
+        const visiblePanels = await page.locator(PANEL).evaluateAll((sections) => sections
+          .filter((section) => section.getClientRects().length > 0).length);
+        check(`onePanelShown-${name}-${roleId}-${engine}`, visiblePanels === 1,
+          { sections: await page.locator(PANEL).count(), visible: visiblePanels });
+        const selects = panel.getByRole('combobox');
+        const commit = panel.getByRole('button', { name: 'Commit defence' });
         if (name === 'docked-craft') {
           const labels = [/Security Teams committed from the AEGIS \(4 aboard\)/,
             /Security Teams committed from the F\.S\. Philia, docked here \(3 aboard\)/,
             /Security Teams committed from the P\.S\. Condor, docked here \(2 aboard\)/];
           const named = [];
-          for (const label of labels) named.push(await page.locator(PANEL).getByRole('combobox', { name: label }).count());
+          for (const label of labels) named.push(await panel.getByRole('combobox', { name: label }).count());
           check(`oneSelectPerHolder-${roleId}-${engine}`, (await selects.count()) === 3 && named.every((count) => count === 1),
             { selects: await selects.count(), named });
           // Commit stays disabled until every holder has a number; the harness never commits.
-          await page.locator(PANEL).getByRole('combobox', { name: labels[0] }).selectOption('2');
-          await page.locator(PANEL).getByRole('combobox', { name: labels[1] }).selectOption('1');
+          await panel.getByRole('combobox', { name: labels[0] }).selectOption('2');
+          await panel.getByRole('combobox', { name: labels[1] }).selectOption('1');
           const partial = await commit.isDisabled();
-          await page.locator(PANEL).getByRole('combobox', { name: labels[2] }).selectOption('0');
+          await panel.getByRole('combobox', { name: labels[2] }).selectOption('0');
           check(`commitNeedsEveryHolder-${roleId}-${engine}`, partial && await commit.isEnabled(),
             { disabledWithTwoOfThree: partial });
         } else {
           check(`onlyShipSelect-${roleId}-${engine}`, (await selects.count()) === 1 &&
-            (await page.locator(PANEL).getByRole('combobox', { name: 'Security Teams committed' }).count()) === 1);
+            (await panel.getByRole('combobox', { name: 'Security Teams committed' }).count()) === 1);
         }
         await sweep(page, { engine, view: viewName, selector: PANEL });
         check(`memberRouteBack-${name}-${roleId}-${engine}`,
