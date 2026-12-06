@@ -8,6 +8,7 @@ import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { vesselName } from '@/lib/personName';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -66,7 +67,7 @@ function liveTeamPhase(session: GameSession): boolean {
   if (!phase || !Number.isSafeInteger(cycle) || (cycle as number) < 1) return false;
   const teamEnds = Date.parse(phase.teamPhaseEndsAt);
   return session.phase === 'active' && phase.turn === cycle && phase.airspace.state === 'restricted' && !phase.timerPause &&
-    Number.isFinite(teamEnds) && Date.now() < teamEnds;
+    Number.isFinite(teamEnds) && sessionServerNow() < teamEnds;
 }
 
 function currentAuthorityMatches(binding: MaliadesAttemptAuthority): boolean {

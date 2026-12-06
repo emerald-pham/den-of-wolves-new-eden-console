@@ -1,5 +1,6 @@
 import './DecisionGuidance.css';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useSessionServerClock } from '@/lib/useServerClock';
 import {
   createJumpShipAttempt,
   isJumpShipOutcomeUncertain,
@@ -133,7 +134,9 @@ function JumpDriveControls({
   const emergencyLaunchRef = useRef<HTMLButtonElement>(null);
   const coordinateLockRef = useRef<HTMLButtonElement>(null);
   const recoveryFocusRef = useRef<{ source: HTMLButtonElement; emergency: boolean } | null>(null);
-  const [clock, setClock] = useState(Date.now);
+  // The same server-time floor as the attack deadline (617-A1); the server still owns the lockout.
+  const serverNow = useSessionServerClock();
+  const [clock, setClock] = useState(serverNow);
 
   function updateAttempt(value: JumpShipAttempt | null): void {
     attemptRef.current = value;
@@ -173,9 +176,9 @@ function JumpDriveControls({
 
   useEffect(() => {
     if (!lockoutActive || !effectiveLockout) return;
-    const timer = window.setTimeout(() => setClock(Date.now()), 1_000);
+    const timer = window.setTimeout(() => setClock(serverNow()), 1_000);
     return () => window.clearTimeout(timer);
-  }, [effectiveLockout, lockoutActive, clock]);
+  }, [effectiveLockout, lockoutActive, clock, serverNow]);
 
   const scrambleActive = pending && blindMode && attempt?.blind === true && !reducedMotion;
   useEffect(() => {

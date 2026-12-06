@@ -59,6 +59,27 @@ it('uses the server reference when this device clock runs behind it', () => {
   expect(container).toHaveTextContent('under a minute left');
 });
 
+it('shows the time left frozen when the hold began, from the hold record, without ticking', () => {
+  useSessionStore.setState({
+    session: {
+      currentTurn: 2,
+      turnPhase: {
+        turn: 2,
+        teamPhaseEndsAt: '2026-10-04T10:00:00.000Z',
+        openAirspaceEndsAt: DEADLINE,
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+        // The hold began 4 min 10 s before the deadline; the device clock has since moved on.
+        timerPause: { window: 'open', remainingMs: 250_000, pausedAt: '2026-10-04T10:05:50.000Z' },
+      },
+    } as unknown as GameSession,
+  });
+  const timersBefore = vi.getTimerCount();
+  const { container } = render(<p>Attack deadline <DeadlineTimeLeft deadlineAt={DEADLINE} /></p>);
+  expect(container).toHaveTextContent('Attack deadline // 4 min left // emergency hold');
+  expect(vi.getTimerCount()).toBe(timersBefore);
+  expect(container.querySelector('[aria-live]')).toBeNull();
+});
+
 it('names the shared hold instead of counting while the clock is held', () => {
   useSessionStore.setState({
     session: {

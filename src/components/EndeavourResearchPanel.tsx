@@ -26,6 +26,7 @@ import './EndeavourResearchPanel.css';
 import EndeavourEcmDevicePanel from './EndeavourEcmDevicePanel';
 import EndeavourScienceDevicePanel from './EndeavourScienceDevicePanel';
 import { WolfAgentDetectorPanel } from './Pc09SpecialistPresenters';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 const EndeavourFieldUpgradePanel = lazy(() => import('./EndeavourFieldUpgradePanel'));
 
@@ -60,7 +61,7 @@ function hasLiveTeamPhase(session: ReturnType<typeof useSessionStore.getState>['
   const deadline = Date.parse(phase?.teamPhaseEndsAt ?? '');
   return Boolean(
     phase && phase.turn === workspace.cycle && phase.airspace.state === 'restricted' &&
-    phase.timerPause === undefined && Number.isFinite(deadline) && Date.now() < deadline,
+    phase.timerPause === undefined && Number.isFinite(deadline) && sessionServerNow() < deadline,
   );
 }
 

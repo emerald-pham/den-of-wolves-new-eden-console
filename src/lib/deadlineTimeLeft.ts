@@ -7,27 +7,61 @@ export const DEADLINE_REACHED_TEXT = 'deadline reached, awaiting the server';
 export type ServerTimeReference = Readonly<{ serverTime: string; receivedAtMs: number }>;
 
 /**
+ * A shared-clock hold, as the deadline readout sees it. `pausedAt` is the hold record's
+ * server-written start; `windowEndsAt` is the open window's end the hold froze. Both are optional:
+ * without them the readout only names the hold.
+ */
+export type DeadlineHold = Readonly<{
+  reason?: TurnTimerPause['reason'];
+  pausedAt?: string;
+  windowEndsAt?: string;
+}>;
+
+function holdName(hold: DeadlineHold): string {
+  if (hold.reason === 'empty-session') return 'session hold';
+  if (hold.reason === 'turn-interstitial') return 'cycle briefing hold';
+  return 'emergency hold';
+}
+
+function minutesLeft(remainingMs: number): string {
+  const minutes = Math.floor(remainingMs / 60_000);
+  // A no-break space keeps the number and its unit on one line at narrow widths and large text.
+  return minutes < 1 ? 'under a minute left' : `${minutes}\u00a0min left`;
+}
+
+/**
+ * The time left that a hold froze, only where it is exact (617-A1, 0.5.99 extension): the hold
+ * froze this very deadline (the open window's end equals it) and began before it. The server moves
+ * both by the same held time when it resumes, so the gap between them is what will be left then.
+ */
+function frozenRemainingMs(deadlineMs: number, hold: DeadlineHold): number | undefined {
+  if (hold.pausedAt === undefined || hold.windowEndsAt === undefined) return undefined;
+  const pausedMs = Date.parse(hold.pausedAt);
+  const windowEndsMs = Date.parse(hold.windowEndsAt);
+  if (!Number.isFinite(pausedMs) || windowEndsMs !== deadlineMs || pausedMs >= deadlineMs) return undefined;
+  return deadlineMs - pausedMs;
+}
+
+/**
  * How long is left before a Wolf attack deadline, in words (ticket 617). Whole minutes round down,
  * so the readout never promises time the player does not have. While the shared clock is held it
- * names the hold instead of counting, because the server moves the deadline when the hold ends.
+ * names the hold, beside the time left frozen at the hold's start where the hold record makes that
+ * exact; it never counts during a hold, because the server moves the deadline when the hold ends.
  */
 export function deadlineTimeLeft(
   deadlineAt: string,
   nowMs: number,
-  hold?: Pick<TurnTimerPause, 'reason'>,
+  hold?: DeadlineHold,
 ): string | undefined {
   const deadlineMs = Date.parse(deadlineAt);
   if (!Number.isFinite(deadlineMs)) return undefined;
   if (hold) {
-    if (hold.reason === 'empty-session') return 'session hold';
-    if (hold.reason === 'turn-interstitial') return 'cycle briefing hold';
-    return 'emergency hold';
+    const frozen = frozenRemainingMs(deadlineMs, hold);
+    return frozen === undefined ? holdName(hold) : `${minutesLeft(frozen)} // ${holdName(hold)}`;
   }
   const remainingMs = deadlineMs - nowMs;
   if (remainingMs <= 0) return DEADLINE_REACHED_TEXT;
-  const minutes = Math.floor(remainingMs / 60_000);
-  // A no-break space keeps the number and its unit on one line at narrow widths and large text.
-  return minutes < 1 ? 'under a minute left' : `${minutes}\u00a0min left`;
+  return minutesLeft(remainingMs);
 }
 
 /**

@@ -3,6 +3,7 @@ import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseAllyRepairLedger } from './allyRepairLedger';
 import type { GameSession, Player } from '@/types/game';
+import { sessionServerNow } from './useServerClock';
 
 const ALLY_UNION_ROLE_ID = 'joint-engineering-shepherd-icebreaker';
 const ALLY_HOST_IDS = new Set(['shepherd', 'icebreaker']);
@@ -87,7 +88,7 @@ function hasLiveCoordination(session: GameSession): boolean {
   const deadline = Date.parse(deadlineValue);
   return session.phase === 'active' && Number.isSafeInteger(cycle) && (cycle as number) >= 1 &&
     phase?.turn === cycle && phase?.airspace?.state === 'lifted' && phase?.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+    Number.isFinite(deadline) && sessionServerNow() < deadline;
 }
 
 /** Recheck current session, holder, fleet group and dock after every async result. */

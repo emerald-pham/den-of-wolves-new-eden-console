@@ -222,3 +222,13 @@ it('asks the member to refresh their place in the fleet, never a fleet group, wh
   expect(screen.getByRole('status')).toHaveTextContent(
     'The current Highwall holder, role, place in the fleet, or dock changed. Refresh before mining.');
 });
+
+// #617 round 2 (617-A1 extension, 0.5.99): the Coordination window gate reads the session's
+// server-time floor. The session's server-written time is already past the window while this device
+// clock is not; the console offers no roll, and the server would refuse a late one anyway.
+it('offers no mining roll once the server-time floor has passed the Coordination window', () => {
+  updateSession({ updatedAt: '2099-09-22T12:15:05.000Z' });
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  expect(screen.getByRole('button', { name: /roll 3d6 strytium ore/i })).toBeDisabled();
+  expect(transport.calls).toEqual([]);
+});

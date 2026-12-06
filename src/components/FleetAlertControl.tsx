@@ -5,6 +5,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { fleetRedAlertAction } from '@/lib/fleetAlertService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { useAwayFromConsoleShip } from '@/lib/passengerBerth';
+import { useSessionServerClock } from '@/lib/useServerClock';
 
 const FLEET_ALERT_COOLDOWN_MINUTES = 10;
 const FLEET_ALERT_COOLDOWN_MS = FLEET_ALERT_COOLDOWN_MINUTES * 60 * 1000;
@@ -21,16 +22,19 @@ export default function FleetAlertControl() {
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState('');
-  const [now, setNow] = useState(Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still refuses an early alert.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const active = session?.fleetRedAlert?.active === true;
   const lastRaisedAt = session?.fleetRedAlert?.raisedAt;
   const lastRaisedMs = lastRaisedAt ? Date.parse(lastRaisedAt) : Number.NaN;
   const lockout = !active && Number.isFinite(lastRaisedMs) && now - lastRaisedMs < FLEET_ALERT_COOLDOWN_MS;
   useEffect(() => {
+    setNow(serverNow());
     if (!lockout) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setNow(serverNow()), 1000);
     return () => window.clearInterval(timer);
-  }, [lockout]);
+  }, [lockout, serverNow]);
   // #645 round 2: the alert belongs to the AEGIS's part; a passenger's session does not hold it.
   const away = useAwayFromConsoleShip('aegis', 'AEGIS');
   const authorizedRoleId = access.roleId ?? me?.activeConsoleRoleId;

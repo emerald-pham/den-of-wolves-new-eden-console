@@ -319,6 +319,26 @@ describe('Voyage 33-0 movement workspace', () => {
     expect(within(workspace).queryByText('Current location')).not.toBeInTheDocument();
   });
 
+  // #617 round 2 (617-A1 extension, 0.5.99): the Coordination window is read from the session's
+  // server-time floor. Here this device clock still reads a minute before the window ends, but the
+  // session's server-written time is already a minute past it; the server refuses a late jump anyway.
+  it('offers no jump once the server-time floor has passed the Coordination window, though this device clock runs behind', () => {
+    const session = sessionFixture('voyage-workspace-floor', {
+      turnPhase: phase('coordination'),
+      updatedAt: new Date(Date.now() + 120_000).toISOString(),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+      shipDamage: {},
+    } as Partial<GameSession>);
+    installGm(session);
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const jump = within(workspace).queryByRole('button', { name: /Jump to Known nearby site/i });
+    expect(jump === null || (jump as HTMLButtonElement).disabled).toBe(true);
+    expect(transport.calls).toEqual([]);
+  });
+
   it('offers an exact retry after an uncertain response and disables alternate movement choices', async () => {
     const sessionId = 'voyage-workspace-uncertain';
     const session = sessionFixture(sessionId, {

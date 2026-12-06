@@ -52,6 +52,7 @@ import {
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import { useSessionServerClock } from '@/lib/useServerClock';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -259,7 +260,9 @@ export default function ShuttleControl({ control }: Props) {
   const commands = useCommandClient();
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const resumeGeneration = useResumeGeneration();
-  const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server decides every movement.
+  const serverNow = useSessionServerClock();
+  const [deadlineClock, setDeadlineClock] = useState(serverNow);
   const [players, setPlayers] = useState<readonly Player[]>([]);
   // #624: the GM-only full roster, null until a server roster (which always
   // carries the facilitator's own record) has arrived.
@@ -461,9 +464,9 @@ export default function ShuttleControl({ control }: Props) {
     if (!Number.isFinite(airspaceDeadline)) return;
     let timer: number | undefined;
     const refreshAtDeadline = () => {
-      const remaining = airspaceDeadline - Date.now();
+      const remaining = airspaceDeadline - serverNow();
       if (remaining <= 0) {
-        setDeadlineClock(Date.now());
+        setDeadlineClock(serverNow());
         return;
       }
       timer = window.setTimeout(refreshAtDeadline, Math.min(remaining, 2_147_000_000));
@@ -472,8 +475,8 @@ export default function ShuttleControl({ control }: Props) {
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [airspaceDeadline]);
-  const currentClockTime = Math.max(deadlineClock, Date.now());
+  }, [airspaceDeadline, serverNow]);
+  const currentClockTime = Math.max(deadlineClock, serverNow());
   const movementAuthorityCurrent = connection === 'live' && snapshotFreshness === 'server' && hasFreshSessionAuthority();
   const missionCommitted = session.playerDiscovery?.missionCommittedCraftIds?.includes(control.shuttleId) === true;
   const departureWindowOpen = movementAuthorityCurrent && !missionCommitted && session.phase === 'active' &&
@@ -647,7 +650,8 @@ export default function ShuttleControl({ control }: Props) {
     if (!Number.isFinite(arrivesAt)) return;
     let timer: number | undefined;
     const checkArrivalTime = () => {
-      const remaining = arrivesAt - Date.now();
+      // The same server-time floor as the attack deadline (617-A1); the server decides the arrival.
+      const remaining = arrivesAt - serverNow();
       if (remaining <= 0) {
         if (currentArrivalKeyRef.current === currentArrivalKey &&
             isCurrentSessionAuthority(checkpoint)) setArrivalReadyKey(currentArrivalKey);
@@ -660,7 +664,7 @@ export default function ShuttleControl({ control }: Props) {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [canRequestDeparture, connection, control.shuttleId, currentArrivalKey,
-    me.uid, session.id, snapshotFreshness, transit]);
+    me.uid, serverNow, session.id, snapshotFreshness, transit]);
   useEffect(() => {
     if (!arrivalReady || !transit || !canRequestDeparture ||
         transit.holderUid !== me.uid || arrivalComplete || busy) return;

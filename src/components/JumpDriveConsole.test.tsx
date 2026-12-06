@@ -710,3 +710,20 @@ it('qualifies a crew member\'s emergency destinations for unexplored systems wit
   expect(screen.getByRole('group', { name: 'Pursuit after an emergency jump' }))
     .not.toHaveTextContent(/unexplored/i);
 });
+
+// #617 round 2 (617-A1 extension, 0.5.99): the integrity lockout counts down from the session's
+// server-time floor, like every other countdown; the server still refuses a jump while it is locked.
+it('counts the integrity lockout from the server-time floor when this device clock runs behind', () => {
+  vi.useFakeTimers({ now: new Date('2026-09-07T12:00:00.000Z') });
+  try {
+    useSessionStore.setState({ session: { updatedAt: '2026-09-07T12:05:00.000Z' } as never });
+    renderConsole({ integrityLockedUntil: '2026-09-07T12:10:00.000Z' });
+    expect(screen.getByRole('status', { name: /jump drive integrity locked/i }))
+      .toHaveTextContent('05:00 until drive integrity reestablishes');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByRole('status', { name: /jump drive integrity locked/i }))
+      .toHaveTextContent('04:59 until drive integrity reestablishes');
+  } finally {
+    vi.useRealTimers();
+  }
+});

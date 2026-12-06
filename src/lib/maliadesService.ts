@@ -4,6 +4,7 @@ import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessio
 import { parseMaliadesState } from './maliadesLedger';
 import { turnPhaseState } from './turnPhase';
 import type { GameSession, MaliadesStateRecord } from '@/types/game';
+import { sessionServerNow } from './useServerClock';
 
 export type MaliadesMediumChoice =
   | Readonly<{ kind: 'target-shift'; targetId: string; shift: -1 | 1; wolfRosterIndex?: number }>
@@ -82,7 +83,7 @@ function liveTeamPhase(session: GameSession): boolean {
   if (!phase || !Number.isSafeInteger(cycle) || (cycle as number) < 1) return false;
   const teamEnds = Date.parse(phase.teamPhaseEndsAt);
   return session.phase === 'active' && phase.turn === cycle && phase.airspace.state === 'restricted' &&
-    Number.isFinite(teamEnds) && Date.now() < teamEnds;
+    Number.isFinite(teamEnds) && sessionServerNow() < teamEnds;
 }
 
 function currentMaliadesDockings(session: GameSession): readonly Record<string, unknown>[] | null {
