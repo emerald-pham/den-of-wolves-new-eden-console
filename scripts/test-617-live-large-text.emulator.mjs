@@ -13,9 +13,12 @@
 // included) and candidate panel keep whole words and keep their text inside the phone, and the
 // pinned fleet ticker never covers their text or controls once brought into view or focused.
 //
-// #617 (0.5.99): the private loyalty card shows on every route, so the members' cards are pinned
-// instead of dealt at random: the Shepherd Engineer (WebKit) holds a Wolf agent card and the Shepherd
-// Scientist (Chromium) an Intelligence Agent card, the two cards that once widened the page at 320 px.
+// #617 (0.5.99): the private loyalty card shows on every route, so the members' cards are set
+// instead of dealt at random. Ordinary setup deals the Wolf itself, so the run uses the printed
+// 16-player roster (both Shepherd crew seats, no joint engineering seat) with the optional Wolf Cult
+// setup: the Shepherd Engineer (WebKit) holds a Wolf agent card and the Shepherd Scientist (Chromium)
+// an Intelligence Agent card, the two cards that once widened the page at 320 px; the Wolf Cult card
+// goes to an HTTP actor.
 // A region the app remounts while it is measured (the candidate panel during a listener restart) is
 // measured again once it is back, up to three times; teardown steps are bounded.
 //
@@ -50,6 +53,8 @@ if (await enterReconnectRow({ script, kind: '617-live-large-text' })) {
   const live = s => s.connection === 'live' && s.freshness === 'server';
   // #617 (0.5.99): each member's pinned card, and the private card section that shows it.
   const PINNED = { 'shepherd-engineer': 'wolf-agent', 'shepherd-scientist': 'intelligence-agent' };
+  const LOYALTY_SETUP = { wolfAgentRoleId: 'shepherd-engineer', intelligenceAgentRoleId: 'shepherd-scientist',
+    wolfCultRoleId: 'refinery-124-pdf-colonel' };
   const PINNED_SECTION = { 'wolf-agent': 'Deploy homing beacon', 'intelligence-agent': 'Investigate a player' };
   const MEASURE_ATTEMPTS = 3;
   const results = [];
@@ -184,9 +189,9 @@ if (await enterReconnectRow({ script, kind: '617-live-large-text' })) {
         ? { executablePath: process.env.LIVE_LARGE_TEXT_WEBKIT_EXECUTABLE } : {}) });
       scientist = await openReconnectMember(chromiumBrowser, { uiUrl: app.url, label: 'shepherd-scientist' });
       engineer = await openReconnectMember(webkitBrowser, { uiUrl: app.url, label: 'shepherd-engineer' });
-      f = await createPc07AuthenticatedSession('617 live large text', 9, { keepAlive: true, serializeFixtureCalls: true,
+      f = await createPc07AuthenticatedSession('617 live large text', 16, { keepAlive: true, serializeFixtureCalls: true,
         joinBrowserPlayers: { 'shepherd-scientist': scientist.join, 'shepherd-engineer': engineer.join },
-        pinnedLoyalties: PINNED });
+        explicitLoyaltySetup: LOYALTY_SETUP });
       const gmCall = async (name, data) => f.ok(await f.call(f.gm, name, { sessionId: f.sessionId, instanceId: f.instanceId, ...data }), name);
       // The ordinary Coordination opening, then the facilitator's movement to the Ring: the server
       // records Shepherd's own arrival discovery (as in the PC10.6 Ring proof).
@@ -204,7 +209,7 @@ if (await enterReconnectRow({ script, kind: '617-live-large-text' })) {
 
     after(async () => {
       const evidence = { kind: 'normal-authenticated-local-emulator-browser', productionGameplay: false,
-        pinnedLoyalties: PINNED, results, browserErrors: { scientist: scientist?.errors, engineer: engineer?.errors } };
+        pinnedLoyalties: PINNED, loyaltySetup: f?.explicitLoyaltySetupProof, results, browserErrors: { scientist: scientist?.errors, engineer: engineer?.errors } };
       // #617 (0.5.99): every step is bounded (#610), so a stalled recursive delete is logged and the dev
       // server is still stopped. The checks above have already given their verdict.
       evidence.teardown = await boundedTeardown([
