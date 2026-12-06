@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {localGmAccessConfiguration,grantLocalGmAccess} from './local-gm-access.mjs';
-import {buildPc07ExplicitLoyaltyAssignments,buildPc07PinnedLoyaltyAssignments} from './pc07-explicit-loyalty-setup.mjs';
+import {buildPc07ExplicitLoyaltyAssignments} from './pc07-explicit-loyalty-setup.mjs';
 
 /** Join actual browser clients into selected printed core seats before assigning the other actors. */
 export async function joinConfiguredBrowserPlayers({roles,players,joinCode,browserRoleId,joinBrowserPlayer,joinBrowserPlayers}={}) {
@@ -37,7 +37,7 @@ export async function joinConfiguredBrowserPlayers({roles,players,joinCode,brows
 }
 
 /** Normal local Auth/HTTP setup. Tokens stay in memory and never enter evidence. */
-export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBriefing=true,keepAlive=false,serializeFixtureCalls=false,expansion='base',capybaraEnabled=expansion==='capybara',browserRoleId,joinBrowserPlayer,joinBrowserPlayers,joinPressPlayer,activeRoleIdsOverride,unionCraftStartingHosts={},explicitLoyaltySetup,pinnedLoyalties,additionalGmCount=0,occupiedRoleIds}={}) {
+export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBriefing=true,keepAlive=false,serializeFixtureCalls=false,expansion='base',capybaraEnabled=expansion==='capybara',browserRoleId,joinBrowserPlayer,joinBrowserPlayers,joinPressPlayer,activeRoleIdsOverride,unionCraftStartingHosts={},explicitLoyaltySetup,additionalGmCount=0,occupiedRoleIds}={}) {
  const env=Object.fromEntries((await readFile('.env.emulators.local','utf8')).trim().split('\n').map(line=>line.split('=')));
  const project=process.env.VITE_FIREBASE_PROJECT_ID;
  const config=localGmAccessConfiguration('serve',{...env,VITE_LOCAL_GM_ACCESS:'1',VITE_FIREBASE_PROJECT_ID:project});
@@ -120,11 +120,8 @@ export async function createPc07AuthenticatedSession(name,playerCount=8,{clearBr
   startHeartbeat();
   const rosterRoles=activeRoleIdsOverride??recommendedRoleIds(playerCount);
   const roles=occupiedRoleIds??rosterRoles;
-  if(explicitLoyaltySetup&&pinnedLoyalties)throw new Error('Choose an optional loyalty setup or pinned cards, not both.');
-  // #617: pinnedLoyalties ({roleId: card}) replaces the random routine deal with named cards.
   const explicitAssignments=explicitLoyaltySetup
-   ?buildPc07ExplicitLoyaltyAssignments(roles,explicitLoyaltySetup)
-   :pinnedLoyalties?buildPc07PinnedLoyaltyAssignments(roles,pinnedLoyalties):null;
+   ?buildPc07ExplicitLoyaltyAssignments(roles,explicitLoyaltySetup):null;
   const confirmed=ok(await call(gm,'confirmSetup',{sessionId,instanceId,requestId:randomUUID(),expectedSetupRevision:created.session.setupRevision??0,playerCount,chartId:'A',lockChart:true,expansion,turnLimit:6,dioneEnabled:playerCount>=12,capybaraEnabled,universalArbourEnabled:false,wolfCultEnabled:explicitLoyaltySetup!==undefined,activeRoleIds:rosterRoles}),'confirm');
   let setupRevision=(await session.get()).get('setupRevision')??confirmed.setupRevision??created.session.setupRevision??0;
   const unionCraftSetupProof=[];
