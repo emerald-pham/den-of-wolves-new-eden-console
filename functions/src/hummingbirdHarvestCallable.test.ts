@@ -794,6 +794,23 @@ describe('rollHummingbirdHarvest closes a new roll with the Coordination deadlin
     expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
   });
 
+  it('refuses to store dice when the deadline passes between the roll check and its effect transaction', async () => {
+    clockAt('2026-09-06T12:19:59.999Z');
+    let transactionCount = 0;
+    mock.runTransaction.mockImplementation(async (callback) => {
+      transactionCount += 1;
+      if (transactionCount === 2) vi.setSystemTime(new Date('2026-09-06T12:20:00.000Z'));
+      return callback({ get: mock.get, update: mock.update, set: mock.set });
+    });
+    await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'late-effect' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+    });
+    expect(transactionCount).toBe(2);
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.documents.has('sessions/s1/hummingbirdHarvests/u1')).toBe(false);
+  });
+
   it('keeps a roll open while a hold freezes time left past the old deadline', async () => {
     clockAt('2026-09-06T12:40:00.000Z', { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
     await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'held-roll' })))
