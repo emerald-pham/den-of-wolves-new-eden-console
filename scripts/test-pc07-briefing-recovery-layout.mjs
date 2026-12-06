@@ -3,10 +3,11 @@ import {mkdir} from 'node:fs/promises';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 const evidence=process.env.PC07_RENDER_EVIDENCE_DIR??'/tmp/pc07-briefing-recovery-layout';
 const mock=`window.pc07BriefingLayout = true; export async function clearTurnAdvanceInterstitial(){return {kind:'error',error:{kind:'unavailable',code:'unavailable',message:'The CIC connection could not confirm the clearance. Reconnect and retry this same briefing.'}};}`;
 test('held briefing and recovery messages remain readable without covering the transmission',async()=>{
- const server=await createServer({server:{host:'127.0.0.1',port:0},logLevel:'silent',plugins:[{name:'pc07-briefing-recovery-layout',enforce:'pre',
+ const server=await createServer({server:{host:'127.0.0.1',port:await freeLoopbackPort()},logLevel:'silent',plugins:[{name:'pc07-briefing-recovery-layout',enforce:'pre',
   resolveId(id){return id==='@/lib/turnInterstitialService'||/\/src\/lib\/turnInterstitialService(?:\.ts)?$/.test(id)?'\0pc07-layout-clear':null;},
   load(id){return id==='\0pc07-layout-clear'?mock:null;}}]});let browser;
  try{await server.listen();await mkdir(evidence,{recursive:true});const {port}=server.httpServer.address();browser=await chromium.launch({channel:'chrome',headless:true});

@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 const mockService = `window.pc06CourierLayoutFixture = true;
 export function createScoutTaxiCommunicationActions() { return { send: async () => ({ status: 'committed' }) }; }`;
 test('real courier controls remain readable and keyboard usable at narrow, landscape and desktop sizes', async () => {
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent', plugins: [{
+  const server = await createServer({ server: { host: '127.0.0.1', port: await freeLoopbackPort() }, logLevel: 'silent', plugins: [{
     name: 'pc06-local-courier-layout', enforce: 'pre',
     resolveId(id) { return id === '@/lib/scoutTaxiCommunicationService' || /\/src\/lib\/scoutTaxiCommunicationService(?:\.ts)?$/.test(id)
       ? '\0pc06-courier-layout-service' : null; },

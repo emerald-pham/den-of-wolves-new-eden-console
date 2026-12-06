@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { createServer } from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 import { chromium } from 'playwright';
 
 const artifacts = process.env.MOTION_SMOKE_ARTIFACT_DIR ?? '/tmp/p589a-motion-safety';
 await mkdir(artifacts, { recursive: true });
-const server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
+const server = await createServer({ server: { host: '127.0.0.1', port: await freeLoopbackPort() } });
 await server.listen();
 const address = server.httpServer.address();
 const origin = `http://127.0.0.1:${address.port}`;
