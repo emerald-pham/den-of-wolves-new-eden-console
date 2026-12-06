@@ -388,7 +388,7 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
       return { code, coordinate, title: code === 'N' ? 'Ancient Jump Ring' :
         view.activated ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
         nextActor: view.completed ? 'Outcome committed.' : code === 'N' ? view.repaired ?
-          'Each ship chooses passage; the GM may choose opposite-side sabotage.' :
+          'Each ship chooses passage; the facilitator may choose opposite-side sabotage.' :
           'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : 'Battle crews resolve the required Station attack.',
         materials: view.materials, materialsRequired: ringMaterialsRequired, researchCount: view.researchCount,
         researchRequired: 5, shuttleCommitted: view.shuttleCommitted, repaired: view.repaired,
