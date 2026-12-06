@@ -12,7 +12,7 @@ import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import './PdfNewsRelayPanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
-import { fleetPartShipNames } from '@/lib/fleetPartName';
+import { fleetPartShipNames, readerFleetAudience } from '@/lib/fleetPartName';
 
 const PDF_COLONEL_ROLE_ID = PDF_ROLE_CONSOLE.roleId;
 const MAX_RELAY_LENGTH = 240;
@@ -113,7 +113,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
     <p>Relay news to {partShipIds ? `your part of the fleet (${fleetPartShipNames(partShipIds)})` : 'the whole fleet'} outside
       Wolf attacks. Replies appear in {partShipIds ? 'your part of the fleet’s' : 'the fleet’s'} notes.</p>
     {!ready && <p role="status">Reconnect and refresh current P.D.F. Colonel authority to relay news.</p>}
-    <label className="pdf-news-relay__field" htmlFor="pdf-news-relay-text">News for your current fleet group</label>
+    <label className="pdf-news-relay__field" htmlFor="pdf-news-relay-text">News for {readerFleetAudience(partShipIds !== undefined)}</label>
     <textarea id="pdf-news-relay-text" maxLength={MAX_RELAY_LENGTH} value={draft} disabled={busy}
       onChange={event => updateDraft(event.target.value)} />
     {pressAvailable && <label className="pdf-news-relay__press">
@@ -127,7 +127,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
     </p>}
     <div className="pdf-news-relay__actions">
       <button className="cic-action-button" type="button" disabled={!ready || busy || !draft.trim()}
-        onClick={() => void relay()}>{busy ? 'Relaying…' : 'Relay to current fleet group'}</button>
+        onClick={() => void relay()}>{busy ? 'Relaying…' : `Relay to ${readerFleetAudience(partShipIds !== undefined)}`}</button>
     </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}

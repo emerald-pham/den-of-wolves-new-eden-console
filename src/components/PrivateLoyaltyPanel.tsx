@@ -16,6 +16,8 @@ import {
 } from '@/lib/firestore';
 import { intelligenceInvestigationAction } from '@/lib/intelligenceInvestigationService';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { readerFleetAudience } from '@/lib/fleetPartName';
 
 function loyaltyLabel(loyalty: PrivateLoyalty): string {
   return loyaltyKindLabel(loyalty.kind);
@@ -48,6 +50,8 @@ export default function PrivateLoyaltyPanel() {
   const wolfCultIntelligence = useSessionStore((state) => state.wolfCultIntelligence);
   const setPrivateLoyalty = useSessionStore((state) => state.setPrivateLoyalty);
   const sessionId = useSessionStore((state) => state.session?.id);
+  // #645: the investigation's reach in member words, the whole fleet or the agent's part of it.
+  const fleetSplit = useSessionStore((state) => readerFleetPartShipIds(state.session) !== undefined);
   const sessionPhase = useSessionStore((state) => state.session?.phase);
   const currentCycle = useSessionStore((state) => state.session?.currentTurn);
   const endgameEvaluation = useSessionStore((state) =>
@@ -387,7 +391,7 @@ export default function PrivateLoyaltyPanel() {
             )}
             {wolfActionAvailable && investigationTargets.length === 0 && (
               <p className="private-loyalty-panel__proof-status" role="status">
-                No other connected players are available in this fleet group.
+                No other connected players are available in {readerFleetAudience(fleetSplit)}.
               </p>
             )}
             {currentInvestigation && (
