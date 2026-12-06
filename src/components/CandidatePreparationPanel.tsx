@@ -63,6 +63,19 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
 /** `planPrompt` is false where the enclosing discovery panel already shows the Cycle 6 prompt (#585). */
 const READ_RETRY_DELAYS_MS = [250, 500, 1000];
 
+/** A candidate ship's result in words when the server sends no summary, never its code (#645). */
+const CANDIDATE_SHIP_RESULTS: Readonly<Record<string, string>> = {
+  'awaiting-choice': 'Awaiting a choice',
+  lost: 'Lost',
+  crossed: 'Crossed the Ring',
+  reached: 'Reached safety',
+  activated: 'Station activated',
+};
+
+function candidateShipResult(result: string): string {
+  return Object.hasOwn(CANDIDATE_SHIP_RESULTS, result) ? CANDIDATE_SHIP_RESULTS[result]! : 'Result recorded';
+}
+
 export default function CandidatePreparationPanel({ planPrompt = true }: { readonly planPrompt?: boolean } = {}) {
   const sessionId = useSessionStore(state => state.session?.id);
   const me = useSessionStore(state => state.me);
@@ -187,15 +200,15 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
           <article key={`${path.code}-${path.coordinate}`} className="candidate-preparation__path">
             <h3>{path.title}</h3>
             <p>{currentWorkspace.edition === 'home'
-              ? 'Repair: 10 materials, one Engineering Shuttle and five distinct research tracks with at least four crosses. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. In Home, the GM may choose far-side sabotage after a paid crossing to stop Wolf pursuit through the Ring.'
-              : 'Repair: 15 materials, one Engineering Shuttle and five distinct fully completed Endeavour technologies. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. The GM may choose far-side sabotage after a paid crossing.'}</p>
+              ? 'Repair: 10 materials, one Engineering Shuttle and five distinct research tracks with at least four crosses. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. In Home, the facilitator may choose far-side sabotage after a paid crossing to stop Wolf pursuit through the Ring.'
+              : 'Repair: 15 materials, one Engineering Shuttle and five distinct fully completed Endeavour technologies. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. The facilitator may choose far-side sabotage after a paid crossing.'}</p>
             <p>{currentWorkspace.edition === 'home'
               ? `${path.materials}/10 materials // ${path.researchCount}/5 research // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}`
               : `${path.materials}/15 materials // ${path.researchCount}/5 completed technologies // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}`}</p>
             {path.blockers.length > 0 && <ul aria-label={`${path.title} blockers`}>{path.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>}
             <p className="candidate-preparation__next">Next actor // {path.nextActor}</p>
             <ul className="candidate-preparation__ships">{path.ships.map(ship => <li key={ship.shipId}>
-              <strong>{vesselName(ship.shipId)}</strong> // {ship.summary || ship.result}{ship.blocker && ` // ${ship.blocker}`}</li>)}</ul>
+              <strong>{vesselName(ship.shipId)}</strong> // {ship.summary || candidateShipResult(ship.result)}{ship.blocker && ` // ${ship.blocker}`}</li>)}</ul>
             {canMakeChoices && <CandidateChoices path={path} revision={currentWorkspace.revision} groupId={currentWorkspace.groupId}
               edition={currentWorkspace.edition} busy={busy || !!pending} submit={submit} gm={isGm}
               grantedShipId={gmInstance?.shipConsoleWriteGrant?.shipId} />}
