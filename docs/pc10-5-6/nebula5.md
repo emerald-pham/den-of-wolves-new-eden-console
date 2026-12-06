@@ -19,7 +19,7 @@ entry.
   The server already enforced this, so this lane adds characterisation tests
   only.
 - **Scavenging.** The rules let players scavenge the resources of a destroyed
-  ship. On a failed Deep Nebula jump the ship is lost in the nebula. They say
+  ship. A failed Deep Nebula jump loses the ship. They say
   nothing about scavenging from that ship. The fail-closed reading
   (assumption 2) is that its stores were lost with it. The server allowed the
   scavenge before this lane, because a lost ship is recorded as `destroyed`. It

@@ -5141,8 +5141,8 @@ function pursuitEmergencyEligibleVessels(
     if (shipId === emergencyJumpShipId ||
         (!atRiskGroups.has(vesselGroups.get(shipId) ?? '') && !caughtShips.has(shipId))) return false;
     const state = jumpStates[shipId] ?? {};
-    // The emergency jump is once per game per ship, regardless of fuel or
-    // charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
+    // Each ship may take the emergency jump a single time in the whole game, and it
+    // needs no fuel or drive charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
     // finding 3), so the decision does not depend on the order ships jumped in.
     if (state.emergencyJumpUsed === true || damage[shipId]?.destroyed === true) return false;
     // A ship whose fleet actions are closed (it reached New Eden, was lost in

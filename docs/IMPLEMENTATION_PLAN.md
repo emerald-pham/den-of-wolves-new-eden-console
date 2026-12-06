@@ -859,8 +859,8 @@ not by themselves Prompt 020's later composed production-path acceptance.
   loyalty records in the same authoritative setup transaction. Claimed Press is
   eligible but does not change the count or create a third Wolf; unclaimed or
   disabled Press and GM-only participants are excluded. Non-Wolf holders receive
-  the printed default Fleet Loyalist distribution, including both suspicion-5
-  cards and one suspicion-10 card, without enabling optional Intelligence,
+  the printed default Fleet Loyalist distribution, with its two suspicion-5
+  cards and its single suspicion-10 card, without enabling optional Intelligence,
   Arbour, Cult, Android, or Friend policies that belong to later decisions.
 - **Given** a complete valid explicit pre-start loyalty setup already exists,
   **when** start is requested, **then** the server validates and preserves it

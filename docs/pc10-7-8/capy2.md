@@ -120,8 +120,8 @@ in the scratchpad (`capy2-dev-a5-preserved-shuttle-failure/`).
 - Changed callable (deploy surface): `attemptNebulaJump`. Shared session
   state (shuttle dockings, control, retained craft). Needs the orchestrator's
   independent risk review.
-- Rules reading: the rules skill (O — Deep Nebula) says a failed ship "is lost
-  in the nebula" and is silent on craft docked aboard. Fail-closed reading
+- Rules reading: the rules skill (O — Deep Nebula) says a failed ship is gone
+  for good and is silent on craft docked aboard. Fail-closed reading
   (assumption below): the craft take the route every destroyed ship's craft
   takes (held craft stay with their holder as retained, unheld craft park on a
   living ship of the group), rather than vanishing.

@@ -163,7 +163,7 @@ after a Ring repair.
 
 **Rules:** the `den-of-wolves-new-eden` skill (N — Ancient Jump Ring;
 Endgame) says each ship that passes pays five fuel, and the Ring can then be
-sabotaged from the far side to stop the Wolf Fleet following. It says nothing
+sabotaged from the far side so the Wolf Fleet cannot follow. It says nothing
 about the people on a ship that stays behind, and the game has no scoring.
 **Assumption A2 (fail-closed):** a left-behind ship did not reach New Eden.
 Its population counts as lost with no escape pods, the same treatment the
