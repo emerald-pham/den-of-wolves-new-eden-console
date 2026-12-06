@@ -75,17 +75,17 @@ describe('fleet shuttlebays', () => {
         expect.objectContaining({
           name: 'Damage capacity',
           phase: 'Team',
-          effect: expect.stringMatching(/up to 3 damage.*3 damage.*destroyed.*fuelled.*1 material per damage/i),
+          effect: expect.stringMatching(/up to 3 damage.*3 damage.*destroyed.*fuelled.*1 material per point/i),
         }),
         expect.objectContaining({
           name: 'Medium range',
           phase: 'Wolf attack',
-          effect: expect.stringMatching(/\+1 or −1.*1s and 6s wrap.*up to 1 die.*4\+.*1, 2, or 3/i),
+          effect: expect.stringMatching(/\+1 or −1.*1 and 6 wrapping.*up to 1 die.*4\+.*1, 2, or 3/i),
         }),
         expect.objectContaining({
           name: 'Short range',
           phase: 'Wolf attack',
-          effect: expect.stringMatching(/up to 2 dice.*2\+.*different targets.*roll of 1/i),
+          effect: expect.stringMatching(/up to 2 dice.*2\+.*different target.*each 1 rolled/i),
         }),
       ],
     });
@@ -93,7 +93,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         id: maliades?.launchSystemId,
         timing: 'combat',
-        effect: expect.stringMatching(/while charged.*Maliades.*launched.*damaged.*cannot launch/i),
+        effect: expect.stringMatching(/Maliades may launch while this bay is charged.*damaged.*cannot launch/i),
       }),
     ]));
   });
@@ -169,7 +169,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Away missions',
         phase: 'Away mission',
-        effect: expect.stringMatching(/\+3 to mining.*\+2 to engineering/i),
+        effect: expect.stringMatching(/mining checks \+3.*engineering checks \+2/i),
       }),
       expect.objectContaining({
         name: 'Mining laser',
@@ -191,7 +191,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Scout system',
         phase: 'Coordination',
-        effect: expect.stringMatching(/one system within 3 jumps of Quellon/i),
+        effect: expect.stringMatching(/one system no more than 3 jumps from Quellon/i),
       }),
       expect.objectContaining({
         name: 'Resource harvesting',
@@ -228,7 +228,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Away missions',
         phase: 'Away mission',
-        effect: expect.stringMatching(/\+3 to science checks/i),
+        effect: expect.stringMatching(/\+3 to any science check/i),
       }),
     ]);
   });
@@ -252,7 +252,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Boarding defence',
         phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
     expect(blackSheep).toMatchObject({
@@ -272,7 +272,7 @@ describe('fleet shuttlebays', () => {
     expect(philia?.operations).toEqual([
       expect.objectContaining({
         name: 'Repair', phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair', phase: 'Coordination',
@@ -280,7 +280,7 @@ describe('fleet shuttlebays', () => {
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
   });
@@ -297,7 +297,7 @@ describe('fleet shuttlebays', () => {
     expect(ally?.operations).toEqual([
       expect.objectContaining({
         name: 'Repair', phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair', phase: 'Coordination',
@@ -305,7 +305,7 @@ describe('fleet shuttlebays', () => {
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
     expect(ally?.operations.find(({ name }) => name === 'Fuelled repair')?.effect)
@@ -323,7 +323,7 @@ describe('fleet shuttlebays', () => {
     expect(blacksmith?.operations).toEqual([
       expect.objectContaining({
         name: 'Repair', phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair', phase: 'Coordination',
@@ -331,7 +331,7 @@ describe('fleet shuttlebays', () => {
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
     expect(blacksmith?.operations[1]?.effect).not.toMatch(/scrap/i);
@@ -351,7 +351,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Repair',
         phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair',
@@ -361,7 +361,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Boarding defence',
         phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
     expect(chacau?.operations[1]?.effect).not.toMatch(/scrap/i);
@@ -388,7 +388,7 @@ describe('fleet shuttlebays', () => {
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
     expect(condor).toMatchObject({
@@ -411,17 +411,17 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Cargo transfer',
         phase: 'Coordination',
-        effect: expect.stringMatching(/security teams.*to and from ships.*Chepu.*docked/i),
+        effect: expect.stringMatching(/security teams between the Chepu and its docked host ship/i),
       }),
       expect.objectContaining({
         name: 'Boarding defence',
         phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
       expect.objectContaining({
         name: 'Fuelled redeployment',
         phase: 'Wolf attack',
-        effect: expect.stringMatching(/fuelled.*chosen ship.*start of the Boarding Action step/i),
+        effect: expect.stringMatching(/fuelled.*chosen ship.*Boarding Action step begins/i),
       }),
     ]));
   });
@@ -453,11 +453,11 @@ describe('fleet shuttlebays', () => {
     expect(wobbly?.operations).toEqual([
       expect.objectContaining({
         name: 'Recharge', phase: 'Coordination',
-        effect: expect.stringMatching(/when fuelled.*charge one console each coordination phase.*immediate maintenance effect.*resolves immediately/i),
+        effect: expect.stringMatching(/when fuelled.*charge one console per coordination phase.*immediate maintenance effect.*resolves immediately/i),
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/docked ship.*security teams.*repel boarders/i),
+        effect: expect.stringMatching(/host ship.*security teams.*boarding defence/i),
       }),
     ]);
     expect(wobbly?.operations[0]?.effect).not.toMatch(/Condor/i);
