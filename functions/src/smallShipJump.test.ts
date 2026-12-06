@@ -520,3 +520,60 @@ describe('jumpSmallShip closes with the Coordination deadline (#679)', () => {
     expect(db.documents.get(movementPath)).toMatchObject({ coordinate: '5143', revision: 1 });
   });
 });
+
+// #679 round 13: a small-craft jump is an ordinary charged jump, not the offered emergency jump,
+// which only a caught fleet ship takes through jumpShip. So it pauses with the fleet, after the
+// Captain check and the exact replay, as jumpShip pauses every other jump.
+describe('jumpSmallShip pauses with the fleet for a pursuit emergency (#679)', () => {
+  const AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+  const OFFERED = 'Gameplay is paused until pursuit drops below 10. ' +
+    'The facilitator offered an emergency jump; take it from a Jump Drive console.';
+  const window = (status: 'awaiting-gm-decision' | 'offered'): Stored => ({ pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status, cycle: 3, openedAt: '2026-09-30T17:59:00.000Z',
+  } });
+
+  it.each([
+    ['while the facilitator decides', 'awaiting-gm-decision', AWAITING],
+    ['once an emergency jump is offered', 'offered', OFFERED],
+  ] as const)('refuses a new jump %s with the pause line, writing nothing', async (_label, status, line) => {
+    const { db, callables } = seed(window(status));
+    const before = structuredClone(db.documents.get(sessionPath));
+    await expect(callables.jumpSmallShip(request(jump)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: line });
+    expect(db.documents.get(sessionPath)).toEqual(before);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('still refuses another actor while the fleet is paused, writing nothing', async () => {
+    const { db, callables } = seed(window('awaiting-gm-decision'));
+    await expect(callables.jumpSmallShip(request(jump, 'u2'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(db.writes).toEqual([]);
+  });
+
+  it('replays a jump committed before the pause opened exactly, writing nothing more', async () => {
+    const { db, callables } = seed();
+    const first = await callables.jumpSmallShip(request(jump));
+    const writeCount = db.writes.length;
+    Object.assign(db.documents.get(sessionPath)!, window('awaiting-gm-decision'));
+    await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ ...first as Stored, status: 'replayed' });
+    expect(db.writes).toHaveLength(writeCount);
+  });
+
+  it('takes a new jump again once the window closes', async () => {
+    const { db, callables } = seed(window('offered'));
+    await expect(callables.jumpSmallShip(request(jump))).rejects.toMatchObject({ code: 'failed-precondition' });
+    delete db.documents.get(sessionPath)!.pursuitEmergencyWindow;
+    await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ status: 'committed' });
+  });
+});
+
+// #681 round 3: the small-craft jump names the facilitator, like every other mutiny refusal.
+it('refuses a jump from a craft in mutiny until the facilitator installs a new captain, without writes', async () => {
+  const { db, callables } = seed();
+  const craft = (db.documents.get(sessionPath)!.smallShipStates as Stored).gorgoneion as Stored;
+  craft.unrest = 8;
+  craft.mutiny = { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: 'now' };
+  await expect(callables.jumpSmallShip(request(jump))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This small craft is in mutiny and stays out of use until the facilitator installs a new captain.' });
+  expect(db.writes).toEqual([]);
+});

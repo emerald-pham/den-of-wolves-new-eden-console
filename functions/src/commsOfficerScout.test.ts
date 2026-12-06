@@ -55,3 +55,9 @@ describe('Comms Officer short-range scouting', () => {
     expect(() => resolveCommsOfficerScan({ ...base, ...patch })).toThrow();
   });
 });
+
+// #681 round 3: the out-of-range refusal uses the catalog's "no more than" wording.
+it('refuses a Comms Officer target beyond its reach as no more than one jump from AEGIS', () => {
+  expect(() => resolveCommsOfficerScan({ ...base, targetCoordinate: '9997' }))
+    .toThrow(/^Comms Officer may scout only a printed system no more than one jump from AEGIS's current position\.$/);
+});

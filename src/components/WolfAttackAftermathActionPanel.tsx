@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { wolfAttackAftermathAction, type WolfAttackAftermathChoice } from '@/lib/wolfAttackAftermathService';
 import { useCommandClient } from '@/lib/commandClientContext';
@@ -11,6 +11,8 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberView } from '@/types/game';
 import { vesselName } from '@/lib/personName';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 type Operator = 'doctor' | 'warrior' | Readonly<{ shuttleId: ScrapCollectionCraftId }>;
 
@@ -18,6 +20,11 @@ function actionSource(operator: Operator): (sourceId: string) => boolean {
   if (operator === 'doctor') return (sourceId) => sourceId === 'doctor-medical-aid';
   if (operator === 'warrior') return (sourceId) => sourceId === 'warrior-salvage-drones';
   return (sourceId) => sourceId === `capybara-scrap-collection-${operator.shuttleId}`;
+}
+
+/** The identity of one aftermath request; the command client reuses its request id while unknown. */
+function choiceKey(attackId: string | undefined, choice: WolfAttackAftermathChoice): string {
+  return JSON.stringify([attackId ?? null, choice]);
 }
 
 function damageRows(view: WolfAttackMemberView | null) {
@@ -39,6 +46,11 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  // #679 round 13: the aftermath choice whose outcome is unknown. The server replays that exact
+  // request while a pursuit emergency holds the fleet and refuses any other.
+  const [unknownChoice, setUnknownChoice] = useState<string | null>(null);
+  const fleetPause = fleetPauseNotice(session);
+  const pauseId = useId();
   const commands = useCommandClient();
   const sessionId = session?.id;
   const resumeGeneration = useResumeGeneration();
@@ -48,6 +60,7 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
     setSelectedShipIds([]);
     setMessage('');
     setError('');
+    setUnknownChoice(null);
   }, [sessionId]);
 
   // Reopens on each accepted resume: rules end this listener while the member is expired.
@@ -112,15 +125,18 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
   const submit = useCallback(async (choice: WolfAttackAftermathChoice, carriedAttackId?: string) => {
     const attackId = carriedAttackId ?? (viewReady ? view?.attackId : undefined);
     if (!attackId || busy || !canAct) return;
+    if (fleetPause !== undefined && unknownChoice !== choiceKey(attackId, choice)) return;
     setBusy(true);
     setError('');
     try {
       const outcome = await commands.send(wolfAttackAftermathAction(attackId, choice));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
+        setUnknownChoice(commandOutcomeUnknown(outcome.error) ? choiceKey(attackId, choice) : null);
         setError(outcome.error.message);
         return;
       }
+      setUnknownChoice(null);
       const result = outcome.reply;
       if (choice.action === 'doctor') {
         setMessage(`Medical Aid committed // ${result.mitigated?.length ?? 0} ship result${result.mitigated?.length === 1 ? '' : 's'}.`);
@@ -133,7 +149,11 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
     } finally {
       setBusy(false);
     }
-  }, [busy, canAct, commands, view, viewReady]);
+  }, [busy, canAct, commands, fleetPause, unknownChoice, view, viewReady]);
+  /** Whether the pause closes this choice: every choice but the exact retry of an unknown one. */
+  const pausedFor = (attackId: string | undefined, choice: WolfAttackAftermathChoice) =>
+    fleetPause !== undefined && unknownChoice !== choiceKey(attackId, choice);
+  const pauseNote = fleetPause !== undefined && <p id={pauseId} role="note">{fleetPause}</p>;
 
   if (!sessionId || !correctRole) return null;
   if (operator === 'doctor') {
@@ -153,7 +173,11 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
             {vesselName(row.shipId).toUpperCase()} // {row.populationLoss.toLocaleString()} population loss
           </label>)}
         </fieldset>
-        <button type="button" disabled={!canAct || busy || selectedShipIds.length === 0}
+        {pauseNote}
+        <button type="button"
+          disabled={!canAct || busy || selectedShipIds.length === 0 ||
+            pausedFor(view.attackId, { action: 'doctor', selectedShipIds })}
+          aria-describedby={pausedFor(view.attackId, { action: 'doctor', selectedShipIds }) ? pauseId : undefined}
           onClick={() => void submit({ action: 'doctor', selectedShipIds })}>
           {busy ? 'Recording Medical Aid…' : 'Record Medical Aid'}
         </button>
@@ -169,7 +193,10 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
       <h3>Warrior Salvage Drones</h3>
       {alreadyCommitted ? <p role="status">Salvage Drones are already resolved for this attack.</p> : <>
         <p>One server die is rolled for each damage point dealt by either side; each result of 5 or 6 recovers one material.</p>
-        <button type="button" disabled={!canAct || busy} onClick={() => void submit({ action: 'warrior-salvage' })}>
+        {pauseNote}
+        <button type="button" disabled={!canAct || busy || pausedFor(view.attackId, { action: 'warrior-salvage' })}
+          aria-describedby={pausedFor(view.attackId, { action: 'warrior-salvage' }) ? pauseId : undefined}
+          onClick={() => void submit({ action: 'warrior-salvage' })}>
           {busy ? 'Resolving Salvage Drones…' : 'Resolve Salvage Drones'}
         </button>
       </>}
@@ -180,10 +207,15 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
   return <section className="role-brief__rules wolf-attack-aftermath-action" aria-label={`${operator.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} Scrap collection`}>
     {scrapTargets.length > 0 && view && <p className="eyebrow">Cycle {view.turn} // resolved attack</p>}
     <h3>{operator.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} Scrap collection</h3>
+    {pauseNote}
     {carriedPickups.map((pickup) => <article key={`${pickup.attackId}:${pickup.shipId}`}>
       <p>{vesselName(pickup.shipId).toUpperCase()} // cycle {pickup.turn} attack // 1 Scrap pickup</p>
       {carriedPickupsHeld ? <p>Pickup held until the current Wolf attack resolves.</p> :
-        <button type="button" disabled={!canAct || busy}
+        <button type="button"
+          disabled={!canAct || busy || pausedFor(pickup.attackId,
+            { action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: pickup.shipId })}
+          aria-describedby={pausedFor(pickup.attackId,
+            { action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: pickup.shipId }) ? pauseId : undefined}
           onClick={() => void submit({ action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: pickup.shipId },
             pickup.attackId)}>
           {busy ? 'Collecting Scrap…' : `Collect Scrap from ${vesselName(pickup.shipId).toUpperCase()} (cycle ${pickup.turn} attack)`}
@@ -191,7 +223,11 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
     </article>)}
     {scrapTargets.map((row) => <article key={row.shipId}>
       <p>{vesselName(row.shipId).toUpperCase()} // {row.damage} damage // 1 Scrap opportunity</p>
-      <button type="button" disabled={!canAct || busy}
+      <button type="button"
+        disabled={!canAct || busy || pausedFor(view?.attackId,
+          { action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: row.shipId })}
+        aria-describedby={pausedFor(view?.attackId,
+          { action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: row.shipId }) ? pauseId : undefined}
         onClick={() => void submit({ action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: row.shipId })}>
         {busy ? 'Collecting Scrap…' : `Collect Scrap from ${vesselName(row.shipId).toUpperCase()}`}
       </button>

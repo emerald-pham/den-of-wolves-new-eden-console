@@ -4013,7 +4013,9 @@ const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'sec
         text: 'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.'},
       {id: 'note-2', actorUid: 'console-text-player', sentAt: STAMP,
         text: 'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.'}]}},
-    {match: ['Fleet notes could not be loaded.'], index: 4, value: 'Current ship positions confirmed. Colocated groups merge '
+    // The workspace's state hooks run loaded, loadedNavigation, connectedPlayers, facilitatorRoster
+    // (#645, which names a note's author), draft, then notice: the notice is the sixth.
+    {match: ['Fleet notes could not be loaded.'], index: 5, value:'Current ship positions confirmed. Colocated groups merge '
       + 'automatically and keep the highest prior pursuit score. Fleet group fleet-2 away mission arrival at 0733 (Derelict '
       + 'Freighter Graveyard), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there, so the '
       + 'regrouped fleet keeps one away mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the '

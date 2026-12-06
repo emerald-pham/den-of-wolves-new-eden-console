@@ -38,6 +38,11 @@ export interface GorgoneionMissionSupportPanelProps {
   ) => void;
   readonly submitting?: boolean;
   readonly statusMessage?: string | null;
+  /**
+   * #679 round 13: the server's line while a pursuit emergency holds the fleet. The workspace
+   * omits it for the exact retry of an uncertain apply, which the server replays.
+   */
+  readonly fleetPause?: string | undefined;
 }
 
 type Destination = 'top' | 'bottom';
@@ -76,12 +81,13 @@ export default function GorgoneionMissionSupportPanel({
   onSubmit,
   submitting = false,
   statusMessage = null,
+  fleetPause,
 }: GorgoneionMissionSupportPanelProps) {
   const id = useId();
   const titleId = `${id}-title`;
   const hasProjection = hasCurrentProjection(projection);
   const cardIds = hasProjection ? projection.cardIds : [];
-  const canSubmit = hasProjection && !submitting &&
+  const canSubmit = hasProjection && !submitting && fleetPause === undefined &&
     hasExactPartition(cardIds, topCardIds, bottomCardIds);
   const topSet = new Set(topCardIds);
   const bottomSet = new Set(bottomCardIds);
@@ -173,7 +179,10 @@ export default function GorgoneionMissionSupportPanel({
           </p>
         )}
         <div className="gorgoneion-mission-support__actions">
-          <button className="cic-action-button" type="submit" aria-describedby={`${id}-effect-help`} disabled={!canSubmit || submitting}>
+          {fleetPause !== undefined && <p id={`${id}-fleet-pause`} role="note">{fleetPause}</p>}
+          <button className="cic-action-button" type="submit"
+            aria-describedby={`${id}-effect-help${fleetPause !== undefined ? ` ${id}-fleet-pause` : ''}`}
+            disabled={!canSubmit || submitting}>
             Apply deck support
           </button>
         </div>

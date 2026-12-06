@@ -61,7 +61,7 @@ export function resolveHummingbirdScan(input: Readonly<
   );
   const distance = jumpDistanceBetween(originCoordinate, input.targetCoordinate);
   if (distance === null || distance > 3) {
-    throw new Error('Hummingbird may scout only a printed system within three jumps of current Quellon position.');
+    throw new Error('Hummingbird may scout only a printed system no more than three jumps from Quellon\'s current position.');
   }
   return Object.freeze({
     type: 'scout-request', sourceId: 'hummingbird', ownerRoleId: 'quellon-explorer',

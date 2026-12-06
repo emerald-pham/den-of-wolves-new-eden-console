@@ -8183,6 +8183,7 @@ body {
 }
 
 .gm-wolf-action-receipt__grid > div {
+  container-type: inline-size;
   min-width: 0;
   padding-top: 0.5rem;
   border-top: 1px solid var(--cic-rule);
@@ -8195,10 +8196,18 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* A label word never splits. Its size stops where the longest label word
+   (11 letters, IDEMPOTENCY and CONSEQUENCE) still fits its cell at the widest
+   monospace advance plus the letter spacing (0.64em + 0.08em per letter).
+   Only a narrow cell with large text reaches that cap; default text, wide
+   desktop and short landscape keep 1rem. Values (ids, timestamps) may still
+   break anywhere (ticket 681). */
 .gm-wolf-action-receipt__grid dt {
   color: var(--cic-muted);
+  font-size: min(1rem, 100cqi / (11 * 0.72));
   text-transform: uppercase;
   letter-spacing: 0.08em;
+  overflow-wrap: normal;
 }
 
 .gm-wolf-action-receipt__grid dd {

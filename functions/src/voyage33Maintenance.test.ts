@@ -144,3 +144,12 @@ describe('Voyage 33-0 maintenance', () => {
     })).toThrow(/mutiny.*crew captain/i);
   });
 });
+
+// #681 round 3: the mutiny refusal names the facilitator, like every other mutiny refusal.
+it('tells the crew Voyage 33-0 stays out of use until the facilitator confirms a new crew captain', () => {
+  const state = { ...emptyVoyage33MaintenanceState('aegis'), unrest: 8,
+    mutiny: { status: 'active' as const, revision: 1, triggerUnrest: 8, triggeredAt: 'now' } };
+  expect(() => advanceVoyage33Maintenance({
+    state, action: 'begin', expectedRevision: 0, currentTurn: 1, hostResources, rolls: [], now: 'later',
+  })).toThrow(/^Voyage 33-0 is in mutiny and stays out of use until the facilitator confirms a new crew captain\.$/);
+});

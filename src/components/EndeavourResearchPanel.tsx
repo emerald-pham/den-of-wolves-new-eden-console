@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
-import { caughtErrorMessage, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
+import { caughtErrorMessage, CommandFailure, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourResearchAttempt,
@@ -26,6 +26,7 @@ import './EndeavourResearchPanel.css';
 import EndeavourEcmDevicePanel from './EndeavourEcmDevicePanel';
 import EndeavourScienceDevicePanel from './EndeavourScienceDevicePanel';
 import { WolfAgentDetectorPanel } from './Pc09SpecialistPresenters';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 import { sessionServerNow } from '@/lib/useServerClock';
 
 const EndeavourFieldUpgradePanel = lazy(() => import('./EndeavourFieldUpgradePanel'));
@@ -105,6 +106,10 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
   }> | null>(null);
   const [detectorReport, setDetectorReport] = useState<Readonly<{
     identityKey: string; value: WolfAgentDetectorReport | null;
+  }> | null>(null);
+  // #679 round 13: the detector test whose outcome is unknown; the server replays it exactly.
+  const [detectorUnknown, setDetectorUnknown] = useState<Readonly<{
+    targetUid: string; revision: number;
   }> | null>(null);
   const requestGeneration = useRef(0);
   const commands = useCommandClient();
@@ -422,9 +427,21 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
         reportedLoyalty: currentDetectorReport.reportedWolf ? 'wolf' : 'loyal',
         cycle: currentDetectorReport.cycle,
       } : null}
+      fleetPause={fleetPauseNotice(session)}
+      exactRetryTargetUid={detectorUnknown && detectorUnknown.revision === currentDetectorState.revision
+        ? detectorUnknown.targetUid : undefined}
       onTest={async (targetUid) => {
         // The presenter shows its own static copy for any failure, never the server text.
-        await expectReply(commands.send(wolfAgentDetectorTestAction(targetUid, currentDetectorState.revision)));
+        const revision = currentDetectorState.revision;
+        try {
+          await expectReply(commands.send(wolfAgentDetectorTestAction(targetUid, revision)));
+          setDetectorUnknown(null);
+        } catch (cause) {
+          // #679 round 13: only an unknown outcome keeps the exact request open during a pause.
+          setDetectorUnknown(cause instanceof CommandFailure && commandOutcomeUnknown(cause.error)
+            ? { targetUid, revision } : null);
+          throw cause;
+        }
       }}
     />}
     {workspace && <Suspense fallback={<p className="console-workspace__status" role="status">

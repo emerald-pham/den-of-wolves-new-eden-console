@@ -9,6 +9,9 @@ import {
   type SameTableTradeOffersView,
 } from '@/lib/sameTableTradeService';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { causeOutcomeUnknown } from '@/lib/commandClient';
+import { fleetPauseNotice } from '@/lib/fleetPause';
+import { useSessionStore } from '@/store/useSessionStore';
 import { SameTableTradePanel, type SameTableTradeParticipant } from './SameTableTradePanel';
 
 interface SameTableTradeWorkspaceProps {
@@ -68,6 +71,11 @@ export default function SameTableTradeWorkspace({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const requestInFlight = useRef(false);
   const offerAttempt = useRef<OfferAttempt | null>(null);
+  // #679 round 13: the server refuses a new offer or acceptance while a pursuit emergency holds the
+  // fleet, but replays the exact request whose outcome is unknown, so only that stays open.
+  const fleetPause = useSessionStore((state) => fleetPauseNotice(state.session));
+  const [unknownOfferSignature, setUnknownOfferSignature] = useState<string | null>(null);
+  const [unknownAcceptOfferId, setUnknownAcceptOfferId] = useState<string | null>(null);
 
   useEffect(() => {
     setInventory(null);
@@ -122,14 +130,19 @@ export default function SameTableTradeWorkspace({
 
   async function sendOffer(request: { recipientId: string; amounts: Readonly<Partial<Record<string, number>>> }): Promise<void> {
     if (requestInFlight.current) return;
-    requestInFlight.current = true;
-    setIsSubmitting(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
     const signature = JSON.stringify([
       request.recipientId,
       Object.entries(request.amounts).sort(([left], [right]) => left.localeCompare(right)),
     ]);
+    if (fleetPause !== undefined && signature !== unknownOfferSignature) {
+      setStatusMessage(null);
+      setErrorMessage(fleetPause);
+      return;
+    }
+    requestInFlight.current = true;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
     try {
       const attempt = offerAttempt.current?.signature === signature
         ? offerAttempt.current
@@ -142,11 +155,13 @@ export default function SameTableTradeWorkspace({
         transport,
       );
       offerAttempt.current = null;
+      setUnknownOfferSignature(null);
       const name = currentCounterparties.find((player) => player.id === request.recipientId)?.name ?? 'your table participant';
       setStatusMessage(reply.status === 'replayed'
         ? `That exact offer was already recorded for ${name}.`
         : `Offer sent to ${name}. Their acceptance is required before counts change.`);
-    } catch {
+    } catch (cause) {
+      setUnknownOfferSignature(causeOutcomeUnknown(cause) ? signature : null);
       setErrorMessage('The offer could not be confirmed. Re-enter the same recipient and amounts to retry safely.');
     } finally {
       requestInFlight.current = false;
@@ -156,6 +171,7 @@ export default function SameTableTradeWorkspace({
 
   async function acceptOffer(offerId: string): Promise<void> {
     if (requestInFlight.current) return;
+    if (fleetPause !== undefined && offerId !== unknownAcceptOfferId) return;
     requestInFlight.current = true;
     setIsSubmitting(true);
     setPendingOfferId(offerId);
@@ -163,11 +179,13 @@ export default function SameTableTradeWorkspace({
     setStatusMessage(null);
     try {
       const reply = await acceptSameTableTradeOffer(offerId, transport);
+      setUnknownAcceptOfferId(null);
       if (reply.inventory) setInventory(reply.inventory);
       setStatusMessage(reply.status === 'replayed'
         ? 'This exact trade was already confirmed. Your current held-token counts are shown above.'
         : 'Trade confirmed. Your held-token counts are updated above.');
-    } catch {
+    } catch (cause) {
+      setUnknownAcceptOfferId(causeOutcomeUnknown(cause) ? offerId : null);
       setErrorMessage('That offer could not be accepted. It may have changed or the table connection may be stale.');
     } finally {
       requestInFlight.current = false;
@@ -205,6 +223,9 @@ export default function SameTableTradeWorkspace({
       incomingOffers={incomingOffers}
       outgoingOffers={outgoingOffers}
       disabledReason={offersUnavailable ? 'Live trade offers are unavailable until your table connection is restored.' : null}
+      pauseReason={fleetPause ?? null}
+      sendOpenDuringPause={unknownOfferSignature !== null}
+      acceptOpenOfferId={unknownAcceptOfferId}
       isSubmitting={isSubmitting}
       pendingOfferId={pendingOfferId}
       statusMessage={statusMessage}

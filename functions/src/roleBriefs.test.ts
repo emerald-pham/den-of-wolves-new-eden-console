@@ -104,3 +104,18 @@ describe('role brief projection', () => {
       .not.toHaveProperty('voyage33Motivation');
   });
 });
+
+// #681 round 3: the Warrior brief names what away-mission salvage can add and the repair drones' cost and limit.
+it('tells the Warrior Captain about food or water from away-mission salvage and the drones\' six-material, two-console limits', () => {
+  const text = roleBriefFor('warrior-captain')!.text;
+  expect(text).toMatch(/away missions[^.]*food or water/);
+  expect(text).toMatch(/repair drones spend six materials to mend up to two consoles/);
+  expect(text).not.toMatch(/\bturns?\b/i);
+});
+
+// #681 round 4: the Comms Officer brief states its reach in the catalog's "no more than" form, like its server refusal.
+it('tells the Comms Officer to scout no more than one jump from AEGIS each cycle', () => {
+  const text = roleBriefFor('comms-officer')!.text;
+  expect(text).toMatch(/^Scout one system no more than one jump from AEGIS each cycle\./);
+  expect(text).not.toMatch(/within one jump/);
+});
