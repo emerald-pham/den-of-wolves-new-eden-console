@@ -47430,7 +47430,8 @@ export const rollHummingbirdHarvest = onCall<{
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
     requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
-    // A new roll closes with the Coordination deadline before any dice are drawn (#679).
+    // A new roll closes with the Coordination deadline before any dice are drawn, and
+    // again in the effect transaction, which reruns this read (#679).
     requirePhaseBeforeCoordinationDeadline(hummingbirdScoutingPhase(command), 'scouting', Date.now());
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
@@ -47464,7 +47465,6 @@ export const rollHummingbirdHarvest = onCall<{
         preconditions: () => {
           requireFreshHummingbirdRoll(session, player, roll.hostShipId);
           requireActionPhase(roll.command.session, 'scouting', 'player', hummingbirdScoutingPhase(roll.command));
-          requirePhaseBeforeCoordinationDeadline(hummingbirdScoutingPhase(roll.command), 'scouting', Date.now());
         },
         revision: unstoredStaleRevision(assessed),
       },
