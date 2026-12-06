@@ -77,6 +77,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 
 import { transferBaseCapybaraCargo } from './baseCapybaraCargoTransferCallable';
 import { coordinationWindowCases } from './testing/coordinationWindowCases';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 const command = {
   sessionId: 's1', requestId: 'cargo-1', expectedCycle: 4, expectedRevision: 0,
@@ -453,6 +454,13 @@ it('advances the vessel action revision of the cargo host only (#623)', async ()
 
 // #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
 coordinationWindowCases({
+  name: 'Base Capybara cargo transfer', mock,
+  run: (data, uid) => transferBaseCapybaraCargo.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #679 round 11: the pursuit emergency pause refuses a new request as every other crew action does.
+pursuitEmergencyPauseCases({
   name: 'Base Capybara cargo transfer', mock,
   run: (data, uid) => transferBaseCapybaraCargo.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },

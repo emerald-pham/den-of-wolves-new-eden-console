@@ -42,6 +42,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { transferShuttleCargoCommand } from './index';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 const command = {
   sessionId: 's1', requestId: 'cargo-1', shuttleId: 'hummingbird', resourceId: 'food',
@@ -549,4 +550,12 @@ describe('transferShuttleCargoCommand closes with the Coordination deadline (#67
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
   });
+});
+
+// #679 round 11: the server already pauses a new cargo transfer for a pursuit emergency through
+// requireActionPhase; these rows guard that, with the wrong actor and the exact replay.
+pursuitEmergencyPauseCases({
+  name: 'Shuttle cargo transfer', mock,
+  run: (data, uid) => transferShuttleCargoCommand.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

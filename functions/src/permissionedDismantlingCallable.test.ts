@@ -1214,3 +1214,120 @@ describe('#623 D5-2 dismantling consent does not survive a cycle change', () => 
     await expect(callables.applyPermissionedDismantling(applyRequest())).resolves.toMatchObject({ status: 'applied' });
   });
 });
+
+// #679 round 11: engineering dismantling pauses with the fleet for a pursuit emergency, as every
+// other crew action does (Macaw dismantling already did). A new request, consent or apply is
+// refused with the server's pause line after any exact replay; the wrong actor is still refused
+// first; declining a request stays open, as it is for the Macaw.
+describe('engineering dismantling pauses with the fleet for a pursuit emergency (#679)', () => {
+  const AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+  const OFFERED = 'Gameplay is paused until pursuit drops below 10. The facilitator offered an emergency jump; take it from a Jump Drive console.';
+
+  function pause(store: FakeStore, status: 'awaiting-gm-decision' | 'offered' = 'awaiting-gm-decision'): void {
+    store.records.get(paths().session)!.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1, openedAt: '2026-09-30T16:59:00.000Z',
+    };
+  }
+  function resume(store: FakeStore): void {
+    delete store.records.get(paths().session)!.pursuitEmergencyWindow;
+  }
+
+  it('refuses a new proposal with the pause line, writing nothing', async () => {
+    const store = seededStore();
+    pause(store);
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await expect(callables.proposePermissionedDismantling(proposeRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('refuses consent with the offered line, keeping the request pending', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store, 'offered');
+    const writes = store.committedWrites.length;
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: OFFERED });
+    expect(store.committedWrites).toHaveLength(writes);
+    expect(store.records.has(paths().consent)).toBe(false);
+    expect(store.records.get(paths().inbox)).toMatchObject({ status: 'pending' });
+  });
+
+  it('refuses apply with the pause line, keeping the consent unused and the target unchanged', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    await callables.consentToPermissionedDismantling(consentRequest());
+    pause(store);
+    const writes = store.committedWrites.length;
+    await expect(callables.applyPermissionedDismantling(applyRequest()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+    expect(store.committedWrites).toHaveLength(writes);
+    expect(store.records.get(paths().consent)).toMatchObject({ status: 'granted' });
+    expect(store.records.get(paths().session)).toMatchObject({
+      shipDamage: { dione: { damagedSystemIds: ['storage'], destroyed: false } },
+      shipResources: { dione: { materials: 5 } },
+    });
+  });
+
+  it('still refuses the wrong actor at each step while paused, writing nothing', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    pause(store);
+    await expect(callables.proposePermissionedDismantling(request('target-player', proposeRequest().data)))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    resume(store);
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store);
+    let writes = store.committedWrites.length;
+    await expect(callables.consentToPermissionedDismantling(consentRequest('engineer')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(store.committedWrites).toHaveLength(writes);
+    resume(store);
+    await callables.consentToPermissionedDismantling(consentRequest());
+    pause(store);
+    writes = store.committedWrites.length;
+    await expect(callables.applyPermissionedDismantling({ ...applyRequest(), auth: { uid: 'target-player' } }))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(store.committedWrites).toHaveLength(writes);
+  });
+
+  it('replays a proposal, a consent and an apply taken before the pause exactly, writing nothing more', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store);
+    let writes = store.committedWrites.length;
+    await expect(callables.proposePermissionedDismantling(proposeRequest()))
+      .resolves.toMatchObject({ status: 'replayed', proposalId: PROPOSAL_ID });
+    expect(store.committedWrites).toHaveLength(writes);
+
+    resume(store);
+    await callables.consentToPermissionedDismantling(consentRequest());
+    pause(store);
+    writes = store.committedWrites.length;
+    await expect(callables.consentToPermissionedDismantling(consentRequest()))
+      .resolves.toMatchObject({ status: 'replayed', consentId: CONSENT_ID });
+    expect(store.committedWrites).toHaveLength(writes);
+
+    resume(store);
+    await callables.applyPermissionedDismantling(applyRequest());
+    pause(store);
+    writes = store.committedWrites.length;
+    await expect(callables.applyPermissionedDismantling(applyRequest()))
+      .resolves.toMatchObject({ status: 'replayed', requestId: APPLY_ID });
+    expect(store.committedWrites).toHaveLength(writes);
+  });
+
+  it('lets the target player decline a request while paused', async () => {
+    const store = seededStore();
+    const callables = createPermissionedDismantlingCallables(dependencies(store));
+    await callables.proposePermissionedDismantling(proposeRequest());
+    pause(store);
+    await expect(callables.declinePermissionedDismantling(
+      request('target-player', { sessionId: SESSION_ID, proposalId: PROPOSAL_ID }),
+    )).resolves.toMatchObject({ status: 'declined', proposalId: PROPOSAL_ID });
+    expect(store.records.get(paths().inbox)).toMatchObject({ status: 'declined' });
+  });
+});
