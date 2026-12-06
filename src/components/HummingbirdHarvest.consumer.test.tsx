@@ -73,7 +73,7 @@ beforeEach(() => {
     currentTurn: 1, activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
     shuttleDockings: [docking], shuttleFuelled: { hummingbird: true },
     turnPhase: {
-      turn: 1, teamPhaseEndsAt: timestamp, openAirspaceEndsAt: timestamp,
+      turn: 1, teamPhaseEndsAt: timestamp, openAirspaceEndsAt: '2099-10-18T10:42:37.070Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
     },
     createdAt: timestamp, updatedAt: timestamp,

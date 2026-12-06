@@ -655,6 +655,7 @@ import {
   extendActiveTurnPhase,
   isTurnPhaseTimerActive,
   openAirspaceDeadlinePassed,
+  phaseWindowDeadlinePassed,
   teamPhaseDeadlinePassed,
   pauseActiveTurnPhase,
   resumePausedTurnPhase,
@@ -4901,8 +4902,22 @@ function requireBeforeAirspaceDeadline(phase: ActiveTurnPhase): void {
  * held timer keeps it open; a missing phase fails closed.
  */
 function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: ActionId, now: number): void {
-  const phase = turnPhaseState(session.get('turnPhase'));
-  if (!phase || openAirspaceDeadlinePassed(phase, now)) {
+  requirePhaseBeforeCoordinationDeadline(session.get('turnPhase'), action, now);
+}
+
+/**
+ * #679 round 4: a player's new Coordination action closes with the
+ * Coordination deadline of the phase it reads (the spared part's phase while a
+ * Wolf attack holds another part of a split fleet). The stored airspace stays
+ * lifted after that deadline until the cycle advances, so the state alone
+ * admits a late request. A hold is decided as phaseWindowDeadlinePassed
+ * decides it, and a phase without a readable clock is closed (fail closed).
+ * Callers run it only for a new command, after its receipt is read, so an
+ * exact replay of a request committed in time still replays.
+ */
+function requirePhaseBeforeCoordinationDeadline(turnPhase: unknown, action: ActionId, now: number): void {
+  const phase = turnPhaseState(turnPhase);
+  if (!phase || phaseWindowDeadlinePassed(phase, 'open', now)) {
     throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
@@ -8949,10 +8964,15 @@ export const transferShuttleCargoCommand = onCall<{
         },
         // Cargo moves on the shuttle's host, which keeps its open airspace
         // while a Wolf attack holds another part of a split fleet (#651).
-        preconditions: () => requireActionPhase(session, 'transfer', 'player', turnPhaseForSparedPart(
-          session.get('turnPhase'), attack.exists ? attack.data() : undefined,
-          shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
-        )),
+        // The transfer closes with the Coordination deadline of that phase (#679).
+        preconditions: () => {
+          const hostPhase = turnPhaseForSparedPart(
+            session.get('turnPhase'), attack.exists ? attack.data() : undefined,
+            shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
+          );
+          requireActionPhase(session, 'transfer', 'player', hostPhase);
+          requirePhaseBeforeCoordinationDeadline(hostPhase, 'transfer', Date.now());
+        },
         revision: {
           get current() { return cargoState().currentControl.revision; },
           stale: () => {
@@ -9179,6 +9199,8 @@ export const rechargeHostConsoleFromShuttle = onCall<{
       // another part of a split fleet (#651).
       const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0]]);
       requireActionPhase(session, 'transfer', 'player', shipsPhase);
+      // read() first runs after the receipt, so an exact replay still replays (#679).
+      requirePhaseBeforeCoordinationDeadline(shipsPhase, 'transfer', Date.now());
       const currentCycle = session.get('currentTurn');
       const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
@@ -46883,6 +46905,11 @@ export const requestScout = onCall<{
           if (priorRequest.exists) {
             throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
           }
+          // #679: a new request closes with the Coordination deadline. The
+          // authorize gate above rechecks the airspace state before replay; the
+          // clock is checked here, after the receipt, so an exact replay of a
+          // request committed in time still replays.
+          requirePhaseBeforeCoordinationDeadline(turnPhaseForShips(session, wolfAttack, scoutShipIds()), 'scouting', Date.now());
         },
       },
       fingerprint,
@@ -47403,6 +47430,9 @@ export const rollHummingbirdHarvest = onCall<{
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
     requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
+    // A new roll closes with the Coordination deadline before any dice are drawn, and
+    // again in the effect transaction, which reruns this read (#679).
+    requirePhaseBeforeCoordinationDeadline(hummingbirdScoutingPhase(command), 'scouting', Date.now());
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -48738,8 +48768,12 @@ export const runVulcanAdditionalLabour = onCall<{
           requireTurnOneForGameplay(session);
           // Vulcan's host and the target keep their open airspace while a Wolf
           // attack holds another part of a split fleet (#651).
-          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player',
-            turnPhaseForShips(session, wolfAttack, [vulcan().hostShipId, data.targetShipId]));
+          const labourPhase = turnPhaseForShips(session, wolfAttack, [vulcan().hostShipId, data.targetShipId]);
+          const labourScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+          requireActionPhase(session, 'transfer', labourScope, labourPhase);
+          // #679: the Vulcan Captain's new order closes with the Coordination
+          // deadline; the facilitator's path keeps its timing.
+          if (labourScope === 'player') requirePhaseBeforeCoordinationDeadline(labourPhase, 'transfer', Date.now());
           if (!isResourceShipId(data.targetShipId) || data.targetShipId === 'vulcan' ||
               !activeVesselIdsForSession(session).includes(data.targetShipId)) {
             throw commandError('failed-precondition', 'Choose another active fleet ship.', 'conflict');

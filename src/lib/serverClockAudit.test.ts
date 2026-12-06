@@ -48,6 +48,10 @@ const FLOORED_SITES = [
   'src/components/MaintenanceSystems.tsx',
   'src/components/DioneVipCards.tsx',
   'src/components/AegisConsoleWorkspace.tsx',
+  // The closed-window gates on cargo, recharge, scouting, the Hummingbird roll and Vulcan labour (#679 round 4).
+  'src/components/ScoutRequestControls.tsx',
+  'src/components/HummingbirdHarvest.tsx',
+  'src/components/VulcanAdditionalLabourPanel.tsx',
 ] as const;
 
 it('keeps every audited countdown and airspace gate off the bare device clock', () => {

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { HummingbirdHarvest as HummingbirdHarvestState } from '@/types/game';
 
 export type HummingbirdHarvestAttempt =
@@ -14,6 +15,8 @@ export interface HummingbirdHarvestChoicesView {
   readonly notice: string;
   readonly error: string;
   readonly sampleNote?: string;
+  /** Why a new roll is closed (#679): the Coordination deadline passed. An exact retry stays open. */
+  readonly rollClosedNotice?: string;
 }
 
 /** Render-only harvest controls shared by the live Explorer and prepared review scenes. */
@@ -31,6 +34,8 @@ export default function HummingbirdHarvestChoices({
   const { harvest, retryAttempt: activeRetry, selectedFoodDieIndex, busy } = view;
   const pending = harvest?.status === 'pending';
   const resolved = harvest?.status === 'resolved';
+  const rollClosedId = useId();
+  const rollClosed = view.rollClosedNotice !== undefined;
 
   return (
     <section className="console-workspace__section hummingbird-harvest" aria-label="Hummingbird resource harvesting">
@@ -40,9 +45,12 @@ export default function HummingbirdHarvestChoices({
       </p>
       {view.sampleNote && <p role="note">{view.sampleNote}</p>}
       {view.unavailableMessages.map((message) => <p key={message} role="status">{message}</p>)}
+      {harvest === null && view.available && !activeRetry && rollClosed &&
+        <p id={rollClosedId} role="note">{view.rollClosedNotice}</p>}
       {harvest === null && view.available && !activeRetry && (
         <div className="hummingbird-harvest__actions">
-          <button className="cic-action-button" type="button" disabled={busy} onClick={onRoll}>
+          <button className="cic-action-button" type="button" disabled={busy || rollClosed}
+            aria-describedby={rollClosed ? rollClosedId : undefined} onClick={onRoll}>
             {busy ? 'Rolling…' : 'Roll 2d6 for harvest'}
           </button>
         </div>

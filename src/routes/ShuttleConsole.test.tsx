@@ -2627,7 +2627,7 @@ it('lets a fuelled service-shuttle holder add one host charge during Coordinatio
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -2679,7 +2679,7 @@ it('shows normalised copy, not server text, when a service recharge is rejected'
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -2723,7 +2723,7 @@ it('preserves a service recharge selection and waits for current revisions befor
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2801,7 +2801,7 @@ it('retains the original request for exact replay after an uncertain result and 
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2847,7 +2847,7 @@ it('retains the original request for exact replay after an uncertain result and 
     ...current, currentTurn: 3,
     turnPhase: {
       turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'restricted', tickerActive: false, pressAccess: false },
     },
     maintenanceCycles: { 'refinery-124': {
@@ -2884,7 +2884,7 @@ it.each([
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2915,7 +2915,7 @@ it.each([
       ...current, currentTurn: 3,
       turnPhase: {
         turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
       },
       maintenanceCycles: { 'refinery-124': {
@@ -2947,7 +2947,7 @@ it('offers the exact recharge replay after an unclassified failure, whose outcom
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2978,7 +2978,7 @@ it('offers the exact recharge replay after an unclassified failure, whose outcom
       ...current, currentTurn: 3,
       turnPhase: {
         turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
       },
       maintenanceCycles: { 'refinery-124': {
@@ -3022,7 +3022,7 @@ it.each([
     activeRoleIds: ['quellon-engineer'], activeVesselIds: ['quellon'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -4070,4 +4070,148 @@ it('keeps an uncertain cargo request until the holder, role, place in the fleet 
   act(() => useSessionStore.getState().setSessionSnapshotFreshness('cache'));
   expect(within(cargo).getByText('The exact cargo request is retained. Retry becomes available when the same live '
     + 'session, holder, role, place in the fleet, and dock are current.')).toBeVisible();
+});
+
+// #679 round 4: the server refuses a new docked cargo transfer and a new service recharge once
+// the Coordination deadline passes, though the airspace stays lifted until the cycle advances.
+// The console counts the deadline on the session's server-time floor, closes the new request and
+// says why beside it. The exact retry of an uncertain request keeps its timing, so the holder can
+// still learn what the server recorded.
+const CARGO_CLOSED = 'Coordination window closed // Cargo transfers are only available during Coordination Phase. Wait for the next cycle.';
+const RECHARGE_CLOSED = 'Coordination window closed // Service recharges are only available during Coordination Phase. Wait for the next cycle.';
+
+/** A lifted Coordination phase whose deadline the server-time floor has passed, or not. */
+function coordinationTiming(closed: boolean): { updatedAt: string; turnPhase: TurnPhase } {
+  const now = Date.now();
+  const turn = useSessionStore.getState().session!.currentTurn ?? 3;
+  // Closed: this device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  return {
+    updatedAt: new Date(closed ? now + 90_000 : now).toISOString(),
+    turnPhase: {
+      turn, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + (closed ? 30_000 : 600_000)).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+  };
+}
+
+function prepareHummingbirdCargo(closed: boolean): void {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 3, activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setSession({ ...useSessionStore.getState().session!, ...coordinationTiming(closed) });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+}
+
+function prepareCondorRecharge(closed: boolean): void {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
+    shuttleFuelled: { condor: true },
+    shuttleControl: { condor: {
+      shuttleId: 'condor', ownerRoleId: 'quellon-engineer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { quellon: {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['condor'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { quellon: { damagedSystemIds: [], destroyed: false } },
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    serviceShuttleRecharges: {},
+  });
+  state.setSession({ ...useSessionStore.getState().session!, ...coordinationTiming(closed) });
+  state.setMe({ ...state.me!, assignedRoleId: 'quellon-engineer',
+    activeConsoleRoleId: 'quellon-engineer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+}
+
+it('closes a new docked cargo transfer with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(true);
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  for (const name of ['Load shuttle', 'Unload shuttle']) {
+    const button = within(cargo).getByRole('button', { name });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(CARGO_CLOSED);
+  }
+  expect(within(cargo).getByText(CARGO_CLOSED)).toBeVisible();
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain cargo transfer after the Coordination deadline passes (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry exact cargo request' });
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...coordinationTiming(true),
+  }));
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});
+
+it('closes a new service recharge with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(true);
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(RECHARGE_CLOSED);
+  expect(within(panel).getByText(RECHARGE_CLOSED)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain service recharge after the Coordination deadline passes (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands(() => { throw callableTimeout(); },
+    (payload) => rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.', 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  const retry = await within(panel).findByRole('button', { name: 'Retry exact recharge request' });
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...coordinationTiming(true),
+  }));
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
 });
