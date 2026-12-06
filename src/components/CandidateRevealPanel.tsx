@@ -7,7 +7,7 @@ import { hasEndedRole } from '../../functions/src/endedRole';
 const preparationRequirements: Record<NewEdenCandidateCode, string> = {
   N: 'Repair needs 10 materials, an Engineering Shuttle, and five different Endeavour Research Lab upgrades or science devices with four crosses each. Passage needs 5 Strytium per ship.',
   O: 'Additional in-range scout missions improve each ship’s chance on a long jump. The exact scouting total and each ship’s result stay facilitator-private.',
-  P: 'Resolve the Station’s combat requirement, then supply power from Reactor ships equal to at least 18 consoles.',
+  P: 'Resolve the Station’s combat requirement, then bring power worth at least 18 consoles from Reactor ships.',
 };
 
 function acknowledgementKey(sessionId: string, uid: string, cycle: number): string {
