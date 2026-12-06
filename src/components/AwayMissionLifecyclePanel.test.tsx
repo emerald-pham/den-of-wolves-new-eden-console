@@ -393,7 +393,7 @@ describe('the away mission names people, ships and the mission as the table does
     renderPanel();
     const panel = screen.getByRole('region', { name: 'Away mission // system D' });
     expect(within(panel).getByRole('heading', { name: 'Away mission // system D' })).toBeVisible();
-    expect(panel).toHaveTextContent('Mission Leader Dione Engineer');
+    expect(panel).toHaveTextContent('Mission Leader // Dione Engineer');
     expectNoRawValue(panel);
   }));
 
