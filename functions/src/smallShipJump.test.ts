@@ -520,3 +520,14 @@ describe('jumpSmallShip closes with the Coordination deadline (#679)', () => {
     expect(db.documents.get(movementPath)).toMatchObject({ coordinate: '5143', revision: 1 });
   });
 });
+
+// #681 round 3: the small-craft jump names the facilitator, like every other mutiny refusal.
+it('refuses a jump from a craft in mutiny until the facilitator installs a new captain, without writes', async () => {
+  const { db, callables } = seed();
+  const craft = (db.documents.get(sessionPath)!.smallShipStates as Stored).gorgoneion as Stored;
+  craft.unrest = 8;
+  craft.mutiny = { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: 'now' };
+  await expect(callables.jumpSmallShip(request(jump))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This small craft is in mutiny and stays out of use until the facilitator installs a new captain.' });
+  expect(db.writes).toEqual([]);
+});

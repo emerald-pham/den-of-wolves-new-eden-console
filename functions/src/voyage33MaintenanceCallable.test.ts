@@ -360,3 +360,17 @@ it('advances the vessel action revision of the Voyage 33-0 host ship only (#623)
   }
   expect(stored).toEqual({ aegis: 5, dione: 9 });
 });
+
+// #681 round 3: the mutiny refusal names the facilitator, like every other mutiny refusal.
+it('refuses fresh Voyage 33-0 maintenance in mutiny until the facilitator confirms a new crew captain', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.session.voyage33Maintenance = {
+    ...emptyVoyage33MaintenanceState('dione'), dockingRevision: 1, unrest: 8,
+    mutiny: { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: 'now' },
+  };
+  await expect(runVoyage33Maintenance.run(request({ ...base, requestId: 'voyage-maint-mutiny', expectedDockingRevision: 1 })))
+    .rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'Voyage 33-0 is in mutiny and stays out of use until the facilitator confirms a new crew captain.' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
