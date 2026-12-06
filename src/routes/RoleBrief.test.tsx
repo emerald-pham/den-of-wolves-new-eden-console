@@ -546,7 +546,7 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
       activeVesselIds: ['aegis', 'dione', 'refinery-124'],
       turnPhase: {
-        turn: 1, teamPhaseEndsAt: '2026-09-12T17:00:00.000Z', openAirspaceEndsAt: '2026-09-12T18:00:00.000Z',
+        turn: 1, teamPhaseEndsAt: '2099-09-12T17:00:00.000Z', openAirspaceEndsAt: '2099-09-12T18:00:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
       },
       smallShipStates: {
