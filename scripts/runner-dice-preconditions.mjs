@@ -36,3 +36,23 @@ export function fullRationsLostToStorageDamage({ damagedSystemIds, resources, ra
   const coversAfter = halved(resources.food) >= rations.food && halved(resources.water) >= rations.water;
   return coversBefore && !coversAfter;
 }
+
+const AEGIS_WINGS = { 'fighter-wing-alpha': 'aegis-alpha-wing', 'fighter-wing-bravo': 'aegis-bravo-wing' };
+
+/**
+ * PC09 fighter slots: each AEGIS fighter committed at Short Range rolls one locked
+ * server die, and a 1 or 2 destroys it. Returns every wing whose stored count is
+ * not its launch count less those low dice, so bookkeeping drift is a failure and
+ * only the dice can make a fighter-slot shortfall a miss. Empty means no drift.
+ */
+export function fighterCountDrift({ launched, stored, ranges }) {
+  const shortDice = (ranges ?? []).filter(({ range }) => range === 'short-range').flatMap(({ dice }) => dice ?? []);
+  return Object.entries(AEGIS_WINGS).flatMap(([wingId, sourceId]) => {
+    const lowShortDice = shortDice.filter((entry) => entry.sourceId === sourceId &&
+      new RegExp(`^${sourceId}-short-\\d+$`).test(entry.actionId) && entry.rolls?.[0] <= 2).length;
+    const start = launched?.[wingId]?.count;
+    const expected = start - lowShortDice;
+    const count = stored?.[wingId]?.count;
+    return count === expected ? [] : [{ wingId, launched: start, lowShortDice, expected, stored: count }];
+  });
+}
