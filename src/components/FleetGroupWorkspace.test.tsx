@@ -502,14 +502,20 @@ it('words a member\'s fleet panel, its labels and its share notice without a bar
   expect(bareGroupWords(container)).toEqual([]);
 });
 
-it('words a member\'s unavailable plot, recipients and passengers without a bare group', async () => {
+it('words a member\'s unavailable plot and passengers without a bare group', async () => {
   mocks.roster = [];
-  mocks.readNavigation.mockReset().mockRejectedValue(new Error('navigation shard unavailable'));
   try {
-    seed(); const { container } = render(<FleetGroupWorkspace />);
-    expect(await screen.findByText('Ship positions are unavailable.')).toBeVisible();
-    fireEvent.change(screen.getByLabelText('Taxi payload'), { target: { value: 'players' } });
+    seed(); const first = render(<FleetGroupWorkspace />);
+    fireEvent.change(await screen.findByLabelText('Taxi payload'), { target: { value: 'players' } });
     expect(screen.getByText('No connected passengers are travelling with you.')).toBeVisible();
+    expect(bareGroupWords(first.container)).toEqual([]);
+    first.unmount();
+
+    // The taxi and share controls need a plot, so an unavailable plot leaves its notice and the panel lines.
+    mocks.readNavigation.mockReset().mockRejectedValue(new Error('navigation shard unavailable'));
+    const { container } = render(<FleetGroupWorkspace />);
+    expect(await screen.findByText('Ship positions are unavailable.')).toBeVisible();
+    expect(screen.getByText('Ship positions are unavailable until a fresh server sample arrives.')).toBeVisible();
     expect(bareGroupWords(container)).toEqual([]);
   } finally {
     mocks.roster = [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2',
