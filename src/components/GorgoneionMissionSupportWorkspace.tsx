@@ -5,6 +5,7 @@ import type { ReadResult } from '@/lib/commandClient';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import type { NormalizedCommandError } from '@/lib/commandErrors';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 import {
   confirmGorgoneionMissionSupportProjection,
   gorgoneionMissionSupportAction,
@@ -52,6 +53,12 @@ export default function GorgoneionMissionSupportWorkspace() {
   const [bottomCardIds, setBottomCardIds] = useState<readonly string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // #679 round 13: the partition whose apply has an unknown outcome. The server replays that exact
+  // request during a pursuit emergency, so only it stays open while the fleet is paused.
+  const [unknownPartition, setUnknownPartition] = useState<Readonly<{
+    top: readonly string[]; bottom: readonly string[];
+  }> | null>(null);
+  const fleetPause = useSessionStore((state) => fleetPauseNotice(state.session));
 
   useEffect(() => {
     const updateOnline = () => setOnline(window.navigator.onLine);
@@ -81,6 +88,7 @@ export default function GorgoneionMissionSupportWorkspace() {
     setBottomCardIds([]);
     setSubmitting(false);
     setStatusMessage(null);
+    setUnknownPartition(null);
 
     if (!authorityReady || !sessionId || !uid || !hostShipId ||
         !Number.isSafeInteger(dockingRevision)) return () => { active = false; };
@@ -208,6 +216,8 @@ export default function GorgoneionMissionSupportWorkspace() {
         return;
       }
       const refusedCode = refused?.code;
+      setUnknownPartition(refused !== undefined && commandOutcomeUnknown(refused)
+        ? { top: nextTop, bottom: nextBottom } : null);
       if (refused === undefined) {
         setProjection(null);
         setTopCardIds([]);
@@ -228,6 +238,10 @@ export default function GorgoneionMissionSupportWorkspace() {
     }
   }, [commands, visibleProjection, submitting]);
 
+  const exactRetry = unknownPartition !== null &&
+    unknownPartition.top.join('\u0000') === topCardIds.join('\u0000') &&
+    unknownPartition.bottom.join('\u0000') === bottomCardIds.join('\u0000');
+
   return (
     <GorgoneionMissionSupportPanel
       projection={visibleProjection}
@@ -236,6 +250,7 @@ export default function GorgoneionMissionSupportWorkspace() {
       onPartitionChange={handlePartitionChange}
       onSubmit={handleSubmit}
       submitting={submitting}
+      fleetPause={exactRetry ? undefined : fleetPause}
       statusMessage={!authorityReady
         ? 'Deck support unavailable // a fresh active Captain session and current docking are required.'
         : statusMessage}

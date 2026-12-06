@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { dismantlingRewardFor, SHUTTLECRAFT, type ShuttleDismantlingReward } from '@/data/shuttles';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   permissionedDismantlingApplyAction,
@@ -176,6 +176,10 @@ function ProposerPanel(props: ProposerProps) {
   const [command, setCommand] = useState<DismantlingProposalCommand | null>(() =>
     readStoredProposal(props.sessionId, props.currentPlayerUid, props.craftId));
   const [replyStatus, setReplyStatus] = useState<'idle' | 'pending' | 'stale' | 'submitted' | 'applied'>('idle');
+  // #679 round 13 (R1012-N1): whether the last request outcome is unknown. A request restored after
+  // a reload has no known outcome; a reply or a confirmed refusal settles it.
+  const [requestOutcomeUnknown, setRequestOutcomeUnknown] = useState(() =>
+    readStoredProposal(props.sessionId, props.currentPlayerUid, props.craftId) !== null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const commands = useCommandClient();
@@ -189,13 +193,15 @@ function ProposerPanel(props: ProposerProps) {
   const eligibleSystems = props.targetSystems.filter((system) => !damaged.has(system.id));
   // #679 rounds 10-12: the server refuses a new request and its apply, for every craft, while a
   // pursuit emergency holds the fleet, so both close with the server's line beside them. The exact
-  // retry of a request already sent stays open, as the server replays it before it checks the pause.
+  // retry of a request whose outcome is unknown stays open, as the server replays it before it checks
+  // the pause; after a reply or a confirmed refusal it closes (round 13).
   const session = useSessionStore((state) => state.session);
   const fleetPause = fleetPauseNotice(session);
   const disabledBeforePause = !props.canAct || props.connection !== 'live' || !targetShipId ||
     eligibleSystems.length === 0 || busy;
   const disabled = disabledBeforePause || fleetPause !== undefined;
-  const requestDisabled = command ? disabledBeforePause : disabled;
+  // Only a request whose last outcome is unknown keeps its exact retry open during the pause.
+  const requestDisabled = command && requestOutcomeUnknown ? disabledBeforePause : disabled;
   const copy = dismantlingCopy(props.craftId);
   // #645: the proposer reads the target console by its printed name, never its id.
   const consoleName = (consoleId: string) =>
@@ -239,9 +245,11 @@ function ProposerPanel(props: ProposerProps) {
       const outcome = await commands.send(permissionedDismantlingProposeAction(selectedCommand));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
+        setRequestOutcomeUnknown(commandOutcomeUnknown(outcome.error));
         setFeedback(outcome.error.message);
         return;
       }
+      setRequestOutcomeUnknown(false);
       const result = outcome.reply;
       if (result.status === 'stale') {
         setReplyStatus('stale');
@@ -251,6 +259,8 @@ function ProposerPanel(props: ProposerProps) {
         setFeedback(`Request sent at target revision ${result.targetRevision}; waiting for the ${vesselName(selectedCommand.targetShipId)} player.`);
       }
     } catch (error) {
+      // The client refused to build the request, so nothing was sent.
+      setRequestOutcomeUnknown(false);
       setFeedback(errorMessage(error));
     } finally {
       setBusy(false);
@@ -386,12 +396,15 @@ function TargetPanel(props: TargetProps) {
     props.sessionId, props.targetShipId, canAct && connection === 'live',
   );
   const [consentId, setConsentId] = useState<string | null>(null);
+  // #679 round 13 (R1012-N1): whether the last consent outcome is unknown.
+  const [consentOutcomeUnknown, setConsentOutcomeUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const commands = useCommandClient();
 
   useEffect(() => {
     setConsentId(null);
+    setConsentOutcomeUnknown(false);
     setFeedback(null);
   }, [inbox?.proposalId]);
   const ownRequest = Boolean(inbox && props.currentPlayerUid && inbox.proposerUid === props.currentPlayerUid);
@@ -401,10 +414,11 @@ function TargetPanel(props: TargetProps) {
   const consoleName = (consoleId: string) => shipSystemName(props.targetShipId, consoleId);
   // #679 rounds 10-12: the server refuses consent, for every craft, while a pursuit emergency holds
   // the fleet, so Grant closes with the server's line; declining stays open, as the server allows it.
-  // The exact retry of a consent already sent stays open, as the server replays it before the pause.
+  // The exact retry of a consent whose outcome is unknown stays open, as the server replays it
+  // before the pause; after a confirmed refusal it closes (round 13).
   const session = useSessionStore((state) => state.session);
   const consentPause = inbox ? fleetPauseNotice(session) : undefined;
-  const grantPaused = consentPause !== undefined && !consentId;
+  const grantPaused = consentPause !== undefined && !(consentId && consentOutcomeUnknown);
 
   async function grantConsent(): Promise<void> {
     if (!inbox || inbox.status !== 'pending' || !canAct || grantPaused || busy) return;
@@ -414,9 +428,15 @@ function TargetPanel(props: TargetProps) {
     setFeedback(null);
     try {
       const outcome = await commands.send(permissionedDismantlingConsentAction({ inbox, consentId: stableConsentId }));
-      if (outcome.kind === 'error') setFeedback(outcome.error.message);
-      else if (outcome.kind === 'reply') setFeedback('Consent recorded // the original proposer may apply this exact request.');
+      if (outcome.kind === 'error') {
+        setConsentOutcomeUnknown(commandOutcomeUnknown(outcome.error));
+        setFeedback(outcome.error.message);
+      } else if (outcome.kind === 'reply') {
+        setConsentOutcomeUnknown(false);
+        setFeedback('Consent recorded // the original proposer may apply this exact request.');
+      }
     } catch (reason) {
+      setConsentOutcomeUnknown(false);
       setFeedback(errorMessage(reason));
     } finally {
       setBusy(false);

@@ -11,6 +11,7 @@ import { isExtraShipStateMapValid } from './extraShipAdmission';
 import { isSmallShipInMutiny, parseSmallShipState, type SmallShipId, type SmallShipState } from './smallShip';
 import { shipDamage } from './shipDamage';
 import { openAirspaceDeadlinePassed, turnPhaseState } from './turnZero';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { requireSignedInUid } from './actor';
@@ -556,6 +557,9 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
             },
             preconditions: () => {
               dependencies.requireSmallShipMode(session, parsed.smallShipId);
+              // #679 round 13: a small-craft jump is an ordinary charged jump, not the offered
+              // emergency jump, so it pauses with the fleet; a replay skips this.
+              requirePursuitEmergencyWindowAbsent(session);
               const turn = coordinationTurn(session, operationTime);
               const state = smallShipState(session, parsed.smallShipId);
               const hostShipId = requireActiveHost(session, state, parsed.hostShipId);

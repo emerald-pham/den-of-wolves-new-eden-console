@@ -24,6 +24,7 @@ vi.mock('@/lib/firestore', async (importOriginal) => {
 
 import { wolfAgentDetectorTestAction } from '@/lib/wolfAgentDetectorService';
 import EndeavourResearchPanel from './EndeavourResearchPanel';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 // The in-memory server answers each callable the panels send through the command module.
 let transport: InMemoryCommandTransport;
@@ -304,6 +305,81 @@ it('offers the finished detector to the current Scientist and submits a selected
   await waitFor(() => expect(mocks.runDetector).toHaveBeenCalledWith({
     sessionId: 's1', requestId: 'request-1', expectedCycle: 3, expectedRevision: 2, targetUid: 'target',
   }));
+});
+
+// #679 round 13: the server now pauses the Wolf Agent Detector test for a pursuit emergency, so the
+// console closes the test with the server's line beside it and sends nothing.
+it('closes the detector test with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({
+    ...workspace,
+    tracks: [...workspace.tracks, {
+      trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 4,
+      totalBoxes: 4, currentMaterialCost: null, complete: true,
+    }],
+    progress: { ...workspace.progress, 'wolf-agent-detector': 4 },
+    scienceDevices: {
+      revision: 1, ecmBuilt: false, detectorBuilt: true, ecmUsed: false, shepherdMaterials: 20,
+      buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': 10 },
+    },
+  });
+  mocks.detectorState.mockImplementation((_sessionId, _uid, onState) => {
+    onState({ cycle: 3, revision: 2, testsUsed: 1 });
+    return vi.fn();
+  });
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(3) });
+
+  render(wrap(<EndeavourResearchPanel control={control} />));
+
+  const detector = await screen.findByRole('region', { name: 'Wolf Agent Detector' });
+  expect(within(detector).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  const test = within(detector).getByRole('button', { name: 'Run detector test' });
+  expect(test).toBeDisabled();
+  expect(test).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  await user.click(test);
+  expect(mocks.runDetector).not.toHaveBeenCalled();
+});
+
+// #679 round 13: an uncertain detector test keeps its request id, and the server replays that exact
+// request during the pause, so the same test of the same player stays open.
+it('keeps the exact retry of an uncertain detector test open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({
+    ...workspace,
+    tracks: [...workspace.tracks, {
+      trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 4,
+      totalBoxes: 4, currentMaterialCost: null, complete: true,
+    }],
+    progress: { ...workspace.progress, 'wolf-agent-detector': 4 },
+    scienceDevices: {
+      revision: 1, ecmBuilt: false, detectorBuilt: true, ecmUsed: false, shepherdMaterials: 20,
+      buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': 10 },
+    },
+  });
+  mocks.detectorState.mockImplementation((_sessionId, _uid, onState) => {
+    onState({ cycle: 3, revision: 2, testsUsed: 1 });
+    return vi.fn();
+  });
+  const replay = mocks.runDetector.getMockImplementation()!;
+  mocks.runDetector.mockImplementationOnce(async () => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+  });
+
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const detector = await screen.findByRole('region', { name: 'Wolf Agent Detector' });
+  await user.selectOptions(within(detector).getByLabelText('Player to test'), 'target');
+  await user.click(within(detector).getByRole('button', { name: 'Run detector test' }));
+  await within(detector).findByRole('alert');
+
+  const session = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(3) }));
+  mocks.runDetector.mockImplementation(async (payload: Payload) => ({ ...(await replay(payload)), status: 'replayed' }));
+  const test = within(detector).getByRole('button', { name: 'Run detector test' });
+  expect(test).toBeEnabled();
+  await user.click(test);
+  await waitFor(() => expect(mocks.runDetector).toHaveBeenCalledTimes(2));
+  expect(mocks.runDetector.mock.calls[1]?.[0]).toEqual(mocks.runDetector.mock.calls[0]?.[0]);
 });
 
 it('keeps detector testing unavailable until the Scientist has built it', async () => {

@@ -45,6 +45,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('node:crypto', () => ({ randomInt: vi.fn(() => 5) }));
 
 import { resolveWolfAttackAftermath } from './wolfAttackAftermathCallable';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 const request = (data: Fields, uid = 'doctor-uid') => ({ data, auth: { uid } }) as CallableRequest<Fields>;
 const put = (path: string, value: Fields) => mock.documents.set(path, { ...value });
@@ -756,4 +757,14 @@ it('advances the vessel action revision of the salvage host only (#623)', async 
     status: 'committed', materialsGained: 3,
   });
   expect(mock.documents.get('sessions/s-1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
+
+// #679 round 13: the aftermath is a crew action that does not resolve a pursuit emergency, and a
+// pickup stays collectible after the cycle advances, so it pauses with the fleet after the
+// actor check and the exact replay.
+pursuitEmergencyPauseCases({
+  name: 'Wolf attack aftermath', mock, sessionPath: 'sessions/s-1',
+  run: (data, uid) => resolveWolfAttackAftermath.run(request(data, uid)),
+  command: { sessionId: 's-1', attackId: 'attack-7', requestId: 'doctor-7', action: 'doctor', selectedShipIds: ['aegis'] },
+  wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

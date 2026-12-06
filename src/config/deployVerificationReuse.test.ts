@@ -46,6 +46,8 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Run actions/setup-java@v5', 'skipped'],
   ['Run npm ci --prefix functions --prefer-offline --no-audit', 'success'],
   ['Lint', 'success'],
+  // #617 added this gate after #499's run; a run of the current workflow reports it.
+  ['Lint scripts', 'success'],
   ['Unit tests', 'success'],
   ['Install Playwright Chromium for proof-tool browser smoke', 'skipped'],
   ['Functions tests', 'skipped'],
@@ -270,6 +272,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
       ['Console notices rendered check', HOSTING_GATES],
       ['Unit tests', HOSTING_GATES],
       ['Lint', HOSTING_GATES],
+      ['Lint scripts', HOSTING_GATES],
       ['Render-performance baselines', { ...HOSTING_GATES, render: true }],
       ['Functions tests', { ...HOSTING_GATES, targets: 'hosting,functions' }],
       ['PC10.1 native emulator proofs', { ...HOSTING_GATES, targets: 'hosting,functions' }],
@@ -281,6 +284,16 @@ describe('Deploy reuse of a passed pull request verification', () => {
       }, { gates });
       expect(decision.reuse, step).toBe(false);
       expect(decision.reason, step).toContain(step);
+    }
+  });
+
+  it('does not reuse a run of the workflow from before the Lint scripts gate, which never reported it', () => {
+    for (const gates of [HOSTING_GATES, { ...HOSTING_GATES, targets: '' }]) {
+      const decision = decide((scenario) => {
+        scenario.jobs[CI_RUN] = [verifyJob(PR_VERIFY_STEPS.filter(([step]) => step !== 'Lint scripts'))];
+      }, { gates });
+      expect(decision.reuse).toBe(false);
+      expect(decision.reason).toContain('Lint scripts');
     }
   });
 

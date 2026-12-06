@@ -41,6 +41,15 @@ export interface SameTableTradePanelProps {
   /** Pending offers sent by the current player. */
   readonly outgoingOffers: readonly SameTableOutgoingTradeOffer[];
   readonly disabledReason?: string | null;
+  /**
+   * #679 round 13: the server's line while a pursuit emergency holds the fleet. It closes sending
+   * and accepting, except the exact retry of a request whose outcome is unknown.
+   */
+  readonly pauseReason?: string | null;
+  /** Whether an offer with an unknown outcome keeps sending open for its exact retry. */
+  readonly sendOpenDuringPause?: boolean;
+  /** The incoming offer whose acceptance has an unknown outcome, which stays open for its retry. */
+  readonly acceptOpenOfferId?: string | null;
   readonly isSubmitting?: boolean;
   readonly pendingOfferId?: string | null;
   readonly statusMessage?: string | null;
@@ -114,6 +123,9 @@ export function SameTableTradePanel({
   incomingOffers,
   outgoingOffers,
   disabledReason,
+  pauseReason = null,
+  sendOpenDuringPause = false,
+  acceptOpenOfferId = null,
   isSubmitting = false,
   pendingOfferId = null,
   statusMessage,
@@ -128,13 +140,16 @@ export function SameTableTradePanel({
   const disabled = Boolean(disabledReason) || isSubmitting;
   const recipientAvailable = counterparties.some((participant) => participant.id === recipientId);
   const amounts = parseDraftAmounts(draft, balances);
-  const canSend = !disabled && recipientAvailable && amounts !== null;
+  const sendPaused = Boolean(pauseReason) && !sendOpenDuringPause;
+  const acceptPaused = (offerId: string) => Boolean(pauseReason) && offerId !== acceptOpenOfferId;
+  const canSend = !disabled && !sendPaused && recipientAvailable && amounts !== null;
   const visibleStatus = statusMessage?.trim() ?? '';
   const visibleError = errorMessage?.trim() || draftError;
 
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const exactAmounts = parseDraftAmounts(draft, balances);
+    if (sendPaused) return;
     if (disabled || !recipientAvailable || exactAmounts === null) {
       setDraftError('Choose a listed recipient and enter positive whole amounts within your held counts.');
       return;
@@ -175,6 +190,7 @@ export function SameTableTradePanel({
       {disabledReason && (
         <p className="same-table-trade__notice" role="status">{disabledReason}</p>
       )}
+      {pauseReason && <p className="same-table-trade__notice" id={`${id}-pause`} role="note">{pauseReason}</p>}
       {visibleError && <p className="same-table-trade__notice same-table-trade__error" role="alert">{visibleError}</p>}
       {visibleStatus && <p className="same-table-trade__notice" role="status">{visibleStatus}</p>}
 
@@ -231,7 +247,8 @@ export function SameTableTradePanel({
         </fieldset>
 
         <p className="same-table-trade__help decision-guidance" id={`${id}-send-help`}>The recipient acts next: they review and accept this exact offer. No held counts change when you send it.</p>
-        <button className="cic-action-button same-table-trade__send" type="submit" disabled={!canSend} aria-describedby={`${id}-send-help`}>
+        <button className="cic-action-button same-table-trade__send" type="submit" disabled={!canSend}
+          aria-describedby={`${id}-send-help${sendPaused ? ` ${id}-pause` : ''}`}>
           {isSubmitting ? 'Sending offer…' : 'Send exact offer'}
         </button>
       </form>
@@ -252,9 +269,9 @@ export function SameTableTradePanel({
                 <button
                   className="cic-action-button same-table-trade__accept"
                   type="button"
-                  disabled={disabled || pendingOfferId !== null}
+                  disabled={disabled || pendingOfferId !== null || acceptPaused(offer.id)}
                   aria-label={`Accept exact offer from ${offer.participantName}`}
-                  aria-describedby={`${id}-accept-help`}
+                  aria-describedby={`${id}-accept-help${acceptPaused(offer.id) ? ` ${id}-pause` : ''}`}
                   onClick={() => onAcceptOffer(offer.id)}
                 >
                   {pendingOfferId === offer.id ? 'Accepting…' : 'Accept exact offer'}

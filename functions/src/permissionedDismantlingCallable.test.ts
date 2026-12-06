@@ -1411,3 +1411,21 @@ describe('engineering dismantling pauses with the fleet for a pursuit emergency 
     expect(store.records.get(paths().inbox)).toMatchObject({ status: 'declined' });
   });
 });
+
+// #679 round 13 (R1012-N2): revoking a consent only withdraws a request, so it stays open during a
+// pursuit emergency pause, as declining does.
+it('lets the consenting target player revoke a consent while a pursuit emergency holds the fleet (#679)', async () => {
+  const store = seededStore();
+  const callables = createPermissionedDismantlingCallables(dependencies(store));
+  await callables.proposePermissionedDismantling(proposeRequest());
+  await callables.consentToPermissionedDismantling(consentRequest());
+  store.records.get(paths().session)!.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-30T16:59:00.000Z',
+  };
+
+  await expect(callables.revokePermissionedDismantlingConsent(request('target-player', {
+    sessionId: SESSION_ID, proposalId: PROPOSAL_ID, consentId: CONSENT_ID,
+  }))).resolves.toMatchObject({ status: 'revoked', proposalId: PROPOSAL_ID, consentId: CONSENT_ID });
+  expect(store.records.get(paths().consent)).toMatchObject({ status: 'revoked' });
+  expect(store.records.get(paths().inbox)).toMatchObject({ status: 'revoked' });
+});

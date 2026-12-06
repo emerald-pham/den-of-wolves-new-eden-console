@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { requireNonterminalSessionPhase } from './requestGuards';
 import { createSameTableTradeCallables } from './sameTableTradeCallable';
 import { injectedFirestore } from './testing/requests';
+import { PURSUIT_EMERGENCY_AWAITING_LINE, PURSUIT_EMERGENCY_OFFERED_LINE } from './testing/pursuitEmergencyPauseCases';
 
 const SESSION_ID = 'session-1';
 const OFFER_ID = '6be84b81-8765-4a7c-b341-61b96ff31907';
@@ -654,5 +655,89 @@ describe('same-table trade at a ship whose fleet actions closed (#580)', () => {
     });
     expect(store.records.get(paths().senderInventory)).toEqual(beforeSender);
     expect(store.committedWrites).toHaveLength(0);
+  });
+});
+
+// #679 round 13: a same-table trade is a crew action, neither the emergency jump nor a withdrawal,
+// so it pauses with the fleet for a pursuit emergency. The actor checks and the exact replay of an
+// offer or acceptance committed before the pause still come first, and nothing is written.
+describe('same-table trade pauses with the fleet for a pursuit emergency (#679)', () => {
+  function openWindow(store: FakeStore, status: 'awaiting-gm-decision' | 'offered'): void {
+    store.records.get(paths().session)!.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 4, openedAt: '2026-09-30T16:59:00.000Z',
+    };
+  }
+
+  it('refuses a new offer while the facilitator decides, with the pause line, writing nothing', async () => {
+    const store = seededStore();
+    openWindow(store, 'awaiting-gm-decision');
+    const callables = createSameTableTradeCallables(dependencies(store));
+
+    await expect(callables.createSameTableTradeOffer(createRequest())).rejects.toMatchObject({
+      code: 'failed-precondition', message: PURSUIT_EMERGENCY_AWAITING_LINE,
+    });
+    expect(store.records.has(paths().offer)).toBe(false);
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('refuses to accept a pending offer once an emergency jump is offered, changing no inventory', async () => {
+    const store = seededStore();
+    const callables = createSameTableTradeCallables(dependencies(store));
+    await callables.createSameTableTradeOffer(createRequest());
+    store.committedWrites.length = 0;
+    const beforeSender = structuredClone(store.records.get(paths().senderInventory));
+    const beforeRecipient = structuredClone(store.records.get(paths().recipientInventory));
+    openWindow(store, 'offered');
+
+    await expect(callables.acceptSameTableTradeOffer(acceptRequest())).rejects.toMatchObject({
+      code: 'failed-precondition', message: PURSUIT_EMERGENCY_OFFERED_LINE,
+    });
+    expect(store.records.get(paths().senderInventory)).toEqual(beforeSender);
+    expect(store.records.get(paths().recipientInventory)).toEqual(beforeRecipient);
+    expect(store.records.get(paths().offer)).toMatchObject({ status: 'pending' });
+    expect(store.records.has(paths().receipt)).toBe(false);
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('still refuses the wrong recipient as the wrong actor during the pause', async () => {
+    const store = seededStore();
+    const callables = createSameTableTradeCallables(dependencies(store));
+    await callables.createSameTableTradeOffer(createRequest());
+    store.committedWrites.length = 0;
+    openWindow(store, 'awaiting-gm-decision');
+
+    await expect(callables.acceptSameTableTradeOffer(acceptRequest('sender'))).rejects.toMatchObject({
+      code: 'permission-denied',
+    });
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('still replays an offer and an acceptance committed before the pause', async () => {
+    const store = seededStore();
+    const callables = createSameTableTradeCallables(dependencies(store));
+    const offered = await callables.createSameTableTradeOffer(createRequest());
+    const accepted = await callables.acceptSameTableTradeOffer(acceptRequest());
+    store.committedWrites.length = 0;
+    openWindow(store, 'awaiting-gm-decision');
+
+    await expect(callables.createSameTableTradeOffer(createRequest())).resolves.toMatchObject({
+      status: 'replayed', offer: { id: OFFER_ID },
+    });
+    expect(offered.status).toBe('created');
+    await expect(callables.acceptSameTableTradeOffer(acceptRequest())).resolves.toMatchObject({
+      status: 'replayed', offerId: OFFER_ID, receipt: accepted.receipt,
+    });
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('commits a new offer and its acceptance again once the window closes, reading before writing', async () => {
+    const store = seededStore();
+    openWindow(store, 'awaiting-gm-decision');
+    delete store.records.get(paths().session)!.pursuitEmergencyWindow;
+    const callables = createSameTableTradeCallables(dependencies(store));
+
+    await expect(callables.createSameTableTradeOffer(createRequest())).resolves.toMatchObject({ status: 'created' });
+    await expect(callables.acceptSameTableTradeOffer(acceptRequest())).resolves.toMatchObject({ status: 'committed' });
+    expect(store.transactionCount).toBe(2);
   });
 });
