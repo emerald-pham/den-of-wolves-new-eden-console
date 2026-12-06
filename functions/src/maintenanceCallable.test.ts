@@ -5363,9 +5363,9 @@ it('refuses a player maintenance start during a Coordination Wolf attack that st
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-wolf-attack' }))).rejects.toMatchObject({
     code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
   });
+  // runMaintenance draws its fixed server inputs before the transaction, so no write is the proof.
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
-  expect(mock.randomInt).not.toHaveBeenCalled();
 });
 
 it.each([
