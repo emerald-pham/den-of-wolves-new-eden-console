@@ -295,16 +295,30 @@ export function isTurnPhaseTimerActive(phase: TurnPhase | undefined, now = Date.
 }
 
 /**
- * #679: whether the open-airspace (Coordination) deadline has passed on the
- * server clock. The stored airspace stays lifted after it until the cycle
- * advances, so a timed action compares this as well as the state. A held
- * timer has not passed it: the deadline moves on resume, and the hold keeps
- * the time left (none left counts as passed). A malformed deadline has passed
- * (fail closed).
+ * #679: whether a window's deadline has passed on the server clock: the Team
+ * window ('restricted') closes at teamPhaseEndsAt, the open airspace ('open')
+ * at openAirspaceEndsAt. The stored airspace can outlast either deadline (it
+ * stays restricted until something lifts it, a Coordination Wolf attack locks
+ * it restricted, and it stays lifted until the cycle advances), so a timed
+ * action compares this as well as the state. A held timer has not passed the
+ * window it holds: that deadline moves on resume, and the hold keeps the time
+ * left (none left counts as passed). A hold in the open window means the Team
+ * window had already closed. A malformed deadline has passed (fail closed).
  */
-export function openAirspaceDeadlinePassed(phase: TurnPhase, now: number): boolean {
+export function phaseWindowDeadlinePassed(phase: TurnPhase, window: AirspaceWindow, now: number): boolean {
   if (phase.timerPause) {
-    return phase.timerPause.window === 'open' && phase.timerPause.remainingMs <= 0;
+    if (phase.timerPause.window === window) return phase.timerPause.remainingMs <= 0;
+    return window === 'restricted';
   }
-  return !(now < Date.parse(phase.openAirspaceEndsAt));
+  return !(now < Date.parse(window === 'restricted' ? phase.teamPhaseEndsAt : phase.openAirspaceEndsAt));
+}
+
+/** #679: the open-airspace (Coordination) deadline, as phaseWindowDeadlinePassed decides it. */
+export function openAirspaceDeadlinePassed(phase: TurnPhase, now: number): boolean {
+  return phaseWindowDeadlinePassed(phase, 'open', now);
+}
+
+/** #679: the Team deadline, as phaseWindowDeadlinePassed decides it, holds included. */
+export function teamPhaseDeadlinePassed(phase: TurnPhase, now: number): boolean {
+  return phaseWindowDeadlinePassed(phase, 'restricted', now);
 }
