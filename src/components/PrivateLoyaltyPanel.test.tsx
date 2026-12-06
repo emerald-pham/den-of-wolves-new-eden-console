@@ -494,6 +494,24 @@ it.each([
   expect(document.body).not.toHaveTextContent('agent-uid-7');
 });
 
+// Review 645 (0.5.99) N5: one printed role name carries the card's own "//" separator ("Capybara Captain // base
+// small ship"); a re-role now puts it on the card unprompted, so the card line uses the separator once.
+it('names a role whose printed name holds the separator with the separator once on the Cult card', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-cult', suspicion: 15 });
+  useSessionStore.getState().setWolfCultIntelligence({
+    sessionId: 's1', recipientUid: 'u2', revision: 1,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964',
+    agentUid: 'agent-uid-7', agentDisplayName: 'Bea', agentRoleId: 'capybara-small-captain',
+    codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+  });
+
+  render(<PrivateLoyaltyPanel />);
+
+  const card = screen.getByRole('region', { name: /wolf cult intelligence/i });
+  expect(within(card).getByText('Other Wolf agent // Bea (Capybara Captain, base small ship)', { exact: true }))
+    .toBeInTheDocument();
+});
+
 it('renders no panel before the entitled secret hydrates', () => {
   render(<PrivateLoyaltyPanel />);
   expect(screen.queryByRole('region', { name: /private loyalty card/i })).not.toBeInTheDocument();
