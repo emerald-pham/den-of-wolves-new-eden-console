@@ -484,7 +484,7 @@ it('closes a fighter build when Team time ends on the server-time floor, before 
   endTeamTimeOnTheServerFloor();
   const alpha = renderWingCard();
   expect(within(alpha).getByRole('button', { name: /build 1 fighter/i })).toBeDisabled();
-  expect(within(alpha).getByText('Build unavailable // Team time ended; fighter builds are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.')).toBeVisible();
+  expect(within(alpha).getByText('Build unavailable // Team Time ended; fighter builds are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.')).toBeVisible();
 });
 
 it('closes the fighter-wing exchange when Team time ends on the server-time floor (#617)', () => {
@@ -492,5 +492,14 @@ it('closes the fighter-wing exchange when Team time ends on the server-time floo
   endTeamTimeOnTheServerFloor();
   const panel = renderExchange();
   expect(within(panel).getByRole('button', { name: 'Move 1 fighter from Alpha to Bravo' })).toBeDisabled();
-  expect(within(panel).getByText('Exchange unavailable // Team time ended; fighter-wing exchanges are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.')).toBeVisible();
+  expect(within(panel).getByText('Exchange unavailable // Team Time ended; fighter-wing exchanges are only available during Team Phase. Next actor // Wing Commander waits for the next cycle.')).toBeVisible();
+});
+
+// #617 round 5 (review C-S2): a facilitator's build keeps its timing after Team Time ends.
+it('keeps the facilitator\'s fighter build open after Team Time ends (#617)', () => {
+  stageWingConstruction();
+  endTeamTimeOnTheServerFloor();
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, role: 'gm' }));
+  const alpha = renderWingCard();
+  expect(within(alpha).getByRole('button', { name: /build 1 fighter/i })).toBeEnabled();
 });

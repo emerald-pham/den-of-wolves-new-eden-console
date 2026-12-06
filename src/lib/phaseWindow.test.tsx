@@ -48,7 +48,7 @@ it('says which window closed and what the player can do next', () => {
   expect(phaseWindowClosedNotice('open', 'Jumps are'))
     .toBe('Coordination window closed // Jumps are only available during Coordination Phase. Wait for the next cycle.');
   expect(phaseWindowClosedNotice('restricted', 'Maintenance is'))
-    .toBe('Team time ended // Maintenance is only available during Team Phase. Wait for the next cycle.');
+    .toBe('Team Time ended // Maintenance is only available during Team Phase. Wait for the next cycle.');
 });
 
 describe('usePhaseWindowClosed', () => {

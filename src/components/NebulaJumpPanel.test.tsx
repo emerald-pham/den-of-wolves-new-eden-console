@@ -215,7 +215,10 @@ it('closes the long jump with the Coordination window on the server-time floor a
     },
   } as GameSession);
   render(<NebulaJumpPanel />);
-  expect(await screen.findByRole('button', { name: /attempt aegis long jump/i })).toBeDisabled();
+  const attempt = await screen.findByRole('button', { name: /attempt aegis long jump/i });
+  expect(attempt).toBeDisabled();
   expect(screen.getByText('Coordination window closed // Long jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+  // #617 round 5 (review C-N5): the notice describes the control it closes.
+  expect(attempt).toHaveAccessibleDescription('Coordination window closed // Long jumps are only available during Coordination Phase. Wait for the next cycle.');
   expect(attempts()).toEqual([]);
 });

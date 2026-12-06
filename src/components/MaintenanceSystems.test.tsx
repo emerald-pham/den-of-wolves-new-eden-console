@@ -909,8 +909,11 @@ it('closes the maintenance steps when Team time ends on the server-time floor du
     maintenanceCycles: { aegis: { step: 1, revision: 1, turn: 1, results: {}, charges: [], refuelled: [] } },
   }) });
   render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
-  expect(screen.getByRole('button', { name: 'Check storage' })).toBeDisabled();
-  expect(screen.getByText('Team time ended // Maintenance is only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  const check = screen.getByRole('button', { name: 'Check storage' });
+  expect(check).toBeDisabled();
+  expect(screen.getByText('Team Time ended // Maintenance is only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  // #617 round 5 (review C-N5): the notice describes the control it closes.
+  expect(check).toHaveAccessibleDescription('Team Time ended // Maintenance is only available during Team Phase. Wait for the next cycle.');
 });
 
 it('closes the Dione VIP draw when Team time ends on the server-time floor during a Wolf attack (#617)', async () => {
@@ -919,6 +922,28 @@ it('closes the Dione VIP draw when Team time ends on the server-time floor durin
     maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
   }) });
   render(<DioneVipCards shipId="dione" cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }} damaged={false} />);
-  expect(await screen.findByRole('button', { name: 'Draw private VIP card' })).toBeDisabled();
-  expect(screen.getByText('Team time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  const draw = await screen.findByRole('button', { name: 'Draw private VIP card' });
+  expect(draw).toBeDisabled();
+  expect(screen.getByText('Team Time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  // #617 round 5 (review C-N5): the notice describes the control it closes.
+  expect(draw).toHaveAccessibleDescription('Team Time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.');
+});
+
+// #617 round 5 (review C-S2): facilitator corrections keep their timing after Team Time ends.
+it('keeps the facilitator\'s maintenance step open after Team Time ends (#617)', () => {
+  useSessionStore.setState({ me: { ...me, role: 'gm' }, session: coordinationWolfAttackSession({
+    maintenanceCycles: { aegis: { step: 1, revision: 1, turn: 1, results: {}, charges: [], refuelled: [] } },
+  }) });
+  render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
+  expect(screen.getByRole('button', { name: 'Check storage' })).toBeEnabled();
+  expect(screen.queryByText(/Team Time ended/)).not.toBeInTheDocument();
+});
+
+it('keeps the facilitator\'s Dione VIP draw open after Team Time ends (#617)', async () => {
+  useSessionStore.setState({ me: { ...me, role: 'gm' }, session: coordinationWolfAttackSession({
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
+    maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+  }) });
+  render(<DioneVipCards shipId="dione" cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }} damaged={false} />);
+  expect(await screen.findByRole('button', { name: 'Draw private VIP card' })).toBeEnabled();
 });
