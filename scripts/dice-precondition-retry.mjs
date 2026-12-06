@@ -19,7 +19,7 @@
 // child wrote in this attempt makes the attempt a precondition miss.
 
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /** Thrown by an attempt whose server dice did not meet the precondition its later claims need. */
@@ -78,6 +78,7 @@ export async function retryOnDicePreconditionMiss({ label, maxAttempts, attempt,
 /** The environment a parent gives each fresh-process attempt. */
 export const ATTEMPT_ENV = 'DICE_PRECONDITION_ATTEMPT';
 export const MISS_PATH_ENV = 'DICE_PRECONDITION_MISS_PATH';
+export const FAILURE_PATH_ENV = 'DICE_PRECONDITION_FAILURE_PATH';
 
 /** This process's attempt number when a fresh-process parent started it, else null. */
 export const freshProcessAttempt = (env = process.env) => (env[MISS_PATH_ENV] ? Number(env[ATTEMPT_ENV]) : null);
@@ -88,6 +89,11 @@ export const freshProcessAttempt = (env = process.env) => (env[MISS_PATH_ENV] ? 
  * named a file, so a failed claim stays a failure.
  */
 export async function recordDicePreconditionMiss(error, env = process.env) {
+  if (!isDicePreconditionMiss(error) && env[FAILURE_PATH_ENV]) {
+    // Not a miss: leave the parent this attempt's own failure message for its attempt log.
+    await writeFile(env[FAILURE_PATH_ENV], `${JSON.stringify({ message: String(error?.message ?? error) }, null, 2)}\n`)
+      .catch(() => {});
+  }
   if (!isDicePreconditionMiss(error) || !env[MISS_PATH_ENV]) return false;
   await writeFile(env[MISS_PATH_ENV], `${JSON.stringify({ precondition: error.precondition, dice: error.dice }, null, 2)}\n`);
   return true;
@@ -111,14 +117,25 @@ export async function retryInFreshProcesses({ label, maxAttempts, directory, run
       label, maxAttempts,
       attempt: async (attempt) => {
         const missPath = join(directory, `dice-precondition-miss.attempt-${attempt}.json`);
+        const failurePath = join(directory, `dice-precondition-failure.attempt-${attempt}.json`);
         await rm(missPath, { force: true });
+        await rm(failurePath, { force: true });
         try {
-          await run({ attempt, env: { [ATTEMPT_ENV]: String(attempt), [MISS_PATH_ENV]: missPath } });
+          await run({ attempt, env: { [ATTEMPT_ENV]: String(attempt), [MISS_PATH_ENV]: missPath,
+            [FAILURE_PATH_ENV]: failurePath } });
         } catch (error) {
           let miss;
-          try { miss = JSON.parse(await readFile(missPath, 'utf8')); } catch { throw error; }
+          try { miss = JSON.parse(await readFile(missPath, 'utf8')); } catch {
+            const failure = await readFile(failurePath, 'utf8').then(JSON.parse, () => null);
+            await rm(failurePath, { force: true });
+            if (!failure?.message) throw error;
+            throw Object.assign(new Error(`${error.message} The child failed: ${failure.message}`, { cause: error }),
+              error.code ? { code: error.code } : {});
+          }
+          await supersedeAttemptArtifacts({ directory, attempt });
           throw new DicePreconditionMiss(miss.precondition, miss.dice);
         }
+        await rm(failurePath, { force: true });
         const recorded = await readFile(missPath, 'utf8').then(() => true, () => false);
         if (recorded) throw new Error(`${label}: attempt ${attempt} recorded a dice precondition miss but exited 0.`);
       },
@@ -131,6 +148,26 @@ export async function retryInFreshProcesses({ label, maxAttempts, directory, run
     await summarise(error.code === 'DICE_PRECONDITION_NEVER_MET' ? 'precondition never met' : 'failed', error.attempts ?? []);
     throw error;
   }
+}
+
+/** The files a failed attempt leaves that would read as a failure beside a later pass. */
+export const isAttemptFailureArtifact = (name) => /^failure([-.]|$)/.test(name) || name.endsWith('.blocked.json') ||
+  name.endsWith('.failure.json') || name.endsWith('.private-state.json') || name.endsWith('.precondition-not-met.json') ||
+  /^dice-precondition-miss\.attempt-\d+\.json$/.test(name);
+
+/**
+ * Moves a missed attempt's failure files out of the evidence directory into
+ * `attempt-N-precondition-not-met/`, so a later passing attempt's evidence never
+ * sits beside a stale failure. Returns that folder, or null when nothing moved.
+ */
+export async function supersedeAttemptArtifacts({ directory, attempt, isArtifact = isAttemptFailureArtifact }) {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const names = entries.filter((entry) => entry.isFile() && isArtifact(entry.name)).map(({ name }) => name);
+  if (!names.length) return null;
+  const folder = join(directory, `attempt-${attempt}-precondition-not-met`);
+  await mkdir(folder, { recursive: true });
+  for (const name of names) await rename(join(directory, name), join(folder, name));
+  return folder;
 }
 
 /** Runs this script again as a child with `env` added; resolves on exit 0, else rejects. */
