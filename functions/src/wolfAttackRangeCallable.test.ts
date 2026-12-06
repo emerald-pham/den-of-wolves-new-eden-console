@@ -4724,3 +4724,74 @@ it('goes on past a support-only range once the server opened the seat of the ope
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'boarding' });
 });
+
+// #645 (0.5.99, 645-WC-A1 reading (c)): when the Wolf agent the Cult leader's card names dies as the Fighter Ace,
+// they await a re-role and hold no role, so the card's role becomes null in the same transaction (the leader then
+// reads the name alone). The card keeps its revision; the reply, the combat audit and the facilitator record
+// learn nothing about the card.
+const cultCardPath = 'sessions/s1/wolfCultIntelligence/cult-holder';
+const cultCurrentPath = 'sessions/s1/wolfCultIntelligence/current';
+function seedCultCard(agentUid: string, agentRoleId: string | null) {
+  put(cultCurrentPath, { type: 'wolf-cult-intelligences', sessionId: 's1', recipientUid: 'cult-holder',
+    visibleToUids: ['gm-1'], revision: 3, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid,
+    codeWord: 'NIGHTFALL', label: 'WOLF INTEL' });
+  put(cultCardPath, { type: 'wolf-cult-intelligence', sessionId: 's1', recipientUid: 'cult-holder',
+    visibleToUids: ['cult-holder'], revision: 3, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid,
+    agentDisplayName: 'Bea', agentRoleId, codeWord: 'NIGHTFALL', label: 'WOLF INTEL' });
+}
+const cultCardWrites = () => [...testState.set.mock.calls, ...testState.update.mock.calls, ...testState.remove.mock.calls]
+  .filter(([ref]) => String((ref as { path: string }).path).startsWith('sessions/s1/wolfCultIntelligence/'));
+async function fatalAceAction(seedAgent: string) {
+  const f = admitCurrentAce('fighter-wing-alpha', 'long-range');
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  seedCultCard(seedAgent, seedAgent === 'ace-current' ? 'pdf-fighter-ace' : 'refinery-124-pdf-colonel');
+  testState.get.mockClear(); testState.set.mockClear(); testState.update.mockClear(); testState.remove.mockClear();
+  entropy.randomInt.mockReset().mockReturnValue(1);
+  return { ...f, payload: { ...f.actionPayload(), targetId: 'contact-1' } };
+}
+
+it('clears the Cult card\'s role when the named Wolf agent dies as the Fighter Ace, reading before writing (#645)', async () => {
+  const f = await fatalAceAction('ace-current');
+  const card = structuredClone(testState.documents.get(cultCardPath));
+  const facilitatorRecord = structuredClone(testState.documents.get(cultCurrentPath));
+
+  const committed = await commitPdfFighterAceCombat.run(request(f.payload, 'ace-current'));
+
+  expect(committed).toMatchObject({ status: 'committed', aceDied: true });
+  expect(Object.keys(committed).sort()).toEqual(['aceDied', 'attackId', 'damage', 'escaped', 'fighterDestroyed',
+    'fighterIndex', 'range', 'requestId', 'results', 'revision', 'sessionId', 'sourceId', 'status', 'targetDestroyed',
+    'targetId', 'turn', 'type']);
+  expect(testState.documents.get('sessions/s1/players/ace-current')).toMatchObject({ replacementStatus: 'awaiting-re-role' });
+  expect(testState.documents.get(cultCardPath)).toEqual({ ...card, agentRoleId: null });
+  expect(testState.documents.get(cultCurrentPath)).toEqual(facilitatorRecord);
+  expect(cultCardWrites()).toEqual([[expect.objectContaining({ path: cultCardPath }), { agentRoleId: null }]]);
+  const lastRead = Math.max(...testState.get.mock.invocationCallOrder);
+  const firstWrite = Math.min(...testState.set.mock.invocationCallOrder, ...testState.update.mock.invocationCallOrder,
+    ...testState.remove.mock.invocationCallOrder);
+  expect(lastRead).toBeLessThan(firstWrite);
+  const others = JSON.stringify([committed, ...testState.set.mock.calls, ...testState.update.mock.calls]
+    .filter((call) => !Array.isArray(call) || (call[0] as { path: string }).path !== cultCardPath));
+  for (const secret of ['cult-holder', 'NIGHTFALL', 'agentRoleId', 'agentDisplayName', 'wolfCult', '4454']) {
+    expect(others).not.toContain(secret);
+  }
+});
+
+it('leaves a Cult card that names someone else untouched when the Fighter Ace dies (#645)', async () => {
+  const f = await fatalAceAction('colonel-1');
+  const card = structuredClone(testState.documents.get(cultCardPath));
+
+  await expect(commitPdfFighterAceCombat.run(request(f.payload, 'ace-current'))).resolves.toMatchObject({ aceDied: true });
+
+  expect(testState.documents.get(cultCardPath)).toEqual(card);
+  expect(cultCardWrites()).toEqual([]);
+});
+
+it('refuses the fatal Ace action from another player and leaves the Cult card untouched (#645)', async () => {
+  const f = await fatalAceAction('ace-current');
+  const saved = structuredClone([...testState.documents]);
+
+  await expect(commitPdfFighterAceCombat.run(request(f.payload, 'wc-1'))).rejects.toMatchObject({ code: 'permission-denied' });
+
+  expect([...testState.documents]).toEqual(saved);
+  expect(cultCardWrites()).toEqual([]);
+});
