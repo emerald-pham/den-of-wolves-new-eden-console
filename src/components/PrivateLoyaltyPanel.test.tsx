@@ -569,3 +569,11 @@ it('says no one else is connected in the whole fleet, or in the agent’s part o
   expect(screen.getByText('No other connected players are available in your part of the fleet.')).toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/fleet group/i);
 });
+
+// #645 round 3 (from the Wolf Cult lane): a non-Friend card never shows its partner's account uid.
+it('never shows a partner uid on a non-Friend card', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0, partnerUid: 'Xy7fPartnerUid' });
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.queryByText(/Xy7fPartnerUid/)).not.toBeInTheDocument();
+  expect(screen.getByText('Partner assignment // another crew member')).toBeInTheDocument();
+});
