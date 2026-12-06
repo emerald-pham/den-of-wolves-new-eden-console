@@ -7173,8 +7173,10 @@ body {
      breaks only where a word cannot fit its line, so the label beside it wraps
      first. Each min() equals its rem value at the default root on any phone. */
   .maintenance-systems__cycle .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
-  .maintenance-systems .maintenance-systems__cycle > ol > li > p,
-  .aegis-system > p { font-size: min(0.875rem, 7.5vw); }
+  .maintenance-systems .maintenance-systems__cycle > ol > li > p { font-size: min(0.875rem, 7.5vw); }
+  /* A ship-system card's sentence stops at 6.5vw, where the stores card's "shuttlecraft."
+     keeps its full stop in its card on a 320px phone at 200% text (ticket 617). */
+  .aegis-system > p { font-size: min(0.875rem, 6.5vw); }
   /* The fighter launch boxes nest one frame deeper in a ship-system card, about 200px wide
      on a 320px phone at 200% text: their status lines (UNAVAILABLE, AUTHORITY) stop at the
      same 7.5vw, above their 1rem default there (ticket 617). */
