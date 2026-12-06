@@ -90,7 +90,7 @@ export const EXTRA_SHIP_CAPTAIN_WORKSPACES: readonly ExtraShipCaptainWorkspaceDe
         availability: 'Live server-owned transfer control appears below when current authority permits.',
       },
       unavailable('water-reclimator', 'Water Reclimator', 'Team', 'When charged, generate 4 water.', 'reactor', 'The production resolver exists on the facilitator small-ship lane; Captain control remains unavailable.'),
-      unavailable('hydroponics', 'Hydroponics', 'Team', 'When charged, spend 1 water to generate 4 food.', 'reactor', 'The production resolver exists on the facilitator small-ship lane; Captain control remains unavailable.'),
+      unavailable('hydroponics', 'Hydroponics', 'Team', 'When charged, convert 1 water into 4 food.', 'reactor', 'The production resolver exists on the facilitator small-ship lane; Captain control remains unavailable.'),
       unavailable('fuel-processor', 'Fuel Processor', 'Team', 'When charged, convert up to 5 ore into the same amount of fuel.', 'reactor', 'The production resolver exists on the facilitator small-ship lane; Captain control remains unavailable.'),
     ],
   },
@@ -120,7 +120,7 @@ export const EXTRA_SHIP_CAPTAIN_WORKSPACES: readonly ExtraShipCaptainWorkspaceDe
     policy: 'Protect and rehabilitate Vulcan prisoners while using only the vessel systems authorized for the current phase.',
     actions: [
       unavailable('jump-drive', 'Jump Drive', 'FTL', 'Spend 1 / 1 / 2 fuel from the docked host for a short / medium / long jump.'),
-      unavailable('laser-cannon', 'Laser Cannon', 'Wolf attack', 'When charged, roll two dice at Medium and Short range; each 4+ deals 1 damage.', 'reactor', 'Awaiting the authoritative Medium and Short range resolvers.'),
+      unavailable('laser-cannon', 'Laser Cannon', 'Wolf attack', 'When charged, roll two dice at Medium range and two at Short range; every 4+ deals 1 damage.', 'reactor', 'Awaiting the authoritative Medium and Short range resolvers.'),
       {
         id: 'additional-labour',
         name: 'Additional Labour',

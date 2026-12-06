@@ -81,7 +81,7 @@ describe('AEGIS role console reference', () => {
     expect(AEGIS_FIGHTER_WING_COMBAT.mediumRange).toMatch(/targeting number.*\+1 or −1.*1 and 6/i);
     expect(AEGIS_FIGHTER_WING_COMBAT.mediumRange).toMatch(/damage on 5\+/i);
     expect(AEGIS_FIGHTER_WING_COMBAT.shortRange).toMatch(/one die per fighter.*damage on 3\+/i);
-    expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/destroyed.*1 or 2/i);
+    expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/every 1 or 2 rolled destroys one fighter/i);
   });
 
   it('keeps Starlight registration facts aligned across the shuttle and AEGIS catalogs', () => {
@@ -120,15 +120,15 @@ describe('AEGIS role console reference', () => {
     expect(pallas?.operations).toEqual([
       expect.objectContaining({
         name: 'Cargo transfer', phase: 'Coordination',
-        effect: expect.stringMatching(/security teams.*to and from ships/i),
+        effect: expect.stringMatching(/security teams between the Pallas and its docked host ship/i),
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/security teams.*defend.*reroll up to 3 boarding dice/i),
+        effect: expect.stringMatching(/defend with this craft’s security teams.*reroll up to 3 boarding dice/i),
       }),
       expect.objectContaining({
         name: 'Fuelled redeployment', phase: 'Wolf attack',
-        effect: expect.stringMatching(/fuelled.*chosen ship.*start of the Boarding Action step/i),
+        effect: expect.stringMatching(/fuelled.*chosen ship.*Boarding Action step begins/i),
       }),
     ]);
   });

@@ -129,7 +129,7 @@ describe('shared vessel templates', () => {
       },
       {
         id: 'force-field-projector', name: 'Force Field Projector', phase: 'Wolf attack', charge: 'reactor',
-        effect: 'Before targeting, choose 1 ship. At the end of the Wolf attack, reduce the damage that ship takes by 2.',
+        effect: 'Before targeting, pick 1 ship; when the Wolf attack ends, that ship takes 2 less damage.',
         action: {
           status: 'live-below',
           reason: 'The live before-targeting choice panel appears below when the current Captain and charge permit.',

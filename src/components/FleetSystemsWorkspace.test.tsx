@@ -112,7 +112,7 @@ describe('fleet system reference workspaces', () => {
     const ship = SHIPS.find(s => s.id === 'capybara')!;
     renderWorkspace(<FleetConsoleWorkspace ship={ship} role={ship.roles[1]} fuel={3} galacticCoordinate="0101" />);
     expect(screen.getByRole('heading', { name: 'Scrap Refinery' })).toBeInTheDocument();
-    expect(screen.getByText(/1 scrap → 3 materials/)).toBeInTheDocument();
+    expect(screen.getByText(/convert 1 scrap into 3 materials/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /open boa shuttle console/i }))
       .toHaveAttribute('href', '/shuttles/boa');
     expect(screen.queryByRole('link', { name: /open macaw shuttle console/i })).not.toBeInTheDocument();
@@ -268,7 +268,7 @@ describe('fleet system reference workspaces', () => {
     expect(wing).toHaveTextContent(/fighter cap.*up to 4 fighters.*PDF wing cap/i);
     expect(wing).toHaveTextContent(/away mission reference.*fuel-free participation.*\+2 search & rescue.*\+1 salvage.*server applies.*participant contributes/i);
     expect(wing).toHaveTextContent(/combat launch.*fighter bay.*charged and undamaged.*wolf attack/i);
-    expect(wing).toHaveTextContent(/target number.*±1.*damage on 5+.*one die per fighter.*damage on 3+.*destroyed.*1 or 2/i);
+    expect(wing).toHaveTextContent(/target number.*±1.*damage on 5+.*one die per fighter.*damage on 3+.*1 or 2 rolled destroys one fighter/i);
     expect(screen.getByRole('link', { name: /open chepu shuttle console/i }))
       .toHaveAttribute('href', '/shuttles/chepu');
   });
@@ -319,7 +319,7 @@ it.each(SHIPS.filter(ship => ship.maintenance))('keeps the complete $name mainte
   if (ship.id === 'capybara' || ship.id === 'icebreaker') {
     expect(jump.getByText('If Upgraded (By Shepherd)', { selector: 'dt' })).toBeVisible();
     expect(jump.getByText('If Damaged', { selector: 'dt' })).toBeVisible();
-    expect(jump.getByText('jumps fail on 1–3.', { selector: 'dd' })).toBeVisible();
+    expect(jump.getByText('a jump fails on a roll of 1–3.', { selector: 'dd' })).toBeVisible();
     expect(jump.getByText('Condition', { selector: 'dt' })).toBeVisible();
   }
 });
