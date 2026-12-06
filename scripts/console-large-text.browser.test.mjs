@@ -6647,6 +6647,77 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #645 round 3 (0.5.98): a member reads each ship by its printed name and their own part, or the
+// whole fleet, never a ship id or "fleet group": the escape screen and the roster's escape notice name
+// the destroyed Refinery 124 ("Refinery 124", "REFINERY 124 destroyed"), the P.D.F. Colonel's news
+// relay says "News for the whole fleet" and "Relay to the whole fleet", and an Intelligence Agent with
+// nobody to investigate reads "No other connected players are available in the whole fleet."
+const refineryEscape = (roleId) => {
+  const state = preparedSession(roleId);
+  state.me.escapeState = {status: 'pending', shipId: 'refinery-124', destructionEventId: 'destroyed-refinery-124', revision: 1};
+  return state;
+};
+const RAW3_SCENES = [
+  {name: '645-r3-escape', route: '/escape', state: refineryEscape('refinery-124-pdf-colonel'), ready: '.escape-state h1',
+    region: '.escape-state', lines: '.escape-state h1, .escape-state p, .escape-state dd',
+    expect: async (page) => {
+      const shown = await page.locator('.escape-state dt', {hasText: 'Destroyed ship'}).locator('xpath=following-sibling::dd').innerText();
+      return shown.trim() === 'Refinery 124' ? [] : [`the destroyed ship reads "${shown.trim()}"`];
+    }},
+  {name: '645-r3-roster-escape', route: '/console', state: refineryEscape('refinery-124-pdf-colonel'),
+    ready: '[aria-label="Your ship"] h2', region: '[aria-label="Your ship"]', lines: '[aria-label="Your ship"] h2, [aria-label="Your ship"] p',
+    expect: async (page) => {
+      const shown = (await page.locator('[aria-label="Your ship"] h2').innerText()).replace(/\s+/g, ' ').trim();
+      return shown === 'REFINERY 124 destroyed' ? [] : [`the roster's escape notice reads "${shown}"`];
+    }},
+  {name: '645-r3-pdf-relay', route: '/ships/refinery-124/roles/refinery-124-pdf-colonel',
+    state: liveSession('refinery-124-pdf-colonel', {activeRoleIds: [...LIVE_ROLES, 'refinery-124-pdf-colonel']}),
+    ready: '.pdf-news-relay', region: '.pdf-news-relay', lines: '.pdf-news-relay label, .pdf-news-relay button, .pdf-news-relay p',
+    expect: async (page) => {
+      const relay = page.locator('.pdf-news-relay');
+      const label = (await relay.locator('label', {has: page.locator('textarea')}).first().innerText()).split('\n')[0].trim();
+      return [...(label === 'News for the whole fleet' ? [] : [`the relay field reads "${label}"`]),
+        ...(await relay.getByRole('button', {name: 'Relay to the whole fleet', exact: true}).count() === 1 ? []
+          : ['no "Relay to the whole fleet" button'])];
+    }},
+  {name: '645-r3-loyalty', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: 'main',
+    live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
+    region: '.private-loyalty-panel', lines: '.private-loyalty-panel p',
+    expect: async (page) => {
+      const status = page.locator('.private-loyalty-panel', {hasText: 'No other connected players'});
+      await status.first().waitFor({state: 'visible', timeout: 10_000}).catch(() => {});
+      const shown = await page.locator('.private-loyalty-panel p', {hasText: 'No other connected players'}).allInnerTexts();
+      return shown.length === 1 && shown[0].trim() === 'No other connected players are available in the whole fleet.' ? []
+        : [`the empty investigation line reads ${JSON.stringify(shown)}`];
+    }},
+];
+const RAW3_LEAK = /refinery-124|REFINERY-124|fleet group/i;
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, a member reads ships by their printed names and their own part or the whole fleet, never an id or a fleet group (#645 round 3)`,
+    async () => {
+      const problems = [];
+      for (const scene of RAW3_SCENES) {
+        for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+          const at = `${scene.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(scene, viewport, async (page) => {
+            await applyLiveState(page, scene.live ?? {});
+            await page.locator(scene.region).first().waitFor({state: 'visible', timeout: 15_000});
+            problems.push(...(await scene.expect(page)).map((problem) => `${at}: ${problem}`));
+            const readings = await page.locator(scene.region).evaluateAll((panels) => panels.flatMap((panel) => [panel.innerText,
+              ...[panel, ...panel.querySelectorAll('[aria-label], [title]')].flatMap((node) => [node.getAttribute('aria-label'),
+                node.getAttribute('title')]).filter(Boolean)]));
+            for (const value of readings) if (RAW3_LEAK.test(value)) problems.push(`${at}: reads "${value.replace(/\s+/g, ' ').slice(0, 140)}"`);
+            problems.push(...(await rawIdLayoutProblems(page, scene.region, scene.lines)).map((problem) => `${at}: ${problem}`));
+            await page.locator(scene.region).first().scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/${scene.name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #645 (0.5.97 typography review M1): a passenger, berthed on the Shepherd in another part of the
 // fleet, sees their own ship's jump drive say its controls are unavailable aboard the Shepherd.
 // At 320 px with 200% text that notice split "UNAVAILABL / E" in both engines. Checked on the
