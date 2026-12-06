@@ -61,7 +61,7 @@ it('relays to the current group only, with the Press hand-off off by default', a
   await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
 
   expect(relayed()).toEqual([expect.objectContaining({ expectedGroupId: 'fleet-2', text: 'Outer marker clear.', handToPress: false })]);
-  expect(await screen.findByRole('status')).toHaveTextContent('Relayed to your part of the fleet. Not handed to the Press.');
+  expect(await screen.findByRole('status')).toHaveTextContent('Relayed to the whole fleet. Not handed to the Press.');
   expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toHaveValue('');
   expect(storedDraft()).toBeNull();
   expect(panel).toBeVisible();
@@ -100,7 +100,7 @@ it('hands only this relay to the Press when the Colonel explicitly chooses it, t
 
   expect(relayed()).toEqual([expect.objectContaining({ text: 'Convoy re-forming.', handToPress: true })]);
   expect(await screen.findByRole('status'))
-    .toHaveTextContent('Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.');
+    .toHaveTextContent('Relayed to the whole fleet. Handed to the Press; the Press decides whether to publish it.');
   expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
 });
 

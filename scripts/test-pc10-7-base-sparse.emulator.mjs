@@ -704,7 +704,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       assert.equal(g32.exactRetry.revisionAfter, committedCycle.revision, 'The exact retry writes nothing new.');
       // The Colonel now sends the draft deliberately: exactly one relay.
       await members[PDF].page.getByRole('button', { name: /^Relay to (?:the whole fleet|your part of the fleet)$/ }).click();
-      await members[PDF].page.getByText(/^Relayed to your part of the fleet\./).waitFor({ timeout: 60_000 });
+      await members[PDF].page.getByText(/^Relayed to (?:the whole fleet|your part of the fleet)\. (?:Not handed to the Press\.|Handed to the Press; the Press decides whether to publish it\.)$/).waitFor({ timeout: 60_000 });
       g32.auditsAfterSend = await relayAudits();
       assert.equal(g32.auditsAfterSend, g32.auditsBefore + 1, 'One deliberate relay writes one relay.');
       g32.draftAfterSend = await relayText.first().inputValue();
