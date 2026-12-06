@@ -97,9 +97,11 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
       if (activeKey.current !== key) return;
       updateDraft('');
       setHandToPress(false);
+      // #645: the confirmation names the audience the field and button named.
+      const relayedTo = `Relayed to ${readerFleetAudience(partShipIds !== undefined)}.`;
       setNotice(reply.handedToPress
-        ? 'Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.'
-        : 'Relayed to your part of the fleet. Not handed to the Press.');
+        ? `${relayedTo} Handed to the Press; the Press decides whether to publish it.`
+        : `${relayedTo} Not handed to the Press.`);
     } catch (cause) {
       if (activeKey.current !== key) return;
       setError(caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.'));

@@ -230,8 +230,9 @@ export function validateCurrentGroupMessageRecord({ request, result, actor, befo
  * shows once in the fleet panel's notes (the relay panel holds no message list of its own).
  */
 export function renderedCurrentGroupMessageMatches(nodes, text) {
-  const RELAY_NOTICES = ['Relayed to your part of the fleet. Not handed to the Press.',
-    'Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.'];
+  const RELAY_NOTICES = ['the whole fleet', 'your part of the fleet'].flatMap(audience => [
+    `Relayed to ${audience}. Not handed to the Press.`,
+    `Relayed to ${audience}. Handed to the Press; the Press decides whether to publish it.`]);
   const visible = node => node?.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
   const notices = nodes.filter(node => visible(node) && node.getAttribute?.('role') === 'status' &&
     RELAY_NOTICES.includes((node.textContent ?? '').trim()) && node.closest('section.pdf-news-relay'));
