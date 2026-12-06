@@ -46,3 +46,10 @@ it('calls the reader "you", and never shows a uid the reader cannot name', () =>
 it('gives the proof runners the printed name the product shows for every vessel', () => {
   expect(PRINTED_SHIP_NAMES).toEqual(Object.fromEntries(ALL_VESSEL_DEFINITIONS.map((vessel) => [vessel.id, vesselName(vessel.id)])));
 });
+
+// #645 round 3 (from the Wolf Cult lane): a re-roled player reads by the role they hold now, as the
+// server's Wolf Cult card names them (replacement, then assigned).
+it('names a re-roled player by their replacement role, not the role they no longer hold', () => {
+  expect(personName('Xy7fUid', { players: [{ uid: 'Xy7fUid', displayName: 'Alice',
+    assignedRoleId: 'dione-engineer', replacementRoleId: 'vulcan-captain' }] })).toBe('Alice (Vulcan Captain)');
+});
