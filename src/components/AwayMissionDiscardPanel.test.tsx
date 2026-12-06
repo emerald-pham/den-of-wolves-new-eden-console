@@ -85,7 +85,7 @@ it('keeps the source group, coordinate, and team-selected Mission Leader visible
   const panel = screen.getByRole('region', { name: /private away mission cards/i });
   expect(panel).toHaveTextContent('The whole fleet');
   expect(panel).toHaveTextContent('B // 3825');
-  expect(panel).toHaveTextContent('Mission Leader // bob');
+  expect(panel).toHaveTextContent('Mission Leader // Icebreaker Miner');
 });
 
 it('shows the GM readiness control without exposing card content', async () => {
@@ -107,7 +107,7 @@ it('shows the GM readiness control without exposing card content', async () => {
   render(<AwayMissionDiscardPanel />);
 
   const panel = screen.getByRole('region', { name: /away mission discard readiness/i });
-  expect(panel).toHaveTextContent('Mission mission-1');
+  expect(panel).toHaveTextContent('Mission 1 // 1 participant');
   expect(panel).not.toHaveTextContent('A♥');
   await user.click(within(panel).getByRole('button', { name: /open private discards/i }));
   expect(openPrivateMissionDiscards).toHaveBeenCalledWith('mission-1');
@@ -132,8 +132,8 @@ it('keeps two overlapping participant missions visible and isolated', async () =
 
   render(<AwayMissionDiscardPanel />);
 
-  expect(screen.getByRole('article', { name: /mission-1/i })).toHaveTextContent('A♥');
-  const second = screen.getByRole('article', { name: /mission-2/i });
+  expect(screen.getByRole('article', { name: 'Private away mission card 1' })).toHaveTextContent('A♥');
+  const second = screen.getByRole('article', { name: 'Private away mission card 2' });
   expect(second).toHaveTextContent('4♥');
   await user.click(within(second).getByRole('button', { name: /discard this card secretly/i }));
   expect(discardPrivateMissionCard).toHaveBeenCalledWith('mission-2', '4♥');
