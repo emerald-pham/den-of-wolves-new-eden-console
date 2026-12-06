@@ -1208,4 +1208,28 @@ describe('Voyage 33-0 movement workspace during a pursuit emergency (#679)', () 
     fireEvent.click(jumps[0]!);
     expect(transport.calls).toEqual([]);
   });
+
+  it('keeps the exact retry of an uncertain jump open while a pursuit emergency holds the fleet', async () => {
+    const session = sessionFixture('voyage-workspace-paused-retry', {
+      turnPhase: phase('coordination'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+    });
+    installGm(session);
+    transport.handle(() => { throw lostResponse(); });
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    fireEvent.click(within(workspace).getByRole('button', { name: /Jump to Known nearby site/i }));
+    const retry = await within(workspace).findByRole('button', { name: 'Retry exact jump // 5143' });
+    act(() => {
+      const current = useSessionStore.getState().session!;
+      useSessionStore.getState().setSession({ ...current, ...pursuitEmergencyPause(1) });
+    });
+    expect(retry).toBeEnabled();
+    transport.handle((_callable, payload) => jumpReceipt(payload));
+    fireEvent.click(retry);
+    expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 6/i)).toBeInTheDocument();
+    expect(transport.calls.map((call) => call.payload.requestId)).toEqual(['voyage-request-1', 'voyage-request-1']);
+  });
 });
