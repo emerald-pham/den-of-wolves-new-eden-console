@@ -36,7 +36,9 @@ function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
   if (loyalty.kind === 'friend' && loyalty.partnerRoleId) {
     return findConsoleRole(loyalty.partnerRoleId)?.name ?? replacementRoleFor(loyalty.partnerRoleId)?.name;
   }
-  return loyalty.kind === 'friend' ? undefined : loyalty.partnerUid;
+  // #645: no non-Friend card names a partner today; if one ever carries a partner, it reads as
+  // neutral text, never the partner's account uid.
+  return loyalty.kind === 'friend' || !loyalty.partnerUid ? undefined : 'another crew member';
 }
 
 function isEndgameEvaluationPhase(phase: unknown): boolean {
