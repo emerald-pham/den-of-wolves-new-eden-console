@@ -178,6 +178,7 @@ import { parseMaintenanceCycle } from './shipStateProjection';
 import { parseMemberNebulaLoss, parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
 import { pressHolderBriefRoleId } from './pressHolderBrief';
+import { WOLF_CLUE_INSTRUCTIONS, isStoredWolfClueSentence, wolfClueTierForTotal } from './wolfClue';
 import {
   acceptServerSessionAuthority,
   comparableSessionCursor,
@@ -1072,20 +1073,8 @@ function wolfClueDisclosure(value: unknown): WolfClueDisclosure | null {
       !Number.isSafeInteger(raw.total) ||
       (raw.total as number) !== (raw.newSuspicion as number) + (raw.roll as number) ||
       !tiers.includes(raw.clueTier as WolfClueDisclosure['clueTier']) ||
-      typeof raw.facilitatorInstruction !== 'string' || raw.facilitatorInstruction.length < 1 ||
-      raw.facilitatorInstruction.length > 160) return null;
-  const expected = (raw.total as number) <= 6
-    ? ['none', 'Nothing.']
-    : (raw.total as number) <= 11
-      ? ['natural-change', 'Point the change out to someone, framed as natural or accidental.']
-      : (raw.total as number) <= 15
-        ? ['wolf-activity', 'Point out the wolf activity to someone.']
-        : (raw.total as number) <= 19
-          ? ['wolf-activity-hint', 'Point out the wolf activity, and give a hint.']
-          : (raw.total as number) <= 23
-            ? ['strong-hint', 'Give someone a strong hint.']
-            : ['traitor-name', "Give someone the traitor's name."];
-  if (raw.clueTier !== expected[0] || raw.facilitatorInstruction !== expected[1]) return null;
+      !isStoredWolfClueSentence(raw.facilitatorInstruction) ||
+      raw.clueTier !== wolfClueTierForTotal(raw.total as number)) return null;
   const createdAt = optionalIso(raw.createdAt);
   return {
     revision: raw.revision as number,
@@ -1099,7 +1088,7 @@ function wolfClueDisclosure(value: unknown): WolfClueDisclosure | null {
     roll: raw.roll as number,
     total: raw.total as number,
     clueTier: raw.clueTier as WolfClueDisclosure['clueTier'],
-    facilitatorInstruction: raw.facilitatorInstruction,
+    facilitatorInstruction: WOLF_CLUE_INSTRUCTIONS[raw.clueTier as WolfClueDisclosure['clueTier']],
     ...(createdAt ? { createdAt } : {}),
   };
 }
@@ -1143,7 +1132,7 @@ function wolfActionReceipt(value: unknown, sessionId: string): WolfActionReceipt
       !Number.isSafeInteger(raw.roll) || (raw.roll as number) < 1 || (raw.roll as number) > 6 ||
       !Number.isSafeInteger(raw.total) ||
       (raw.total as number) !== (raw.newSuspicion as number) + (raw.roll as number) ||
-      typeof raw.facilitatorInstruction !== 'string') return null;
+      !isStoredWolfClueSentence(raw.facilitatorInstruction)) return null;
   if (supplyAction && (!vesselId || !craft || craft.captainRoleId !== actorRoleId ||
       typeof raw.resourceId !== 'string' || !resourceIds.has(raw.resourceId) ||
       !Number.isSafeInteger(raw.destroyedAmount) || (raw.destroyedAmount as number) < 0 ||
@@ -1163,18 +1152,7 @@ function wolfActionReceipt(value: unknown, sessionId: string): WolfActionReceipt
       typeof raw.coordinate !== 'string' || !canonicalCoordinates.has(raw.coordinate) ||
       !Number.isSafeInteger(raw.dueCycle) || raw.dueCycle !== (raw.cycle as number) + 1 ||
       raw.arrivalTiming !== 'after-cycle-start')) return null;
-  const expected = (raw.total as number) <= 6
-    ? ['none', 'Nothing.']
-    : (raw.total as number) <= 11
-      ? ['natural-change', 'Point the change out to someone, framed as natural or accidental.']
-      : (raw.total as number) <= 15
-        ? ['wolf-activity', 'Point out the wolf activity to someone.']
-        : (raw.total as number) <= 19
-          ? ['wolf-activity-hint', 'Point out the wolf activity, and give a hint.']
-          : (raw.total as number) <= 23
-            ? ['strong-hint', 'Give someone a strong hint.']
-            : ['traitor-name', "Give someone the traitor's name."];
-  if (raw.clueTier !== expected[0] || raw.facilitatorInstruction !== expected[1]) return null;
+  if (raw.clueTier !== wolfClueTierForTotal(raw.total as number)) return null;
   const createdAt = optionalIso(raw.createdAt);
   return {
     type: 'wolf-action-receipt',
@@ -1213,7 +1191,7 @@ function wolfActionReceipt(value: unknown, sessionId: string): WolfActionReceipt
     roll: raw.roll as number,
     total: raw.total as number,
     clueTier: raw.clueTier as WolfActionReceipt['clueTier'],
-    facilitatorInstruction: raw.facilitatorInstruction,
+    facilitatorInstruction: WOLF_CLUE_INSTRUCTIONS[raw.clueTier as WolfActionReceipt['clueTier']],
     ...(createdAt ? { createdAt } : {}),
   };
 }
@@ -1256,7 +1234,7 @@ function wolfSuspicionHistoryEntry(value: unknown, sessionId: string): WolfSuspi
       !Number.isSafeInteger(raw.total) ||
       (raw.total as number) !== (raw.newSuspicion as number) + (raw.roll as number) ||
       !tiers.includes(raw.clueTier as WolfSuspicionHistoryEntry['clueTier']) ||
-      typeof raw.disclosure !== 'string') return null;
+      !isStoredWolfClueSentence(raw.disclosure)) return null;
   const historyShip = consoleAction && typeof raw.targetShipId === 'string'
     ? SHIPS.find((ship) => ship.id === raw.targetShipId) : undefined;
   const historySystemId = typeof raw.targetSystemId === 'string' ? raw.targetSystemId : undefined;
@@ -1276,18 +1254,7 @@ function wolfSuspicionHistoryEntry(value: unknown, sessionId: string): WolfSuspi
       typeof raw.resourceId !== 'string' || !resourceIds.has(raw.resourceId) ||
       !Number.isSafeInteger(raw.destroyedAmount) || (raw.destroyedAmount as number) < 0 ||
       !Number.isSafeInteger(raw.remainingAmount) || (raw.remainingAmount as number) < 0)) return null;
-  const expected = (raw.total as number) <= 6
-    ? ['none', 'Nothing.']
-    : (raw.total as number) <= 11
-      ? ['natural-change', 'Point the change out to someone, framed as natural or accidental.']
-      : (raw.total as number) <= 15
-        ? ['wolf-activity', 'Point out the wolf activity to someone.']
-        : (raw.total as number) <= 19
-          ? ['wolf-activity-hint', 'Point out the wolf activity, and give a hint.']
-          : (raw.total as number) <= 23
-            ? ['strong-hint', 'Give someone a strong hint.']
-            : ['traitor-name', "Give someone the traitor's name."];
-  if (raw.clueTier !== expected[0] || raw.disclosure !== expected[1]) return null;
+  if (raw.clueTier !== wolfClueTierForTotal(raw.total as number)) return null;
   return {
     type: 'wolf-suspicion-history', status: 'committed',
     action: raw.action as WolfSuspicionHistoryEntry['action'],
@@ -1309,7 +1276,8 @@ function wolfSuspicionHistoryEntry(value: unknown, sessionId: string): WolfSuspi
     oldSuspicion: raw.oldSuspicion as number, increment: expectedIncrement,
     newSuspicion: raw.newSuspicion as number, roll: raw.roll as number,
     total: raw.total as number, clueTier: raw.clueTier as WolfSuspicionHistoryEntry['clueTier'],
-    disclosure: raw.disclosure, auditId: raw.auditId as string, createdAt,
+    disclosure: WOLF_CLUE_INSTRUCTIONS[raw.clueTier as WolfSuspicionHistoryEntry['clueTier']],
+    auditId: raw.auditId as string, createdAt,
   };
 }
 
@@ -1369,17 +1337,8 @@ function wolfHackingAlert(
       !findConsoleRole(actorRoleId) || !createdAt || raw.revision !== (acknowledged ? 2 : 1) ||
       !Number.isSafeInteger(raw.cycle) || (raw.cycle as number) < 1 ||
       !tiers.includes(raw.clueTier as WolfHackingAlert['clueTier']) ||
-      typeof raw.clueInstruction !== 'string' || raw.clueInstruction.length < 1 ||
-      raw.clueInstruction.length > 160) return null;
-  const clueInstructions: Record<WolfHackingAlert['clueTier'], string> = {
-    none: 'Nothing.',
-    'natural-change': 'Point the change out to someone, framed as natural or accidental.',
-    'wolf-activity': 'Point out the wolf activity to someone.',
-    'wolf-activity-hint': 'Point out the wolf activity, and give a hint.',
-    'strong-hint': 'Give someone a strong hint.',
-    'traitor-name': "Give someone the traitor's name.",
-  };
-  if (raw.clueInstruction !== clueInstructions[raw.clueTier as WolfHackingAlert['clueTier']]) return null;
+      !isStoredWolfClueSentence(raw.clueInstruction)) return null;
+  const clueInstruction = WOLF_CLUE_INSTRUCTIONS[raw.clueTier as WolfHackingAlert['clueTier']];
   if (raw.action === 'sabotage-console' && raw.source === 'wolf-console-sabotage') {
     const allowed = new Set([...commonKeys, ...(acknowledged ? acknowledgementKeys : []),
       'visitId', 'targetShipId', 'targetSystemId', 'targetSystemName', 'mode',
@@ -1403,7 +1362,7 @@ function wolfHackingAlert(
       visitId: raw.visitId, targetShipId: ship.id,
       targetSystemId: target.id, targetSystemName: target.name,
       mode: raw.mode, clueTier: raw.clueTier as WolfHackingAlert['clueTier'],
-      clueInstruction: raw.clueInstruction, createdAt,
+      clueInstruction, createdAt,
     };
   }
   if (raw.action === 'sabotage-supplies' && raw.source === 'wolf-supply-sabotage') {
@@ -1429,7 +1388,7 @@ function wolfHackingAlert(
       destroyedAmount: raw.destroyedAmount as number,
       remainingAmount: raw.remainingAmount as number,
       clueTier: raw.clueTier as WolfHackingAlert['clueTier'],
-      clueInstruction: raw.clueInstruction, createdAt,
+      clueInstruction, createdAt,
     };
   }
   return null;
