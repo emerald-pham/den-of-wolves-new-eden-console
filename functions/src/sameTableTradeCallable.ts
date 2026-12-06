@@ -19,6 +19,7 @@ import {
 import { replacementRoleFor } from './replacementRoles';
 import { playerRecordMeets, requireSignedInUid } from './actor';
 import { shipActionClosureRefusal } from './shipActionClosures';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 
 type TradeDatabase = Pick<Firestore, 'doc' | 'collection' | 'runTransaction'>;
 type Data = Record<string, unknown>;
@@ -537,6 +538,9 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
       }
 
       dependencies.requireNonterminalSessionPhase(sessionSnapshot.get('phase'));
+      // #679 round 13: a trade pauses with the fleet for a pursuit emergency. It reads only the
+      // session already read, after the actor check and the exact replay, before any write.
+      requirePursuitEmergencyWindowAbsent(sessionSnapshot);
 
       const senderInventoryRef = db.doc(inventoryDocPath(sessionId, uid));
       const recipientInventoryRef = db.doc(inventoryDocPath(sessionId, toUid));
@@ -654,6 +658,8 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
         precondition('This offer is no longer pending and has no matching receipt.');
       }
       dependencies.requireNonterminalSessionPhase(sessionSnapshot.get('phase'));
+      // #679 round 13: as for a new offer; the exact replay above still answers during the pause.
+      requirePursuitEmergencyWindowAbsent(sessionSnapshot);
       const sender = requireSeatedTrader(roster, storedOffer.fromUid, 'sender');
       requireSameTableAndFleet(sender, recipient);
       requireTableOpen(sessionSnapshot, storedOffer.tableId);
