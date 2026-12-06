@@ -28,7 +28,7 @@ export default defineShuttle({
     {
       name: 'Repair',
       phase: 'Coordination',
-      effect: 'Repair up to 2 consoles on one ship at 4 materials per console, or, with a ship player’s permission, damage one console to gain 3 materials.',
+      effect: 'On one ship, repair up to 2 consoles at 4 materials each, or, with a ship player’s permission, damage consoles instead for 3 materials each.',
     },
     {
       name: 'Fuelled repair',
