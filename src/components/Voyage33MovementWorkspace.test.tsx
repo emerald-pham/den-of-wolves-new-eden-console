@@ -1209,6 +1209,44 @@ describe('Voyage 33-0 movement workspace during a pursuit emergency (#679)', () 
     expect(transport.calls).toEqual([]);
   });
 
+  it('gives the fleet pause line, not the Coordination reason, when the window opens during Team Phase', () => {
+    const session = sessionFixture('voyage-workspace-paused-team', {
+      turnPhase: phase('team'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+      ...pursuitEmergencyPause(1),
+    });
+    installGm(session);
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const jumps = within(workspace).getAllByRole('button', { name: /^Jump to/i });
+    expect(jumps.length).toBeGreaterThan(0);
+    for (const jump of jumps) {
+      expect(jump).toBeDisabled();
+      expect(jump).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    }
+    expect(within(workspace).queryByText('Movement is available during Coordination Phase.')).not.toBeInTheDocument();
+  });
+
+  it('keeps host docking open during Team Phase while a pursuit emergency holds the fleet', async () => {
+    // dockVoyage33 has no pause check (an owner question in 679-A7), so the console keeps the dock open.
+    const session = sessionFixture('voyage-workspace-paused-dock', {
+      voyage33Maintenance: maintenanceState(),
+      ...pursuitEmergencyPause(1),
+    });
+    installGm(session);
+    transport.handle((_callable, payload) => dockReceipt(payload));
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const dock = within(workspace).getByRole('button', { name: /dock with.*aegis/i });
+    expect(dock).toBeEnabled();
+    fireEvent.click(dock);
+    expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 0 and docking revision 1/i)).toBeInTheDocument();
+    expect(transport.calls.map((call) => call.callable)).toEqual(['dockVoyage33']);
+  });
+
   it('keeps the exact retry of an uncertain jump open while a pursuit emergency holds the fleet', async () => {
     const session = sessionFixture('voyage-workspace-paused-retry', {
       turnPhase: phase('coordination'),
