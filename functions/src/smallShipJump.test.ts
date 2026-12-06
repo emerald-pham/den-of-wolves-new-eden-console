@@ -485,3 +485,38 @@ it('advances the vessel action revision of the jumping craft\'s host only (#623)
   await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ status: 'committed', remainingHostFuel: 4 });
   expect(db.documents.get(sessionPath)?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
 });
+
+// #679: the stored airspace stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so a small-craft jump also closes by the server clock.
+// The fixture's server clock reads 2026-09-30T18:00:00.000Z.
+describe('jumpSmallShip closes with the Coordination deadline (#679)', () => {
+  const liftedUntil = (openAirspaceEndsAt: string): Stored => ({ turnPhase: {
+    turn: 3, teamPhaseEndsAt: '2026-09-30T17:30:00.000Z', openAirspaceEndsAt,
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  } });
+
+  it.each([
+    ['exactly at the deadline', '2026-09-30T18:00:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-30T17:59:59.000Z'],
+  ])('refuses a jump that arrives %s without any write', async (_label, openAirspaceEndsAt) => {
+    const { db, callables } = seed(liftedUntil(openAirspaceEndsAt));
+    const before = structuredClone(db.documents.get(sessionPath));
+    await expect(callables.jumpSmallShip(request(jump))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Small-craft jumps are only available during Coordination Phase.',
+    });
+    expect(db.documents.get(sessionPath)).toEqual(before);
+    expect(db.writes).toEqual([]);
+  });
+
+  it('still refuses another actor first after the deadline', async () => {
+    const { db, callables } = seed(liftedUntil('2026-09-30T17:59:59.000Z'));
+    await expect(callables.jumpSmallShip(request(jump, 'u2'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(db.writes).toEqual([]);
+  });
+
+  it('commits the same jump inside the server transaction a millisecond before the deadline', async () => {
+    const { db, callables } = seed(liftedUntil('2026-09-30T18:00:00.001Z'));
+    await expect(callables.jumpSmallShip(request(jump))).resolves.toMatchObject({ status: 'committed' });
+    expect(db.documents.get(movementPath)).toMatchObject({ coordinate: '5143', revision: 1 });
+  });
+});
