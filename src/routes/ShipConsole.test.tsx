@@ -1701,7 +1701,7 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   const workspace = screen.getByRole('region', { name: 'AEGIS Wing Commander console' });
   const starlight = within(workspace).getAllByRole('heading', { name: 'I.C.S.S. Starlight' })[0]?.closest('article');
   if (!starlight) throw new Error('Expected the Starlight flight card.');
-  expect(within(starlight).getByText(/within 2 jumps/i)).toBeInTheDocument();
+  expect(within(starlight).getByText(/no more than 2 jumps from AEGIS/i)).toBeInTheDocument();
   expect(within(starlight).getByText(/explore.*\+3.*salvage.*\+1/i)).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Fighter Wing Alpha' })).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Fighter Wing Bravo' })).toBeInTheDocument();

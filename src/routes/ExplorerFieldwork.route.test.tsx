@@ -351,7 +351,7 @@ it('lets the Explorer scout with Hummingbird from the workspace and shows its pr
   await user.click(await screen.findByRole('button', { name: 'Ship systems' }));
   await user.click(screen.getByRole('link', { name: /open hummingbird shuttle console/i }));
   const controls = await screen.findByRole('region', { name: 'Hummingbird scouting request' });
-  expect(within(controls).getByText(/within three jumps of quellon.*one request per cycle/i)).toBeVisible();
+  expect(within(controls).getByText(/no more than three jumps from quellon.*one request per cycle/i)).toBeVisible();
 
   // The request is pending first, then the server resolves it automatically.
   let resolvedOnServer = false;

@@ -140,12 +140,12 @@ it('records only a coordinate request and awaits automatic private delivery', as
 it.each([
   [
     'starlight',
-    /within two jumps of AEGIS's current position on the printed chart/i,
+    /no more than two jumps from AEGIS's current position on the printed chart/i,
     /second, distinct request in the same cycle requires Starlight to be fuelled in AEGIS's shuttle bay during that cycle/i,
   ],
   [
     'hummingbird',
-    /within three jumps of Quellon's current position on the printed chart/i,
+    /no more than three jumps from Quellon's current position on the printed chart/i,
     /one request per cycle/i,
   ],
 ] as const)(
