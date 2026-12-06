@@ -633,3 +633,11 @@ it('keeps press docking visible but outside the linked mechanical bays', () => {
     .toEqual(['snn-press-shuttle']);
   expect(shuttlebayForShip({}, 'capybara').mechanicalBays).toHaveLength(1);
 });
+
+// #681: the Macaw shares the repair line; damaging gains 1 scrap per console (macawRepair.ts pays the Capybara).
+it('keeps the Macaw repair line with its scrap cost, permission and scrap gain', () => {
+  const macaw = SHUTTLECRAFT.find((shuttle) => shuttle.id === 'macaw');
+  expect(macaw?.operations.find(({ name }) => name === 'Repair')?.effect).toBe(
+    'On one ship, repair up to 2 consoles at 1 scrap each, or, with a ship player’s permission, damage consoles instead to gain 1 scrap each.',
+  );
+});

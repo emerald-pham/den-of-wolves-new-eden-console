@@ -82,6 +82,8 @@ describe('AEGIS role console reference', () => {
     expect(AEGIS_FIGHTER_WING_COMBAT.mediumRange).toMatch(/damage on 5\+/i);
     expect(AEGIS_FIGHTER_WING_COMBAT.shortRange).toMatch(/one die per fighter.*damage on 3\+/i);
     expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/every 1 or 2 rolled destroys one fighter/i);
+    // #681: the loss applies only to Short Range rolls (fighterWingCombat.ts resolves it there alone).
+    expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/^At Short Range, /);
   });
 
   it('keeps Starlight registration facts aligned across the shuttle and AEGIS catalogs', () => {
