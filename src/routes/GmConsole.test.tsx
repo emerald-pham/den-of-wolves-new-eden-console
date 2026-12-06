@@ -6611,21 +6611,21 @@ it('names players, roles and craft in the facilitator roster readouts without ui
       vesselId: 'philia', phase: 'active', revision: 1, idempotencyKey: 'wolf-supply-1',
       auditId: 'wolf-supply-sabotage-wolf-supply-1', resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
       oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.' });
+      facilitatorInstruction: 'Tell the table a Wolf acted here.' });
     return vi.fn();
   });
   vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
     onHistory([{ type: 'wolf-suspicion-history', status: 'committed', action: 'sabotage-supplies',
       source: 'wolf-supply-sabotage', sessionId: 's1', requestId: 'wolf-supply-2', cycle: 3, actorUid: 'u2',
       actorRoleId: 'dione-engineer', oldSuspicion: 8, increment: 2, newSuspicion: 10, roll: 6, total: 16,
-      clueTier: 'wolf-activity-hint', disclosure: 'Point out the wolf activity, and give a hint.',
+      clueTier: 'wolf-activity-hint', disclosure: 'Tell the table a Wolf acted here.',
       auditId: 'audit-2', createdAt: '2026-09-20T20:00:00.000Z' }]);
     return vi.fn();
   });
   vi.mocked(subscribeGmWolfClueDisclosure).mockImplementation((_sessionId, onDisclosure) => {
     onDisclosure({ revision: 5, actorUid: 'u2', action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-3',
       oldSuspicion: 8, increment: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.' });
+      facilitatorInstruction: 'Tell the table a Wolf acted here.' });
     return vi.fn();
   });
   streamInstances([local]);
