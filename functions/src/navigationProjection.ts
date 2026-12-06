@@ -513,8 +513,8 @@ export function emergencyJumpDestinations(
     const reach = jumpDistanceBetween(origin, coordinate);
     const distance = jumpDistanceBetween(INITIAL_COORDINATE, coordinate);
     if (reach === null || reach === 0 || distance === null) return [];
-    // Review 9 S1 (recorded assumption, literal rule): "This jump does not reduce the Pursuit Track",
-    // so a caught ship's emergency jump to the Level 5 Planet leaves it at 10, wherever the part's
+    // Review 9 S1 (recorded assumption, literal rule): jumping to the Level 5 Planet earns no Pursuit
+    // Track reduction, so a caught ship's emergency jump to the Level 5 Planet leaves it at 10, wherever the part's
     // credited distance stands.
     const levelFivePlanet = sites[coordinate]?.code === 'G' && levelFivePlanetKnown(coordinate);
     return [{ coordinate, pursuitValue: levelFivePlanet ? 10 : Math.max(0, Math.min(10, score + credited - distance)) }];
@@ -580,7 +580,7 @@ export function adjustPursuitForMovement(
     throw new Error('A movement pursuit fleet-group position is an unprinted coordinate.');
   }
   const distanceChange = before - after;
-  // The Level 5 Planet's jump "does not reduce the Pursuit Track": arriving
+  // A jump to the Level 5 Planet earns no Pursuit Track reduction: arriving
   // there withholds a reduction but still applies a rise, so a round trip
   // through it never lowers pursuit (b2fix4 finding 4).
   const levelFivePlanet = organiserSitesForChart(chart)[destination]?.code === 'G' && distanceChange < 0;

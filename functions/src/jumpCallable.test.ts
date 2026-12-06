@@ -2232,8 +2232,8 @@ it('applies a charged intact Icebreaker Ram Scoop to a successful emergency FTL 
   );
 });
 
-// b2fix4 finding 3: the emergency jump is once per game per ship, regardless
-// of fuel or charge; the once-per-cycle limit is the ordinary jump's. This test
+// b2fix4 finding 3: each ship may take the emergency jump a single time in the game,
+// with no fuel or drive charge needed; the once-per-cycle limit is the ordinary jump's. This test
 // pinned the earlier reading (refused after a same-cycle jump) and now pins the
 // rule: a ship that already jumped this cycle may take the offered emergency jump.
 it('lets a ship that already jumped this cycle take the offered pursuit-10 emergency jump', async () => {
@@ -5799,7 +5799,7 @@ describe('every ship of a caught part can take its own emergency jump in one off
   });
 
   // Review 9 S1, coordinator ruling (recorded assumption, literal rule, fail-closed): the rules card for
-  // the Level 5 Planet says "This jump does not reduce the Pursuit Track". A caught ship whose emergency
+  // the Level 5 Planet gives no Pursuit Track reduction for jumping there. A caught ship whose emergency
   // jump lands there stays at 10 for the window, whatever order the part's ships jump in, so the same
   // choices end the game in failure in either order (no ordinary jump is allowed while the window is open).
   describe('the Level 5 Planet keeps a caught ship at 10 in every jump order (review 9 S1)', () => {
@@ -5902,7 +5902,7 @@ it('gives the facilitator each caught ship\'s emergency destinations after a shi
   expect(gmView?.pursuitEmergencyDestinations?.dione).toHaveLength(21);
   expect(gmView?.pursuitEmergencyDestinations?.dione).toEqual(expect.arrayContaining([
     { coordinate: '5143', pursuitValue: 9 }, { coordinate: '1836', pursuitValue: 3 },
-    // Chart A's Level 5 Planet: the jump does not reduce the Pursuit Track, so the Dione stays at 10
+    // Chart A's Level 5 Planet: jumping there earns no Pursuit Track reduction, so the Dione stays at 10
     // (review 9 S1, literal rule), not the part's 9.
     { coordinate: '6964', pursuitValue: 10 },
   ]));

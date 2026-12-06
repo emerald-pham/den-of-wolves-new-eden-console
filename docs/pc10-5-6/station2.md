@@ -103,7 +103,7 @@ movement does not own; the Reactor callable already refuses that record.
 **Status: met.**
 
 Rule source: the `den-of-wolves-new-eden` skill says powering the Station
-"requires cannibalising ships with Reactor consoles". It is silent on what
+means taking apart ships that carry Reactor consoles. It is silent on what
 such a ship can still do. Fail-closed reading, recorded as an assumption: the
 ship is cannibalised and can no longer move, jump or use its consoles. Its
 crew and survivors are not removed.
