@@ -472,7 +472,7 @@ export const ABANDONED_REFUELLING_STATION_F: MissionCardDefinition = {
     },
     {
       id: 'F-3',
-      description: 'Find spare parts that can fix Refinery 124’s damage.',
+      description: 'Find spare parts to upgrade one Refinery 124 console or repair two of them.',
       traits: ['science'],
       difficulty: 14,
       criticalThreshold: null,
