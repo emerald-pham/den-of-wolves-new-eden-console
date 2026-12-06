@@ -1189,18 +1189,25 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       wolfAgentRecipients.some((entry) => entry.uid === current) ? current : currentAgent);
   }, [wolfAgentRecipients]);
 
-  // #645: a re-send (after this deploy, a re-role or a mutiny) repeats the delivered facts, so each
-  // newly delivered revision fills the fields the facilitator has left empty once; a restored draft
-  // or their own typing is kept.
-  const filledWolfCultRevision = useRef<number | null>(null);
+  // #645: a re-send (after this deploy, a re-role or a mutiny) repeats the delivered facts. Each newly
+  // delivered revision, from this device or another facilitator's, fills a field once when it is empty
+  // or still holds what the last fill wrote; a restored draft or the facilitator's own typing is kept
+  // (review R2-S1).
+  const filledWolfCult = useRef<Readonly<{ revision: number; fortress: string; supplies: string;
+    codeWord: string }> | null>(null);
   useEffect(() => {
-    if (!gmWolfCultIntelligence || filledWolfCultRevision.current === gmWolfCultIntelligence.revision) return;
-    filledWolfCultRevision.current = gmWolfCultIntelligence.revision;
-    setWolfCultFortressCoordinate((current) => current || gmWolfCultIntelligence.fortressCoordinate);
-    setWolfCultSuppliesCoordinate((current) => current || gmWolfCultIntelligence.suppliesCoordinate);
-    setWolfCultCodeWord((current) => current.trim() ? current : gmWolfCultIntelligence.codeWord);
-    if (wolfAgentRecipients.some((entry) => entry.uid === gmWolfCultIntelligence.agentUid)) {
-      setWolfCultAgentUid(gmWolfCultIntelligence.agentUid);
+    const delivered = gmWolfCultIntelligence;
+    if (!delivered || filledWolfCult.current?.revision === delivered.revision) return;
+    const previous = filledWolfCult.current;
+    filledWolfCult.current = { revision: delivered.revision, fortress: delivered.fortressCoordinate,
+      supplies: delivered.suppliesCoordinate, codeWord: delivered.codeWord };
+    const follow = (current: string, filled: string | undefined, next: string) =>
+      !current.trim() || current === filled ? next : current;
+    setWolfCultFortressCoordinate((current) => follow(current, previous?.fortress, delivered.fortressCoordinate));
+    setWolfCultSuppliesCoordinate((current) => follow(current, previous?.supplies, delivered.suppliesCoordinate));
+    setWolfCultCodeWord((current) => follow(current, previous?.codeWord, delivered.codeWord));
+    if (wolfAgentRecipients.some((entry) => entry.uid === delivered.agentUid)) {
+      setWolfCultAgentUid(delivered.agentUid);
     }
   }, [gmWolfCultIntelligence, wolfAgentRecipients]);
 
@@ -2578,7 +2585,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             ? 'INTEL STALE // refresh the live projection and retry'
             : 'WOLF INTEL DELIVERED // Cult leader and facilitator only',
       );
-      if (disposition === 'applied') setWolfCultCodeWord('');
+      // #645 review R2-N1: the form keeps the delivered facts after a send; the next revision's fill
+      // finds them as sent, whichever arrives first.
     } catch {
       setWolfCultIntelMessage('INTEL REJECTED // current Cult and Wolf assignments are required');
     } finally {
