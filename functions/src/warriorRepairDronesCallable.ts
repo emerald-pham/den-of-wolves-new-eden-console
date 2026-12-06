@@ -291,7 +291,7 @@ export const repairWarriorWithDrones = onCall<{
           if (isSmallShipInMutiny(smallShipState)) {
             throw new HttpsError(
               'failed-precondition',
-              'Warrior is in mutiny and cannot be used until a new captain is installed.',
+              'Warrior is in mutiny and stays out of use until a new captain is installed.',
             );
           }
           const host = smallShipState.hostShipId;

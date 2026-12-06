@@ -260,7 +260,7 @@ export const transferBaseCapybaraCargo = onCall<{
       // The Captain moves cargo only from the host's part of a split fleet (#647).
       requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: command.expectedHostShipId });
       if (isSmallShipInMutiny(smallShipRecord)) {
-        failClosed('Base Capybara is in mutiny and cannot be used until a new captain is installed.');
+        failClosed('Base Capybara is in mutiny and stays out of use until a new captain is installed.');
       }
       const storedResources = isRecord(session.get('shipResources'))
         ? session.get('shipResources') as RecordValue : undefined;

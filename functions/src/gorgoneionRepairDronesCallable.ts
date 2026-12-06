@@ -268,7 +268,7 @@ export const repairGorgoneionWithDrones = onCall<{
           if (isSmallShipInMutiny(smallShipState)) {
             throw new HttpsError(
               'failed-precondition',
-              'Gorgoneion is in mutiny and cannot be used until a new captain is installed.',
+              'Gorgoneion is in mutiny and stays out of use until a new captain is installed.',
             );
           }
           const host = smallShipState.hostShipId;

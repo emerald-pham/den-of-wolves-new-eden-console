@@ -172,7 +172,7 @@ export function advanceSmallShipMaintenance(input: SmallShipMaintenanceInput): {
   const cycleInput = parseSmallShipState(state, state.id)?.cycle;
   if (!cycleInput) throw new Error('Malformed small-ship state.');
   if (isSmallShipInMutiny(state)) {
-    throw new Error('Small ship is in mutiny and cannot be used until a new captain is installed.');
+    throw new Error('Small ship is in mutiny and stays out of use until a new captain is installed.');
   }
   if (!state.hostShipId) throw new Error('Small ship must be docked with a host ship.');
   if (input.expectedRevision !== cycleInput.revision) throw new Error('Small-ship maintenance changed. Refresh before proceeding.');
