@@ -52,7 +52,7 @@ it('E1.1 explains the committed candidate path, prerequisites, rolls, losses and
   expect(within(route).getByRole('region', { name: 'Candidate path' })).toHaveTextContent('Ring passage — crossed — Aegis // fuel spent 2');
   expect(within(route).getByRole('region', { name: 'Server rolls' })).toHaveTextContent('Passage — success // face 4');
   expect(within(route).getByRole('region', { name: 'Candidate losses' })).toHaveTextContent('Dione — Left behind');
-  expect(within(route).getByRole('region', { name: 'Recorded GM calls' })).toHaveTextContent('Ring sabotage ruling (Cycle 5)');
+  expect(within(route).getByRole('region', { name: 'Recorded facilitator calls' })).toHaveTextContent('Ring sabotage ruling (Cycle 5)');
 });
 
 it('#600 names the Deep Nebula route for a Nebula debrief', () => {
@@ -67,6 +67,17 @@ it('#600 names the Deep Nebula route for a Nebula debrief', () => {
   const dialog = screen.getByRole('dialog', { name: 'Endgame evaluation' });
   expect(within(dialog).getByRole('region', { name: 'Deep Nebula route' })).toHaveTextContent('DEEP NEBULA');
   expect(dialog).not.toHaveTextContent('CANDIDATE // O');
+});
+
+it('says no facilitator calls were recorded when a fleet has none (#681)', () => {
+  useSessionStore.getState().setSession({ id: 's1', phase: 'debrief', debriefSnapshot: {
+    ...candidateDebrief,
+    candidate: { ...candidateDebrief.candidate, groups: [{ ...candidateDebrief.candidate.groups[0], humanCalls: [] }] },
+  } } as never);
+  render(<main><EndgameDialog /></main>);
+
+  expect(screen.getByRole('region', { name: 'Recorded facilitator calls' }))
+    .toHaveTextContent('No facilitator calls were recorded for this fleet.');
 });
 
 // 613-A-parity: each ship's Deep Nebula die is rolled in the open, so a crew's
@@ -118,7 +129,7 @@ it('E1.2 tells a member who acts next and offers no lifecycle control', () => {
   render(<main><EndgameDialog /></main>);
 
   expect(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
-    .toHaveTextContent('Next actor // A live GM freezes the failure into a debrief.');
+    .toHaveTextContent('Next actor // A live facilitator freezes the failure into a debrief.');
   expect(screen.queryByRole('button', { name: /Freeze failure|Close session/ })).not.toBeInTheDocument();
 });
 
@@ -155,7 +166,7 @@ it('E2.1 offers members no close control and shows the retained result after clo
     { uid: 'crew', sessionId: 's1', role: 'player' } as never);
   const { unmount } = render(<main><EndgameDialog /></main>);
   expect(screen.getByRole('dialog', { name: 'Endgame evaluation' }))
-    .toHaveTextContent('Next actor // A live GM closes the session after the committed debrief is reviewed.');
+    .toHaveTextContent('Next actor // A live facilitator closes the session after the committed debrief is reviewed.');
   expect(screen.queryByRole('button', { name: 'Close session' })).not.toBeInTheDocument();
   unmount();
 

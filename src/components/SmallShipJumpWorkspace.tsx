@@ -16,6 +16,8 @@ import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow
 import { turnPhaseState } from '@/lib/turnPhase';
 import { fleetPauseNotice } from '@/lib/fleetPause';
 import { useSessionStore } from '@/store/useSessionStore';
+import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
+import { useCanReadLiveSession } from '@/lib/useCanReadLiveSession';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
 interface SmallShipJumpWorkspaceProps {
@@ -38,6 +40,8 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   const [resultMessage, setResultMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  // #682: a reload restores the session from cache, not live; the projection is read once it is live.
+  const canRead = useCanReadLiveSession();
   const [busy, setBusy] = useState(false);
   // #617 rounds 4 and 5: a small-craft jump closes with the Coordination window on the server clock
   // (#679), for every actor, though the airspace stays lifted until the cycle advances. The server
@@ -65,6 +69,8 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   }, [commands, smallShipId]);
 
   const reload = useCallback(async () => {
+    // Not live: nothing is sent; the workspace says it is waiting and reads once it is live (#682).
+    if (!hasFreshSessionAuthority()) return;
     setLoading(true);
     setError('');
     try {
@@ -80,7 +86,12 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     }
   }, [load]);
 
+  // Reads on mount, and again each time the session is live after it was not (#682).
   useEffect(() => {
+    if (!canRead) {
+      setLoading(false);
+      return undefined;
+    }
     let active = true;
     setLoading(true);
     void load().then((outcome) => {
@@ -95,7 +106,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [load]);
+  }, [canRead, load]);
 
   const destination = useMemo(
     () => projection?.knownDestinations?.find((choice) => choice.coordinate === selectedDestination),
@@ -212,6 +223,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       jumpClosedNotice={jumpClosedNotice}
       onRetryJump={() => { if (pendingJump) void submitJump(pendingJump); }}
       onRefresh={() => void reload()}
+      waitingForLive={!canRead}
     />
   );
 }

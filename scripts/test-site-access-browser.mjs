@@ -121,7 +121,7 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
 
       const field = page.getByLabel('Site password');
       await field.waitFor();
-      await page.getByText('Ask your GM for the site password.').waitFor();
+      await page.getByText('Ask your facilitator for the site password.').waitFor();
       assert.equal(await page.getByText('Nothing here yet.').count(), 0, 'deep link content leaked');
       const entry = await layout(page);
       await shot(page, `${viewport.name}-entry`);

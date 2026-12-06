@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { vesselName } from '@/lib/personName';
 import './SmallShipJumpPanel.css';
 
 export interface SmallShipJumpPanelDestination {
@@ -47,9 +48,11 @@ export interface SmallShipJumpPanelProps {
   readonly jumpClosedNotice?: string | undefined;
   readonly onRetryJump: () => void;
   readonly onRefresh: () => void;
+  /** #682: no read can succeed until the session is live again. */
+  readonly waitingForLive?: boolean;
 }
 
-function vesselName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
+function smallCraftName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
   return smallShipId === 'gorgoneion' ? 'Gorgoneion' : 'Base Capybara';
 }
 
@@ -73,6 +76,7 @@ export default function SmallShipJumpPanel({
   jumpClosedNotice,
   onRetryJump,
   onRefresh,
+  waitingForLive = false,
 }: SmallShipJumpPanelProps) {
   const id = useId();
   const destinations = projection?.knownDestinations ?? [];
@@ -87,10 +91,17 @@ export default function SmallShipJumpPanel({
     projection.hostShipId !== null && projection.currentCoordinate !== null && projection.charged === true &&
     destination !== undefined && hasHostFuel && Number.isSafeInteger(projection.cycleRevision) && !jumpClosedNotice;
 
+  const refresh = (
+    <button type="button" className="console-workspace__button" disabled={busy || waitingForLive}
+      aria-describedby={waitingForLive ? `${id}-waiting` : undefined} onClick={onRefresh}>
+      Refresh movement projection
+    </button>
+  );
+
   return (
     <section className="console-workspace extra-ship-workspace__procedure small-ship-jump-panel" aria-label={accessibleName}>
       <header className="console-workspace__header">
-        <p className="eyebrow">{vesselName(smallShipId)} // Jump Drive // {authorityLabel}</p>
+        <p className="eyebrow">{smallCraftName(smallShipId)} // Jump Drive // {authorityLabel}</p>
         <h3>Small-craft FTL procedure</h3>
       </header>
       <p>
@@ -98,8 +109,13 @@ export default function SmallShipJumpPanel({
         Host fuel is spent only after the server validates the route and confirms it remains known to this Captain. The host pays 1 / 1 / 2 fuel for a short / medium / long jump.
       </p>
       <p id={`${id}-jump-help`}>A successful jump consumes the Jump Drive charge; the craft may make only one jump per cycle. Successful jump detaches the craft at its arrival coordinate. Re-docking requires an active host at that same coordinate.</p>
+      {waitingForLive && <p className="console-workspace__status" role="status" id={`${id}-waiting`}>
+        Waiting for the live session. The movement projection loads once the fleet link returns.
+      </p>}
       {loading && <p className="console-workspace__status" role="status">Loading current server movement projection…</p>}
       {error && <p className="console-workspace__error" role="alert">{error}</p>}
+      {/* #682: a read refused while live, before any projection loaded, can be tried again here. */}
+      {!projection && error && !loading && !waitingForLive && refresh}
       {resultMessage && <p className="console-workspace__status" role="status" aria-label={resultStatusLabel}>{resultMessage}</p>}
       {projection && projection.viewer === 'gm' && (
         <p>Facilitator movement projection: {projection.currentCoordinate ?? 'coordinate unavailable'} // revision {projection.movementRevision}.</p>
@@ -108,7 +124,7 @@ export default function SmallShipJumpPanel({
         <>
           <dl className="console-workspace__telemetry">
             <div><dt>Current coordinate</dt><dd>{projection.currentCoordinate ?? 'Unavailable'}</dd></div>
-            <div><dt>Docked host</dt><dd>{projection.hostShipId ?? 'Detached'}</dd></div>
+            <div><dt>Docked host</dt><dd>{projection.hostShipId ? vesselName(projection.hostShipId) : 'Detached'}</dd></div>
             <div><dt>Host fuel</dt><dd>{projection.hostFuel ?? 'No docked host'}</dd></div>
             <div><dt>Cycle / phase</dt><dd>{projection.currentTurn} // {projection.phase}</dd></div>
             <div><dt>Jump Drive</dt><dd>{projection.charged ? 'Charged this cycle' : 'Not charged this cycle'}</dd></div>
@@ -155,9 +171,7 @@ export default function SmallShipJumpPanel({
               Retry exact jump
             </button>
           )}
-          <button type="button" className="console-workspace__button" disabled={busy} onClick={onRefresh}>
-            Refresh movement projection
-          </button>
+          {refresh}
           <details>
             <summary>Arrival knowledge recorded for this Captain</summary>
             <p>{projection.arrivalCoordinates?.length ? projection.arrivalCoordinates.join(' // ') : 'No private jump arrivals recorded.'}</p>

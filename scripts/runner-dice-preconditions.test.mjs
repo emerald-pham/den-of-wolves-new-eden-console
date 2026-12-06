@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack,
+import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack, hostDestroyedByAttackReceipt,
   secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
 
 // #530 review F1: the native runners' miss-or-failure decisions, as pure functions.
@@ -51,6 +51,32 @@ test('a host is destroyed only when the session records it destroyed', () => {
   assert.equal(hostDestroyedByAttack(shipDamage, 'aegis'), false);
   assert.equal(hostDestroyedByAttack(shipDamage, 'quellon'), false, 'An unread host is a failure for the claims to report, not a miss.');
   assert.equal(hostDestroyedByAttack(undefined, 'dione'), false);
+});
+
+// #596 review N4: a destroyed host is a dice miss only when the attack's own receipt dealt the
+// destruction, so a session that wrongly marks a surviving host destroyed fails instead of retrying.
+test('a host is destroyed by the attack only when the session and the attack receipt both record it', () => {
+  const shipDamage = { dione: { destroyed: true, damagedSystemIds: [] } };
+  const receipt = { fleetDamage: [
+    { target: 'aegis', amount: 1, state: { destroyed: false } },
+    { target: 'dione', amount: 3, state: { destroyed: true } }] };
+  assert.equal(hostDestroyedByAttackReceipt(shipDamage, receipt, 'dione'), true);
+});
+
+test('a session that marks the host destroyed without the receipt destroying it is no miss', () => {
+  const shipDamage = { dione: { destroyed: true, damagedSystemIds: [] } };
+  assert.equal(hostDestroyedByAttackReceipt(shipDamage, { fleetDamage: [{ target: 'dione', amount: 2, state: { destroyed: false } }] }, 'dione'), false,
+    'The receipt shows the Dione surviving its damage.');
+  assert.equal(hostDestroyedByAttackReceipt(shipDamage, { fleetDamage: [{ target: 'aegis', amount: 3, state: { destroyed: true } }] }, 'dione'), false,
+    'The receipt destroyed another ship.');
+  assert.equal(hostDestroyedByAttackReceipt(shipDamage, { fleetDamage: [] }, 'dione'), false, 'The receipt damaged no ship.');
+  assert.equal(hostDestroyedByAttackReceipt(shipDamage, undefined, 'dione'), false, 'There is no receipt to read.');
+});
+
+test('a receipt that destroys the host while the session records it intact is no miss', () => {
+  const receipt = { fleetDamage: [{ target: 'dione', amount: 3, state: { destroyed: true } }] };
+  assert.equal(hostDestroyedByAttackReceipt({ dione: { destroyed: false, damagedSystemIds: [] } }, receipt, 'dione'), false);
+  assert.equal(hostDestroyedByAttackReceipt(undefined, receipt, 'dione'), false);
 });
 
 // PC09 composed r3 attempt 8 (0.5.98 lane run): the attack drew the AEGIS Storage card, and

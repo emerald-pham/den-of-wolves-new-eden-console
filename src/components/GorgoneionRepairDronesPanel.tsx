@@ -1,6 +1,7 @@
 import GorgoneionRepairDronesView from './GorgoneionRepairDronesView';
 import { useEffect, useRef, useState } from 'react';
 import { findShip } from '@/data/ships';
+import { shipSystemName } from '@/lib/personName';
 import { damageSystemIdsForShip } from '@/lib/chacauRepairLedger';
 import { parseGorgoneionRepairDronesLedger } from '@/lib/gorgoneionRepairDronesLedger';
 import {
@@ -253,7 +254,7 @@ export default function GorgoneionRepairDronesPanel() {
         checkpoint,
         message: result.status === 'replayed'
           ? `This repair was already recorded // ${result.materialsRemaining} materials remain.`
-          : `Repaired ${result.systemId} on ${findShip(result.hostShipId)?.name ?? result.hostShipId} // ${result.materialsRemaining} materials remain.`,
+          : `Repaired ${shipSystemName(result.hostShipId, result.systemId)} on ${findShip(result.hostShipId)?.name ?? result.hostShipId} // ${result.materialsRemaining} materials remain.`,
       });
       setRetry(null);
       setSystemId('');
