@@ -71,6 +71,17 @@ describe('usePhaseWindowClosed', () => {
     expect(result.current).toBe(true);
   });
 
+  // #617 C-S1: a timer delay above 2^31-1 ms fires at once, so an uncapped wait for a far deadline
+  // re-arms and re-renders the console in a loop.
+  it('waits for a deadline more than 24.8 days away without re-rendering in a loop', () => {
+    const far = { ...phase, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z' };
+    let renders = 0;
+    renderHook(() => { renders += 1; return usePhaseWindowClosed(far, 'restricted'); });
+    const settled = renders;
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(renders - settled).toBe(0);
+  });
+
   it('stays open where the gate does not apply, such as a facilitator control', () => {
     const { result } = renderHook(() => usePhaseWindowClosed(undefined, 'open', false));
     expect(result.current).toBe(false);
