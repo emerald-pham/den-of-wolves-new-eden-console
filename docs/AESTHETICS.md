@@ -294,6 +294,15 @@ Shared utilities, all in src/styles/cic.css:
   an instrument. It uses an amber edge around cyan text, a transparent ground,
   and a 44px minimum target; use `.cic-text-button` for link-like navigation
   and low-emphasis controls instead.
+- Every single-line `select` (the shared rule at the top of `cic.css`) draws
+  its own two-stroke arrow in its text colour, with `appearance: none` and
+  square `--cic-radius` corners, and keeps a 44px minimum target. WebKit lays out a native select at its own
+  height and replaces the author `min-height` (20–35px in Safari), so no select
+  keeps the native appearance. A panel styles a select's colours, font and
+  insets as before; the arrow layers and its right inset win over a panel's
+  `background` and `padding` shorthands, and a panel's own taller `min-height`
+  still applies. Where a chosen value cannot fit one line, the panel adds
+  `height: auto` and `white-space: normal` so it wraps at spaces.
 
 The first-load motion-safety gate is a full-viewport CIC instrument rather than
 a welcome card. It keeps the underlying console reduced and inert until the
@@ -1206,7 +1215,7 @@ Inside `gm-console`, text that carries a player's name (Wolf choice actors,
 election candidates and voters, mission participants) stops at 4–4.8vw, where a
 17-letter surname such as FEATHERSTONEHAUGH still fits a line on a 320px phone,
 and a select whose chosen text cannot fit one line there (mutiny recovery,
-mission start, a small ship's host) draws its own arrow and wraps at spaces, as the election selects
+mission start, a small ship's host) wraps at spaces, as the election selects
 do. A full-width uppercase action on a phone gives up inline padding before
 font size: the replacement panel's 1rem actions take 0.5rem padding at 720px
 and below, so ELIGIBILITY and REPLACEMENT stay whole on a 320px phone at both
