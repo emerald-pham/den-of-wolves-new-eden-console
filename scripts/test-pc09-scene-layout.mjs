@@ -4,6 +4,7 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 const directory = process.env.PC09_SCENE_EVIDENCE_DIR;
 assert.ok(directory, 'An external evidence directory is required.');
@@ -11,7 +12,7 @@ const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8
 const labels = ['1 Battle aftermath', '2 Crew, GM and Press', '3 Investigation and arrest', '4 Specialist and President', '5 Elections and crises'];
 
 test('PC09 real-presenter tour is isolated, accessible and responsive in eight cases', async () => {
-  const server = await createServer({server: {host: '127.0.0.1', port: 0}, logLevel: 'silent'});
+  const server = await createServer({server: {host: '127.0.0.1', port: await freeLoopbackPort()}, logLevel: 'silent'});
   let browser;
   const cases = [];
   try {
@@ -109,7 +110,7 @@ test('PC09 real-presenter tour is isolated, accessible and responsive in eight c
 });
 
 test('PC09 return opens the actual application at phone and desktop sizes', async () => {
-  const server = await createServer({server: {host: '127.0.0.1', port: 0}, logLevel: 'silent'});
+  const server = await createServer({server: {host: '127.0.0.1', port: await freeLoopbackPort()}, logLevel: 'silent'});
   let browser;
   try {
     await server.listen(); browser = await chromium.launch({channel: 'chrome', headless: true});

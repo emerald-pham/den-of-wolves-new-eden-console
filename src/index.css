@@ -8810,8 +8810,10 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-console .gm-casting-board--replacement :is(.gm-player-roster__hint, .gm-player-roster__note, .gm-casting-board__header > span) { font-size: min(0.875rem, 4.6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-casting-board__assign select, .gm-casting-board__action) { padding-inline: 8px; font-size: min(1rem, 5vw); }
   /* A closed native select shows one line, so these selects draw their own arrow and wrap
-     their chosen text at spaces, as the election selects do on phones (ticket 650). */
-  .gm-console :is(.gm-mutiny-recovery, .away-mission-start-panel) select {
+     their chosen text at spaces, as the election selects do on phones (ticket 650). A small
+     ship's Host ship select joins them, taking its card's full width (Ticket 617). */
+  .gm-console :is(.gm-mutiny-recovery, .away-mission-start-panel) select,
+  .gm-console .small-ship-operations__card > label > select {
     box-sizing: border-box;
     width: 100%;
     max-width: 100%;

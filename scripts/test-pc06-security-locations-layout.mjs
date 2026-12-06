@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 test('security-team location panel fits phone, short landscape, and desktop in both motion modes', async () => {
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' });
+  const server = await createServer({ server: { host: '127.0.0.1', port: await freeLoopbackPort() }, logLevel: 'silent' });
   let browser;
   try {
     await server.listen();

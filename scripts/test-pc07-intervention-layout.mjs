@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 const directory=process.env.PC07_INTERVENTION_EVIDENCE_DIR;
 assert.ok(directory,'An external evidence directory is required.');
@@ -29,7 +30,7 @@ boarding:{status:'pending',targets:[{targetShipId:'refinery-124',status:'pending
 actors:[{uid:'prepared-captain',connected:false}]},{targetShipId:'shepherd',status:'committed',boardingParties:1,
 securityTeams:2,actors:[]}]}}}/></main>}
 createRoot(document.getElementById('root')!).render(<Scene/>);`);
- const server=await createServer({server:{host:'127.0.0.1',port:0},logLevel:'silent'});let browser;const cases=[];
+ const server=await createServer({server:{host:'127.0.0.1',port:await freeLoopbackPort()},logLevel:'silent'});let browser;const cases=[];
  try{
   await mkdir(directory,{recursive:true});await server.listen();
   browser=await chromium.launch({channel:'chrome',headless:true});const address=server.httpServer.address();

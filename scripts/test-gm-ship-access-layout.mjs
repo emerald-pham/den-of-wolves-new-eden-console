@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 
 const ROOT = process.cwd();
 const HARNESS_PATH = resolve(ROOT, 'src/__gmShipAccessLayoutRender.tsx');
@@ -73,7 +74,7 @@ createRoot(document.getElementById('root')!).render(<ReviewShell />);`);
 
 test('GM ship access stays pointer-reachable beside the ship identity and preserves DRADIS zoom', async () => {
   writeHarness();
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' });
+  const server = await createServer({ server: { host: '127.0.0.1', port: await freeLoopbackPort() }, logLevel: 'silent' });
   let browser;
   try {
     await server.listen();
