@@ -1045,7 +1045,7 @@ it('names a base small-ship Capybara Captain in the Wolf suspicion history witho
       actorUid: 'u2', actorRoleId: 'capybara-small-captain',
       oldSuspicion: 8, increment: 2, newSuspicion: 10,
       roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      disclosure: 'Point out the wolf activity, and give a hint.',
+      disclosure: 'Facilitator disclosure.',
       auditId: 'wolf-supply-sabotage-wolf-supply-2',
       createdAt: '2026-09-20T20:00:00.000Z',
     }]);
