@@ -16401,6 +16401,9 @@ export const commitPdfFighterAceCombat = onCall<{
       ]);
       const seatId = player.get('seatId');
       const seat = typeof seatId === 'string' ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
+      // #645 (645-WC-A1): a fatal action leaves the Ace awaiting a re-role, so a Cult card naming them as the
+      // other Wolf agent then names no role. Read with the other reads; written only if the Ace dies.
+      const cultCardMove = await readWolfCultCardRoleMove(tx, sessionId, new Map([[uid, null]]));
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
       const openRange = readOnce(() => {
         const roster = pdfFighterAceTargetRoster(session, state);
@@ -16596,6 +16599,7 @@ export const commitPdfFighterAceCombat = onCall<{
             }
             writes.delete(db.doc(`sessions/${sessionId}/roleBriefs/${uid}`));
             writes.delete(playerDiscoveryProjectionRef(sessionId, uid));
+            if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
             const eligibility = {
               sessionId, targetUid: uid, reason: 'dead', eligible: true, revision: eligibilityRevision,
               actorUid: 'server', requestId: `fighter-ace-death-${attackId}-${uid}`,
