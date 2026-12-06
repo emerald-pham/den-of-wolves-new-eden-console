@@ -6105,6 +6105,90 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #645 F2 and F3 (0.5.98): no raw internal value reaches the reader. On the facilitator's mission
+// panels (start, receipt, live and resolved lifecycle) nobody reads an account uid, a mission id, a
+// source transition id or a lower-case ship id, in text, aria-label, title or a choice; people read
+// by display name and role or the seat they hold, ships by their printed names. A member's fleet
+// note controls name their part or the whole fleet and never say "fleet group".
+const RAW_VALUE_GM = rawIdGm(GM_MISSIONS, {}, GM_MISSIONS.live.states, RAW_ID_MISSION_SEATS);
+const RAW_VALUE_MEMBER = {name: '645-member-fleet-notes', route: '/console', state: liveSession('admiral'), ready: '.app-header'};
+const RAW_VALUE_PATTERNS = [
+  ['an account uid', /\b(?:p-(?:quellon|engineer|admiral|xo|dione|scientist)|console-text-player)\b/],
+  ['a mission id', /\bmission-\d/],
+  ['a source transition id', /\bjump-(?:entry|[a-z]+-\d)/],
+  ['a lower-case ship id', /(?:^|[^\w-])(?:aegis|dione|shepherd|quellon|icebreaker|capybara|refinery-124|boa|black-sheep)(?![\w-])/],
+];
+
+async function rawValueReadings(page, region) {
+  return page.locator(region).evaluateAll((panels) => panels.flatMap((panel) => [
+    ...panel.innerText.split('\n').map((line) => ['text', line.trim()]),
+    ...[panel, ...panel.querySelectorAll('[aria-label], [title]')].flatMap((element) => ['aria-label', 'title']
+      .map((name) => [name, element.getAttribute(name)]).filter(([, value]) => value)),
+    ...[...panel.querySelectorAll('option')].map((option) => ['option', option.textContent.trim()]),
+  ]).filter(([, value]) => value));
+}
+
+const rawValueLeaks = (readings) => readings.flatMap(([where, value]) => RAW_VALUE_PATTERNS
+  .filter(([, pattern]) => pattern.test(value)).map(([kind]) => `${kind} in ${where} "${value.slice(0, 140)}"`));
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's mission panels name people, missions and ships and never show a raw uid, mission id, transition id or ship id (#645)`,
+    async () => {
+      const problems = [];
+      const region = '.away-mission-start-panel, .away-mission-lifecycle-workspace';
+      for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(RAW_VALUE_GM, viewport, async (page) => {
+          await applyLiveState(page, RAW_VALUE_GM.live);
+          await page.locator('.away-mission-lifecycle__header').nth(1).waitFor({state: 'visible', timeout: 15_000});
+          await page.locator('.away-mission-start-panel__receipt h4').first().waitFor({state: 'visible', timeout: 10_000});
+          const readings = await rawValueReadings(page, region);
+          problems.push(...rawValueLeaks(readings).map((leak) => `${at}: ${leak}`));
+          const headings = await rawIdTexts(page, '.away-mission-lifecycle__header h2');
+          if (JSON.stringify(headings) !== JSON.stringify(['Away mission // system D', 'Away mission // system D'])) {
+            problems.push(`${at}: the lifecycle headings read ${JSON.stringify(headings)}`);
+          }
+          if (!readings.some(([, value]) => value.includes('Quellon Captain'))) problems.push(`${at}: no mission names the Quellon Captain`);
+          problems.push(...(await rawIdLayoutProblems(page, '.away-mission-lifecycle-workspace',
+            '.away-mission-lifecycle__header h2, .away-mission-lifecycle__header p')).map((problem) => `${at}: ${problem}`));
+          await page.locator('.away-mission-lifecycle__header').first().evaluate((node) => node.scrollIntoView({block: 'center'}));
+          await page.screenshot({path: `${EVIDENCE}/645-raw-values-${engineName}-gm-missions-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+  engineTest(engineName, `in ${engineName}, a member's fleet note controls name their part or the whole fleet and never say fleet group (#645)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(RAW_VALUE_MEMBER, viewport, async (page) => {
+          await applyLiveState(page, {});
+          const note = page.locator('.fleet-group-workspace textarea').first();
+          await note.waitFor({state: 'visible', timeout: 15_000});
+          const panel = page.locator('.fleet-group-workspace').filter({has: note}).first();
+          const readings = await panel.evaluate((element) => [['text', element.innerText],
+            ...[element, ...element.querySelectorAll('[aria-label], [title]')].flatMap((node) => ['aria-label', 'title']
+              .map((name) => [name, node.getAttribute(name)]).filter(([, value]) => value))]);
+          for (const [where, value] of readings) {
+            if (/fleet group|group note/i.test(value)) problems.push(`${at}: the member reads "${value.replace(/\s+/g, ' ').slice(0, 140)}" in ${where}`);
+          }
+          const label = ((await note.evaluate((field) => field.closest('label')?.textContent ?? '')) || '').replace(/\s+/g, ' ').trim();
+          if (!/^Note to (?:the whole fleet|your part of the fleet|the fleet)$/.test(label)) problems.push(`${at}: the note field reads "${label}"`);
+          for (const name of ['Send note', 'Refresh notes']) {
+            if (await panel.getByRole('button', {name, exact: true}).count() !== 1) problems.push(`${at}: no "${name}" button`);
+          }
+          problems.push(...(await rawIdLayoutProblems(page, '.fleet-group-workspace', '.fleet-group-workspace label, .fleet-group-workspace button'))
+            .map((problem) => `${at}: ${problem}`));
+          await note.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/645-raw-values-${engineName}-member-fleet-notes-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #645 (0.5.97 typography review M1): a passenger, berthed on the Shepherd in another part of the
 // fleet, sees their own ship's jump drive say its controls are unavailable aboard the Shepherd.
 // At 320 px with 200% text that notice split "UNAVAILABL / E" in both engines. Checked on the
