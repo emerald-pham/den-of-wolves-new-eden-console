@@ -2617,6 +2617,28 @@ it('shows pursuit holding on a facilitator ship tracker while its whole group is
   expect(dione).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
 });
 
+// #645 (0.5.99 round 2): the facilitator reads each ship's pursuit track by the part it belongs to.
+it('names each facilitator ship tracker by its part of the fleet', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 4,
+    pursuitGroups: { 'fleet-1': 6, 'fleet-2': 6 },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-2', capybara: 'fleet-2',
+      shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2' },
+  });
+  renderConsole();
+
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const tracker = (name: string) => within(within(fleet).getByRole('group', { name: `${name} resource controls` }))
+    .getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker('AEGIS')).toHaveTextContent('PURSUIT // PART WITH AEGIS');
+  expect(tracker('Dione')).toHaveTextContent('PURSUIT // PART WITH DIONE');
+  expect(tracker('AEGIS')).not.toHaveTextContent(/GROUP-LOCAL/);
+});
+
 it('keeps resource stores read-only until enabled and resets after leaving', async () => {
   const user = userEvent.setup();
   useSessionStore.getState().setGmInstance(local);
