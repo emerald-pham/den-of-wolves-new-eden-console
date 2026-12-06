@@ -5434,3 +5434,37 @@ it('leaves the facilitator\'s maintenance start unchanged after the Team deadlin
     step: 1, revision: 1, vesselId: 'aegis',
   });
 });
+
+// Review R3-S2 (GATEOPENHOLD): a facilitator pause, or the presence hold when every
+// player drops, during a Coordination Wolf attack stores an open-window hold while
+// the airspace stays restricted. Team time is over, so a player's Team action stays shut.
+it('refuses a player maintenance start under an open-window hold during a Coordination Wolf attack (#679)', async () => {
+  playerTeamClock('2026-09-06T12:30:00.000Z',
+    { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:10:00.000Z' });
+  mock.wolfAttackState = { status: 'declared', airspaceLocked: true, turn: 1 };
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-open-hold' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// Review R3-S2 (GATENOCLOCK): this file's default phase has no readable clock. A
+// player's Team action fails closed on it; the facilitator's still runs.
+it('refuses a player maintenance start on a phase with no readable clock while the facilitator\'s commits (#679)', async () => {
+  mock.role = 'player';
+  mock.activeConsoleRoleId = 'admiral';
+
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-clockless' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+
+  mock.role = 'gm';
+  mock.activeConsoleRoleId = undefined;
+  await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-clockless-facilitator' }))).resolves.toMatchObject({
+    step: 1, revision: 1, vesselId: 'aegis',
+  });
+});
