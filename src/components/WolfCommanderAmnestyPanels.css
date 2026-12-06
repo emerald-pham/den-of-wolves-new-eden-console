@@ -92,3 +92,12 @@
     flex: 1 1 100%;
   }
 }
+
+/* The captain's offer panel in a role brief on a 320px phone at 200% text (ticket 617):
+   its inset stops at its default-text size and its lines at 7vw, so a ten-letter ship
+   name (GORGONEION) and FACILITATOR fit a line and the brief never scrolls sideways.
+   Both are at or above their default-text size on any phone. */
+@media (max-width: 42rem) {
+  .role-brief .wolf-amnesty { padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px)); }
+  .role-brief .wolf-amnesty > p { font-size: min(1rem, 7vw); }
+}

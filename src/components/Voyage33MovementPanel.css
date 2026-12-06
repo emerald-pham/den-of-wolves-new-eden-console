@@ -52,9 +52,14 @@
 .voyage33-movement__note,
 .voyage33-movement__guidance,
 .voyage33-movement__outcome {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   font-size: 0.78rem;
   line-height: 1.55;
+}
+
+/* A server outcome message can carry an id, so it alone may wrap anywhere. */
+.voyage33-movement__outcome {
+  overflow-wrap: anywhere;
 }
 
 .voyage33-movement__identity {
