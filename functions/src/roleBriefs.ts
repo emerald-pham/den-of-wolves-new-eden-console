@@ -194,7 +194,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'warrior-captain': {
     roleName: 'Warrior Captain',
     vesselName: 'RSS Warrior',
-    text: 'Gather materials by salvaging after Wolf attacks and on away missions, and use the repair drones to mend consoles on the ship you dock with. Protect the Warrior\'s Rosal survivors and keep Rosal heard.',
+    text: 'Gather materials by salvaging after Wolf attacks and on away missions, where salvage can also bring back food or water. Your repair drones spend six materials to mend up to two consoles on the ship you dock with. Protect the Warrior\'s Rosal survivors and keep Rosal heard.',
   },
   'vulcan-captain': {
     roleName: 'Vulcan Captain',
