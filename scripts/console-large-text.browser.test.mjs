@@ -5495,6 +5495,62 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99, from the 0.5.98 typography review): the Wing Commander's Combat doctrine cards
+// are System rules, so their rules text reads at least 0.875rem in bone-white ink (docs/AESTHETICS.md,
+// System reference readability), never 0.6rem (9.6px at default text, 19.2px at 200%) in muted
+// grey. With 200% text it doubles to 28px at every width, and it stays inside its card and the
+// console in whole words on 320 and 390 px phones, at 1440 px and in 844x390 landscape.
+const DOCTRINE_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+
+const doctrineTextProblems = (page, root) => page.evaluate((root) => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--cic-ink)';
+  document.body.append(probe);
+  const ink = getComputedStyle(probe).color;
+  probe.remove();
+  const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+  const rules = [...document.querySelectorAll('.aegis-doctrine > p:not(:first-child)')];
+  const problems = rules.length === 2 ? [] : [`${rules.length} doctrine rules paragraphs are shown, not 2`];
+  for (const rule of rules) {
+    const style = getComputedStyle(rule);
+    const size = Number.parseFloat(style.fontSize);
+    const label = `"${rule.textContent.trim().slice(0, 28)}"`;
+    if (size < 0.875 * root - 0.05) problems.push(`${label} is ${size}px, under 0.875rem (${0.875 * root}px)`);
+    if (style.color !== ink) problems.push(`${label} is ${style.color}, not bone-white ink ${ink}`);
+    const card = rule.closest('.aegis-doctrine').getBoundingClientRect();
+    const box = rule.getBoundingClientRect();
+    if (box.left < card.left - 0.5 || box.right > card.right + 0.5) {
+      problems.push(`${label} spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside its card (${Math.round(card.left)}-${Math.round(card.right)}px)`);
+    }
+    if (card.left < workspace.left - 0.5 || card.right > workspace.right + 0.5) {
+      problems.push(`the card of ${label} spans ${Math.round(card.left)}-${Math.round(card.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`);
+    }
+  }
+  return problems;
+}, root);
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's Combat doctrine rules read at least 0.875rem in bone-white ink, doubling with 200% text, inside their cards in whole words on phones, desktop and short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of DOCTRINE_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.console-workspace__nav button', {hasText: 'Combat doctrine'}).click();
+          await page.locator('.aegis-doctrine').first().waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.aegis-combat-grid').screenshot({path: `${EVIDENCE}/aegis-doctrine-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...[...await doctrineTextProblems(page, Number.parseFloat(rootFontSize)),
+            ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-combat-grid')).map(shownSplit)]
+            .map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.97, from the #671 brief re-listen lane): on Roles at 844x390 and 390x844 the pinned
 // airspace banner floated over the page. Scrolled, the fleet panel at the top of Roles (and the
 // header behind it) showed in the strip above the banner and beside it, so its text ran past the
