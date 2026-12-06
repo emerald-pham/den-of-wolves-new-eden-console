@@ -17,7 +17,7 @@ export default defineShuttle({
     {
       name: 'Scout system',
       phase: 'Coordination',
-      effect: 'Ask a facilitator to scout one system within 3 jumps of Quellon.',
+      effect: 'Ask a facilitator to scout one system no more than 3 jumps from Quellon.',
     },
     {
       name: 'Resource harvesting',

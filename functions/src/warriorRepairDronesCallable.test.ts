@@ -4,6 +4,7 @@ import type { CallableRequest } from 'firebase-functions/v2/https';
 import { activeVesselIdsForRoles } from './gameSetup';
 import { recommendedRoleIds } from './roleConfiguration';
 import { advanceSmallShipMaintenance, emptySmallShipState } from './smallShip';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -534,4 +535,10 @@ it('advances the vessel action revision of the Warrior host only (#623)', async 
   mock.documents.get('sessions/s1')!.vesselActionRevisions = { icebreaker: 4, aegis: 9 };
   await expect(repairWarriorWithDrones.run(request(command))).resolves.toMatchObject({ status: 'committed' });
   expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ icebreaker: 5, aegis: 9 });
+});
+
+coordinationWindowCases({
+  name: 'Warrior Repair Drones', mock,
+  run: (data, uid) => repairWarriorWithDrones.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

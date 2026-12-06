@@ -19,10 +19,10 @@ Seams tested, chosen from the existing focused boundaries:
 **Status: met.** Callable/finalizer and native (see the native proof below).
 
 Rule check first (the `den-of-wolves-new-eden` skill, P — Ancient Space Station
-and the Wolf attack reference): "Liberate Station: all Wolf forces in the area
-must be defeated. They keep attacking after each attack is completed until
-destroyed", and the facilitator note "any wolves who survive attack again
-immediately until they are all destroyed". The Battlestation card has 6
+and the Wolf attack reference): to free the Station, the fleet has to beat every
+Wolf force nearby; those forces go on attacking after each attack ends
+until they are destroyed; the facilitator note adds that Wolves left standing
+attack again at once, until none remain. The Battlestation card has 6
 damage capacity and cannot be damaged at Short range. The rules never say
 that a surviving ship's damage resets, and the stated end condition (until
 they are all destroyed) is unreachable for an AEGIS-only fleet if it did. So

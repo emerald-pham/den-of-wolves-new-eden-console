@@ -5,6 +5,7 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
 import AllyRepairPanel from './AllyRepairPanel';
@@ -296,4 +297,34 @@ it('offers no exact retry after the server clearly refuses the Ally repair, so t
   expect(await within(panel).findByRole('alert')).toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: /Retry exact repair request/ })).not.toBeInTheDocument();
   expect(within(panel).queryByText(/Retry it safely with the same request id/)).not.toBeInTheDocument();
+});
+
+// #679 round 8: the server takes an Ally repair while a hold keeps Coordination time left, even
+// past the original deadline, and refuses it once the held window has none. The panel mirrors it.
+it('sends an Ally repair while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  transport.handle((_callable, payload) => committed(payload, {
+    systemIds: ['reactor'], materialsRemaining: 10, repairRevision: 1,
+  }));
+  renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+
+  const repair = screen.getByRole('region', { name: 'Ally console repair' });
+  expect(within(repair).queryByText('Ally repairs open during Coordination Phase.')).not.toBeInTheDocument();
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(await within(repair).findByRole('status'))
+    .toHaveTextContent('Repaired 1 console // 10 materials remain.');
+});
+
+it('closes an Ally repair with its reason once the held Coordination window has no time left (#679)', () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 0) });
+  renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+
+  const repair = screen.getByRole('region', { name: 'Ally console repair' });
+  expect(within(repair).getByText('Ally repairs open during Coordination Phase.')).toBeVisible();
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.calls).toEqual([]);
 });

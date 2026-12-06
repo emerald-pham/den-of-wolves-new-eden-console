@@ -517,3 +517,65 @@ it('fails closed when a pending alert no longer matches its immutable clue histo
     state: 'pending', revision: 1,
   });
 });
+
+it('acknowledges a pending alert stored with an earlier release\'s clue sentence (#681)', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(6_000_000);
+  await startWolfConsoleVisit.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'visit-earlier', expectedCycle: 2,
+    targetUid: 'wolf-uid', targetShipId: 'dione',
+  }));
+  vi.mocked(Date.now).mockReturnValue(6_010_000);
+  await resolveWolfConsoleSabotage.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'resolve-earlier', visitId: 'visit-earlier',
+    expectedCycle: 2, mode: 'chosen', chosenSystemId: 'reactor',
+  }));
+  // An earlier release stored its own sentence for the same band on both the
+  // alert and its history. This stand-in has that shape: a short sentence
+  // that is not the current wording.
+  const earlierSentence = 'A sentence an earlier release stored for this clue band.';
+  const alertPath = 'sessions/s1/wolfHackingAlerts/resolve-earlier';
+  const historyPath = 'sessions/s1/wolfSuspicionHistory/resolve-earlier';
+  mock.documents.set(alertPath, { ...mock.documents.get(alertPath), clueInstruction: earlierSentence });
+  mock.documents.set(historyPath, { ...mock.documents.get(historyPath), disclosure: earlierSentence });
+  const data = {
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'ack-earlier',
+    alertId: 'resolve-earlier', expectedRevision: 1,
+  };
+  const first = await acknowledgeWolfHackingAlert.run(request(data));
+  expect(first).toMatchObject({ status: 'acknowledged', alertId: 'resolve-earlier', revision: 2 });
+  expect(mock.documents.get(alertPath)).toMatchObject({
+    state: 'acknowledged', clueInstructionHandled: true, clueInstruction: earlierSentence,
+  });
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(acknowledgeWolfHackingAlert.run(request(data))).resolves.toEqual(first);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('still refuses a pending alert whose clue band does not match its history total (#681)', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(7_000_000);
+  await startWolfConsoleVisit.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'visit-band', expectedCycle: 2,
+    targetUid: 'wolf-uid', targetShipId: 'dione',
+  }));
+  vi.mocked(Date.now).mockReturnValue(7_010_000);
+  await resolveWolfConsoleSabotage.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'resolve-band', visitId: 'visit-band',
+    expectedCycle: 2, mode: 'chosen', chosenSystemId: 'reactor',
+  }));
+  const alertPath = 'sessions/s1/wolfHackingAlerts/resolve-band';
+  const historyPath = 'sessions/s1/wolfSuspicionHistory/resolve-band';
+  mock.documents.set(alertPath, {
+    ...mock.documents.get(alertPath), clueTier: 'traitor-name',
+    clueInstruction: "Give someone the traitor's name.",
+  });
+  mock.documents.set(historyPath, {
+    ...mock.documents.get(historyPath), clueTier: 'traitor-name',
+    disclosure: "Give someone the traitor's name.",
+  });
+  await expect(acknowledgeWolfHackingAlert.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'ack-band',
+    alertId: 'resolve-band', expectedRevision: 1,
+  }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.documents.get(alertPath)).toMatchObject({ state: 'pending', revision: 1 });
+});

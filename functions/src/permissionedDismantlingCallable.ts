@@ -20,7 +20,7 @@ import { replacementRoleFor } from './replacementRoles';
 import { serviceRechargeDamageState, serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { SHIP_DAMAGE_DECKS, type ShipDamageState } from './shipDamage';
 import { parseMacawRepairLedger, recordMacawSalvageUse } from './macawRepair';
-import { turnPhaseState } from './turnZero';
+import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
 import { fleetGroupRecord } from './fleetGroups';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import {
@@ -850,10 +850,9 @@ function currentCapybaraScrap(session: DocumentSnapshot): number {
 function requireMacawCoordinationCycle(session: DocumentSnapshot, timestamp: Date): number {
   const cycle = session.get('currentTurn');
   const phase = turnPhaseState(session.get('turnPhase'));
-  const openAirspaceEndsAt = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
+  // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
   if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !phase || phase.turn !== cycle ||
-      phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-      !Number.isFinite(openAirspaceEndsAt) || timestamp.getTime() >= openAirspaceEndsAt) {
+      phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', timestamp.getTime())) {
     precondition('Macaw dismantling is available only during a live Coordination window.');
   }
   return cycle as number;

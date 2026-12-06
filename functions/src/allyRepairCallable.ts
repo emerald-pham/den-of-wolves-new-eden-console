@@ -14,7 +14,7 @@ import { fleetGroupRecord } from './fleetGroups';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { parseShuttleControl } from './shuttleControl';
 import { shuttleDockingsAreParked } from './craftOwnership';
-import { turnPhaseState } from './turnZero';
+import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
 import { serviceRechargeDamageState, serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { isResourceShipId } from './resources';
 import { SHIP_DAMAGE_DECKS } from './shipDamage';
@@ -205,9 +205,9 @@ export const repairConsolesFromAlly = onCall<{
       const authorization = decideActionAuthorization({
         action: 'transfer', actorScope: 'player', turnPhase: session.get('turnPhase'),
       });
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (!authorization.allowed || phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (!authorization.allowed || phase.airspace.state !== 'lifted' ||
+          phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw new HttpsError('failed-precondition', 'Ally repair is available only during a live Coordination window.');
       }
 

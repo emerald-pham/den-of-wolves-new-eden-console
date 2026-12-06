@@ -739,7 +739,7 @@ it('groups every ship role by its world of origin without exposing ship actions'
   }
 
   expect(screen.getAllByRole('img')).toHaveLength(7);
-  expect(screen.getByText(/main protector of the survivor fleet/i)).toBeInTheDocument();
+  expect(screen.getByText(/chief guardian, armed with weapon batteries/i)).toBeInTheDocument();
   expect(screen.getByText(/produces food for the fleet/i)).toBeInTheDocument();
   expect(screen.getByText(/provides strytium fuel/i)).toBeInTheDocument();
   expect(screen.getByRole('link', { name: /view aegis station overview/i }))

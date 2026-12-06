@@ -19,9 +19,9 @@ and the New Eden candidates.
   left through the Ring or the Nebula. The fail-closed reading (assumption 1)
   is that no shuttle docks at, sets out for or is handed to a ship whose fleet
   actions are closed.
-- **Mission drop-off.** The rules say rewards go to the Mission Leader. If the
-  leader's shuttle cannot carry them, the leader drops them at a single ship of
-  their choice. They do not cover a leader with no reachable ship left. The
+- **Mission drop-off.** The rules hand rewards to the Mission Leader. If the
+  leader's shuttle cannot carry them, the leader leaves them with one ship they
+  pick. They do not cover a leader with no reachable ship left. The
   reading here (assumption 2) is that the facilitator finishes the mission at a
   ship still in play. That matches the facilitator's role as adjudicator.
 
