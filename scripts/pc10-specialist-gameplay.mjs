@@ -224,15 +224,20 @@ export function validateCurrentGroupMessageRecord({ request, result, actor, befo
     textHash: hash(request.text), textLength: request.text.length, domNoteIdentity: 'own-matching-text' };
 }
 
-/** Serialized into the existing DOM scans; raw text stays within this current page/run. */
+/**
+ * Serialized into the existing DOM scans; raw text stays within this current page/run.
+ * #645: the relay panel shows exactly one of its committed notices, and the Colonel's own note
+ * shows once in the fleet panel's notes (the relay panel holds no message list of its own).
+ */
 export function renderedCurrentGroupMessageMatches(nodes, text) {
+  const RELAY_NOTICES = ['Relayed to your part of the fleet. Not handed to the Press.',
+    'Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.'];
   const visible = node => node?.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
-  const notices = nodes.filter(node => visible(node) &&
-    (node.textContent ?? '').trim() === 'Message sent to your current fleet group.' &&
-    node.closest('.pdf-news-relay[aria-label="PDF Colonel group news relay"]'));
+  const notices = nodes.filter(node => visible(node) && node.getAttribute?.('role') === 'status' &&
+    RELAY_NOTICES.includes((node.textContent ?? '').trim()) && node.closest('section.pdf-news-relay'));
   if (notices.length !== 1 || typeof text !== 'string' || !text.trim()) return false;
-  const panel = notices[0].closest('.pdf-news-relay');
-  const list = panel?.querySelector('ul[aria-label="Current fleet group messages"]');
+  const panel = notices[0].ownerDocument.querySelector('section.fleet-group-workspace[aria-label="Fleet communication"]');
+  const list = panel?.querySelector('ul[aria-label="Fleet notes"]');
   if (!visible(panel) || !visible(list)) return false;
   return [...list.querySelectorAll(':scope > li')].filter(row => {
     const copy = row.querySelector('p'), author = row.querySelector('small');
