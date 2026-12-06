@@ -427,4 +427,28 @@ describe('Small Ship Jump Drive workspace across a reload or reconnect (#682)', 
     expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeEnabled();
     expect(within(workspace).queryByText(PROJECTION_WAITING)).not.toBeInTheDocument();
   });
+
+  it('offers Refresh after a refused read while live, before any projection has loaded', async () => {
+    const user = userEvent.setup();
+    let refused = false;
+    transport = createInMemoryCommandTransport((callable) => {
+      if (callable !== 'getSmallShipJumpWorkspace') throw new Error(`No reply for ${callable}`);
+      if (!refused) {
+        refused = true;
+        throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+      }
+      return workspaceProjection;
+    });
+    client = createCommandClient(transport);
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await within(workspace).findByRole('alert');
+    expect(within(workspace).queryByRole('combobox', { name: 'Known destination' })).not.toBeInTheDocument();
+
+    await user.click(within(workspace).getByRole('button', { name: 'Refresh movement projection' }));
+
+    expect(await within(workspace).findByRole('combobox', { name: 'Known destination' })).toBeVisible();
+    expect(workspaceReads()).toHaveLength(2);
+    expect(within(workspace).queryByRole('alert')).not.toBeInTheDocument();
+  });
 });
