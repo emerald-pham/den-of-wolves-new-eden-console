@@ -6918,9 +6918,6 @@ const RAW3_SCENES = [
   {name: '645-r3-loyalty', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: 'main',
     live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
     region: '.private-loyalty-panel', lines: '.private-loyalty-panel p',
-    // The Intelligence Bureau section already runs 15px past a 320 px phone at 200% text on the
-    // base build (its eyebrow and heading); that layout is a #617 follow-up, not this copy check.
-    layout: false,
     expect: async (page) => {
       const status = page.locator('.private-loyalty-panel', {hasText: 'No other connected players'});
       await status.first().waitFor({state: 'visible', timeout: 10_000}).catch(() => {});
