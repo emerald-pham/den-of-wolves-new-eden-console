@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
+import { useCanReadLiveSession } from '@/lib/useCanReadLiveSession';
+import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { caughtErrorMessage, CommandFailure, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
@@ -74,6 +76,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
   const me = useSessionStore((state) => state.me);
   const connection = useSessionStore((state) => state.connection);
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  // #682: a reload restores the session from cache, not live; the workspace is read once it is live.
+  const canRead = useCanReadLiveSession();
   const [loadedWorkspace, setLoadedWorkspace] = useState<Readonly<{
     identityKey: string;
     value: EndeavourResearchWorkspace;
@@ -138,6 +142,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
 
   const reload = useCallback(async (): Promise<EndeavourResearchWorkspace | null> => {
     if (!entitled || !sessionId || !uid || !identityKey || !isCurrentScientistHolder(sessionId, uid)) return null;
+    // Not live: nothing is sent; the panel says it is waiting and reads once the session is live (#682).
+    if (!hasFreshSessionAuthority()) return null;
     const generation = ++requestGeneration.current;
     setLoading(true);
     try {
@@ -183,9 +189,13 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       setBusyAction(null);
       return;
     }
-    void reload();
     return () => { requestGeneration.current += 1; };
   }, [entitled, reload]);
+
+  // Reads on mount, and again each time the session is live after it was not (#682).
+  useEffect(() => {
+    if (entitled && canRead) void reload();
+  }, [canRead, entitled, reload]);
 
   useEffect(() => {
     if (!entitled || !sessionId || !uid || !identityKey) {
@@ -376,6 +386,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       staleBlocksNewChoice={staleBlocksNewChoice}
       notice={notice}
       error={error}
+      waitingForLive={!canRead}
       onSelectTrack={(trackId) => {
         setSelectedTrackId(trackId);
         setStaleRecovery(null);
