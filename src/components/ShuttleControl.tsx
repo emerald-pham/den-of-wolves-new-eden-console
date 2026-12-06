@@ -271,6 +271,7 @@ export default function ShuttleControl({ control }: Props) {
   const coordinationClosed = usePhaseWindowClosed(session.turnPhase, 'open',
     session.turnPhase?.airspace.state === 'lifted');
   const cargoClosedNoticeId = useId();
+  const cargoPauseNoticeId = useId();
   const rechargeClosedNoticeId = useId();
   const rechargePauseNoticeId = useId();
   const [players, setPlayers] = useState<readonly Player[]>([]);
@@ -382,7 +383,14 @@ export default function ShuttleControl({ control }: Props) {
     session.turnPhase?.turn === session.currentTurn &&
     session.turnPhase?.airspace.state === 'lifted';
   const cargoDeadlineClosed = cargoPhaseOpen && coordinationClosed;
-  const cargoWindowOpen = cargoPhaseOpen && !coordinationClosed;
+  // #679 round 11: the server refuses a new cargo transfer while a pursuit emergency holds the fleet,
+  // so it closes with the server's line beside it; the exact retry of an uncertain request stays open.
+  const cargoPause = cargoPhaseOpen ? fleetPauseNotice(session) : undefined;
+  const cargoWindowOpen = cargoPhaseOpen && !coordinationClosed && cargoPause === undefined;
+  const cargoNoticeIds = [
+    ...(cargoDeadlineClosed ? [cargoClosedNoticeId] : []),
+    ...(cargoPause !== undefined ? [cargoPauseNoticeId] : []),
+  ].join(' ') || undefined;
   const cargoWindowMessage = cargoPhaseOpen ? null
     : session.turnPhase?.airspace.state === 'restricted' && session.turnPhase.turn === session.currentTurn
       ? 'Cargo transfers are closed during Team Phase. They open when the Coordination Phase begins.'
@@ -1244,15 +1252,15 @@ export default function ShuttleControl({ control }: Props) {
       <div className="console-workspace__actions">
         <button className="cic-action-button shuttle-control__touch-target" type="button"
           disabled={busy || !cargoWindowOpen || cargoRetryMatchesDraft || uncertainCargo !== null || !currentCargoAuthority || !cargoResourceId || !cargoAmountIsValid}
-          aria-describedby={cargoDeadlineClosed ? cargoClosedNoticeId : undefined}
+          aria-describedby={cargoNoticeIds}
           onClick={() => void submitCargo('load')}>Load shuttle</button>
         <button className="cic-action-button shuttle-control__touch-target" type="button"
           disabled={busy || !cargoWindowOpen || cargoRetryMatchesDraft || uncertainCargo !== null || !currentCargoAuthority || !cargoResourceId || !cargoAmountIsValid}
-          aria-describedby={cargoDeadlineClosed ? cargoClosedNoticeId : undefined}
+          aria-describedby={cargoNoticeIds}
           onClick={() => void submitCargo('unload')}>Unload shuttle</button>
         {cargoRetryMatchesDraft && cargoRetryReady && <button
           className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy || !cargoWindowOpen}
-          aria-describedby={cargoDeadlineClosed ? cargoClosedNoticeId : undefined}
+          aria-describedby={cargoNoticeIds}
           onClick={() => void retryCargoTransfer()}>Retry cargo transfer with current revision</button>}
         {uncertainCargo && uncertainCargoReady && <button
           className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy}
@@ -1262,6 +1270,7 @@ export default function ShuttleControl({ control }: Props) {
       {cargoDeadlineClosed && <p id={cargoClosedNoticeId} role="note">
         {phaseWindowClosedNotice('open', 'Cargo transfers are')}
       </p>}
+      {cargoPause !== undefined && <p id={cargoPauseNoticeId} role="note">{cargoPause}</p>}
       {!currentCargoAuthority && <p role="status">
         Cargo transfers unlock when a fresh live server snapshot confirms the current shuttle holder and inventory.
       </p>}

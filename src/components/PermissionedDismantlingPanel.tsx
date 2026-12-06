@@ -187,12 +187,12 @@ function ProposerPanel(props: ProposerProps) {
   const inbox = latestInbox?.proposalId === command?.proposalId ? latestInbox : null;
   const damaged = new Set(props.damagedSystemIds);
   const eligibleSystems = props.targetSystems.filter((system) => !damaged.has(system.id));
-  // #679 round 10: the server refuses a Macaw request and its apply while a pursuit emergency holds
-  // the fleet, so both close with the server's line beside them; engineering dismantling has no such check.
+  // #679 rounds 10-11: the server refuses a new request and its apply, for every craft, while a
+  // pursuit emergency holds the fleet, so both close with the server's line beside them.
   const session = useSessionStore((state) => state.session);
-  const macawPause = props.craftId === 'macaw' ? fleetPauseNotice(session) : undefined;
+  const fleetPause = fleetPauseNotice(session);
   const disabled = !props.canAct || props.connection !== 'live' || !targetShipId || eligibleSystems.length === 0 ||
-    busy || macawPause !== undefined;
+    busy || fleetPause !== undefined;
   const copy = dismantlingCopy(props.craftId);
   // #645: the proposer reads the target console by its printed name, never its id.
   const consoleName = (consoleId: string) =>
@@ -248,7 +248,7 @@ function ProposerPanel(props: ProposerProps) {
   }
 
   async function applyConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || macawPause || busy) return;
+    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || fleetPause || busy) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -312,10 +312,10 @@ function ProposerPanel(props: ProposerProps) {
           </select>
         </label>
         <p className="permissioned-dismantling__guidance" id={`${id}-proposal-help`}>The target-ship player acts next: they grant or decline permission. Sending a request does not damage the console or add {copy.resourceLabel}.</p>
-        {macawPause && <p className="permissioned-dismantling__guidance" id={`${id}-fleet-pause`} role="status">{macawPause}</p>}
+        {fleetPause && <p className="permissioned-dismantling__guidance" id={`${id}-fleet-pause`} role="status">{fleetPause}</p>}
         <div className="permissioned-dismantling__actions">
           {(!inbox || inbox.status === 'pending') ? (
-            <button className="cic-action-button" type="button" aria-describedby={macawPause ? `${id}-proposal-help ${id}-fleet-pause` : `${id}-proposal-help`}
+            <button className="cic-action-button" type="button" aria-describedby={fleetPause ? `${id}-proposal-help ${id}-fleet-pause` : `${id}-proposal-help`}
               onClick={() => void submitProposal()}
               disabled={disabled || (!command && !targetConsoleId)}>
               {busy ? 'Sending permission request…' : command ? 'Retry the same permission request' : 'Request target-player permission'}
@@ -323,8 +323,8 @@ function ProposerPanel(props: ProposerProps) {
           ) : null}
           {inbox?.status === 'consented' && (
             <button className="cic-action-button" type="button" onClick={() => void applyConsent()}
-              aria-describedby={macawPause ? `${id}-fleet-pause` : applyClosedNotice ? `${id}-apply-window` : undefined}
-              disabled={!props.canAct || !applyWindowOpen || macawPause !== undefined || busy}>
+              aria-describedby={fleetPause ? `${id}-fleet-pause` : applyClosedNotice ? `${id}-apply-window` : undefined}
+              disabled={!props.canAct || !applyWindowOpen || fleetPause !== undefined || busy}>
               {busy ? 'Applying approved dismantling…' : 'Apply consented dismantling'}
             </button>
           )}
@@ -340,7 +340,7 @@ function ProposerPanel(props: ProposerProps) {
         {inbox?.status === 'consented' && <p className="permissioned-dismantling__status" role="status">
           Consent received from the target ship // apply this exact request to finish it.
         </p>}
-        {inbox?.status === 'consented' && applyClosedNotice && !macawPause && (
+        {inbox?.status === 'consented' && applyClosedNotice && !fleetPause && (
           <p className="permissioned-dismantling__guidance" id={`${id}-apply-window`} role="status">
             {applyClosedNotice}
           </p>
@@ -389,10 +389,10 @@ function TargetPanel(props: TargetProps) {
   const holderLabel = copy?.reward?.resource === 'scrap' ? copy.holderLabel : 'craft holder';
   // #645: the target player reads the craft and their own ship's console by printed names, never ids.
   const consoleName = (consoleId: string) => shipSystemName(props.targetShipId, consoleId);
-  // #679 round 10: the server refuses consent to a Macaw request while a pursuit emergency holds the
-  // fleet, so Grant closes with the server's line; declining stays open, as the server allows it.
+  // #679 rounds 10-11: the server refuses consent, for every craft, while a pursuit emergency holds
+  // the fleet, so Grant closes with the server's line; declining stays open, as the server allows it.
   const session = useSessionStore((state) => state.session);
-  const consentPause = inbox?.craftId === 'macaw' ? fleetPauseNotice(session) : undefined;
+  const consentPause = inbox ? fleetPauseNotice(session) : undefined;
 
   async function grantConsent(): Promise<void> {
     if (!inbox || inbox.status !== 'pending' || !canAct || consentPause || busy) return;
