@@ -376,6 +376,7 @@ function buildCohort(profile, platform = process.platform) {
     steps.push(step('Install locked Functions dependencies', 'npm', ['ci', '--prefix', 'functions', '--prefer-offline', '--no-audit']));
   }
   if (profile.lint) steps.push(step('Lint', 'npm', ['run', 'lint']));
+  if (profile.lint) steps.push(step('Lint scripts', 'npm', ['run', 'lint:scripts']));
   if (profile.unit) steps.push(step('Unit tests', 'npm', ['run', 'test:unit']));
   if (profile.unit && !profile.typography) {
     steps.push(step('Install Playwright Chromium for proof-tool browser smoke', 'npx', chromiumInstallArgs(platform)));

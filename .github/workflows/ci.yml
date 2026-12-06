@@ -233,6 +233,10 @@ jobs:
         if: steps.change_scope.outputs.lint == 'true'
         run: npm run lint
 
+      - name: Lint scripts
+        if: steps.change_scope.outputs.lint == 'true'
+        run: npm run lint:scripts
+
       - name: Unit tests
         if: steps.change_scope.outputs.unit == 'true'
         run: npm run test:unit
