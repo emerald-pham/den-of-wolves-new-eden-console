@@ -1039,6 +1039,62 @@ it('starts the Wolf Cult form from the delivered facts, so a re-send repeats the
   await waitFor(() => expect(deliverWolfCultIntelligence).toHaveBeenCalledWith('4454', '1964', 'u3', 'NIGHTFALL'));
 });
 
+// Review R2-S1, R2-N1 (adapted from the reviewer's R2-C, R2-D1 and R2-D2): another facilitator device may
+// deliver newer facts, and a send's reply and its new revision may arrive in either order.
+let cultIntelListener: ((value: never) => void) | undefined;
+const cultIntelRevision = (revision: number, extra: Record<string, unknown> = {}) => ({ sessionId: 's1',
+  recipientUid: 'u2', revision, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid: 'u3',
+  codeWord: 'NIGHTFALL', label: 'WOLF INTEL', ...extra });
+const pushCultIntel = (value: unknown) => act(() => { cultIntelListener!(value as never); });
+
+async function openPrefilledWolfCultForm() {
+  seedDeliveredWolfCultIntel();
+  vi.mocked(subscribeGmWolfCultIntelligence).mockImplementation((_sessionId, onIntelligence) => {
+    cultIntelListener = onIntelligence as never;
+    onIntelligence(cultIntelRevision(4) as never);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+  const delivery = await screen.findByRole('region', { name: /Wolf Cult intelligence delivery/i });
+  await waitFor(() => expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL'));
+  return delivery;
+}
+
+it('moves the fields it filled to a newer delivery from another device, and keeps what the facilitator typed (#645)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(deliverWolfCultIntelligence).mockResolvedValue('applied');
+  const delivery = await openPrefilledWolfCultForm();
+  await user.clear(within(delivery).getByLabelText('Abandoned supplies coordinate'));
+  await user.type(within(delivery).getByLabelText('Abandoned supplies coordinate'), '7777');
+
+  pushCultIntel(cultIntelRevision(5, { fortressCoordinate: '2222', suppliesCoordinate: '3333', codeWord: 'EMBER' }));
+
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('2222');
+  expect(within(delivery).getByLabelText('Abandoned supplies coordinate')).toHaveValue('7777');
+  expect(within(delivery).getByLabelText('Code word')).toHaveValue('EMBER');
+  await user.click(within(delivery).getByRole('button', { name: /deliver private Wolf intel/i }));
+  await waitFor(() => expect(deliverWolfCultIntelligence).toHaveBeenCalledWith('2222', '7777', 'u3', 'EMBER'));
+});
+
+it.each([
+  ['the new revision arrives before the reply', true],
+  ['the reply arrives before the new revision', false],
+] as const)('holds the delivered code word after a send when %s (#645)', async (_label, revisionFirst) => {
+  const user = userEvent.setup();
+  vi.mocked(deliverWolfCultIntelligence).mockImplementation(async () => {
+    if (revisionFirst) cultIntelListener!(cultIntelRevision(5) as never);
+    return 'applied';
+  });
+  const delivery = await openPrefilledWolfCultForm();
+  await user.click(within(delivery).getByRole('button', { name: /deliver private Wolf intel/i }));
+  await waitFor(() => expect(delivery).toHaveTextContent(/WOLF INTEL DELIVERED/i));
+  expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL');
+  if (!revisionFirst) pushCultIntel(cultIntelRevision(5));
+  expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL');
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('4454');
+});
+
 it('authorizes a labeled private Universal Arbour call from the GM console', async () => {
   const user = userEvent.setup();
   useSessionStore.getState().setGmInstance(local);
