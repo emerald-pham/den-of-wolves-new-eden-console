@@ -55,7 +55,7 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
   return <section className="scout-request scout-taxi-courier" aria-label={`${label} scout taxi courier`}>
     <h3>Scout taxi courier</h3>
     <p className="scout-request__description">Spend one scouting attempt on a round trip to deliver a note to another part of the fleet. The operator returns; no passengers or cargo change ships.</p>
-    <p className="scout-request__help">{label === 'Starlight' ? 'Within two jumps of AEGIS.' : 'Within three jumps of Quellon.'} Your shuttle must be at its home ship while airspace is open.</p>
+    <p className="scout-request__help">{label === 'Starlight' ? 'No more than two jumps from AEGIS.' : 'No more than three jumps from Quellon.'} Your shuttle must be at its home ship while airspace is open.</p>
     <form className="scout-request__form" onSubmit={event => void submit(event)}>
       <label className="scout-request__field">Courier destination ship<select value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>
         <option value="">Choose ship</option>{SHIPS.filter(ship => session?.activeVesselIds?.includes(ship.id) &&
