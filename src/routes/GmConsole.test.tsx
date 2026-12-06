@@ -6753,3 +6753,29 @@ it('shows the facilitator the time left before a declared attack deadline, count
     vi.useRealTimers();
   }
 });
+
+// #645 round 3: an actor the roster no longer holds reads by one shared rule, so the census and the
+// Wolf action receipt name them alike ("Crew member N" from their census row).
+it('names an actor missing from the roster the same way in the census and the Wolf action receipt', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [
+    { uid: 'u9', kind: 'fleet-loyalist', suspicion: 0 }, { uid: 'u2', kind: 'wolf-agent', suspicion: 10 },
+  ] });
+  vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
+    onReceipt({
+      type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies', projectionRevision: 5,
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, actorUid: 'u2', actorRoleId: 'dione-engineer',
+      vesselId: 'philia', phase: 'active', revision: 1, idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1', resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: 'Point out the wolf activity, and give a hint.', createdAt: '2026-09-20T20:00:00.000Z',
+    });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+  const census = screen.getByRole('region', { name: 'Private loyalty census' });
+  expect(within(census).getByRole('rowheader', { name: 'Crew member 2' })).toBeInTheDocument();
+  const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
+  expect(receipt).toHaveTextContent('ActorCrew member 2Cover');
+});
