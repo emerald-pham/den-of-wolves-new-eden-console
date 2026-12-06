@@ -42,6 +42,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
 
 import { runHighwallMining } from './index';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 const command = {
   sessionId: 's1', requestId: 'mine-1', resource: 'materials',
@@ -480,4 +481,12 @@ it('backfills a Highwall mining receipt committed without its facilitator detail
   mock.set.mockClear();
   await expect(runHighwallMining.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #679 round 13: Highwall mining is a Coordination crew action that does not resolve a pursuit
+// emergency, so it pauses with the fleet after its actor check and exact replay.
+pursuitEmergencyPauseCases({
+  name: 'Highwall mining', mock,
+  run: (data, uid) => runHighwallMining.run(request(data, uid)),
+  command, wrongActor: { uid: 'owner', code: 'permission-denied' },
 });

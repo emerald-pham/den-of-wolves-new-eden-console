@@ -8,6 +8,7 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import SmallShipJumpWorkspace from './SmallShipJumpWorkspace';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 type Payload = Readonly<Record<string, unknown>>;
 let transport: InMemoryCommandTransport;
@@ -332,5 +333,43 @@ describe('Small Ship Jump Drive workspace', () => {
       'The small-craft Jump Drive charge selection could not be read. Refresh the console, then charge again.',
     );
     expect(charges()).toEqual([]);
+  });
+});
+
+// #679 round 13: the server now pauses a small-craft jump for a pursuit emergency. A small craft has
+// no pursuit and no emergency jump of its own, so its jump is an ordinary crew action: the console
+// closes it with the server's line, and the exact retry of an uncertain jump stays open.
+describe('Small Ship Jump Drive workspace during a pursuit emergency (#679)', () => {
+  it('closes the jump with the fleet pause reason', async () => {
+    const user = userEvent.setup();
+    useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(4) });
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Known destination' }), '5143');
+    const execute = screen.getByRole('button', { name: 'Execute jump' });
+    expect(execute).toBeDisabled();
+    // The jump keeps its effect help; the pause line joins it.
+    expect(execute).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+    await user.click(execute);
+    expect(jumps()).toEqual([]);
+  });
+
+  it('keeps the exact retry of an uncertain jump open', async () => {
+    const user = userEvent.setup();
+    jumpReply = () => {
+      throw Object.assign(new Error('connection result unavailable'), { code: 'functions/unavailable' });
+    };
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
+    await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
+    const retry = await within(workspace).findByRole('button', { name: 'Retry exact jump' });
+    act(() => useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(4) }));
+    jumpReply = (payload) => ({ status: 'replayed', sessionId: payload.sessionId, smallShipId: 'gorgoneion',
+      requestId: payload.requestId, destination: '5143', remainingHostFuel: 4 });
+    expect(retry).toBeEnabled();
+    await user.click(retry);
+    expect(jumps()).toHaveLength(2);
+    expect(jumps()[1]?.requestId).toBe(jumps()[0]?.requestId);
   });
 });

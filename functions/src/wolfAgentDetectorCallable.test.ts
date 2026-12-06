@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -38,6 +38,7 @@ vi.mock('firebase-functions/v2/https', () => ({
 }));
 
 import { runWolfAgentDetectorTest } from './index';
+import { PURSUIT_EMERGENCY_AWAITING_LINE, PURSUIT_EMERGENCY_OFFERED_LINE } from './testing/pursuitEmergencyPauseCases';
 
 const payload = {
   sessionId: 's1', requestId: 'detector-1', expectedCycle: 1, expectedRevision: 0, targetUid: 'u2',
@@ -244,4 +245,50 @@ it('admits a Scientist whose fleet group id is outside the fleet-N form, as befo
   Object.assign(mock.documents.get('sessions/s1/players/u1')!, { fleetGroupId: 'shepherd-group' });
   put('sessions/s1/fleetGroups/shepherd-group', { id: 'shepherd-group', vesselIds: ['shepherd'], memberUids: ['u1', 'u2'] });
   await expect(runWolfAgentDetectorTest.run(request())).resolves.toMatchObject({ status: 'committed' });
+});
+
+// #679 round 13: the Detector test is a Team Phase crew action that does not resolve a pursuit
+// emergency, so it pauses with the fleet after its actor check and exact replay, as the other
+// Endeavour writers do. Its exact replay returns the stored reply unchanged.
+describe('the Wolf Agent Detector test pauses with the fleet for a pursuit emergency (#679)', () => {
+  function openWindow(status: 'awaiting-gm-decision' | 'offered'): void {
+    mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1, openedAt: '2026-09-30T16:59:00.000Z',
+    };
+  }
+
+  it.each([
+    ['while the facilitator decides', 'awaiting-gm-decision', PURSUIT_EMERGENCY_AWAITING_LINE],
+    ['once an emergency jump is offered', 'offered', PURSUIT_EMERGENCY_OFFERED_LINE],
+  ] as const)('refuses a new test %s with the pause line, rolling and writing nothing', async (_label, status, line) => {
+    openWindow(status);
+    await expect(runWolfAgentDetectorTest.run(request()))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: line });
+    expect(random.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a player who is not the Scientist while the fleet is paused, writing nothing', async () => {
+    openWindow('awaiting-gm-decision');
+    await expect(runWolfAgentDetectorTest.run(request({ ...payload, targetUid: 'u1' }, 'u2')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('replays a test committed before the pause opened exactly, rolling and writing nothing more', async () => {
+    const first = await runWolfAgentDetectorTest.run(request());
+    const writes = mock.set.mock.calls.length;
+    openWindow('awaiting-gm-decision');
+    await expect(runWolfAgentDetectorTest.run(request())).resolves.toEqual(first);
+    expect(random.randomInt).toHaveBeenCalledOnce();
+    expect(mock.set.mock.calls.length).toBe(writes);
+  });
+
+  it('takes a new test again once the window closes, reading before writing', async () => {
+    openWindow('offered');
+    await expect(runWolfAgentDetectorTest.run(request())).rejects.toMatchObject({ code: 'failed-precondition' });
+    delete mock.documents.get('sessions/s1')!.pursuitEmergencyWindow;
+    await expect(runWolfAgentDetectorTest.run(request())).resolves.toMatchObject({ status: 'committed' });
+    expect(Math.max(...mock.get.mock.invocationCallOrder)).toBeLessThan(Math.min(...mock.set.mock.invocationCallOrder));
+  });
 });

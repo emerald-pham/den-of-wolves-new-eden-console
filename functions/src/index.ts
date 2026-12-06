@@ -46532,6 +46532,9 @@ export const runHighwallMining = onCall<{
             cycle: data.expectedCycle,
           };
         },
+        // #679 round 13: Highwall mining pauses with the fleet for a pursuit emergency. A replay
+        // skips this, so a mining roll committed before the pause still replays.
+        preconditions: () => requirePursuitEmergencyWindowAbsent(session),
         revision: unstoredStaleRevision(assess),
       },
       fingerprint: commandFingerprint,
