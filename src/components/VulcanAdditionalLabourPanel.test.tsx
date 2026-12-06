@@ -158,3 +158,26 @@ it('closes the Additional Labour retry once the server confirms its refusal afte
   await user.click(use);
   expect(transport.calls).toHaveLength(2);
 });
+
+// #679 round 6 (review R5-S1): the retry stays open only for the exact order whose outcome is
+// unknown. A changed order is a new order, so after the deadline it is closed and named as one.
+it('closes a changed Additional Labour order after the Coordination window closes, though an earlier order is uncertain (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  });
+  renderPanel();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');
+  await user.click(screen.getByRole('button', { name: /use additional labour/i }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'water-reclamation');
+
+  act(() => closeLabourCoordination());
+  const use = screen.getByRole('button', { name: 'Use Additional Labour // 1 left' });
+  expect(use).toBeDisabled();
+  expect(use).toHaveAccessibleDescription(LABOUR_CLOSED);
+  expect(screen.queryByRole('button', { name: 'Retry same order' })).not.toBeInTheDocument();
+  await user.click(use);
+  expect(transport.calls).toHaveLength(1);
+});
