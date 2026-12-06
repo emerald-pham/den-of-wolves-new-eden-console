@@ -37,6 +37,8 @@ import { ApproachingVesselResponseWorkspaceView } from '@/components/Approaching
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';
 import { normalizeDisplayName } from '@/lib/displayName';
+import { personName, roleTitle, vesselName } from '@/lib/personName';
+import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 import { nextGmClockUpdate } from '@/lib/gmClock';
 import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/resources';
@@ -527,6 +529,21 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     wolfSuspicionHistory, wolfClueDisclosure, arrestPosseCalculation, arrestCase,
     arrestPosseCalculationGeneration, approachingVesselResponse: gmApproachingVesselResponse,
   } = facilitatorFeedState;
+  // #645 F2: players by display name and role title, facilitators by console name; never by uid.
+  const playerName = (uid: string) => personName(uid, { players: allPlayers });
+  const playerDisplayName = (uid: string) => {
+    const player = allPlayers.find((candidate) => candidate.uid === uid);
+    return player ? normalizeDisplayName(player.displayName) : 'another crew member';
+  };
+  // A census entry the roster no longer holds still reads apart from the others.
+  const censusName = (uid: string) => personName(uid, { players: allPlayers,
+    fallback: `Crew member ${(loyaltyCensus?.entries.findIndex((entry) => entry.uid === uid) ?? 0) + 1}` });
+  const facilitatorName = (uid: string | undefined) => {
+    if (!uid) return undefined;
+    const instance = instances.find((candidate) => candidate.uid === uid);
+    const player = allPlayers.find((candidate) => candidate.uid === uid);
+    return instance?.name || (player ? normalizeDisplayName(player.displayName) : undefined);
+  };
   const electionVoters = useMemo(() => connectedPlayers.flatMap(player => {
     if (player.role !== 'player' || !player.connected || player.replacementStatus != null || player.escapeState) return [];
     const assigned = player.assignedRoleId && player.assignedRoleId !== 'press-officer' ? player.assignedRoleId : undefined;
@@ -1114,15 +1131,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     instances.some((instance) =>
       instance.id === local.id && instance.sessionId === sessionId && instance.uid === me.uid),
   );
-  const arrestPosseTargetOptions = useMemo(() => (loyaltyCensus?.entries ?? []).flatMap((entry) => {
+  const arrestPosseTargetOptions = useMemo(() => (loyaltyCensus?.entries ?? []).flatMap((entry, index) => {
     if (typeof entry.suspicion !== 'number' || !Number.isSafeInteger(entry.suspicion) || entry.suspicion < 0) {
       return [];
     }
-    const displayName = allPlayers.find((player) => player.uid === entry.uid)?.displayName ?? entry.uid;
-    return [{
-      uid: entry.uid,
-      label: displayName === entry.uid ? entry.uid : `${displayName} (${entry.uid})`,
-    }];
+    return [{ uid: entry.uid, label: personName(entry.uid, { players: allPlayers, fallback: `Crew member ${index + 1}` }) }];
   }), [allPlayers, loyaltyCensus?.entries]);
 
   const arrestPossePresentPlayerOptions = useMemo(() => connectedPlayers.flatMap((player) => {
@@ -3726,6 +3739,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <DecisionAttribution
                     source="Facilitator source-approved Religious Zealotry response"
                     actorUid={gmZealotryResponse.actorUid}
+                    actorName={facilitatorName(gmZealotryResponse.actorUid)}
                     recordedAt={gmZealotryResponse.updatedAt}
                   />
                 )}
@@ -3796,6 +3810,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <DecisionAttribution
                     source="Facilitator response on behalf of the President"
                     actorUid={gmCivilUnrestResolution.actorUid}
+                    actorName={facilitatorName(gmCivilUnrestResolution.actorUid)}
                     recordedAt={gmCivilUnrestResolution.updatedAt}
                   />
                 )}
@@ -4939,6 +4954,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                         <DecisionAttribution
                           source="Facilitator escape record repair"
                           actorUid={lastRepair.actorUid}
+                          actorName={facilitatorName(lastRepair.actorUid)}
                           recordedAt={lastRepair.recordedAt}
                         />
                       </>}
@@ -4950,6 +4966,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <DecisionAttribution
                     source="Facilitator replacement decision"
                     actorUid={replacementDecisionAttribution.actorUid}
+                    actorName={facilitatorName(replacementDecisionAttribution.actorUid)}
                     recordedAt={replacementDecisionAttribution.recordedAt}
                   />
                 )}
@@ -5043,12 +5060,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     <tbody>
                       {loyaltyCensus.entries.map((entry) => (
                         <tr key={entry.uid}>
-                          <th scope="row">{entry.uid}</th>
-                          <td>{entry.kind}</td>
+                          <th scope="row">{censusName(entry.uid)}</th>
+                          <td>{loyaltyKindLabel(entry.kind)}</td>
                           <td>{entry.suspicion === null ? 'none' : entry.suspicion}</td>
                           <td>
                             <label className="sr-only" htmlFor={`census-note-${entry.uid}`}>
-                              Facilitator note for {entry.uid}
+                              Facilitator note for {censusName(entry.uid)}
                             </label>
                             <textarea
                               id={`census-note-${entry.uid}`}
@@ -5197,9 +5214,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 COMMITTED // Cycle {wolfActionReceipt.cycle} // revision {wolfActionReceipt.revision}
               </p>
               <dl className="gm-wolf-action-receipt__grid">
-                <div><dt>Actor</dt><dd>{wolfActionReceipt.actorUid}</dd></div>
-                <div><dt>Cover</dt><dd>{wolfActionReceipt.actorRoleId}</dd></div>
-                {wolfActionReceipt.vesselId && <div><dt>Craft</dt><dd>{wolfActionReceipt.vesselId}</dd></div>}
+                <div><dt>Actor</dt><dd>{playerDisplayName(wolfActionReceipt.actorUid)}</dd></div>
+                <div><dt>Cover</dt><dd>{roleTitle(wolfActionReceipt.actorRoleId) ?? 'role unavailable'}</dd></div>
+                {wolfActionReceipt.vesselId && <div><dt>Craft</dt><dd>{vesselName(wolfActionReceipt.vesselId)}</dd></div>}
                 <div><dt>Action</dt><dd>{WOLF_CLUE_ACTION_LABELS[wolfActionReceipt.action]}</dd></div>
                 <div><dt>Phase</dt><dd>{wolfActionReceipt.phase.toUpperCase()}</dd></div>
                 <div><dt>Projection revision</dt><dd>{wolfActionReceipt.projectionRevision}</dd></div>
@@ -5225,7 +5242,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <div>
                     <dt>Damaged console</dt>
                     <dd>
-                      {wolfActionReceipt.targetSystemName} // {wolfActionReceipt.targetShipId}
+                      {wolfActionReceipt.targetSystemName} // {vesselName(wolfActionReceipt.targetShipId)}
                       {' '}// {wolfActionReceipt.mode}
                     </dd>
                   </div>
@@ -5252,7 +5269,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 {wolfSuspicionHistory.map((entry) => (
                   <li key={entry.requestId}>
                     <p className="gm-wolf-action-receipt__context">
-                      Cycle {entry.cycle} // {entry.actorUid} // {entry.actorRoleId}
+                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {roleTitle(entry.actorRoleId) ?? 'role unavailable'}
                     </p>
                     <p>
                       {entry.oldSuspicion} + {entry.increment} = {entry.newSuspicion}; d6 {entry.roll}; total {entry.total}; {WOLF_CLUE_TIER_LABELS[entry.clueTier]}.
@@ -5275,7 +5292,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             >
               <h2 className="gm-console__section-title">Wolf suspicion // facilitator clue</h2>
               <p className="gm-player-roster__hint gm-wolf-clue-disclosure__context">
-                Cycle {wolfClueDisclosure.cycle} // {WOLF_CLUE_ACTION_LABELS[wolfClueDisclosure.action]} // player {wolfClueDisclosure.actorUid}
+                Cycle {wolfClueDisclosure.cycle} // {WOLF_CLUE_ACTION_LABELS[wolfClueDisclosure.action]} // player {playerName(wolfClueDisclosure.actorUid)}
               </p>
               <p className="gm-wolf-clue-disclosure__calculation">
                 Suspicion {wolfClueDisclosure.oldSuspicion} + {wolfClueDisclosure.increment}
@@ -5297,7 +5314,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <p className="gm-console__status">A current Wolf Cult leader and one Wolf agent are required before delivery.</p>
               ) : (
                 <div className="gm-wolf-cult-intelligence__form">
-                  <p className="gm-player-roster__note">Cult leader // {wolfCultRecipients[0]!.uid}</p>
+                  <p className="gm-player-roster__note">Cult leader // {playerName(wolfCultRecipients[0]!.uid)}</p>
                   <label htmlFor="wolf-cult-fortress">Active Wolf fortress coordinate</label>
                   <input
                     id="wolf-cult-fortress"
@@ -5470,7 +5487,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                         .filter((player) => player.role === 'player')
                         .map((player) => (
                           <option key={player.uid} value={player.uid}>
-                            {normalizeDisplayName(player.displayName)} // {player.uid}
+                            {playerName(player.uid)}
                           </option>
                         ))}
                     </select>
@@ -5501,6 +5518,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <DecisionAttribution
                     source={gmFacilitatorRuleCall.source}
                     actorUid={gmFacilitatorRuleCall.actorUid}
+                    actorName={facilitatorName(gmFacilitatorRuleCall.actorUid)}
                     recordedAt={gmFacilitatorRuleCall.createdAt}
                   />
                 )}

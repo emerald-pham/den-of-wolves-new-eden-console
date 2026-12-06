@@ -5,6 +5,8 @@ export type DecisionActorVisibility = 'known' | 'withheld' | 'unavailable';
 interface DecisionAttributionProps {
   readonly source: string;
   readonly actorUid?: string | undefined;
+  /** #645: the deciding facilitator's name, such as their console name. The uid is never shown. */
+  readonly actorName?: string | undefined;
   readonly actorVisibility?: DecisionActorVisibility;
   readonly recordedAt?: string | undefined;
 }
@@ -23,6 +25,7 @@ function recordedTime(recordedAt: string): ReactNode {
 export default function DecisionAttribution({
   source,
   actorUid,
+  actorName,
   actorVisibility = 'known',
   recordedAt,
 }: DecisionAttributionProps) {
@@ -30,9 +33,11 @@ export default function DecisionAttribution({
     ? 'facilitator identity withheld'
     : actorVisibility === 'unavailable'
       ? 'unavailable in this projection'
-      : actorUid
-        ? `facilitator // ${actorUid}`
-        : 'unavailable in this projection';
+      : actorName
+        ? `facilitator // ${actorName}`
+        : actorUid
+          ? 'facilitator'
+          : 'unavailable in this projection';
 
   return (
     <section className="decision-attribution" aria-label="Decision attribution">
