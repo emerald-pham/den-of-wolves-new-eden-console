@@ -2605,7 +2605,7 @@ describe('facilitator Wolf clue disclosure', () => {
         action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-1',
         oldSuspicion: 8, increment: 2, newSuspicion: 10,
         roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-        facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+        facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
       });
     });
 
