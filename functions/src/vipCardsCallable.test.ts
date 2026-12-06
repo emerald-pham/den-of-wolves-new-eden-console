@@ -367,6 +367,28 @@ describe('drawVipCard', () => {
     expect(mock.randomInt).toHaveBeenCalledWith(0, 9);
   });
 
+  // #679: a VIP draw is a Team action. The stored airspace stays restricted after
+  // the Team deadline until something lifts it, so the server clock closes the draw.
+  it('refuses a late draw after the Team deadline without a draw or write, and still refuses another role (#679)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:07:00.000Z'));
+    try {
+      sessionFields.turnPhase = {
+        turn: 1, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+        airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+      };
+      await expect(drawVipCard.run(request({ ...drawCommand, requestId: 'late-draw', consoleRoleId: 'vip-host' }, 'vip')))
+        .rejects.toMatchObject({ code: 'failed-precondition', message: 'maintenance is only available during Team Phase.' });
+      await expect(drawVipCard.run(request({ ...drawCommand, requestId: 'late-other', consoleRoleId: 'vip-host' }, 'other')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expect(mock.randomInt).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.update).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not grant Dione VIP authority to another replacement role', async () => {
     await expect(drawVipCard.run(request({ ...drawCommand, requestId: 'other-replacement', consoleRoleId: 'vip-host' }, 'other')))
       .rejects.toMatchObject({ code: 'permission-denied' });

@@ -548,3 +548,29 @@ it('backfills a fighter build receipt committed without its facilitator detail o
   await buildFighter.run(request(base));
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+// #679: a player's fighter build is a Team action. The stored airspace stays
+// restricted after the Team deadline until something lifts it, so the server clock
+// closes the build; a facilitator build keeps its timing.
+it('refuses a player fighter build after the Team deadline without writing, and keeps the facilitator build (#679)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:07:00.000Z'));
+  try {
+    mock.session.turnPhase = {
+      turn: 1, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    };
+    await expect(buildFighter.run(request({ ...base, requestId: 'build-late' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+
+    mock.role = 'gm';
+    mock.activeRole = undefined;
+    await expect(buildFighter.run(request({ ...base, requestId: 'build-late-gm', instanceId: 'gm-1' })))
+      .resolves.toMatchObject({ status: 'committed', count: 4 });
+  } finally {
+    vi.useRealTimers();
+  }
+});

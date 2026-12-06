@@ -1264,3 +1264,27 @@ it('advances the vessel action revision of the Additional Labour target ship onl
   }))).resolves.toMatchObject({ status: 'committed', targetShipId: 'dione' });
   expect(storedVesselRevisions(revisions)).toEqual({ aegis: 9, dione: 5 });
 });
+
+// #679: small-craft maintenance is a Team action. The stored airspace stays
+// restricted after the Team deadline until something lifts it, so the server clock
+// closes a Captain's maintenance start.
+it('refuses a Captain\'s late small-craft maintenance start after the Team deadline without writing (#679)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:07:00.000Z'));
+  try {
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    mock.session.turnPhase = {
+      turn: 1, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    };
+    mock.role = 'player';
+    mock.replacementRoleId = 'gorgoneion-captain';
+    await expect(runSmallShipMaintenance.run(request({
+      ...maintenanceBase, instanceId: undefined, requestId: 'craft-captain-late',
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'maintenance is only available during Team Phase.' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
