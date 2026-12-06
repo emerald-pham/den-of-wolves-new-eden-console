@@ -14,7 +14,7 @@ import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-afte
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
-import { hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
+import { fullRationsLostToStorageDamage, hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
@@ -821,6 +821,17 @@ try {
           expectedSetupRevision: (await f.session.get()).get('setupRevision') });
         await command(arrestTarget, 'refreshPresence', { activeConsoleRoleId: null });
         checks.arrestNextTeamDispositionAndNormalReplacement = true;
+        // #530: an attack that drew the AEGIS Storage card halves its stores at this maintenance;
+        // when only that halving leaves too little for printed full rations, the dice missed.
+        const nextTeam = (await f.session.get()).data();
+        const fullRations = shipRationSchedule('aegis', nextTeam.shipSurvivors?.aegis ?? INITIAL_SHIP_SURVIVORS.aegis);
+        if (fullRationsLostToStorageDamage({ damagedSystemIds: nextTeam.shipDamage?.aegis?.damagedSystemIds,
+          resources: nextTeam.shipResources.aegis, rations: { food: fullRations.food[3], water: fullRations.water[3] } })) {
+          throw new DicePreconditionMiss('the AEGIS stores still cover printed full rations after the attack\'s Storage damage', {
+            attempt: freshProcessAttempt(), attackId: finalState.attackId,
+            aegis: { damagedSystemIds: nextTeam.shipDamage.aegis.damagedSystemIds, resources: nextTeam.shipResources.aegis,
+              fullRations: { food: fullRations.food[3], water: fullRations.water[3] } } });
+        }
         await maintain('aegis', ['construction-bay'], []);
         return {status: 'complete'};
       } }).catch(async (error) => {
