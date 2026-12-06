@@ -33,6 +33,26 @@ function ok(f, reply, name) {
   return reply.result;
 }
 
+// The facilitator's ordinary authenticated counter allocation, as the other
+// PC09 HTTP runners fund their fixtures: Shepherd needs the printed build price
+// in materials. Ordinary costs and every die remain server-owned.
+async function fundShipResource(f, shipId, resourceId, minimum) {
+  const lease = (await f.db.doc(`sessions/${f.sessionId}/gmInstances/${f.instanceId}`).get()).data();
+  const claimedAt = typeof lease.claimedAt === 'string' ? lease.claimedAt : lease.claimedAt.toDate().toISOString();
+  ok(f, await f.call(f.gm, 'setGmShipConsoleWriteGrant', { sessionId: f.sessionId, instanceId: f.instanceId,
+    shipId, enabled: true, claimedAt }), `grant ${shipId} counters`);
+  const before = (await f.session.get()).get('shipResources')[shipId][resourceId];
+  for (;;) {
+    const current = await f.session.get();
+    const amount = current.get('shipResources')[shipId][resourceId];
+    if (amount >= minimum) break;
+    ok(f, await f.call(f.gm, 'applyShipCounterSteps', { sessionId: f.sessionId, instanceId: f.instanceId, shipId,
+      counter: 'resource', resourceId, steps: Array(Math.min(12, minimum - amount)).fill(1), requestId: randomUUID(),
+      expectedRevision: current.get('vesselActionRevisions')?.[shipId] ?? 0 }), `fund ${shipId} ${resourceId}`);
+  }
+  return { shipId, resourceId, before, after: (await f.session.get()).get('shipResources')[shipId][resourceId] };
+}
+
 const f = await createPc07AuthenticatedSession('PC09 authenticated detector proof', 20, {
   keepAlive: true,
   expansion: 'capybara',
@@ -93,6 +113,34 @@ try {
     sessionId: f.sessionId,
   }), 'read completed detector research');
   assert.equal(workspace.tracks.find((track) => track.trackId === 'wolf-agent-detector')?.complete, true);
+
+  // Since source-priced device builds, a completed detector track only unlocks
+  // the purchase: the Scientist builds the detector before its first test. The
+  // printed price after four crossed boxes is 10 materials.
+  assert.equal(workspace.scienceDevices?.detectorBuilt, false, 'Research alone must not build the detector.');
+  assert.equal(workspace.scienceDevices?.buildCosts?.['wolf-agent-detector'], 10,
+    'The completed detector track must quote the printed four-box price.');
+  const buildFunding = await fundShipResource(f, 'shepherd', 'materials', 10);
+  const beforeBuild = await f.session.get();
+  const materialsBeforeBuild = beforeBuild.get('shipResources')?.shepherd?.materials;
+  const built = ok(f, await f.call(scientist, 'buildEndeavourScienceDevice', {
+    sessionId: f.sessionId,
+    requestId: randomUUID(),
+    expectedCycle: workspace.cycle,
+    expectedControlRevision: beforeBuild.get('shuttleControl')?.endeavour?.revision,
+    expectedResearchRevision: workspace.researchRevision,
+    expectedDeviceRevision: workspace.scienceDevices.revision,
+    deviceId: 'wolf-agent-detector',
+  }), 'build the Wolf Agent Detector');
+  assert.equal(built.status, 'committed');
+  assert.equal(built.built, true);
+  assert.equal(built.materialCost, 10);
+  assert.equal(built.shepherdMaterials, materialsBeforeBuild - 10, 'The build must debit Shepherd by its price.');
+  const builtWorkspace = ok(f, await f.call(scientist, 'readEndeavourResearchWorkspace', {
+    sessionId: f.sessionId,
+  }), 'read the built detector');
+  assert.equal(builtWorkspace.scienceDevices?.detectorBuilt, true, 'The workspace must show the detector as built.');
+
   const targetActors = [
     f.loyaltyActors.wolfAgent,
     f.loyaltyActors.wolfCult,
@@ -149,6 +197,9 @@ try {
     fixture: 'normal authenticated twenty-post setup; detector research advanced through its callable once in each of four cycles',
     researcherRoleId,
     researchCycles,
+    detectorBuiltBeforeUse: built.built === true && builtWorkspace.scienceDevices.detectorBuilt === true,
+    buildMaterialCost: built.materialCost,
+    ordinaryResourceAllocations: [buildFunding],
     testsCommitted: actions.length,
     cycleAllowanceExhausted: exhausted.status !== 200,
     reportPrivateAndTruthFree: currentReport.status === 200 && unauthorizedReport.status !== 200,
