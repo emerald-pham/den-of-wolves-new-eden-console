@@ -4015,7 +4015,26 @@ const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'sec
       + 'automatically and keep the highest prior pursuit score. Fleet group fleet-2 away mission arrival at 0733 (Derelict '
       + 'Freighter Graveyard), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there, so the '
       + 'regrouped fleet keeps one away mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the '
-      + 'kept arrival.'}]}});
+      + 'kept arrival.'}]},
+  // Both notes must be on screen before the panel is measured: an injection that stops landing
+  // would otherwise leave an emptier panel that passes.
+  present: [['.fleet-group-workspace ul[aria-label="Fleet notes"] li > p', [
+    'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.',
+    'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.']]]});
+
+// The live-state content a scene declares in `present` that is not on the page as declared.
+async function missingSceneContent(page, scene) {
+  const missing = [];
+  for (const [selector, expected] of scene.present ?? []) {
+    await page.locator(selector).first().waitFor({state: 'attached', timeout: 5_000}).catch(() => {});
+    const texts = await page.locator(selector).evaluateAll((nodes) =>
+      nodes.map((node) => node.textContent.replace(/\s+/g, ' ').trim()));
+    if (JSON.stringify(texts) !== JSON.stringify(expected)) {
+      missing.push(`${selector} reads ${JSON.stringify(texts)}, not ${JSON.stringify(expected)}`);
+    }
+  }
+  return missing;
+}
 
 // A tied presidential ballot waiting on the facilitator, with population-weighted tallies.
 const ELECTION = {type: 'presidential-election', revision: 4, state: 'tie-pending',
@@ -4167,6 +4186,7 @@ async function gmStateProblems(engine, engineName, sfMonoWidth, scenes = GM_STAT
       await withConsolePage(scene, viewport, async (page) => {
         const where = `${engineName} ${scene.name} ${viewport.width}px`;
         await applyLiveState(page, scene.live);
+        problems.push(...(await missingSceneContent(page, scene)).map((problem) => `${where}: ${problem}`));
         const regions = scene.dialog ? [scene.dialog] : [];
         for (const region of [...regions, ...scene.regions]) {
           if (region === scene.dialog || !scene.dialog) {
@@ -6497,6 +6517,7 @@ for (const engineName of ['chromium', 'webkit']) {
           await withConsolePage(view.scene, viewport, async (page) => {
             await applyLiveState(page, view.scene.live);
             if (view.scene.name === '645-gm-starmap-parts') assert.ok(await page.evaluate(STARMAP_PART_NOTES));
+            problems.push(...(await missingSceneContent(page, view.scene)).map((problem) => `${at}: ${problem}`));
             const region = page.locator(view.region).first();
             await region.waitFor({state: 'visible', timeout: 15_000});
             for (const [selector, expected] of view.expect) {
