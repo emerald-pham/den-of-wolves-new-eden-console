@@ -818,7 +818,8 @@ it('closes a player\'s failure-based emergency jump with the Coordination window
   await lockAndPower(user);
   const emergency = screen.getByRole('button', { name: /emergency jump to 1000/i });
   expect(emergency).toBeDisabled();
-  expect(emergency).toHaveAccessibleDescription(new RegExp(CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
+  // #617 round 7: the emergency jump gives its own closed reason, not the general jump notice.
+  expect(emergency).toHaveAccessibleDescription(new RegExp(EMERGENCY_CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
 });
 
 it('keeps the exact retry of an uncertain failure-based emergency jump open after the window closes (#617 C-S3)', async () => {
@@ -836,5 +837,47 @@ it('keeps the exact retry of an uncertain failure-based emergency jump open afte
 it('does not call Cycle 0 a closed Coordination window (#617 C-N5)', async () => {
   seatOnTheServerFloor('player', true, { currentTurn: 0, turnPhase: undefined });
   renderConsole();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+// #617 round 6 (review R5-N1): the shared closed-window notice names no closed jump when the only
+// jump left open is the facilitator-offered pursuit emergency jump or the retry of a pending one.
+it('shows no closed-window notice beside the offered pursuit emergency jump (#617)', async () => {
+  const user = userEvent.setup();
+  seatOnTheServerFloor('player', true);
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+  await lockAndPower(user);
+  expect(screen.getByRole('button', { name: /emergency jump to 1000/i })).toBeEnabled();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+it('shows no closed-window notice beside the retry of a pending jump after an earlier failure (#617)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /^jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+// #617 round 7: while a pending ordinary jump keeps its retry open, the failure-based emergency jump
+// is still closed by the window, so it says why beside itself without the general notice.
+const EMERGENCY_CLOSED_NOTICE = 'Coordination window closed // An emergency jump after a failed jump is only available during Coordination Phase. Wait for the next cycle.';
+it('says why the failure-based emergency jump is closed beside the retry of a pending jump (#617)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /^jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
+  const emergency = screen.getByRole('button', { name: /emergency jump to 1000/i });
+  expect(emergency).toBeDisabled();
+  expect(screen.getByText(EMERGENCY_CLOSED_NOTICE)).toBeVisible();
+  expect(emergency).toHaveAccessibleDescription(new RegExp(EMERGENCY_CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
   expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
 });

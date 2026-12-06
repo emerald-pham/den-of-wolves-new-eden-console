@@ -280,6 +280,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
               shipId={shipId} shipLabel={name} cycle={currentTurn} maintenanceCycle={cycle}
               canUseGrant={!visited && access.writable && connection === 'live' && !teamTimeEnded}
               away={visited ? awayFromConsoleShip(visited, name) : undefined}
+              closedNotice={teamTimeEnded ? phaseWindowClosedNotice('restricted', 'The VIP Host reroll is') : undefined}
               {...(access.roleId ? { consoleRoleId: access.roleId } : {})} />}
             {step === 5 && <p>Charge consoles with the reactor, then resolve the consoles marked 5 when charged.</p>}
             <div className="aegis-system-grid">{systems.filter(system => system.timing === step).map(system => <Fragment key={system.id}>

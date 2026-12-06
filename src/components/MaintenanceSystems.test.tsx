@@ -947,3 +947,27 @@ it('keeps the facilitator\'s Dione VIP draw open after Team Time ends (#617)', a
   render(<DioneVipCards shipId="dione" cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }} damaged={false} />);
   expect(await screen.findByRole('button', { name: 'Draw private VIP card' })).toBeEnabled();
 });
+
+// #617 round 6 (review R5-S1): the VIP unrest reroll closes with the Team deadline like the draw,
+// and the closed-window notice describes it.
+it('closes the VIP unrest reroll when Team Time ends on the server-time floor during a Wolf attack (#617)', async () => {
+  vipHandSubscription.mockImplementationOnce((_sessionId: string, _uid: string, onCards: (value: unknown) => void) => {
+    onCards({ sessionId: 's1', ownerUid: 'u1', revision: 3,
+      cards: [{ id: 'party-deck', name: 'Party Deck', status: 'available' }] });
+    return () => undefined;
+  });
+  useSessionStore.setState({ session: coordinationWolfAttackSession({
+    maintenanceCycles: { aegis: { step: 4, revision: 4, turn: 1, results: { '3': 'Rolled 1 + 1 + 15 = 17.' },
+      charges: [], refuelled: [], rationBonus: 15, unrestRolls: [1, 1], unrestBeforeCheck: 7 } },
+  }) });
+  render(<DioneVipCards shipId="aegis"
+    cycle={{ step: 4, revision: 4, charges: [], unrestRolls: [1, 1], unrestBeforeCheck: 7 }}
+    damaged={false} />);
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'VIP card to discard' }), 'party-deck');
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Unrest die to reroll' }), '1');
+  const reroll = screen.getByRole('button', { name: 'Discard card and reroll one die' });
+  expect(reroll).toBeDisabled();
+  expect(reroll).toHaveAccessibleDescription('Team Time ended // VIP draws and rerolls are only available during Team Phase. Wait for the next cycle.');
+  await userEvent.click(reroll);
+  expect(transport.calls.filter(call => call.callable === 'rerollVipUnrest')).toEqual([]);
+});

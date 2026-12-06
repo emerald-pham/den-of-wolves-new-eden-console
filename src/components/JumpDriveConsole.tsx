@@ -235,6 +235,11 @@ function JumpDriveControls({
   // An uncertain earlier request may still be confirmed with the same request id.
   const ordinaryRefusedByOffer = pursuitEmergencyOffered && attempt === null;
   const emergencyClosed = coordinationClosed && !pursuitEmergencyOffered && !exactEmergencyRetry;
+  // #617 round 6: the shared notice shows only while a new jump is closed; beside the offered pursuit
+  // emergency jump or a pending retry, the jumps left open, it would name the wrong jump.
+  const windowClosedNoticeShown = ordinaryClosed && !ordinaryRefusedByOffer;
+  // #617 round 7: a window-closed emergency jump always says why beside itself, in its own words.
+  const emergencyClosedNoticeShown = emergencyClosed && emergencyAvailable && !blindMode;
   const emergencyCause = exactEmergencyRetry ? '' : pursuitEmergencyOffered
     ? ' The facilitator offered it because the pursuit track reached 10.'
     : lastFailureRequestId ? ' It is open because this ship\u2019s last jump failed.' : '';
@@ -486,13 +491,13 @@ function JumpDriveControls({
           {' '}until pursuit drops below 10; only the offered emergency jump can launch.
         </p>
       )}
-      {(ordinaryClosed || (emergencyClosed && emergencyAvailable && !blindMode)) && (
+      {windowClosedNoticeShown && (
         <p className="jump-drive__blind-help decision-guidance" id={`${id}-window-closed`} role="note">
           {phaseWindowClosedNotice('open', 'Jumps are')}
         </p>
       )}
       <button
-        aria-describedby={`${id}-sequence-help ${id}-route-help${ordinaryRefusedByOffer ? ` ${id}-offered-refusal` : ''}${ordinaryClosed ? ` ${id}-window-closed` : ''}`}
+        aria-describedby={`${id}-sequence-help ${id}-route-help${ordinaryRefusedByOffer ? ` ${id}-offered-refusal` : ''}${windowClosedNoticeShown ? ` ${id}-window-closed` : ''}`}
         ref={launchRef}
         className="cic-action-button jump-drive__launch"
         type="button"
@@ -530,7 +535,7 @@ function JumpDriveControls({
         </div>
       )}
       {emergencyAvailable && !blindMode && <button
-        aria-describedby={`${id}-emergency-help${emergencyClosed ? ` ${id}-window-closed` : ''}`}
+        aria-describedby={`${id}-emergency-help${emergencyClosedNoticeShown ? ` ${id}-emergency-window-closed` : ''}`}
         ref={emergencyLaunchRef}
         className="cic-action-button jump-drive__launch jump-drive__emergency"
         type="button"
@@ -538,6 +543,11 @@ function JumpDriveControls({
           (attempt !== null && !attempt.emergency)}
         onClick={() => void submitJump(true)}
       >{attempt?.emergency ? 'Retry emergency jump confirmation' : `Emergency jump to ${destination}`}</button>}
+      {emergencyClosedNoticeShown && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-emergency-window-closed`} role="note">
+          {phaseWindowClosedNotice('open', 'An emergency jump after a failed jump is')}
+        </p>
+      )}
     </section>
   );
 }
