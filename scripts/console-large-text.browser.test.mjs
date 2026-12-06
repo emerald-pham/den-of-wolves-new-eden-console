@@ -5723,6 +5723,55 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99 round 4): a craft card's labels (the terms its values define) are amber System
+// reference labels, so they read at least the 0.75rem amber label floor, as the ship systems'
+// labels above do (0.52rem before). A damaged system's rule label keeps its danger colour. With
+// 200% text they double, and stay inside the console in whole words at 320 px, 1440 px and 844x390.
+const craftLabelProblems = (page, root) => page.evaluate((root) => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--cic-amber)';
+  document.body.append(probe);
+  const amber = getComputedStyle(probe).color;
+  probe.remove();
+  const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+  const labels = [...document.querySelectorAll('.aegis-craft dt')];
+  const problems = labels.length > 0 ? [] : ['no .aegis-craft dt is shown'];
+  for (const label of labels) {
+    const style = getComputedStyle(label);
+    const size = Number.parseFloat(style.fontSize);
+    const name = `.aegis-craft dt "${label.textContent.trim().slice(0, 28)}"`;
+    if (size < 0.75 * root - 0.05) problems.push(`${name} is ${size}px, under the 0.75rem amber label floor (${0.75 * root}px)`);
+    if (!label.closest('.aegis-system__damaged-rule') && style.color !== amber) {
+      problems.push(`${name} is ${style.color}, not amber ${amber}`);
+    }
+    const box = label.getBoundingClientRect();
+    if (box.left < workspace.left - 0.5 || box.right > workspace.right + 0.5) {
+      problems.push(`${name} spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`);
+    }
+  }
+  return problems;
+}, root);
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's craft card labels read at least the 0.75rem amber label floor, doubling with 200% text, inside the console in whole words at 320 px, desktop and short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of WING_REFERENCE_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        const root = Number.parseFloat(rootFontSize);
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.aegis-craft-grid').screenshot({path: `${EVIDENCE}/aegis-craft-labels-${engineName}-${viewport.width}x${viewport.height}-root${root}.png`});
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at} Flight group: the page scrolls ${scroll}px sideways`);
+          problems.push(...[...await craftLabelProblems(page, root),
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'dt', '.aegis-craft-grid')).map(shownSplit)]
+            .map((problem) => `${at} Flight group: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.97, from the #671 brief re-listen lane): on Roles at 844x390 and 390x844 the pinned
 // airspace banner floated over the page. Scrolled, the fleet panel at the top of Roles (and the
 // header behind it) showed in the strip above the banner and beside it, so its text ran past the
