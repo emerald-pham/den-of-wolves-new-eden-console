@@ -14,6 +14,7 @@ import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-afte
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
+import { hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
@@ -638,18 +639,17 @@ try {
     assert.ok(boarding.some(choice => choice.kind === kind), `The ordinary attack traverses a genuine ${kind} decision.`);
   }
   const finalSession = (await f.session.get()).data();
-  // The attack's dice can destroy the Dione, whose loss takes its Maliades out of every member's
-  // view before the member-durability claim reads it, or the AEGIS the next-Team fighter branch
-  // needs. Neither is a claim; each is ground the claims below stand on, so a destroyed host is
-  // recorded as a dice miss and the parent starts a fresh session. It is never a pass.
-  const destroyedHosts = ['dione', 'aegis'].filter(id => finalSession.shipDamage?.[id]?.destroyed === true);
-  if (destroyedHosts.length > 0) {
+  // #530: the attack's dice can destroy a host a later step needs. That is no claim, so each
+  // host is checked just before its first dependent step, after every claim that does not need
+  // it: a destroyed host there is a recorded dice miss and the parent starts a fresh session.
+  const requireHostSurvived = (hostId, need) => {
+    if (!hostDestroyedByAttack(finalSession.shipDamage, hostId)) return;
     const receipt = finalState.calculationReceipt;
-    throw new DicePreconditionMiss(`the attack leaves the Dione (Maliades host) and AEGIS (fighter host) intact; destroyed: ${destroyedHosts.join(', ')}`, {
+    throw new DicePreconditionMiss(`the attack leaves ${hostId} intact (${need})`, {
       attempt: freshProcessAttempt(), attackId: finalState.attackId,
       targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
       fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
-  }
+  };
   assert.equal(finalState.currentStep, 'resolved');
   assert.equal(finalState.airspaceLocked, false);
   assert.equal(finalSession.turnPhase.airspace.state, 'lifted');
@@ -706,6 +706,7 @@ try {
   const replaySession = (await f.session.get()).data();
   assert.deepEqual({ phase: replaySession.turnPhase, resources: replaySession.shipResources, damage: replaySession.shipDamage,
     population: replaySession.shipSurvivors, ticker: replaySession.fleetTicker }, snapshot);
+  requireHostSurvived('aegis', 'the Starlight departure and the next-Team fighter branch');
   await command(wing, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'starlight', destinationShipId: 'icebreaker',
     expectedControlRevision: 0, expectedCycle: attackTurn });
   checks.finalReplayAndActualMovementAfterReopening = true;
@@ -714,6 +715,7 @@ try {
       { headers: { Authorization: `Bearer ${eo.idToken}` } });
     assert.equal(reply.status, 403, 'Ordinary direct reads cannot disclose private authority.');
   }
+  requireHostSurvived('dione', 'the member read of the Maliades it carries');
   const member = await command(eo, 'getCurrentMemberSession');
   assert.ok(member.session);
   assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
