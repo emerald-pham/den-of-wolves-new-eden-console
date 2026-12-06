@@ -187,12 +187,15 @@ function ProposerPanel(props: ProposerProps) {
   const inbox = latestInbox?.proposalId === command?.proposalId ? latestInbox : null;
   const damaged = new Set(props.damagedSystemIds);
   const eligibleSystems = props.targetSystems.filter((system) => !damaged.has(system.id));
-  // #679 rounds 10-11: the server refuses a new request and its apply, for every craft, while a
-  // pursuit emergency holds the fleet, so both close with the server's line beside them.
+  // #679 rounds 10-12: the server refuses a new request and its apply, for every craft, while a
+  // pursuit emergency holds the fleet, so both close with the server's line beside them. The exact
+  // retry of a request already sent stays open, as the server replays it before it checks the pause.
   const session = useSessionStore((state) => state.session);
   const fleetPause = fleetPauseNotice(session);
-  const disabled = !props.canAct || props.connection !== 'live' || !targetShipId || eligibleSystems.length === 0 ||
-    busy || fleetPause !== undefined;
+  const disabledBeforePause = !props.canAct || props.connection !== 'live' || !targetShipId ||
+    eligibleSystems.length === 0 || busy;
+  const disabled = disabledBeforePause || fleetPause !== undefined;
+  const requestDisabled = command ? disabledBeforePause : disabled;
   const copy = dismantlingCopy(props.craftId);
   // #645: the proposer reads the target console by its printed name, never its id.
   const consoleName = (consoleId: string) =>
@@ -210,7 +213,7 @@ function ProposerPanel(props: ProposerProps) {
   const applyClosedNotice = applyWindowOpen ? null : phaseWindowClosedNotice('open', 'Macaw dismantling is');
 
   async function submitProposal(): Promise<void> {
-    if (disabled) return;
+    if (requestDisabled) return;
     const selectedCommand = command ?? {
       proposalId: actionId(),
       craftId: props.craftId,
@@ -317,7 +320,7 @@ function ProposerPanel(props: ProposerProps) {
           {(!inbox || inbox.status === 'pending') ? (
             <button className="cic-action-button" type="button" aria-describedby={fleetPause ? `${id}-proposal-help ${id}-fleet-pause` : `${id}-proposal-help`}
               onClick={() => void submitProposal()}
-              disabled={disabled || (!command && !targetConsoleId)}>
+              disabled={requestDisabled || (!command && !targetConsoleId)}>
               {busy ? 'Sending permission request…' : command ? 'Retry the same permission request' : 'Request target-player permission'}
             </button>
           ) : null}
@@ -389,13 +392,15 @@ function TargetPanel(props: TargetProps) {
   const holderLabel = copy?.reward?.resource === 'scrap' ? copy.holderLabel : 'craft holder';
   // #645: the target player reads the craft and their own ship's console by printed names, never ids.
   const consoleName = (consoleId: string) => shipSystemName(props.targetShipId, consoleId);
-  // #679 rounds 10-11: the server refuses consent, for every craft, while a pursuit emergency holds
+  // #679 rounds 10-12: the server refuses consent, for every craft, while a pursuit emergency holds
   // the fleet, so Grant closes with the server's line; declining stays open, as the server allows it.
+  // The exact retry of a consent already sent stays open, as the server replays it before the pause.
   const session = useSessionStore((state) => state.session);
   const consentPause = inbox ? fleetPauseNotice(session) : undefined;
+  const grantPaused = consentPause !== undefined && !consentId;
 
   async function grantConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'pending' || !canAct || consentPause || busy) return;
+    if (!inbox || inbox.status !== 'pending' || !canAct || grantPaused || busy) return;
     const stableConsentId = consentId ?? actionId();
     setConsentId(stableConsentId);
     setBusy(true);
@@ -464,7 +469,7 @@ function TargetPanel(props: TargetProps) {
         {consentPause && <p className="permissioned-dismantling__guidance" id={`${id}-fleet-pause`} role="status">{consentPause}</p>}
         <button className="cic-action-button" type="button" onClick={() => void grantConsent()}
           aria-describedby={consentPause ? `${id}-consent-help ${id}-fleet-pause` : `${id}-consent-help`}
-          disabled={!canAct || busy || consentPause !== undefined ||
+          disabled={!canAct || busy || grantPaused ||
             Boolean(consentId && feedback?.startsWith('Consent recorded'))}>
           {busy ? 'Recording consent…' : consentId ? 'Retry this consent decision' : 'Grant permission'}
         </button>
