@@ -119,3 +119,13 @@ it('#596 says why Commit defence waits before any number is chosen', () => {
   expect(screen.getByRole('button', { name: /commit defence/i }))
     .toHaveAccessibleDescription(/choose a number of teams/i);
 });
+
+// #596 round 2 (596-A8): teams kept aboard a docked craft stay out of the fight, the Militia Leader's front line
+// included, and the crew reads that before choosing.
+it('#596 says teams kept aboard a docked craft stay out of the fight, and where front-line losses fall', () => {
+  render(<WolfBoardingDefencePanelView onChoose={vi.fn()} view={{ ...pending, availableSecurityTeams: 4,
+    dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] }} />);
+
+  expect(screen.getByText(/teams kept aboard a docked craft stay out of the fight\. front-line losses from the rosal militia leader fall on the aegis’s own teams first, then on the craft teams committed\./i))
+    .toBeInTheDocument();
+});
