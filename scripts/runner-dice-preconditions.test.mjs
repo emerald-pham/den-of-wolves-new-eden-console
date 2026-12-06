@@ -108,3 +108,12 @@ test('a stored count the locked dice do not explain is drift, named per wing', (
   assert.deepEqual(fighterCountDrift({ launched, ranges: R3_ATTEMPT_1, stored: {} }).map(({ wingId }) => wingId),
     ['fighter-wing-alpha', 'fighter-wing-bravo'], 'An unread stored count is drift.');
 });
+
+test('a locked Short Range 2 costs a fighter and a 3 does not', () => {
+  const ranges = [{ range: 'short-range', dice: [die('alpha', 'short-range', 0, 2), die('alpha', 'short-range', 1, 3),
+    die('bravo', 'short-range', 0, 3)] }];
+  assert.deepEqual(fighterCountDrift({ launched, ranges,
+    stored: { 'fighter-wing-alpha': { count: 3 }, 'fighter-wing-bravo': { count: 4 } } }), []);
+  assert.equal(fighterCountDrift({ launched, ranges,
+    stored: { 'fighter-wing-alpha': { count: 4 }, 'fighter-wing-bravo': { count: 4 } } }).length, 1);
+});
