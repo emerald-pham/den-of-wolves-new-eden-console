@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -529,4 +530,18 @@ it('keeps a stale field-upgrade retry while a hold keeps Coordination time left 
   expect(retry).toBeEnabled();
   await user.click(retry);
   await waitFor(() => expect(purchases()).toHaveLength(2));
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses this callable before
+// the Coordination window is read, so the console closes with the server's line beside it.
+it('closes a field-upgrade purchase with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  renderPanel(purchaseState, makeSession(pursuitEmergencyPause()));
+
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  expect(await screen.findByLabelText('Shepherd // Reactor // 7 materials')).toBeDisabled();
+  const purchase = screen.getByRole('button', { name: 'Purchase selected upgrades' });
+  expect(purchase).toBeDisabled();
+  await user.click(purchase);
+  expect(purchases()).toEqual([]);
 });

@@ -19,6 +19,7 @@ import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { sessionServerNow } from '@/lib/useServerClock';
 import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 const ROLE_ID = 'gorgoneion-captain';
 
@@ -90,7 +91,9 @@ export default function GorgoneionRepairDronesPanel() {
   const damageIdentity = JSON.stringify(eligibleSystemIds);
   const phase = phaseForSession(session);
   // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
-  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 &&
+  // #679 round 11: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 && fleetPause === undefined &&
     liftedCoordinationOpen(phase, sessionServerNow());
   const maintenance = gorgoneion?.cycle;
   const teamMaintenanceClosed = maintenance?.step === 0 &&
@@ -278,7 +281,7 @@ export default function GorgoneionRepairDronesPanel() {
     hostName={hostShip?.name}
     hostDescription={hostShip?.name ?? (hostShipId ? 'Host unavailable' : 'Awaiting facilitator docking')}
     materials={materials} isCaptain={isCaptain} hostIsActive={hostIsActive}
-    maintenanceReady={maintenanceReady} coordinationOpen={coordinationOpen}
+    maintenanceReady={maintenanceReady} coordinationOpen={coordinationOpen} fleetPause={fleetPause}
     usedThisCycle={usedThisCycle} hostDestroyed={hostDamage?.destroyed === true}
     repairHistoryValid={repairHistoryValid}
     eligibleSystems={eligibleSystemIds.map((id) => ({ id, name: hostShip?.systems?.find((system) => system.id === id)?.name ?? id }))}

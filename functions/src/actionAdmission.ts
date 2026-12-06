@@ -346,13 +346,12 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedTargetRevision'],
     callSite: 'Only the original proposer who still holds the engineering-craft control docked at ' +
-      'the target; the consenting player must still be active on the target ship; Macaw adds the ' +
-      'Capybara Captain console, no pending replacement, fleet-group and pursuit-window checks and ' +
-      'a live Coordination window (a hold with time left keeps it open, #679).',
-    openQuestion: 'Macaw dismantling refuses an open pursuit emergency window ' +
-      '(requirePursuitEmergencyWindowAbsent), while repairConsolesFromMacaw has no explicit pursuit ' +
-      'check (only the live-window check, which a hold with time left keeps open, #679). A ' +
-      'target-revision mismatch returns a stale reply rather than throwing.',
+      'the target; the consenting player must still be active on the target ship; no pursuit ' +
+      'emergency window (every craft, #679); Macaw adds the Capybara Captain console, no pending ' +
+      'replacement, fleet-group checks and a live Coordination window (a hold with time left keeps it open, #679).',
+    openQuestion: 'Every craft refuses an open pursuit emergency window ' +
+      '(requirePursuitEmergencyWindowAbsent; a non-Macaw apply since #679), as repairConsolesFromMacaw ' +
+      'does through requireActionPhase. A target-revision mismatch returns a stale reply rather than throwing.',
     ownReceipt: 'Its receipt at permissionedDismantlingReceipts/{requestId} is a typed domain record ' +
       '(type, ids, actorUid and a string requestFingerprint, no fingerprint object) that replays only while the ' +
       'consumed proposal, consent and inbox reward still match it; the module always stores a fingerprint object ' +
@@ -1745,9 +1744,10 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedTargetRevision'],
     callSite: 'Caller must hold the engineering craft\'s shuttle control with the craft docked at ' +
-      'the target ship in active phase; Macaw additionally requires the Capybara Captain console, ' +
-      'no pending replacement, a fleet group containing the target and Capybara, and no pursuit ' +
-      'emergency window; non-Macaw crafts do not refuse a pending replacement.',
+      'the target ship in active phase and no pursuit emergency window (#679; every craft is ' +
+      'checked after its exact replay); Macaw additionally requires the Capybara Captain console, ' +
+      'no pending replacement and a fleet group containing the target and Capybara; non-Macaw ' +
+      'crafts do not refuse a pending replacement.',
     openQuestion: 'expectedControlRevision is required but expectedTargetRevision is optional on ' +
       'propose (compared only when sent); a mismatch returns a stale reply without writing.',
     ownReceipt: 'Its retry key is a domain record, not a request id: the proposal document at its proposalId, replayed while still pending for the same exact request. No command receipt, stored ' +
@@ -2154,8 +2154,8 @@ export const ACTION_ADMISSION = {
       ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet,' +
       ' and (#645) the Macaw\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Macaw\'s dock is outside that part.',
-    openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
-      'dismantling calls requirePursuitEmergencyWindowAbsent.',
+    openQuestion: 'Its pursuit emergency window check comes through requireActionPhase rather than ' +
+      'an explicit call, while permissioned dismantling calls requirePursuitEmergencyWindowAbsent.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   repairConsolesFromPhilia: {
