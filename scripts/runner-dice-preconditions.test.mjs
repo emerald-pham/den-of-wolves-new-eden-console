@@ -69,3 +69,11 @@ test('full rations lost only to the Storage halving the dice dealt are a miss; a
   assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['storage'],
     resources: { food: 20, water: 6 }, rations }), true, 'Water halved below the ration counts too.');
 });
+
+// #530 re-check R1: Storage damage is what makes a ration shortfall a miss.
+test('the same stores without Storage damage are no ration miss', () => {
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: ['construction-bay'],
+    resources: { food: 10, water: 20 }, rations: { food: 6, water: 4 } }), false);
+  assert.equal(fullRationsLostToStorageDamage({ damagedSystemIds: undefined,
+    resources: { food: 10, water: 20 }, rations: { food: 6, water: 4 } }), false);
+});
