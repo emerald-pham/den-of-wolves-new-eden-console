@@ -78,7 +78,10 @@ function resetFixture(): void {
   put('sessions/s1', {
     phase: 'active', currentTurn: 2,
     activeRoleIds: [...roleIds], activeVesselIds: [...vesselIds],
-    turnPhase: { turn: 2, airspace: { state: 'lifted' } },
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2099-09-06T12:05:00.000Z', openAirspaceEndsAt: '2099-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
     shuttleDockings: [
       { shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'now' },
       { shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'now' },

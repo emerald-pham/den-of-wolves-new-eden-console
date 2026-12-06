@@ -57,8 +57,8 @@ beforeEach(() => {
   put('sessions/s1', {
     phase: 'active', currentTurn: 3, activeRoleIds: ['quellon-engineer'], activeVesselIds: ['quellon'],
     turnPhase: {
-      turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      turn: 3, teamPhaseEndsAt: '2099-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],

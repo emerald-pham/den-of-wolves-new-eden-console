@@ -319,7 +319,9 @@ it('denies wrong actor, wrong phase, stale docking, and a second same-turn harve
   await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'wrong-phase' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   mock.documents.get('sessions/s1')!.turnPhase = {
-    airspace: { state: 'lifted' }, turn: 1,
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false }, turn: 1,
+    teamPhaseEndsAt: new Date(Date.now() - 2_000).toISOString(),
+    openAirspaceEndsAt: new Date(Date.now() + 60_000).toISOString(),
   };
   await rollHummingbirdHarvest.run(request(rollRequest));
   mock.documents.get('sessions/s1')!.shuttleDockings = [

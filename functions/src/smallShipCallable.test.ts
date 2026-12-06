@@ -677,7 +677,10 @@ it('runs Vulcan Additional Labour atomically for two independent charges, immedi
   };
   mock.session = {
     activeVesselIds: ['aegis', 'dione'], phase: 'active', currentTurn: 1,
-    turnPhase: { turn: 1, airspace: { state: 'lifted' } },
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2099-09-06T12:05:00.000Z', openAirspaceEndsAt: '2099-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
     shipResources: {
       aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
       dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
