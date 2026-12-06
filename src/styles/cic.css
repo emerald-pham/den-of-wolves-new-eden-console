@@ -79,14 +79,14 @@
   min-height: 44px;
   border-radius: var(--cic-radius);
   appearance: none !important;
-  padding-right: 1.65em !important;
+  padding-right: 1.1em !important;
   background-image:
     linear-gradient(45deg, transparent 50%, currentColor 50%),
     linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
   background-position:
-    right 0.9em center,
-    right 0.55em center !important;
-  background-size: 0.35em 0.35em !important;
+    right 0.65em center,
+    right 0.35em center !important;
+  background-size: 0.3em 0.3em !important;
   background-repeat: no-repeat !important;
 }
 
