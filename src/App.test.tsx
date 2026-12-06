@@ -767,7 +767,7 @@ describe('App', () => {
       useSessionStore.getState().setSessionSnapshotFreshness('server');
     });
     const relayText = () => within(screen.getByRole('region', { name: 'P.D.F. Colonel news relay' }))
-      .getByRole('textbox', { name: 'News for your current fleet group' });
+      .getByRole('textbox', { name: 'News for the whole fleet' });
     await user.click(await screen.findByRole('button', { name: 'Ship systems' }, { timeout: 5_000 }));
     expect(relayText()).toHaveValue('Outer marker clear.');
 

@@ -20,6 +20,7 @@ import { awaitsFleetPlacement } from '@/lib/fleetPart';
 import { pressHolderBriefRoleId } from '@/lib/pressHolderBrief';
 import EscapeRepairNotice from '@/components/EscapeRepairNotice';
 import HeldPressPage, { HeldPressCard } from '@/routes/HeldPressPage';
+import { vesselName } from '@/lib/personName';
 
 /** Why a member held for placement during a split fleet sees no part's broadcasts (#654). */
 const HELD_FOR_PLACEMENT_STATUS = 'The fleet is split. The facilitator will place you with a ship and give you a role. ' +
@@ -60,7 +61,7 @@ export default function SessionMode({ mode }: { mode: ConsoleMode }) {
     return (
       <FleetRoster
         {...(escape ? { escapeNotice: {
-          shipName: escape.shipId.toUpperCase(),
+          shipName: vesselName(escape.shipId).toUpperCase(),
           lostInNebula: shipActionClosureFor(session, escape.shipId)?.reason === 'lost-in-nebula',
           pending: escape.status === 'pending',
         } } : {})}

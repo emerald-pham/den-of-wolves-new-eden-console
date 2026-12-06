@@ -10,6 +10,7 @@ import {
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberView } from '@/types/game';
+import { vesselName } from '@/lib/personName';
 
 type Operator = 'doctor' | 'warrior' | Readonly<{ shuttleId: ScrapCollectionCraftId }>;
 
@@ -149,7 +150,7 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
             <input type="checkbox" checked={selectedShipIds.includes(row.shipId)}
               onChange={(event) => setSelectedShipIds((current) => event.target.checked
                 ? [...current, row.shipId] : current.filter((shipId) => shipId !== row.shipId))} />
-            {row.shipId.toUpperCase()} // {row.populationLoss.toLocaleString()} population loss
+            {vesselName(row.shipId).toUpperCase()} // {row.populationLoss.toLocaleString()} population loss
           </label>)}
         </fieldset>
         <button type="button" disabled={!canAct || busy || selectedShipIds.length === 0}
@@ -180,19 +181,19 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
     {scrapTargets.length > 0 && view && <p className="eyebrow">Cycle {view.turn} // resolved attack</p>}
     <h3>{operator.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} Scrap collection</h3>
     {carriedPickups.map((pickup) => <article key={`${pickup.attackId}:${pickup.shipId}`}>
-      <p>{pickup.shipId.toUpperCase()} // cycle {pickup.turn} attack // 1 Scrap pickup</p>
+      <p>{vesselName(pickup.shipId).toUpperCase()} // cycle {pickup.turn} attack // 1 Scrap pickup</p>
       {carriedPickupsHeld ? <p>Pickup held until the current Wolf attack resolves.</p> :
         <button type="button" disabled={!canAct || busy}
           onClick={() => void submit({ action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: pickup.shipId },
             pickup.attackId)}>
-          {busy ? 'Collecting Scrap…' : `Collect Scrap from ${pickup.shipId.toUpperCase()} (cycle ${pickup.turn} attack)`}
+          {busy ? 'Collecting Scrap…' : `Collect Scrap from ${vesselName(pickup.shipId).toUpperCase()} (cycle ${pickup.turn} attack)`}
         </button>}
     </article>)}
     {scrapTargets.map((row) => <article key={row.shipId}>
-      <p>{row.shipId.toUpperCase()} // {row.damage} damage // 1 Scrap opportunity</p>
+      <p>{vesselName(row.shipId).toUpperCase()} // {row.damage} damage // 1 Scrap opportunity</p>
       <button type="button" disabled={!canAct || busy}
         onClick={() => void submit({ action: 'collect-scrap', shuttleId: operator.shuttleId, targetShipId: row.shipId })}>
-        {busy ? 'Collecting Scrap…' : `Collect Scrap from ${row.shipId.toUpperCase()}`}
+        {busy ? 'Collecting Scrap…' : `Collect Scrap from ${vesselName(row.shipId).toUpperCase()}`}
       </button>
     </article>)}
     {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}

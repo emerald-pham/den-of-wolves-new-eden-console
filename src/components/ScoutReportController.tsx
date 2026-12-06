@@ -64,7 +64,7 @@ export default function ScoutReportController({ refreshKey, entitlementId = 'end
             const savedNote = await readMyScoutDiscoveryNote(latest.noteId, transport);
             if (!disposed) setNote(savedNote);
           } catch {
-            if (!disposed) setStatus('The saved note is unavailable for this ship or fleet group.');
+            if (!disposed) setStatus('The saved note is unavailable for this ship or its part of the fleet.');
           }
         }
       } catch {

@@ -141,3 +141,13 @@ it.each([
   complete(staleResponse().data);
   await expect(pending).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
+
+// #645 round 3: a member's refresh guidance names their place in the fleet, never a fleet group.
+it('asks for the Macaw holder, place in the fleet, dock or Coordination state without saying fleet group', () => {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    capybaraEnabled: false,
+  });
+  expect(() => macawRepairAction(command))
+    .toThrow('The current Macaw holder, place in the fleet, dock, or Coordination state is unavailable.');
+});

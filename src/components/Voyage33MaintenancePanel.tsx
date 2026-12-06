@@ -12,6 +12,7 @@ import { runVoyage33Maintenance } from '@/lib/smallShipService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 import './Voyage33MaintenancePanel.css';
+import { vesselName } from '@/lib/personName';
 
 type MaintenanceAction = 'begin' | 'rations' | 'unrest' | 'riot' | 'reactor' | 'end';
 type Choices = Readonly<{ foodLevel?: number; waterLevel?: number; consoles?: readonly string[] }>;
@@ -428,7 +429,7 @@ export default function Voyage33MaintenancePanel({
         <p><span>Population</span><strong>{(receipt?.state.population ?? state.population).toLocaleString()}</strong></p>
         <p><span>Unrest</span><strong>{receipt?.state.unrest ?? state.unrest} / 10</strong></p>
         <p><span>Current host</span><strong>{state.hostShipId
-          ? `${hostName} // ${state.hostShipId}`
+          ? hostName
           : 'No ship is currently docked.'}</strong></p>
         <p><span>Host resources</span><strong>{currentResources
           ? `${currentResources.food} food // ${currentResources.water} water // ${currentResources.fuel} fuel`
@@ -532,7 +533,7 @@ export default function Voyage33MaintenancePanel({
       )}
       {receiptWaiting && receipt && (
         <p className="voyage33-maintenance__receipt" role="status">
-          Receipt host state // {receipt.hostShipId} // {receipt.hostResources.food} food // {receipt.hostResources.water} water // {receipt.hostResources.fuel} fuel. Waiting for the live session projection.
+          Receipt host state // {vesselName(receipt.hostShipId)} // {receipt.hostResources.food} food // {receipt.hostResources.water} water // {receipt.hostResources.fuel} fuel. Waiting for the live session projection.
         </p>
       )}
       {feedback && <p className="voyage33-maintenance__feedback" role={feedback.role} aria-live={feedback.role === 'alert' ? 'assertive' : 'polite'}>{feedback.message}</p>}

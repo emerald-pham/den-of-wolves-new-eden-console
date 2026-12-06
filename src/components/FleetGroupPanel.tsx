@@ -3,6 +3,7 @@ import { findVessel } from '@/data/ships';
 import { fleetPartHeading } from '@/lib/fleetPartName';
 import type { FleetGroupNavigationProjection, FleetGroupNote, FleetTaxiPayload, FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import './FleetGroupWorkspace.css';
+import { vesselName } from '@/lib/personName';
 
 interface TaxiPlayer { readonly uid: string; readonly label: string }
 const EMPTY_OPTIONS = [] as const;
@@ -39,7 +40,7 @@ interface Props {
 function shipLabel(shipId: string): string {
   const vessel = findVessel(shipId);
   const label = vessel && 'shortName' in vessel && typeof vessel.shortName === 'string'
-    ? vessel.shortName : vessel?.name ?? shipId;
+    ? vessel.shortName : vessel?.name ?? vesselName(shipId);
   return label.toUpperCase();
 }
 
@@ -95,7 +96,7 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
           {shipLabel(ship.shipId)} // {ship.coordinate}
         </li>)}</ul>
         {navigation.transits.length > 0 && <ul aria-label="Current group shuttle transits">{navigation.transits.map(transit =>
-          <li key={transit.shuttleId}>{transit.shuttleId.toUpperCase()} in transit // {transit.destinationShipId} // sampled {new Date(transit.sampledAt).toLocaleTimeString()}</li>)}</ul>}
+          <li key={transit.shuttleId}>{shipLabel(transit.shuttleId)} in transit // {shipLabel(transit.destinationShipId)} // sampled {new Date(transit.sampledAt).toLocaleTimeString()}</li>)}</ul>}
       </> : positionsWithheld ? <p role="status">Your role no longer serves a ship, so ship positions are not shown. They return
         when the facilitator gives you a role aboard a ship.</p>
         : <p role="status">Current group positions are unavailable until a fresh server sample arrives.</p>}
@@ -132,7 +133,7 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
       <h3>Scout taxi // one round trip</h3>
       <p>One eligible shuttle attempt can carry up to two connected group members or one or two fuel units. The server checks current range, phase, shuttle authority, fuel, and membership before committing.</p>
       <label>Taxi shuttle<select aria-label="Taxi shuttle" value={shuttleId} disabled={busy} onChange={event => setShuttleId(event.target.value as FleetTaxiShuttleId)}>
-        {taxiShuttles.map(id => <option key={id} value={id}>{id.toUpperCase()}</option>)}
+        {taxiShuttles.map(id => <option key={id} value={id}>{shipLabel(id)}</option>)}
       </select></label>
       <label>Taxi destination ship<select aria-label="Taxi destination ship" value={destinationShipId} disabled={busy || taxiDestinations.length === 0}
         onChange={event => setDestinationShipId(event.target.value)}>

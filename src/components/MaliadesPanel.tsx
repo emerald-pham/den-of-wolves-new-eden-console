@@ -7,6 +7,7 @@ import { maliadesRepairAction, type MaliadesRepairStaleReply } from '@/lib/malia
 import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
+import { vesselName } from '@/lib/personName';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -226,7 +227,7 @@ export default function MaliadesPanel({ control, docking, fuelled }: Props) {
         setStaleRecovery({ reply: result, binding });
         return;
       }
-      setStatus(`${result.status === 'replayed' ? 'Repair request replayed' : 'Repair committed'} // ${result.hostShipId} // damage ${result.state.damage}/3.`);
+      setStatus(`${result.status === 'replayed' ? 'Repair request replayed' : 'Repair committed'} // ${vesselName(result.hostShipId)} // damage ${result.state.damage}/3.`);
     } catch {
       // Only the client-side action builder throws: the holder, dock or Team Phase moved before sending.
       setStatus('Maliades repair authority or Team Phase changed. Refresh before acting.');

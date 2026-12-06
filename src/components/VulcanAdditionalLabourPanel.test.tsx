@@ -57,3 +57,13 @@ it('shows normalised copy instead of the server text when Additional Labour is r
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
   expect(transport.calls).toHaveLength(1);
 });
+
+// #645 round 3: the Vulcan's host reads by its printed name, never its id.
+it('names the Vulcan\'s host ship by its printed name', () => {
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, activeVesselIds: ['refinery-124', 'dione'], smallShipStates: {
+    vulcan: { ...session.smallShipStates!.vulcan!, hostShipId: 'refinery-124' } } } as never);
+  renderPanel();
+  expect(screen.getByText(/^Remaining uses this cycle:/)).toHaveTextContent(
+    'Remaining uses this cycle: 1 // docked with Refinery 124');
+});

@@ -49,12 +49,12 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
         setNotice({ key, text: outcome.message });
         return;
       }
-      setText(''); setNotice({ key, text: 'Courier round trip completed. Your note was delivered; your station and group are unchanged.' });
+      setText(''); setNotice({ key, text: 'Courier round trip completed. Your note was delivered; your station and place in the fleet are unchanged.' });
     } finally { if (currentKey.current === key) setBusyKey(null); }
   };
   return <section className="scout-request scout-taxi-courier" aria-label={`${label} scout taxi courier`}>
     <h3>Scout taxi courier</h3>
-    <p className="scout-request__description">Spend one scouting attempt on a round trip to deliver a note to a separated fleet group. The operator returns; no passengers or cargo change ships.</p>
+    <p className="scout-request__description">Spend one scouting attempt on a round trip to deliver a note to another part of the fleet. The operator returns; no passengers or cargo change ships.</p>
     <p className="scout-request__help">{label === 'Starlight' ? 'Within two jumps of AEGIS.' : 'Within three jumps of Quellon.'} Your shuttle must be at its home ship while airspace is open.</p>
     <form className="scout-request__form" onSubmit={event => void submit(event)}>
       <label className="scout-request__field">Courier destination ship<select value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>

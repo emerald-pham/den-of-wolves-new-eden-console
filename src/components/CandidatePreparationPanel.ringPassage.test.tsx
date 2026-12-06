@@ -38,7 +38,7 @@ it('keeps an unfuelled ship behind with its reason and no enabled passage contro
   ]));
   render(<CandidatePreparationPanel />);
 
-  expect(await screen.findByRole('button', { name: 'Cross Ring // shepherd // five fuel' })).toBeDisabled();
+  expect(await screen.findByRole('button', { name: 'Cross Ring // Shepherd // five fuel' })).toBeDisabled();
   const ships = screen.getByRole('heading', { name: 'Ancient Jump Ring' }).closest('article')!.querySelector('ul.candidate-preparation__ships')!;
   const rows = within(ships as HTMLElement).getAllByRole('listitem').map(row => row.textContent);
   expect(rows).toEqual([
@@ -56,7 +56,7 @@ it('sends a fuelled ship\'s own passage choice and shows the committed result', 
   const user = userEvent.setup();
   render(<CandidatePreparationPanel />);
 
-  await user.click(await screen.findByRole('button', { name: 'Cross Ring // shepherd // five fuel' }));
+  await user.click(await screen.findByRole('button', { name: 'Cross Ring // Shepherd // five fuel' }));
 
   expect(service.execute).toHaveBeenCalledWith(expect.objectContaining({ action: 'ring-passage', shipId: 'shepherd',
     code: 'N', coordinate: '6798', expectedRevision: 4, expectedGroupId: 'fleet-1' }));
@@ -86,7 +86,7 @@ it('offers the GM the far-side sabotage choice naming the ships that remain behi
   const user = userEvent.setup();
   render(<CandidatePreparationPanel />);
 
-  expect(await screen.findByText(/Opposite-side GM choice\. Ships still awaiting passage will remain behind: shepherd\./)).toBeVisible();
+  expect(await screen.findByText(/Opposite-side GM choice\. Ships still awaiting passage will remain behind: Shepherd\./)).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Sabotage Ring from the far side' }));
   expect(service.execute).toHaveBeenCalledWith(expect.objectContaining({ action: 'sabotage-ring', code: 'N', expectedRevision: 4 }));
 });

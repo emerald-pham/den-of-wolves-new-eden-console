@@ -532,14 +532,18 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     arrestPosseCalculationGeneration, approachingVesselResponse: gmApproachingVesselResponse,
   } = facilitatorFeedState;
   // #645 F2: players by display name and role title, facilitators by console name; never by uid.
-  const playerName = (uid: string) => personName(uid, { players: allPlayers });
+  // One rule for a person the roster no longer holds, so the census, receipts, history, clue and
+  // cult leader name them alike: "Crew member N" from their census row, else "another crew member".
+  const missingCrewName = (uid: string) => {
+    const row = loyaltyCensus?.entries.findIndex((entry) => entry.uid === uid) ?? -1;
+    return row >= 0 ? `Crew member ${row + 1}` : 'another crew member';
+  };
+  const playerName = (uid: string) => personName(uid, { players: allPlayers, fallback: missingCrewName(uid) });
   const playerDisplayName = (uid: string) => {
     const player = allPlayers.find((candidate) => candidate.uid === uid);
-    return player ? normalizeDisplayName(player.displayName) : 'another crew member';
+    return player ? normalizeDisplayName(player.displayName) : missingCrewName(uid);
   };
-  // A census entry the roster no longer holds still reads apart from the others.
-  const censusName = (uid: string) => personName(uid, { players: allPlayers,
-    fallback: `Crew member ${(loyaltyCensus?.entries.findIndex((entry) => entry.uid === uid) ?? 0) + 1}` });
+  const censusName = playerName;
   const facilitatorName = (uid: string | undefined) => {
     if (!uid) return undefined;
     const instance = instances.find((candidate) => candidate.uid === uid);

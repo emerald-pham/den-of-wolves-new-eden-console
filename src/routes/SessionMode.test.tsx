@@ -1016,3 +1016,18 @@ it('tells a crew member this cycle that the facilitator cleared their escape rec
   expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
     'The facilitator repaired your escape record in Cycle 4. You hold no lost ship, so there is no escape to make.');
 });
+
+// #645 round 3: the roster's escape notice names the ship by its printed name, never its id.
+it('names a destroyed ship in the roster escape notice by its printed name', () => {
+  const state = useSessionStore.getState();
+  state.setIdentity({ ...state.session!, phase: 'active' }, {
+    uid: 'u2', sessionId: 's1', displayName: 'Crew', role: 'player', seatId: 'refinery-124-pdf-colonel',
+    assignedRoleId: 'refinery-124-pdf-colonel', joinedAt: '2026-01-01T00:00:00.000Z',
+    escapeState: { status: 'pending', shipId: 'refinery-124', destructionEventId: 'destroyed-refinery-124', revision: 1 },
+  });
+  render(<MemoryRouter initialEntries={['/console']}><Routes>
+    <Route path="/console" element={<SessionMode mode="console" />} />
+  </Routes></MemoryRouter>);
+  expect(within(screen.getByRole('region', { name: 'Your ship' })).getByRole('heading', { level: 2 }))
+    .toHaveTextContent(/^REFINERY 124 destroyed$/);
+});

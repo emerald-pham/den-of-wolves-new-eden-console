@@ -64,3 +64,13 @@ it('shows the time left beside the attack deadline and counts it down', () => {
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
+
+// #645 round 3: the Captain reads the ships travelling with them, never a fleet group.
+it('asks the Captain to choose a ship travelling with them and never says fleet group', () => {
+  const { rerender } = render(<WolfForceFieldChoicePanelView view={pending} onChoose={vi.fn()} onPass={vi.fn()} />);
+  expect(screen.getByText(/Choose one active ship travelling with you or explicitly pass/)).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/fleet group/i);
+  rerender(<WolfForceFieldChoicePanelView view={{ type: 'wolf-force-field-choice-unavailable', sessionId: 'session-1',
+    reason: 'captain-berth-unavailable' } as never} onChoose={vi.fn()} onPass={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent('The Captain’s current host and place in the fleet cannot be verified.');
+});

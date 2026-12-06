@@ -190,7 +190,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
       }, 'Ancient Jump Ring repaired');
 
       await awaitCurrentRevision(scientist);
-      const cross = ringArticle(scientist).getByRole('button', { name: 'Cross Ring // shepherd // five fuel' });
+      const cross = ringArticle(scientist).getByRole('button', { name: 'Cross Ring // Shepherd // five fuel' });
       await cross.waitFor({ timeout: 60_000 });
       await choose(scientist, 'ring-passage', async () => { await cross.click(); }, 'Five fuel spent');
       const crossed = (await f.session.get()).data();

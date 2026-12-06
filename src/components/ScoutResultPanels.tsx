@@ -1,5 +1,6 @@
 import type { ScoutEntitlementId } from '@/lib/scoutRequestAuthority';
 import './ScoutResultPanels.css';
+import { vesselName } from '@/lib/personName';
 
 export interface ScoutReportView {
   readonly requestId: string;
@@ -114,7 +115,7 @@ export function GmScoutRevealPanel({ requests, revealingRequestId = null, onReve
         {requests.map((request) => <li key={request.requestId}>
           <div>
             <strong>{LABELS[request.entitlementId]} // {request.targetCoordinate}</strong>
-            <span>Cycle {request.cycle} · {request.anchorShipId}</span>
+            <span>Cycle {request.cycle} · {vesselName(request.anchorShipId)}</span>
           </div>
           <button className="cic-action-button" type="button"
             disabled={revealingRequestId !== null}
@@ -137,7 +138,7 @@ export function GmScoutResolutionLog({ entries }: { readonly entries: readonly G
       {entries.map(entry => <li key={entry.requestId}>
         <div>
           <strong>{LABELS[entry.sourceId]} // {entry.targetCoordinate} // {entry.systemFact.title}</strong>
-          <span>Cycle {entry.cycle} · {entry.originShipId} → {entry.receivingShipId}</span>
+          <span>Cycle {entry.cycle} · {vesselName(entry.originShipId)} → {vesselName(entry.receivingShipId)}</span>
           <span>{entry.resolutionMode === 'automatic' ? 'Automatic server resolution' : 'GM recovery'} · {entry.recordedAt}</span>
         </div>
       </li>)}
