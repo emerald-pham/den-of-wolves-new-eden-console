@@ -100,7 +100,7 @@ it('keeps a replacement-role holder on the authoritative flee route', async () =
   });
   renderRoute();
 
-  expect(screen.getByText('vip-host')).toBeVisible();
+  expect(screen.getByText('Dione VIP Host')).toBeVisible();
   await user.click(screen.getByRole('button', { name: /flee destroyed ship/i }));
   expect(fleeDestroyedShip).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/escape recorded/i)).toBeVisible();
