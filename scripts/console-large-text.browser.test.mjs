@@ -6233,6 +6233,11 @@ for (const engineName of ['chromium', 'webkit']) {
 // and 200% text, the names, the controls, Close DRADIS and the sideways scroll keep that standard,
 // and the globe keeps at least three quarters of the plot's short side. No name is hidden or set
 // smaller than at the default text size to make it fit.
+// Round 2: in short landscape at 200% text the orientation compass covered Close DRADIS, the DRADIS
+// label and the galactic coordinates, and the airspace clock lay over the globe. There too no
+// readout lies over the globe; at every size no readout or instrument covers another or Close
+// DRADIS, and nothing is drawn over Close DRADIS. And the console behind the dialog no longer shows
+// through it: a white layer slipped under the dialog's backdrop changes none of the dialog's pixels.
 const GM_DRADIS_STAMP = '2026-12-05T12:00:00.000Z';
 const GM_DRADIS_SHIPS = ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
 const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-console .ship-console__name', fixture: {
@@ -6270,8 +6275,8 @@ async function openGmFleetDradis(page) {
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
-function gmFleetDradisLayoutProblems(page, phone, clear) {
-  return page.evaluate(({phone, clear}) => {
+function gmFleetDradisLayoutProblems(page, phone, offGlobe) {
+  return page.evaluate(({phone, offGlobe}) => {
     const problems = [];
     const modal = document.querySelector('.gm-dradis-modal');
     if (!modal) return ['the Fleet DRADIS dialog is not open'];
@@ -6304,7 +6309,7 @@ function gmFleetDradisLayoutProblems(page, phone, clear) {
       const y = Math.max(rect.top, Math.min(cy, rect.bottom));
       return Math.hypot(x - cx, y - cy) < radius - 1;
     };
-    if (phone) {
+    if (offGlobe) {
       // Text readouts by their lines; the framed instruments and Close DRADIS by their frames.
       for (const [name, selector, framed] of [['the DRADIS label', '.dradis-label', false],
         ['the galactic coordinates', '.ship-plot__galactic-coordinate', false], ['the airspace clock', '.turn-phase-timer', true],
@@ -6315,7 +6320,8 @@ function gmFleetDradisLayoutProblems(page, phone, clear) {
           : textLines(element).filter(({rect}) => overGlobe(rect)).map(({rect}) => rect);
         if (over.length > 0) problems.push(`${name} lies over the globe (${over.map(span).join(', ')} over ${span(globe)})`);
       }
-    } else if (Math.min(globe.width, globe.height) < 0.75 * short) {
+    }
+    if (!phone && Math.min(globe.width, globe.height) < 0.75 * short) {
       problems.push(`the globe is ${Math.round(Math.min(globe.width, globe.height))}px, under three quarters of the plot's ${Math.round(short)}px short side`);
     }
     // Every return's name lies inside the plot, and on the screen.
@@ -6334,17 +6340,24 @@ function gmFleetDradisLayoutProblems(page, phone, clear) {
         if (parseFloat(style.fontSize) < least - 0.05) problems.push(`"${text}" is set at ${style.fontSize}, under its ${least}px default-text size`);
       }
     }
-    // ... and, where `clear` holds, no readout or instrument covers any of it.
-    const instruments = clear ? [['the DRADIS label', '.dradis-label'], ['the galactic coordinates', '.ship-plot__galactic-coordinate'],
+    // ... and no readout or instrument covers any of it.
+    const instruments = [['the DRADIS label', '.dradis-label'], ['the galactic coordinates', '.ship-plot__galactic-coordinate'],
       ['the airspace clock', '.turn-phase-timer'], ['the orientation compass', '.ship-plot__compass'], ['Close DRADIS', '.ship-plot__close']]
-      .flatMap(([label, selector]) => [...plot.querySelectorAll(selector)].map((element) => [label, element.getBoundingClientRect()])) : [];
+      .flatMap(([label, selector]) => [...plot.querySelectorAll(selector)].map((element) => [label, element.getBoundingClientRect()]));
+    // No readout or instrument covers another, or Close DRADIS.
+    const overlaps = (one, two) => one.left < two.right - 0.5 && two.left < one.right - 0.5 && one.top < two.bottom - 0.5 && two.top < one.bottom - 0.5;
+    instruments.forEach(([label, box], index) => {
+      for (const [other, otherBox] of instruments.slice(index + 1)) {
+        if (overlaps(box, otherBox)) problems.push(`${label} (${span(box)}) and ${other} (${span(otherBox)}) overlap`);
+      }
+    });
     for (const name of modal.querySelectorAll('.contact-plot__tag, .contact-plot__origin')) {
       for (const {rect, text} of textLines(name)) {
         if (rect.left < inside.left - 0.5 || rect.right > inside.right + 0.5 || rect.top < inside.top - 0.5 || rect.bottom > inside.bottom + 0.5) {
           problems.push(`"${text}" (${span(rect)}) runs outside the plot (${span(inside)})`);
         }
         for (const [label, box] of instruments) {
-          if (rect.left < box.right - 0.5 && box.left < rect.right - 0.5 && rect.top < box.bottom - 0.5 && box.top < rect.bottom - 0.5) {
+          if (overlaps(rect, box)) {
             problems.push(`"${text}" (${span(rect)}) lies under ${label} (${span(box)})`);
           }
         }
@@ -6365,11 +6378,40 @@ function gmFleetDradisLayoutProblems(page, phone, clear) {
     const closeBox = close?.getBoundingClientRect();
     if (!closeBox || closeBox.left < -0.5 || closeBox.right > innerWidth + 0.5 || closeBox.top < -0.5 || closeBox.width < 44 || closeBox.height < 44) {
       problems.push(`Close DRADIS is not a whole 44px control on the screen (${closeBox ? span(closeBox) : 'missing'})`);
+    } else {
+      // Nothing is drawn over Close DRADIS: its centre and each corner, 3px in, hit the control.
+      const {left, right, top, bottom} = closeBox;
+      for (const [x, y] of [[(left + right) / 2, (top + bottom) / 2], [left + 3, top + 3], [right - 3, top + 3], [left + 3, bottom - 3], [right - 3, bottom - 3]]) {
+        const hit = document.elementFromPoint(x, y);
+        if (y < innerHeight && !close.contains(hit)) {
+          problems.push(`Close DRADIS is covered at ${Math.round(x)},${Math.round(y)} by ${hit ? `${hit.tagName.toLowerCase()}.${String(hit.className).split(' ')[0]}` : 'nothing'}`);
+        }
+      }
     }
     if (document.documentElement.scrollWidth > innerWidth) problems.push(`the page scrolls ${document.documentElement.scrollWidth - innerWidth}px sideways`);
     if (modal.scrollWidth > modal.clientWidth + 1) problems.push(`the dialog hides ${modal.scrollWidth - modal.clientWidth}px sideways`);
     return problems;
-  }, {phone, clear});
+  }, {phone, offGlobe});
+}
+
+// The console behind the dialog does not show through it: a white layer put between the console and
+// the dialog's backdrop changes almost none of the screen's pixels (a 97% backdrop lifts every
+// uncovered pixel by about 8 levels; a little room is left for a contact fading between the shots).
+async function gmFleetDradisBleedProblems(page) {
+  const shot = async () => decodePng(await page.screenshot());
+  const before = await shot();
+  await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.id = 'gm-dradis-bleed-probe';
+    probe.style.cssText = 'position: fixed; inset: 0; z-index: 78; background: #fff; pointer-events: none';
+    document.body.append(probe);
+  });
+  const after = await shot();
+  await page.evaluate(() => document.getElementById('gm-dradis-bleed-probe')?.remove());
+  const changed = before.filter((pixel, index) => pixel.some((value, channel) => Math.abs(value - after[index][channel]) >= 4)).length;
+  return changed > 0.01 * before.length
+    ? [`the console shows through the dialog: a white layer behind its backdrop changes ${(100 * changed / before.length).toFixed(1)}% of the screen's pixels`]
+    : [];
 }
 
 // The keyboard reaches every perspective control on screen, then Close DRADIS, which closes the dialog.
@@ -6404,7 +6446,7 @@ async function gmFleetDradisKeyboardProblems(page, engineName) {
 }
 
 for (const engineName of ['chromium', 'webkit']) {
-  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS dialog keeps its readouts off the globe, its names inside the plot and every perspective control whole and reachable on 320 and 390 px phones at 200% text, and keeps its controls on a desktop and a short landscape phone (#617)`,
+  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS dialog keeps its readouts off the globe, its names inside the plot and every perspective control whole and reachable on 320 and 390 px phones at 200% text, keeps its readouts apart and off the globe in short landscape at 200% text, and hides the console behind it (#617)`,
     async () => {
       const problems = [];
       await withDevApp(async (appUrl) => {
@@ -6414,16 +6456,16 @@ for (const engineName of ['chromium', 'webkit']) {
           await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
             await openGmFleetDradis(page);
             await page.screenshot({path: `${EVIDENCE}/gm-fleet-dradis-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
-            // In short landscape at 200% text the compass and the clock already cover the plot's lower
-            // left, Close DRADIS included: a recorded follow-up, so no name is checked against them there.
-            const clear = !(viewport === SHORT_LANDSCAPE && rootFontSize === '32px');
-            const layout = await gmFleetDradisLayoutProblems(page, phone, clear);
+            // On phones, and in short landscape at 200% text, no readout lies over the globe.
+            const offGlobe = phone || (viewport === SHORT_LANDSCAPE && rootFontSize === '32px');
+            const layout = await gmFleetDradisLayoutProblems(page, phone, offGlobe);
             const splits = unhyphenatedSplits([
               ...await measureWordBreaks(page, GM_DRADIS_READOUTS, '.gm-dradis-modal'),
               ...(phone ? await measureWordBreaks(page, GM_DRADIS_NAMES, '.gm-dradis-modal') : []),
             ]).map(shownSplit);
+            const bleed = await gmFleetDradisBleedProblems(page);
             const keyboard = await gmFleetDradisKeyboardProblems(page, engineName);
-            problems.push(...[...layout, ...splits, ...keyboard].map((problem) => `${at}: ${problem}`));
+            problems.push(...[...layout, ...splits, ...bleed, ...keyboard].map((problem) => `${at}: ${problem}`));
           }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
         }
       });
