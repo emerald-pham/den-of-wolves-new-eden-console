@@ -54,6 +54,7 @@ import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/l
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useSessionServerClock } from '@/lib/useServerClock';
 import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -271,6 +272,7 @@ export default function ShuttleControl({ control }: Props) {
     session.turnPhase?.airspace.state === 'lifted');
   const cargoClosedNoticeId = useId();
   const rechargeClosedNoticeId = useId();
+  const rechargePauseNoticeId = useId();
   const [players, setPlayers] = useState<readonly Player[]>([]);
   // #624: the GM-only full roster, null until a server roster (which always
   // carries the facilitator's own record) has arrived.
@@ -422,7 +424,15 @@ export default function ShuttleControl({ control }: Props) {
     session.turnPhase?.airspace.state === 'lifted';
   // #679 round 7: a hold with time left stays open; coordinationClosed decides the window, holds included.
   const rechargeDeadlineClosed = rechargePhaseOpen && coordinationClosed;
-  const rechargeWindowOpen = rechargePhaseOpen && !coordinationClosed;
+  // #679 round 10: a pursuit emergency pause closes the recharge and the Blacksmith repair too, as the
+  // server refuses them then; the server's line is the reason beside them.
+  const fleetPause = fleetPauseNotice(session);
+  const rechargePaused = rechargePhaseOpen && fleetPause !== undefined;
+  const rechargeWindowOpen = rechargePhaseOpen && !coordinationClosed && !rechargePaused;
+  const rechargeNoticeIds = [
+    ...(rechargeDeadlineClosed ? [rechargeClosedNoticeId] : []),
+    ...(rechargePaused ? [rechargePauseNoticeId] : []),
+  ].join(' ') || undefined;
   const rechargeRecoveryOption = rechargeRecovery
     ? serviceRechargeConsoleOptions(rechargeRecovery.command.expectedHostShipId)
       .find((option) => option.id === rechargeRecovery.command.consoleId)
@@ -533,7 +543,7 @@ export default function ShuttleControl({ control }: Props) {
     ? (hostDamage?.damagedSystemIds ?? []).filter((id) => !repairedOnHost.includes(id)) : [],
   [control.shuttleId, docking, hostDamage?.damagedSystemIds, repairedOnHost]);
   const repairMaterials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairWindowOpen = session.phase === 'active' &&
+  const repairWindowOpen = session.phase === 'active' && fleetPause === undefined &&
     session.turnPhase?.turn === session.currentTurn &&
     liftedCoordinationOpen(session.turnPhase, currentClockTime);
   const repairResetKey = JSON.stringify([
@@ -1278,6 +1288,7 @@ export default function ShuttleControl({ control }: Props) {
       {rechargeDeadlineClosed && <p id={rechargeClosedNoticeId} role="note">
         {phaseWindowClosedNotice('open', 'Service recharges are')}
       </p>}
+      {rechargePaused && <p id={rechargePauseNoticeId} role="note">{fleetPause}</p>}
       {!hostMaintenanceReady && <p>Complete host maintenance for this cycle before recharging.</p>}
       {hostDamage?.destroyed && <p>A destroyed host cannot receive a console charge.</p>}
       {rechargedThisCycle && rechargeEntry && <p>
@@ -1289,7 +1300,7 @@ export default function ShuttleControl({ control }: Props) {
       <select className="shuttle-control__touch-target" id={`service-recharge-console-${control.shuttleId}`} value={rechargeConsoleId}
         disabled={busy || !session.shuttleFuelled?.[control.shuttleId] ||
           !rechargeWindowOpen || !hostRechargeEligible || rechargedThisCycle || rechargeOptions.length === 0}
-        aria-describedby={rechargeDeadlineClosed ? rechargeClosedNoticeId : undefined}
+        aria-describedby={rechargeNoticeIds}
         onChange={(event) => {
           setRechargeRecovery(null);
           setRechargeConsoleId(event.target.value);
@@ -1340,7 +1351,7 @@ export default function ShuttleControl({ control }: Props) {
             !rechargeWindowOpen || !hostRechargeEligible || rechargedThisCycle || !hostCycle ||
             invalidRechargeOre || (rechargeProductionScrap && (hostResources?.scrap ?? 0) < 1) ||
             rechargeRecoveryMatchesDraft}
-          aria-describedby={rechargeDeadlineClosed ? rechargeClosedNoticeId : undefined}
+          aria-describedby={rechargeNoticeIds}
           onClick={() => void submitRecharge()}>Recharge console</button>
         {rechargeRetryReady && <button className="cic-action-button shuttle-control__touch-target" type="button"
           disabled={busy} onClick={() => void submitRecharge('stale-retry')}>Retry recharge with current revisions</button>}
@@ -1369,7 +1380,7 @@ export default function ShuttleControl({ control }: Props) {
       <h4>Repair damaged consoles</h4>
       <p>Spend 4 materials for each of up to 2 consoles on this ship. A fuelled Blacksmith may repair a second ship in the same cycle.</p>
       <p>Docked host materials // {repairMaterials} // repair slots remaining // {repairSlotsRemaining}</p>
-      {!repairWindowOpen && <p>Blacksmith repairs open during Coordination Phase.</p>}
+      {!repairWindowOpen && <p>{fleetPause ?? 'Blacksmith repairs open during Coordination Phase.'}</p>}
       {!repairShipAvailable && <p>Fuel Blacksmith before repairing a second ship this cycle.</p>}
       {repairOptions.length === 0 && <p>No damaged consoles are eligible on this ship.</p>}
       <fieldset disabled={busy || !repairWindowOpen || !repairShipAvailable || repairSlotsRemaining === 0 || hostDamage?.destroyed}>
