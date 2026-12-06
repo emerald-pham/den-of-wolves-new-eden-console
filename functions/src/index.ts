@@ -14033,6 +14033,10 @@ export const assignReplacementRole = onCall<{
           ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
           : undefined;
         const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
+        // #645 (645-WC-A1): a Cult card naming the target as the other Wolf agent now names their new role.
+        const cultCardMove = await readWolfCultCardRoleMove(tx, assignment.sessionId,
+          new Map([[assignment.targetUid, assignment.replacementRoleId]]));
+        if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
         if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
           targetSecret, assignment.targetUid, target.get('assignedRoleId'),
           friendPartnerSecret, friendPartnerUid, assignment.targetUid,
