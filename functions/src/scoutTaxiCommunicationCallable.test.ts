@@ -458,6 +458,13 @@ it('suppresses a stale group docking while the latest server movement row says i
   expect(navigation.dockedShuttles.map(shuttle => shuttle.shuttleId)).toEqual(['endeavour']);
 });
 
+// #645: the courier note names the ship it came from by its printed name, never its internal id.
+it('writes the courier note from the ship by its printed name', async () => {
+  await calls.sendScoutTaxiCourier.run(request());
+  const notes = mock.documents.get('sessions/s1/fleetGroupMessages/fleet-1') as { messages: { text: string }[] };
+  expect(notes.messages.map(message => message.text)).toEqual(['Scout taxi from Quellon: Hold position.']);
+});
+
 it('delivers one separate courier note and consumes exactly one shared scouting attempt', async () => {
   const beforeSession = structuredClone(mock.documents.get('sessions/s1'));
   const beforeNavigation = structuredClone(mock.documents.get('sessions/s1/serverState/navigation'));
