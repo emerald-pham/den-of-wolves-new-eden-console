@@ -158,6 +158,13 @@ test('PC08 real-presenter review is isolated and usable in eight viewport and mo
               await page.getByRole('button', {name: 'Current server sample', exact: true}).click();
               await page.getByRole('button', {name: 'rejoined sample', exact: true}).click();
               await dockedTagsContained();
+              if (reducedMotion === 'no-preference' && width > 512) {
+                // In normal motion a return's docked tag shows only once the sweep picks the return up, so the
+                // calls above see none. Wait for one the player can see, then measure the picked-up tags too.
+                await page.waitForFunction(() => [...document.querySelectorAll('.contact-plot__apparent[data-acquired="true"] .contact-plot__docked-craft')]
+                  .some(tag => tag.getBoundingClientRect().width > 0), null, {timeout: 15_000});
+                await dockedTagsContained();
+              }
             } else if (index === 1) {
               await page.getByRole('button', {name: 'Enrich warheads // 5 ore', exact: true}).click();
               assert.match(await page.getByRole('status', {name: 'Prepared warhead balance'}).textContent(), /4 ore remaining/);
