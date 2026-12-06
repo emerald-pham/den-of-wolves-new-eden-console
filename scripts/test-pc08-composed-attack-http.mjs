@@ -11,7 +11,7 @@ import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
-import { hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
+import { hostDestroyedByAttack, hostDestroyedByAttackReceipt } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC08_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC08_UI_URL;
@@ -500,6 +500,8 @@ try {
   // here, after every claim that does not need it, and recorded as a dice miss for a fresh attempt.
   if (hostDestroyedByAttack(finalSession.shipDamage, 'dione')) {
     const receipt = finalState.calculationReceipt;
+    assert.ok(hostDestroyedByAttackReceipt(finalSession.shipDamage, receipt, 'dione'),
+      'The session records the Dione destroyed, but the attack receipt did not destroy it: a failure, not a dice miss.');
     throw new DicePreconditionMiss('the attack leaves dione intact (the member read of the Maliades it carries)', {
       attempt: freshProcessAttempt(), attackId: finalState.attackId,
       targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
