@@ -48,6 +48,8 @@ export interface SmallShipJumpPanelProps {
   readonly jumpClosedNotice?: string | undefined;
   readonly onRetryJump: () => void;
   readonly onRefresh: () => void;
+  /** #682: no read can succeed until the session is live again. */
+  readonly waitingForLive?: boolean;
 }
 
 function smallCraftName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
@@ -74,6 +76,7 @@ export default function SmallShipJumpPanel({
   jumpClosedNotice,
   onRetryJump,
   onRefresh,
+  waitingForLive = false,
 }: SmallShipJumpPanelProps) {
   const id = useId();
   const destinations = projection?.knownDestinations ?? [];
@@ -99,6 +102,9 @@ export default function SmallShipJumpPanel({
         Host fuel is spent only after the server validates the route and confirms it remains known to this Captain. The host pays 1 / 1 / 2 fuel for a short / medium / long jump.
       </p>
       <p id={`${id}-jump-help`}>A successful jump consumes the Jump Drive charge; the craft may make only one jump per cycle. Successful jump detaches the craft at its arrival coordinate. Re-docking requires an active host at that same coordinate.</p>
+      {waitingForLive && <p className="console-workspace__status" role="status" id={`${id}-waiting`}>
+        Waiting for the live session. The movement projection loads once the fleet link returns.
+      </p>}
       {loading && <p className="console-workspace__status" role="status">Loading current server movement projection…</p>}
       {error && <p className="console-workspace__error" role="alert">{error}</p>}
       {resultMessage && <p className="console-workspace__status" role="status" aria-label={resultStatusLabel}>{resultMessage}</p>}
@@ -156,7 +162,8 @@ export default function SmallShipJumpPanel({
               Retry exact jump
             </button>
           )}
-          <button type="button" className="console-workspace__button" disabled={busy} onClick={onRefresh}>
+          <button type="button" className="console-workspace__button" disabled={busy || waitingForLive}
+            aria-describedby={waitingForLive ? `${id}-waiting` : undefined} onClick={onRefresh}>
             Refresh movement projection
           </button>
           <details>

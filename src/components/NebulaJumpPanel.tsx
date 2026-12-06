@@ -3,6 +3,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { findConsoleRole } from '@/data/roles';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { useCanReadLiveSession } from '@/lib/useCanReadLiveSession';
 import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import {
   nebulaJumpAction, nebulaJumpWorkspaceRead, type NebulaEdition, type NebulaJumpReply, type NebulaOutcome,
@@ -81,6 +82,10 @@ export default function NebulaJumpPanel() {
   const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', visible);
   const closedNoticeId = useId();
 
+  // #682: an accepted resume makes the snapshot server-fresh before the session is live again, so the
+  // panel can open while a read would be refused; it reads once the session is live.
+  const canRead = useCanReadLiveSession();
+
   const reload = useCallback(async () => {
     const outcome = await commands.read(nebulaJumpWorkspaceRead());
     if (outcome.kind === 'error') setError(outcome.error.message);
@@ -88,8 +93,8 @@ export default function NebulaJumpPanel() {
   }, [commands]);
 
   useEffect(() => {
-    if (visible) void reload();
-  }, [visible, reload, session?.phase, session?.currentTurn]);
+    if (visible && canRead) void reload();
+  }, [visible, canRead, reload, session?.phase, session?.currentTurn]);
 
   const send = useCallback(async (pending: Pending) => {
     setBusy(true);
@@ -165,6 +170,9 @@ export default function NebulaJumpPanel() {
           {`Retry the same ${shipName(retry.shipId)} long jump`}
         </button>
       )}
+      {!canRead && !workspace && <p role="status">
+        Waiting for the live session. The long-jump state loads once the fleet link returns.
+      </p>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
     </section>

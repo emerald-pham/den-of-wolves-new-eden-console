@@ -994,3 +994,71 @@ it('shows the science device fallback copy, not the engine text, when an unexpec
   expect(await within(devices).findByRole('alert')).toHaveTextContent('The science device purchase could not be confirmed.');
   expect(screen.queryByText(/randomUUID/)).not.toBeInTheDocument();
 });
+
+// #682: after a reload the store restores the session from cache but not the connection, so the
+// panel mounts while the session is not live and the command client refuses its read.
+const RESEARCH_WAITING = 'Waiting for the live session. Private research loads once the fleet link returns.';
+
+function goLive() {
+  act(() => {
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+  });
+}
+
+it('waits for the live session after a reload, then reads the workspace with no route change (#682)', async () => {
+  useSessionStore.getState().setConnection('offline');
+  useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+
+  expect(within(panel).getByText(RESEARCH_WAITING)).toBeVisible();
+  expect(within(panel).queryByRole('button', { name: 'Refresh private research' })).not.toBeInTheDocument();
+  expect(within(panel).queryByRole('alert')).not.toBeInTheDocument();
+  expect(mocks.read).not.toHaveBeenCalled();
+
+  goLive();
+
+  expect(await within(panel).findByRole('list', { name: 'Research progress' })).toHaveTextContent(
+    'Reactor: 1 of 5 boxes crossed',
+  );
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+  expect(within(panel).getByRole('button', { name: 'Refresh private research' })).toBeEnabled();
+  expect(within(panel).queryByText(RESEARCH_WAITING)).not.toBeInTheDocument();
+});
+
+it('closes Refresh while reconnecting and reads the workspace again once the session is live (#682)', async () => {
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+  await within(panel).findByRole('list', { name: 'Research progress' });
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting');
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+
+  expect(within(panel).getByText(RESEARCH_WAITING)).toBeVisible();
+  expect(within(panel).getByRole('button', { name: 'Refresh private research' })).toBeDisabled();
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+
+  goLive();
+
+  await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+  expect(within(panel).getByRole('button', { name: 'Refresh private research' })).toBeEnabled();
+  expect(within(panel).queryByText(RESEARCH_WAITING)).not.toBeInTheDocument();
+});
+
+it('offers Refresh after a refused read while live, before any workspace has loaded (#682)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockRejectedValueOnce(Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' }));
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+  await within(panel).findByRole('alert');
+  expect(within(panel).queryByRole('list', { name: 'Research progress' })).not.toBeInTheDocument();
+
+  await user.click(within(panel).getByRole('button', { name: 'Refresh private research' }));
+
+  expect(await within(panel).findByRole('list', { name: 'Research progress' })).toBeVisible();
+  expect(mocks.read).toHaveBeenCalledTimes(2);
+});
