@@ -39,16 +39,16 @@ export default function FleetGroupContext({
     data-fleet-group-id={groupId}
   >
     <header>
-      <p className="cic-overline">GROUP-LOCAL NAVIGATION</p>
+      <p className="cic-overline">LOCAL NAVIGATION</p>
       <h3>{fleetPartHeading(partShipIds)}</h3>
     </header>
     <dl>
       <div><dt>Current location</dt><dd>{currentCoordinate}</dd></div>
-      <div><dt>Ships in this group</dt><dd>{roster}</dd></div>
+      <div><dt>Ships travelling with you</dt><dd>{roster}</dd></div>
       <div><dt>Wolf pursuit</dt><dd>{pursuit}</dd></div>
       {/* #645 F3: member copy names the reader's part or the whole fleet, never a fleet group. */}
       <div><dt>Ordinary communications</dt><dd>{partShipIds ? 'Your part of the fleet only' : 'The whole fleet'}</dd></div>
-      <div><dt>Map knowledge</dt><dd>Current group and entitled ship only</dd></div>
+      <div><dt>Map knowledge</dt><dd>Ships travelling with you and your own ship only</dd></div>
     </dl>
   </section>;
 }

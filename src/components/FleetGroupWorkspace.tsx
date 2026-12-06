@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { selectResumingLiveView, useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { fleetGroupPartName, fleetGroupPartPhrase } from '@/lib/fleetPartName';
-import { subscribeConnectedPlayers } from '@/lib/firestore';
+import { subscribeConnectedPlayers, subscribeSessionPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetPartitionRetiredArrival,
   type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import type { Player } from '@/types/game';
@@ -68,6 +68,7 @@ export default function FleetGroupWorkspace() {
   const connection = useSessionStore(state => state.connection);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness);
   const gm = useSessionStore(state => state.gmInstance);
+  const seats = useSessionStore(state => state.seats);
   const resumingLiveView = useSessionStore(selectResumingLiveView);
   const eligible = !!session && !!me && me.sessionId === session.id && session.phase === 'active' && !!me.fleetGroupId;
   const ready = eligible && connection === 'live' && freshness === 'server';
@@ -102,6 +103,7 @@ export default function FleetGroupWorkspace() {
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
   const [loadedNavigation, setLoadedNavigation] = useState<{ key: string; projection: FleetGroupNavigationProjection } | null>(null);
   const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);
+  const [facilitatorRoster, setFacilitatorRoster] = useState<readonly Player[]>([]);
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -114,6 +116,7 @@ export default function FleetGroupWorkspace() {
   const [navigationNotice, setNavigationNotice] = useState('');
   useEffect(() => {
     let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
+    setFacilitatorRoster([]);
     if (!shown) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
       .catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Fleet notes could not be loaded.')); });
@@ -122,6 +125,13 @@ export default function FleetGroupWorkspace() {
         if (current && activeKey.current === key) setConnectedPlayers(players.filter(player =>
           player.role === 'player' && player.connected === true && player.fleetGroupId === me!.fleetGroupId));
       }, () => { if (current) setConnectedPlayers([]); });
+      return () => { current = false; unsubscribe(); };
+    }
+    if (me!.role === 'gm') {
+      // #645: the facilitator's own full roster (the GM console reads it too), so a note names its author.
+      const unsubscribe = subscribeSessionPlayers(session!.id, players => {
+        if (current && activeKey.current === key) setFacilitatorRoster(players);
+      }, () => { if (current) setFacilitatorRoster([]); });
       return () => { current = false; unsubscribe(); };
     }
     return () => { current = false; };
@@ -140,10 +150,10 @@ export default function FleetGroupWorkspace() {
       // A revision that has not caught up is retried quietly; a spent budget says why the plot waits.
       if (delay !== undefined) {
         if (error instanceof CommandFailure && error.error.kind === 'rate-limited') {
-          setNavigationNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.'));
+          setNavigationNotice(caughtErrorMessage(error, 'Ship positions are unavailable.'));
         }
         retry = setTimeout(() => sample(attempt + 1), delay);
-      } else setNavigationNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.'));
+      } else setNavigationNotice(caughtErrorMessage(error, 'Ship positions are unavailable.'));
     });
     sample(0);
     return () => { current = false; if (retry) clearTimeout(retry); };
@@ -180,7 +190,7 @@ export default function FleetGroupWorkspace() {
         const input = value as { coordinate: string; recipientShipIds: 'all' | readonly string[] };
         const reply = await actions.share(input.coordinate, input.recipientShipIds); if (activeKey.current !== key) return;
         const count = Array.isArray(reply.recipientShipIds) ? reply.recipientShipIds.length : 0;
-        setNotice(`System ${reply.coordinate} shared with ${count} ship${count === 1 ? '' : 's'} in this group.`);
+        setNotice(`System ${reply.coordinate} shared with ${count} ship${count === 1 ? '' : 's'} travelling with you.`);
       }
       if (kind === 'taxi') {
         const reply = await actions.transferTaxi(value as Parameters<typeof actions.transferTaxi>[0]); if (activeKey.current !== key) return;
@@ -198,7 +208,7 @@ export default function FleetGroupWorkspace() {
       // is not, so that client guard says nothing about the command: drop it, as the remount at base did.
       // A server refusal still shows, and the in-place re-read after the resume lists what was committed.
       if (heldNow.current && error instanceof ClientGuardError) return;
-      setNotice(caughtErrorMessage(error, 'Group action failed.'));
+      setNotice(caughtErrorMessage(error, 'The fleet action failed.'));
     }
     finally { if (activeKey.current === key) setBusy(false); }
   };
@@ -222,7 +232,8 @@ export default function FleetGroupWorkspace() {
     navigation={projection} positionsWithheld={endedRole} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={canShare}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null }
-      : { groupName: fleetGroupPartName(me.fleetGroupId!, session.shipFleetGroupIds, session.activeVesselIds) })}
+      : { groupName: fleetGroupPartName(me.fleetGroupId!, session.shipFleetGroupIds, session.activeVesselIds),
+        players: facilitatorRoster, seats })}
     onDraft={setDraft} onSend={() => void run('send')}
     onRefresh={() => { if (held) return; if (readsNavigation) setNavigationRefresh(value => value + 1); void run('read'); }}
     onShare={(coordinate, recipients) => void run('share', { coordinate, recipientShipIds: recipients })}

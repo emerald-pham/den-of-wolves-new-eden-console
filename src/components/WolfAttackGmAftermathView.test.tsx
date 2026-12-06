@@ -34,7 +34,7 @@ describe('GM aftermath receipt view', () => {
     expect(within(receipt).getByText(/Warrior Salvage Drones.*2 materials/i)).toBeVisible();
     expect(within(receipt).getByText(/Macaw.*1 Scrap.*AEGIS/i)).toBeVisible();
     expect(within(receipt).getByText(/repair storage on AEGIS/i)).toBeVisible();
-    expect(within(receipt).getByText(/surviving threat.*fighter-wing/i)).toBeVisible();
+    expect(within(receipt).getByText('Surviving threat // Wolf contact 4 // Wolf Fighter Wing')).toBeVisible();
     expect(within(receipt).queryByText(/private preparation|damage deck order|facilitator notes/i)).not.toBeInTheDocument();
   });
 
@@ -157,4 +157,30 @@ it('names each fleet ship in the aftermath receipt by its printed name', () => {
   expect(within(work).getByText('Collect Scrap // REFINERY 124')).toBeVisible();
   expect(within(work).getByText('Collect carried Scrap // REFINERY 124 // cycle 8 attack')).toBeVisible();
   expect(receipt.textContent).not.toMatch(/refinery-124/i);
+});
+
+// #645 (0.5.99): the facilitator reads consoles by their printed names and Wolf ships as the
+// numbered contacts the attack results use, never a system id or a combat instance id.
+it('names damaged consoles and Wolf ships in the aftermath receipt, never by their ids', () => {
+  render(<WolfAttackGmAftermathView view={{
+    attackId: 'attack-9', turn: 9, damage: [], scrapClaims: {},
+    returningInstanceIds: ['2:wolf-fighter-wing'],
+    survivingWolfShips: [
+      { instanceId: '2:wolf-fighter-wing', shipId: 'wolf-fighter-wing', target: 'aegis' },
+      { instanceId: '3:wolf-destroyer', shipId: 'wolf-destroyer', target: 'dione' },
+    ],
+    pendingWork: { doctorShipIds: [], salvageAvailable: false, scrapShipIds: [], carriedPickups: [],
+      damagedSystems: [{ shipId: 'aegis', systemIds: ['jump-drive', 'missile-launchers'] }],
+      survivingThreatInstanceIds: ['2:wolf-fighter-wing', '3:wolf-destroyer'] },
+  }} />);
+  const receipt = screen.getByRole('region', { name: 'Private Wolf aftermath receipt' });
+  const work = within(receipt).getByRole('list', { name: 'Outstanding recovery work' });
+  expect(within(work).getByText('Repair Jump Drive on AEGIS')).toBeVisible();
+  expect(within(work).getByText('Repair Missile Launchers on AEGIS')).toBeVisible();
+  expect(within(work).getByText('Surviving threat // Wolf contact 3 // Wolf Fighter Wing')).toBeVisible();
+  expect(within(work).getByText('Surviving threat // Wolf contact 4 // Wolf Destroyer')).toBeVisible();
+  expect(within(receipt).getByText('Returning Wolves // Wolf contact 3 // Wolf Fighter Wing')).toBeVisible();
+  expect(within(receipt).getByText('Surviving Wolf ships // Wolf contact 3 // Wolf Fighter Wing targeting AEGIS'
+    + ' // Wolf contact 4 // Wolf Destroyer targeting DIONE')).toBeVisible();
+  expect(receipt.textContent).not.toMatch(/jump-drive|missile-launchers|wolf-fighter-wing|wolf-destroyer|\d:wolf/);
 });

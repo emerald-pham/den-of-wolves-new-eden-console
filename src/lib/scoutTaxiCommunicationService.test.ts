@@ -162,3 +162,12 @@ it('keeps the uncertain request id when a reconciliation probe is refused, so th
 
   expect(payloadAt(2)).toMatchObject({ requestId: 'taxi-1', reconcileOnly: true });
 });
+
+// #645 (0.5.99): the courier's late-receipt notice reaches a member, so it never calls the fleet a "group".
+it('tells the courier their authority changed without a bare group', async () => {
+  let current = context;
+  transport.handle(() => { current = { ...context, navigationRevision: 3 }; return reply; });
+  const actions = actionsFor(() => current);
+  await expect(actions.send('aegis', 'Hold position.')).resolves.toEqual({ kind: 'error',
+    message: 'Courier authority changed. Refresh to continue.' });
+});

@@ -41,11 +41,11 @@ it('shows the facilitator each automatic choice, calculation and committed conse
   expect(receipt).toHaveTextContent('server rules');
   expect(receipt).toHaveTextContent('revision 2');
   const choice = within(receipt).getByRole('group', { name: 'Choice' });
-  expect(choice).toHaveTextContent('hostShipId');
-  expect(choice).toHaveTextContent('icebreaker');
-  expect(choice).toHaveTextContent('reactor, storage');
+  expect(choice).toHaveTextContent('host ship');
+  expect(choice).toHaveTextContent('Icebreaker');
+  expect(choice).toHaveTextContent('Reactor, Storage');
   const result = within(receipt).getByRole('group', { name: 'Committed result' });
-  expect(result).toHaveTextContent('materialsRemaining');
+  expect(result).toHaveTextContent('materials remaining');
   expect(result).toHaveTextContent('1');
 });
 
@@ -79,16 +79,19 @@ it('tells the committed audit revision apart from the revision a damage reply re
   expect(result).not.toHaveTextContent(/\bturn\b/);
 });
 
-it('keeps the case-sensitive actor ID in its own identifier element so hint styling cannot uppercase it', () => {
+// #645: the facilitator holds the roster, so the actor reads by name and role; the uid is never shown.
+it('names the actor from the roster in its own element, never by the case-sensitive uid', () => {
   const actorUid = '08pgaaRmydGHjeJQndyxdOvRmnvO';
-  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm />);
+  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm players={[{ uid: actorUid, displayName: 'Alice',
+    assignedRoleId: 'dione-engineer' }]} />);
   const publish = mocks.subscribeGmActionAuditDetails.mock.calls[0]![1] as
     (details: readonly GmActionAuditDetail[]) => void;
   act(() => publish([{ ...repair, actorUid }]));
 
   const receipt = screen.getByRole('article', { name: /Blacksmith repair/ });
-  const identifier = within(receipt).getByText(actorUid, { selector: 'code.automatic-receipts-panel__identifier' });
-  expect(identifier.textContent).toBe(actorUid);
+  const actor = within(receipt).getByText('Alice (Dione Engineer)', { selector: '.automatic-receipts-panel__identifier' });
+  expect(actor.textContent).toBe('Alice (Dione Engineer)');
+  expect(receipt).not.toHaveTextContent(actorUid);
 });
 
 it('files facilitator rulings under their own heading, apart from automatic procedures (#115)', () => {
@@ -122,4 +125,32 @@ it('says which audience has nothing yet when only rulings have arrived (#115)', 
     .getByText('No automatic procedure receipts yet.')).toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: 'Facilitator rulings' }))
     .getByRole('article', { name: /Ship unrest adjustment/ })).toBeInTheDocument();
+});
+
+// #645 round 2: a receipt's choice and committed result read as the facilitator's printed labels:
+// ships and consoles by their printed names, people by name and role, yes or no; never a raw key or id.
+it('prints each choice and committed result by its printed names, never by raw keys or ids', () => {
+  const holderUid = '08pgaaRmydGHjeJQndyxdOvRmnvO';
+  render(<AutomaticProcedureReceiptsPanel sessionId="s1" isGm players={[{ uid: holderUid, displayName: 'Alice',
+    assignedRoleId: 'icebreaker-engineer' }]} />);
+  const publish = mocks.subscribeGmActionAuditDetails.mock.calls[0]![1] as
+    (details: readonly GmActionAuditDetail[]) => void;
+  act(() => publish([{
+    ...repair,
+    result: { status: 'committed', systemIds: ['reactor', 'storage'], materialsRemaining: 1, holderUid,
+      card: { card: '10♥', systemId: 'jump-drive' }, destroyed: false },
+  }]));
+
+  const receipt = screen.getByRole('article', { name: /Blacksmith repair/ });
+  const choice = within(receipt).getByRole('group', { name: 'Choice' });
+  expect(within(choice).getByText('host ship').nextElementSibling?.textContent).toBe('Icebreaker');
+  expect(within(choice).getByText('systems').nextElementSibling?.textContent).toBe('Reactor, Storage');
+  const result = within(receipt).getByRole('group', { name: 'Committed result' });
+  expect(within(result).getByText('systems').nextElementSibling?.textContent).toBe('Reactor, Storage');
+  expect(within(result).getByText('materials remaining').nextElementSibling?.textContent).toBe('1');
+  expect(within(result).getByText('holder').nextElementSibling?.textContent).toBe('Alice (Icebreaker Engineer)');
+  expect(within(result).getByText('card').nextElementSibling?.textContent).toBe('card: 10♥; system: Jump Drive');
+  expect(within(result).getByText('destroyed').nextElementSibling?.textContent).toBe('no');
+  expect(receipt).not.toHaveTextContent(/[a-z]+(?:Id|Ids|Uid|Remaining)\b|icebreaker|reactor|jump-drive/);
+  expect(receipt).not.toHaveTextContent(holderUid);
 });

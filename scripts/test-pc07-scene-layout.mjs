@@ -59,9 +59,9 @@ test('PC07 prepared scene keeps all five checks usable and isolated in eight res
       await assertPlotContained('restored compact');
       await page.getByRole('textbox',{name:'Note to this fleet group'}).fill('LOCAL GROUP NOTE');
       await page.getByRole('button',{name:'Send note',exact:true}).click();
-      assert.match(await page.getByRole('list',{name:'Current group announcements'}).textContent(),/LOCAL GROUP NOTE/);
+      assert.match(await page.getByRole('list',{name:'Fleet notes'}).textContent(),/LOCAL GROUP NOTE/);
       await page.getByRole('button',{name:'View Fleet-2 sample',exact:true}).click();
-      assert.doesNotMatch(await page.getByRole('list',{name:'Current group announcements'}).textContent(),/LOCAL GROUP NOTE/);
+      assert.doesNotMatch(await page.getByRole('list',{name:'Fleet notes'}).textContent(),/LOCAL GROUP NOTE/);
       await page.getByRole('button',{name:'Cached connection sample',exact:true}).click();
       assert.match(await page.locator('.ship-plot').textContent(),/UNAVAILABLE/);
       await page.getByRole('button',{name:'Current server sample',exact:true}).click();

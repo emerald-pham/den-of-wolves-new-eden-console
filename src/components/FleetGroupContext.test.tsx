@@ -19,7 +19,7 @@ it('labels the current group, location, roster, pursuit, and communication bound
   expect(context).toHaveTextContent('SHEPHERD');
   expect(context).toHaveTextContent('7 / 10');
   expect(context).toHaveTextContent('Ordinary communicationsThe whole fleet');
-  expect(context).toHaveTextContent('Current group and entitled ship only');
+  expect(context).toHaveTextContent('Map knowledgeShips travelling with you and your own ship only');
 });
 
 it('fails closed when group roster or pursuit is not projected', () => {
@@ -68,4 +68,19 @@ it('names its region and the reach of ordinary communications without saying fle
   context = screen.getByRole('region', { name: 'Current fleet and location' });
   expect(context).toHaveTextContent('Ordinary communicationsThe whole fleet');
   expect(context.textContent).not.toMatch(/fleet group/i);
+});
+
+// #645 (0.5.99): the member card never calls the fleet a "group", split or whole.
+it('names the ships and map knowledge without a bare group', () => {
+  const { unmount } = render(<FleetGroupContext groupId="fleet-2" currentCoordinate="6798"
+    vesselIds={['dione', 'shepherd']} partShipIds={['dione', 'shepherd']} pursuitValue={7} />);
+  let context = screen.getByRole('region', { name: 'Current fleet and location' });
+  expect(context).toHaveTextContent('Ships travelling with youDIONE // SHEPHERD');
+  expect(context).toHaveTextContent('Map knowledgeShips travelling with you and your own ship only');
+  expect(context.textContent).not.toMatch(/\bgroups?\b/i);
+  unmount();
+
+  render(<FleetGroupContext groupId="fleet-1" currentCoordinate="0000" vesselIds={['aegis', 'dione']} pursuitValue={2} />);
+  context = screen.getByRole('region', { name: 'Current fleet and location' });
+  expect(context.textContent).not.toMatch(/\bgroups?\b/i);
 });

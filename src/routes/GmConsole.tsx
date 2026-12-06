@@ -3934,7 +3934,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             local?.sessionId === session.id && local.uid === me.uid &&
             sessionSnapshotFreshness === 'server' && connection === 'live' &&
             <BoardingSecurityTeamWorkspace />}
-          <GmStarmapModule session={session} />
+          <GmStarmapModule session={session} players={allPlayers} />
           <Suspense fallback={(
             <section className="gm-console__module away-mission-start-panel cic-frame" aria-label="New-location mission start">
               <p role="status">Opening mission start controls…</p>
@@ -3948,7 +3948,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             />
           </Suspense>
           <Suspense fallback={<p role="status">Opening automatic procedure receipts…</p>}>
-            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} />
+            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} players={allPlayers} facilitators={instances} />
           </Suspense>
           <GmScoutRevealController />
           <SameTableTradeBaselineWorkspace players={allPlayers} />
@@ -4345,6 +4345,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       redAlertActive={session.fleetRedAlert?.active === true}
                       emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
                       pursuitSiteRule={pursuitSiteRuleForShip(ship.id, session)}
+                      scope={session.shipFleetGroupIds?.[ship.id]
+                        ? fleetGroupPartName(session.shipFleetGroupIds[ship.id]!, session.shipFleetGroupIds,
+                          session.activeVesselIds)
+                        : 'Whole fleet'}
                       {...(session.shipFleetGroupIds?.[ship.id] &&
                         session.pursuitGroups?.[session.shipFleetGroupIds[ship.id]!] !== undefined
                         ? { pursuitValue: session.pursuitGroups[session.shipFleetGroupIds[ship.id]!] }
@@ -5153,7 +5157,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   onChange={(event) => setWolfConsoleActorUid(event.target.value)}
                 >
                   {wolfConsoleRecipients.map((entry) => (
-                    <option key={entry.uid} value={entry.uid}>{entry.uid} // {entry.kind}</option>
+                    <option key={entry.uid} value={entry.uid}>{playerName(entry.uid)} // {loyaltyKindLabel(entry.kind)}</option>
                   ))}
                 </select>
                 <label htmlFor="wolf-console-ship">Visited ship</label>

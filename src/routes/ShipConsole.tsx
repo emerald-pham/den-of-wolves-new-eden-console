@@ -40,6 +40,8 @@ import CommissarPurgePanel from '@/components/CommissarPurgePanel';
 import DioneMaliadesLaunch from '@/components/DioneMaliadesLaunch';
 import SameTableTradeWorkspace from '@/components/SameTableTradeWorkspace';
 import PermissionedDismantlingPanel from '@/components/PermissionedDismantlingPanel';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { readerFleetAudience } from '@/lib/fleetPartName';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
 import { useAwayFromConsoleShip } from '@/lib/aboardShip';
@@ -748,6 +750,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           shipCoordinate={shipCoordinate}
           redAlertActive={session.fleetRedAlert?.active === true}
           emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
+          scope={readerFleetAudience(readerFleetPartShipIds(session) !== undefined)}
           {...(fleetGroupId && session.playerDiscovery?.groupId === fleetGroupId &&
             session.playerDiscovery.pursuitValue !== undefined
             ? { pursuitValue: session.playerDiscovery.pursuitValue,

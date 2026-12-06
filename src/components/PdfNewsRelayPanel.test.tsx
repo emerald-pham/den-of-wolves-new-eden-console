@@ -1,12 +1,14 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import PdfNewsRelayPanel from './PdfNewsRelayPanel';
+import FleetGroupPanel from './FleetGroupPanel';
+import { renderedCurrentGroupMessageMatches } from '../../scripts/pc10-specialist-gameplay.mjs';
 
 let transport: InMemoryCommandTransport;
 
@@ -59,7 +61,7 @@ it('relays to the current group only, with the Press hand-off off by default', a
   await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
 
   expect(relayed()).toEqual([expect.objectContaining({ expectedGroupId: 'fleet-2', text: 'Outer marker clear.', handToPress: false })]);
-  expect(await screen.findByRole('status')).toHaveTextContent('Relayed to your part of the fleet. Not handed to the Press.');
+  expect(await screen.findByRole('status')).toHaveTextContent('Relayed to the whole fleet. Not handed to the Press.');
   expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toHaveValue('');
   expect(storedDraft()).toBeNull();
   expect(panel).toBeVisible();
@@ -98,7 +100,7 @@ it('hands only this relay to the Press when the Colonel explicitly chooses it, t
 
   expect(relayed()).toEqual([expect.objectContaining({ text: 'Convoy re-forming.', handToPress: true })]);
   expect(await screen.findByRole('status'))
-    .toHaveTextContent('Relayed to your part of the fleet. Handed to the Press; the Press decides whether to publish it.');
+    .toHaveTextContent('Relayed to the whole fleet. Handed to the Press; the Press decides whether to publish it.');
   expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
 });
 
@@ -189,4 +191,46 @@ it('names the relay audience as the whole fleet, or the Colonel’s part while t
   expect(screen.getByRole('textbox', { name: 'News for your part of the fleet' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Relay to your part of the fleet' })).toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/fleet group/i);
+});
+
+// #645 (0.5.99): the composed runner reads the committed relay as the console renders it today: the
+// relay notice, then the Colonel's own note once in the fleet notes. Its old matcher waited for a
+// retired "fleet group" notice and a message list the relay panel no longer has.
+it('lets the composed runner recognise a committed relay and the Colonel\'s own fleet note', async () => {
+  const user = userEvent.setup();
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <PdfNewsRelayPanel enabled />
+    <FleetGroupPanel groupId="fleet-2" actorUid="colonel" draft="" busy={false} notice="" partShipIds={null}
+      notes={[{ id: 'relay-1', actorUid: 'colonel', text: 'Outer marker clear.', sentAt: '2026-11-05T01:00:00.000Z' }]}
+      onDraft={() => undefined} onSend={() => undefined} onRefresh={() => undefined} />
+  </CommandClientContext.Provider>);
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Outer marker clear.');
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
+  await screen.findByText(/^Relayed to /);
+  // jsdom lays nothing out, so every rendered element reports one box, as a visible one does in the browser.
+  const boxes = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  try {
+    const nodes = [...document.body.querySelectorAll('*')];
+    expect(renderedCurrentGroupMessageMatches(nodes, 'Outer marker clear.')).toBe(true);
+    expect(renderedCurrentGroupMessageMatches(nodes, 'Some other note.')).toBe(false);
+  } finally {
+    boxes.mockRestore();
+  }
+});
+
+// #645 (0.5.99 round 2): the confirmation names the audience the field and button named.
+it('confirms a relay to the whole fleet, or to the Colonel\'s part while the fleet is split', async () => {
+  const user = userEvent.setup();
+  const first = renderPanel();
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Outer marker clear.');
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(/^Relayed to the whole fleet\. Not handed to the Press\.$/);
+  first.unmount();
+
+  seed({ activeVesselIds: ['aegis', 'dione', 'refinery-124', 'shepherd'], fleetPartitionRevision: 2,
+    broadcastAudience: { vesselIds: ['refinery-124', 'shepherd'] } });
+  renderPanel();
+  await user.type(screen.getByRole('textbox', { name: 'News for your part of the fleet' }), 'Hold here.');
+  await user.click(screen.getByRole('button', { name: 'Relay to your part of the fleet' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(/^Relayed to your part of the fleet\. Not handed to the Press\.$/);
 });

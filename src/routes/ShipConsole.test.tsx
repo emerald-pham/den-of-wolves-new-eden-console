@@ -3142,3 +3142,29 @@ describe('a taxi passenger\'s ship console shell (#645 round 2)', () => {
     expect(getDioneMaliadesLaunch).not.toHaveBeenCalled();
   });
 });
+
+// #645 (0.5.99 round 2): the member's pursuit tracker names whose track it is in lexicon words,
+// "your part of the fleet" while split and "the whole fleet" otherwise, never a bare "group".
+it('names the member\'s pursuit track as their part of the fleet or the whole fleet', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  const renderCapybara = () => render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 4,
+    activeVesselIds: ['aegis', 'dione', 'capybara'], fleetPartitionRevision: 2,
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['dione', 'capybara'], craftIds: [] } });
+  const split = renderCapybara();
+  let tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('PURSUIT // YOUR PART OF THE FLEET');
+  expect(tracker.textContent).not.toMatch(/\bgroup/i);
+  split.unmount();
+
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 4 });
+  renderCapybara();
+  tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('PURSUIT // THE WHOLE FLEET');
+  expect(tracker.textContent).not.toMatch(/\bgroup/i);
+});
