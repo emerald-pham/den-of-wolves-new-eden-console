@@ -521,6 +521,7 @@
 
 .gm-starmap__groups > header {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
   gap: 1rem;
@@ -875,9 +876,19 @@
    its ships, so it stops at 6vw, where an 11-character word such as "Icebreaker," stays whole. */
 @media (max-width: 42rem) {
   .gm-starmap__groups { padding-inline: min(1rem, 2.5vw); }
+  /* Its overline and title take their own lines where they no longer fit side by side, and its
+     note stops at 4.5vw, so SERVER-OWNED, FLEET and COMMUNICATIONS stay whole (ticket 617). */
+  .gm-starmap__groups > p { font-size: min(0.72rem, 4.5vw); }
   .gm-starmap__group h4 { font-size: min(1em, 6vw); }
   .gm-starmap__group { padding: min(0.7rem, 2.5vw); }
   .gm-starmap__group-receipt,
   .gm-starmap__group-notes p { font-size: min(0.875rem, 4.5vw); }
   .gm-starmap__group-notes small { font-size: min(0.75rem, 3.85vw); }
+}
+
+/* Ticket 617: in short landscape the instrument strip keeps its three columns, so with enlarged
+   text its readings stop at 2vw, where PERSPECTIVE stays whole in a column at 844x390; at default
+   text they keep their 0.68rem. */
+@media (max-height: 42rem) and (min-width: 48.01rem) {
+  .starmap__instrument-strip strong { font-size: min(0.68rem, 2vw); }
 }

@@ -33,6 +33,7 @@ import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { wolfAttackHoldsFleet } from '@/lib/wolfAttackFleetHold';
 import AdmiralDirectiveWorkspace from './AdmiralDirectives';
 import AegisFighterWingExchangePanel from './AegisFighterWingExchangePanel';
+import { RationTableFrame } from './RationTableFrame';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
 import { systemCondition, useAwayFromConsoleShip, useVisitedShipAboard } from '@/lib/aboardShip';
 
@@ -141,7 +142,7 @@ function SystemStatus({
   if (away) {
     return (
       <dl>
-        <div className="aegis-system__condition"><dt>Condition</dt><dd>Unavailable {away}</dd></div>
+        <div className="aegis-system__condition aegis-away-condition"><dt>Condition</dt><dd>Unavailable {away}</dd></div>
         {charge && <div><dt>Charge</dt><dd>Unavailable</dd></div>}
         {upgraded && <div><dt>{upgraded.label}</dt><dd>Unavailable</dd></div>}
         <div className="aegis-system__damaged-rule"><dt>If Damaged</dt><dd>{damagedRule}</dd></div>
@@ -346,7 +347,9 @@ export function FighterWingCard({
     >
       <p>{craft.type} // {craft.assignment}</p>
       <h3>{craft.name}</h3>
-      <p className="aegis-craft__state" role="status" aria-live="polite">{away ? `Unavailable ${away}` : snapshotLabel}</p>
+      <p className={away ? 'aegis-craft__state aegis-craft__state--away' : 'aegis-craft__state'} role="status" aria-live="polite">
+        {away ? `Unavailable ${away}` : snapshotLabel}
+      </p>
       {away ? <dl>
         <div><dt>Effective capacity</dt><dd>Unavailable</dd></div>
         <div><dt>Launch eligibility</dt><dd>Unavailable</dd></div>
@@ -425,7 +428,7 @@ export function AegisMaintenanceSystems({ galacticCoordinate, fuel, damage, dama
           consoleLocked={consoleLocked ?? false}
           integrityLockedUntil={jumpState?.integrityLockedUntil} />}
         rations={<>
-          <div className="aegis-ration-table">
+          <RationTableFrame label="AEGIS ration schedule">
             <table aria-label="AEGIS ration schedule">
               <thead>
                 <tr><th>Ration</th><th>None</th><th>Minimal</th><th>Short</th><th>Normal</th></tr>
@@ -436,7 +439,7 @@ export function AegisMaintenanceSystems({ galacticCoordinate, fuel, damage, dama
                 <tr><th>Bonus</th>{console.rations.bonuses.map((value) => <td key={value}>+{value}</td>)}</tr>
               </tbody>
             </table>
-          </div>
+          </RationTableFrame>
         </>} />
   );
 }

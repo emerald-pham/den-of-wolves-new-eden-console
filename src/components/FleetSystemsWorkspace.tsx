@@ -18,6 +18,7 @@ import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { capybaraRationSchedule, isSupportedShipPopulation } from '@/data/shipPopulation';
 import PresidentWorkspace from './PresidentWorkspace';
 import { AegisMaintenanceSystems } from './AegisConsoleWorkspace';
+import { RationTableFrame } from './RationTableFrame';
 import { emergencyJumpConsoleDestinations } from '@/lib/emergencyJumpConsoleDestinations';
 import { systemCondition, useVisitedShipAboard } from '@/lib/aboardShip';
 
@@ -183,12 +184,13 @@ export default function FleetSystemsWorkspace({
       : <>
       {maintenance
       ? <MaintenanceSystems shipId={ship.id} name={ship.name} systems={systems} renderSystem={renderSystem} damageDraws={damageDraws} shipState={shipState} rations={<>
-      <div className="aegis-ration-table"><table aria-label={`${ship.name} ${ship.id === 'capybara' ? 'active' : 'initial'} ration schedule`}>
+      <RationTableFrame label={`${ship.name} ${ship.id === 'capybara' ? 'active' : 'initial'} ration schedule`}>
+      <table aria-label={`${ship.name} ${ship.id === 'capybara' ? 'active' : 'initial'} ration schedule`}>
         <thead><tr><th>Ration</th><th>None</th><th>Minimal</th><th>Short</th><th>Normal</th></tr></thead>
         <tbody><tr><th>Food</th>{displayedRations!.food.map((value, index) => <td key={index}>{value}</td>)}</tr>
           <tr><th>Water</th>{displayedRations!.water.map((value, index) => <td key={index}>{value}</td>)}</tr>
           <tr><th>Bonus</th>{[0, 3, 6, 9].map(value => <td key={value}>+{value}</td>)}</tr></tbody>
-      </table></div>
+      </table></RationTableFrame>
       {capybaraPopulationOffTrack
         ? <p role="alert">Ration schedule unavailable // survivor count is off the printed track.</p>
         : capybaraRations
