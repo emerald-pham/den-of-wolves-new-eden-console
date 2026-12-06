@@ -20,8 +20,8 @@ export interface ApproachingVesselResponseWorkspaceViewProps {
 const RESPONSE_LABELS: Readonly<Record<ApproachingVesselResponseChoice, string>> = {
   'jump-away-soon': 'Jump away as soon as possible',
   'wait-briefly-then-leave': 'Wait briefly, then leave',
-  'prepare-attack-or-jump': 'Prepare to attack or jump when something arrives',
-  'prepare-medical-and-wait': 'Prepare immediate medical assistance and wait as long as possible',
+  'prepare-attack-or-jump': 'Get ready to attack or jump once something arrives',
+  'prepare-medical-and-wait': 'Ready immediate medical help and stay as long as you can',
 };
 const COORDINATION_LABELS: Readonly<Record<ApproachingVesselCoordinationAction, string>> = {
   security: 'Coordinate security personnel', medical: 'Coordinate medical personnel',

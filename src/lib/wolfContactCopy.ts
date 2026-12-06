@@ -73,7 +73,7 @@ export function weaponProfileText(action: WolfRangeActionOption): string | null 
     const spread = reachable > 1
       ? `, each hit on a different target, up to ${plural(reachable, 'target', 'targets')}`
       : ', on 1 target';
-    return `Roll ${plural(count, 'die', 'dice')}: ${damagePerHit} damage per ${successAt}+${spread}.`;
+    return `Roll ${plural(count, 'die', 'dice')}; each roll of ${successAt}+ deals ${damagePerHit} damage${spread}.`;
   }
   if (typeof action.fixedDamage === 'number' && typeof action.maxTargets === 'number') {
     return `No dice: ${action.fixedDamage} damage to ${plural(action.maxTargets, 'target', 'targets')}.`;

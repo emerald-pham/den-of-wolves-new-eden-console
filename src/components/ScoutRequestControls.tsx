@@ -24,13 +24,13 @@ const LABELS: Readonly<Record<ScoutEntitlementId, string>> = {
 
 const PROCEDURE_GUIDANCE: Readonly<Record<ScoutEntitlementId, string>> = {
   starlight: [
-    'Choose a printed system within two jumps of AEGIS\'s current position on the printed chart.',
+    'Choose a printed system no more than two jumps from AEGIS\'s current position on the printed chart.',
     'A second, distinct request in the same cycle requires Starlight to be fuelled in AEGIS\'s shuttle bay during that cycle.',
   ].join(' '),
   endeavour: 'Choose any printed system on the chart; Endeavour has unlimited range. One request per cycle.',
   'comms-officer': "Choose a printed system within one jump of AEGIS's current position on the chart. One request per cycle.",
   hummingbird: [
-    'Choose a printed system within three jumps of Quellon\'s current position on the printed chart.',
+    'Choose a printed system no more than three jumps from Quellon\'s current position on the printed chart.',
     'Hummingbird allows one request per cycle.',
   ].join(' '),
 };
