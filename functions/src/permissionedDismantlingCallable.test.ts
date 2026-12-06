@@ -979,6 +979,71 @@ describe('Macaw deliberate dismantling', () => {
       .rejects.toMatchObject({ code: 'permission-denied' });
     expect(store.committedWrites).toHaveLength(writes);
   });
+
+  // #679 round 12: the pause check runs after the exact replay, as for engineering dismantling and
+  // every other timed or paused action, so a Macaw request or consent committed before the pause
+  // replays during it; a new one, and the wrong actor, are still refused, writing nothing.
+  describe('pauses with the fleet for a pursuit emergency after the exact replay (#679)', () => {
+    const AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+    function pause(store: FakeStore): void {
+      store.records.get(paths().session)!.pursuitEmergencyWindow = {
+        type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-09-30T16:59:00.000Z',
+      };
+    }
+
+    it('replays a Macaw request committed before the pause exactly, writing nothing more', async () => {
+      const store = macawStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await callables.proposePermissionedDismantling(macawPropose());
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.proposePermissionedDismantling(macawPropose()))
+        .resolves.toMatchObject({ status: 'replayed', proposalId: PROPOSAL_ID, craftId: 'macaw' });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+
+    it('replays a Macaw consent committed before the pause exactly, writing nothing more', async () => {
+      const store = macawStore();
+      const callables = await proposeAndConsent(store);
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.consentToPermissionedDismantling(consentRequest()))
+        .resolves.toMatchObject({ status: 'replayed', consentId: CONSENT_ID });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+
+    it('still refuses a new Macaw request and a new Macaw consent with the pause line, writing nothing', async () => {
+      const store = macawStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      pause(store);
+      await expect(callables.proposePermissionedDismantling(macawPropose()))
+        .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+      expect(store.committedWrites).toHaveLength(0);
+
+      delete store.records.get(paths().session)!.pursuitEmergencyWindow;
+      await callables.proposePermissionedDismantling(macawPropose());
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.consentToPermissionedDismantling(consentRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING });
+      expect(store.committedWrites).toHaveLength(writes);
+      expect(store.records.has(paths().consent)).toBe(false);
+    });
+
+    it('still refuses the wrong actor for a Macaw request and consent while paused, writing nothing', async () => {
+      const store = macawStore();
+      const callables = createPermissionedDismantlingCallables(dependencies(store));
+      await callables.proposePermissionedDismantling(macawPropose());
+      pause(store);
+      const writes = store.committedWrites.length;
+      await expect(callables.proposePermissionedDismantling({ ...macawPropose(), auth: { uid: 'recycler' } }))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      await expect(callables.consentToPermissionedDismantling(consentRequest('engineer')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expect(store.committedWrites).toHaveLength(writes);
+      expect(store.records.has(paths().consent)).toBe(false);
+    });
+  });
 });
 
 // #660: a caller with no player record learns nothing about the session's phase
