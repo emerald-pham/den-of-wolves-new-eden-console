@@ -9,6 +9,16 @@ import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { AwayMissionHand, AwayMissionHandPointer } from '@/types/game';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { fleetGroupReaderName } from '@/lib/fleetPartName';
+import { personName, roleTitle } from '@/lib/personName';
+
+/**
+ * #645 F2: a mission reads by where it is, never by its internal id: "system L" by its printed
+ * site, else its coordinate, else its place in the list.
+ */
+function missionPlace(pointer: Pick<AwayMissionHandPointer, 'siteCode' | 'coordinate'>, index: number): string {
+  if (pointer.siteCode) return `// system ${pointer.siteCode}`;
+  return pointer.coordinate ? `// ${pointer.coordinate}` : `${index + 1}`;
+}
 
 
 interface AwayMissionParticipantPanelProps {
@@ -29,6 +39,7 @@ export function AwayMissionParticipantPanel({
   // #645: the member reads their mission's part of the fleet, never its group id.
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
+  const seats = useSessionStore((state) => state.seats);
   const visiblePointers = useMemo(
     () => preparedPointers ?? (pointers.length > 0 ? pointers : legacyPointer ? [legacyPointer] : []),
     [legacyPointer, pointers, preparedPointers],
@@ -60,17 +71,18 @@ export function AwayMissionParticipantPanel({
   return (
     <section className="away-mission-private-panel role-card cic-frame" aria-label="Private away mission cards">
       <h2 className="gm-console__section-title">Away mission // private cards</h2>
-      {legacyPointers.map((pointer) => {
+      {legacyPointers.map((pointer, index) => {
         const hand = handsById.get(pointer.handId);
         const discarded = pointer.discarded || hand?.discarded === true;
         return (
-          <article key={pointer.handId} className="away-mission-private-panel__mission" aria-label={`Private away mission card ${pointer.missionId}`}>
-            <h3 className="gm-console__status">Mission {pointer.missionId}</h3>
+          <article key={pointer.handId} className="away-mission-private-panel__mission" aria-label={`Private away mission card ${missionPlace(pointer, index)}`}>
+            <h3 className="gm-console__status">Mission {missionPlace(pointer, index)}</h3>
             {pointer.groupId && pointer.chart && pointer.coordinate && pointer.missionLeaderUid && (
               <p className="gm-console__hint">
                 {fleetGroupReaderName(pointer.groupId, session, { isGm: false, fleetGroupId: me?.fleetGroupId })} // {pointer.chart} // {pointer.coordinate}
                 {pointer.sourceCycle === undefined ? '' : ` // cycle ${pointer.sourceCycle}`}
-                {' '}// Mission Leader // {pointer.missionLeaderUid}
+                {' '}// Mission Leader // {pointer.missionLeaderUid === me?.uid ? 'you'
+                  : roleTitle(pointer.missionLeaderRoleId) ?? personName(pointer.missionLeaderUid, { seats })}
               </p>
             )}
             {pointer.phase === 'awaiting-card-selection' && (
@@ -151,13 +163,13 @@ function FacilitatorPanel() {
       <p className="gm-console__hint">
         Open discards only after the extra-card selection is complete. Card identities remain private.
       </p>
-      {missions.map(([missionId, missionPointers]) => {
+      {missions.map(([missionId, missionPointers], index) => {
         const phase = missionPointers[0]?.phase;
         const samePhase = missionPointers.every((pointer) => pointer.phase === phase);
         return (
           <div className="away-mission-private-panel__mission" key={missionId}>
             <p className="gm-console__status">
-              Mission {missionId} // {missionPointers.length} participant{missionPointers.length === 1 ? '' : 's'} // {samePhase ? phase : 'mixed state'}
+              Mission {missionPlace(missionPointers[0] ?? {}, index)} // {missionPointers.length} participant{missionPointers.length === 1 ? '' : 's'} // {samePhase ? phase : 'mixed state'}
             </p>
             {phase === 'awaiting-card-selection' && samePhase && (
               <button
