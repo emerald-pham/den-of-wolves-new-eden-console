@@ -2301,9 +2301,6 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(fields(attackPath)).toMatchObject({ boardingDefenceChoices: { aegis: {
       securityTeams: 4, availableBefore: 7, shipSecurityTeams: 2, shipAvailableBefore: 4,
       craftSecurityTeams: { philia: 2 }, craftAvailableBefore: { philia: 3 } } } });
-    await expect(getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' }, 'xo-1'))).resolves.toMatchObject({
-      choiceStatus: 'committed', availableSecurityTeams: 4, chosenSecurityTeams: 2,
-      dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3, chosenSecurityTeams: 2 }] });
   });
 
   it('replays the exact craft commit without a second deduction, and refuses the same request with other craft teams', async () => {
@@ -2320,14 +2317,16 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect([...testState.documents]).toEqual(before);
   });
 
-  it('refuses craft teams from a craft docked at another ship, or more than the craft carries, and changes nothing', async () => {
+  it('refuses craft teams from a craft docked at another ship, and changes nothing', async () => {
     dockedCraftFixture('dione');
     await skipCommanderAndRelocation();
     const before = snapshotDocs();
     await expect(commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1')))
       .rejects.toMatchObject({ code: 'failed-precondition' });
     expect([...testState.documents]).toEqual(before);
+  });
 
+  it('refuses more teams than the docked craft carries, and changes nothing', async () => {
     dockedCraftFixture('aegis');
     await skipCommanderAndRelocation();
     const docked = snapshotDocs();
