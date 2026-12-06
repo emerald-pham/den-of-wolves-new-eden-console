@@ -5990,6 +5990,25 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
       .resolves.toMatchObject({ status: 'jumped' });
   });
 
+  // Review S2 (M11): a stored phase whose clock cannot be read closes an ordinary
+  // player jump, while the facilitator can still move the ship.
+  it('refuses an ordinary player jump when the stored phase has no readable clock, and keeps the facilitator\'s', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:10:00.000Z');
+    mock.turnPhase = { turn: 1, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'clockless-jump', destination: '5143' })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+
+    mock.role = 'gm';
+    mock.activeConsoleRoleId = undefined;
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'clockless-facilitator-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped', shipId: 'aegis' });
+  });
+
   it('leaves the facilitator\'s jump unchanged after the deadline', async () => {
     at('2026-09-06T12:25:00.000Z');
     await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-facilitator-jump', destination: '5143' })))
