@@ -222,7 +222,7 @@ export function captureConsoleRepairAuthority(
   const fleetGroupId = me.fleetGroupId;
   if (!control || typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
       typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new ClientGuardError(`The current ${profile.shortName} holder, fleet group, or dock is unavailable.`);
+    throw new ClientGuardError(`The current ${profile.shortName} holder, place in the fleet, or dock is unavailable.`);
   }
   const binding: ConsoleRepairAuthorityBinding = {
     sessionId: session.id, uid: me.uid, role: me.role,

@@ -194,3 +194,14 @@ it('shows static copy instead of the server text when the GM reveal is refused',
   expect(sent('resolvePendingScoutRequest')).toEqual([{ sessionId: 's1', requestId: 'r1', instanceId: 'browser-1' }]);
   expect(screen.queryByText(/shard 7/)).not.toBeInTheDocument();
 });
+
+// #645 round 3: a member reads their ship's part of the fleet, never a fleet group.
+it('says the saved note is unavailable for this ship or its part of the fleet without saying fleet group', async () => {
+  server.listMyScoutReports = () => [{ requestId: 'r1', cycle: 2,
+    entitlementId: 'endeavour', targetCoordinate: '0408', status: 'resolved',
+    noteId: 'a'.repeat(64) }];
+  server.readPrivateScoutResult = () => result;
+  server.readMyScoutDiscoveryNote = refused;
+  render(<ScoutReportController refreshKey="" />);
+  expect(await screen.findByText('The saved note is unavailable for this ship or its part of the fleet.')).toBeVisible();
+});

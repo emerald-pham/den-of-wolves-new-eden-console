@@ -8,6 +8,7 @@ import type {
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfBoardingDefencePanel.css';
 import { clockTime } from '@/lib/clockTime';
+import { DeadlineTimeLeft } from './DeadlineTimeLeft';
 
 function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
@@ -18,8 +19,11 @@ export function WolfBoardingDefencePanelView({
   onChoose,
   busy = false,
   message,
+  serverTime,
 }: Readonly<{
   view: WolfBoardingDefenceChoiceReadResult;
+  /** #617: the member projection's server time, a floor for this device's clock. */
+  serverTime?: string | undefined;
   onChoose: (securityTeams: number) => void;
   busy?: boolean;
   message?: string;
@@ -64,6 +68,7 @@ export function WolfBoardingDefencePanelView({
     </p>
     <p className="wolf-boarding-defence__deadline">
       Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
+      <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={serverTime} />
     </p>
     {committed ? (
       <p className="wolf-boarding-defence__notice" role="status">
@@ -133,7 +138,7 @@ export default function WolfBoardingDefencePanel({
       {...(error ? { message: error } : {})} onChoose={() => undefined} />;
   }
   const displayMessage = error ?? message;
-  return <WolfBoardingDefencePanelView view={view} busy={busy}
+  return <WolfBoardingDefencePanelView view={view} busy={busy} serverTime={memberView.serverTime}
     {...(displayMessage ? { message: displayMessage } : {})}
     onChoose={(securityTeams) => runMutation(
       () => commitWolfBoardingDefenceChoice(

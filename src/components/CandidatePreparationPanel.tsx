@@ -5,6 +5,8 @@ import { setGmShipConsoleWriteGrant } from '@/lib/sessionService';
 import { createCandidateAttempt, executeCandidateAttempt, readCandidateWorkspace, recoverCandidateAttempt,
   selectCandidateEdition, type CandidateAttempt, type CandidateEdition, type CandidatePathView, type CandidateWorkspace } from '@/lib/candidateService';
 import './CandidatePreparationPanel.css';
+import { fleetGroupPartName } from '@/lib/fleetPartName';
+import { vesselName } from '@/lib/personName';
 
 function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, grantedShipId }: {
   path: CandidatePathView; revision: number; groupId: string; edition: CandidateEdition; busy: boolean;
@@ -48,10 +50,10 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
     </>}
     {path.code === 'N' && path.repaired && ship && <button className="cic-action-button" type="button"
       disabled={shipBlocked || !!ship.blocker} onClick={() => submit({ ...base, action: 'ring-passage', shipId: ship.shipId })}>
-      Cross Ring // {ship.shipId} // five fuel</button>}
+      Cross Ring // {vesselName(ship.shipId)} // five fuel</button>}
     {path.code === 'N' && path.canSabotage && <div className="candidate-preparation__intervention">
       <p>Opposite-side GM choice. Ships still awaiting passage will remain behind: {path.ships
-        .filter(candidate => candidate.result !== 'crossed').map(candidate => candidate.shipId).join(', ') || 'none'}.</p>
+        .filter(candidate => candidate.result !== 'crossed').map(candidate => vesselName(candidate.shipId)).join(', ') || 'none'}.</p>
       <button className="cic-action-button" type="button" disabled={busy}
         onClick={() => submit({ ...base, action: 'sabotage-ring' })}>Sabotage Ring from the far side</button>
     </div>}
@@ -156,7 +158,8 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
   return <section className="candidate-preparation cic-frame" aria-label="Candidate preparation and actions">
     <div className="candidate-preparation__header"><h2>New Eden preparation</h2>
       {isGm && groupIds.length > 1 && <label>Fleet group<select value={groupId ?? ''} onChange={event => setSelectedGroup(event.target.value)}>
-        {groupIds.map(id => <option key={id} value={id}>{id}</option>)}</select></label>}
+        {groupIds.map(id => <option key={id} value={id}>
+          {fleetGroupPartName(id, session?.shipFleetGroupIds, session?.activeVesselIds)}</option>)}</select></label>}
       <button className="cic-action-button" type="button" disabled={!ready || busy}
         aria-describedby={!ready || ended ? readinessId : undefined} onClick={() => setRefresh(value => value + 1)}>
         Refresh candidate operations</button></div>

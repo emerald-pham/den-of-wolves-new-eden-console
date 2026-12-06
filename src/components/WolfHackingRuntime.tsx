@@ -13,6 +13,7 @@ import { acknowledgeWolfHackingAlert } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { PendingWolfHackingAlert, PlayerHackingNotice } from '@/types/game';
 import './WolfHackingRuntime.css';
+import { vesselName } from '@/lib/personName';
 
 interface GmQueueView {
   readonly key: string;
@@ -29,9 +30,9 @@ interface PlayerQueueView {
 
 function alertSummary(alert: PendingWolfHackingAlert): string {
   if (alert.action === 'sabotage-console') {
-    return `Console sabotage damaged the ${alert.targetSystemName} on ${alert.targetShipId}.`;
+    return `Console sabotage damaged the ${alert.targetSystemName} on ${vesselName(alert.targetShipId)}.`;
   }
-  return `Supply sabotage destroyed ${alert.destroyedAmount} ${alert.resourceId} aboard ${alert.shuttleId}.`;
+  return `Supply sabotage destroyed ${alert.destroyedAmount} ${alert.resourceId} aboard ${vesselName(alert.shuttleId)}.`;
 }
 
 export default function WolfHackingRuntime() {

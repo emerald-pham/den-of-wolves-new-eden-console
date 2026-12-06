@@ -44,3 +44,12 @@ it.each([-1, 40001, 1.5])('does not invent a ration schedule for unsupported pop
   expect(screen.getByRole('button', { name: 'Apply host-funded rations' })).toHaveAccessibleDescription('Ration costs unavailable: the current population is outside the printed track.');
   expect(screen.queryByText(/Food costs by level/)).not.toBeInTheDocument();
 });
+
+// #645 round 3: the facilitator reads the current host by its printed name alone, never its id.
+it('names the current host by its printed name without its id', () => {
+  const state = emptyVoyage33MaintenanceState('refinery-124');
+  render(<Voyage33MaintenancePanel session={{ id: 's1' } as GameSession} state={state}
+    hostShipId="refinery-124" hostName="Refinery 124" hostResources={{ ore: 0, fuel: 4, food: 20, water: 20, materials: 0, securityTeams: 0 }}
+    currentTurn={1} phase="team" authorityReady={false} />);
+  expect(screen.getByText('Current host').nextElementSibling).toHaveTextContent(/^Refinery 124$/);
+});

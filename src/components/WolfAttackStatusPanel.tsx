@@ -8,6 +8,7 @@ import { WolfContactList, WolfLockedDiceList } from './WolfContactBoard';
 import './WolfAttackStatusPanel.css';
 import { wolfAttackResultsInOrder } from '@/lib/wolfAttackResultOrder';
 import { clockTime } from '@/lib/clockTime';
+import { DeadlineTimeLeft } from './DeadlineTimeLeft';
 import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
 import { wolfAttackResolutionTime } from '@/lib/wolfAttackResolutionTime';
 import { wolfAttackSourceLabel } from '@/lib/wolfAttackSourceLabels';
@@ -87,7 +88,8 @@ export function WolfAttackStatusView({ view, aegisWithOtherPart = false }: Reado
         <span className="wolf-attack-status__phase">{WOLF_ATTACK_STEP_LABELS[view.currentStep]}</span>
       </header>
       <p className="wolf-attack-status__deadline">
-        {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}</>
+        {headlineTime === undefined ? <>Current deadline{' // '}{serverClockTime(view.deadlineAt)}
+          <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={view.serverTime} /></>
           : <>Resolution committed{headlineTime && <>{' // '}{serverClockTime(headlineTime)}</>}</>}
       </p>
       {aegisWithOtherPart && <p className="wolf-attack-status__threats">{AEGIS_WITH_OTHER_PART}</p>}

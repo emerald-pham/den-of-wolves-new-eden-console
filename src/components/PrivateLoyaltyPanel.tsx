@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
-import type { IntelligenceInvestigation, Player, PrivateLoyalty } from '@/types/game';
+import type { IntelligenceInvestigation, Player, PrivateLoyalty, WolfCultIntelligence } from '@/types/game';
+import { roleTitle } from '@/lib/personName';
 import FocusDialog from './FocusDialog';
 import { findConsoleRole } from '@/data/roles';
 import { androidProofAction } from '@/lib/androidProofService';
@@ -15,21 +16,12 @@ import {
   subscribeIntelligenceInvestigation,
 } from '@/lib/firestore';
 import { intelligenceInvestigationAction } from '@/lib/intelligenceInvestigationService';
-
-const LOYALTY_LABELS: Readonly<Record<string, string>> = {
-  'fleet-loyalist': 'Fleet Loyalist',
-  'wolf-agent': 'Wolf Agent',
-  'universal-arbour': 'Universal Arbour',
-  'wolf-cult': 'Wolf Cult',
-  friend: 'Friend',
-  'intelligence-agent': 'Intelligence Agent',
-  arbour: 'Arbour',
-  cult: 'Cult',
-  android: 'Android',
-};
+import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { readerFleetAudience } from '@/lib/fleetPartName';
 
 function loyaltyLabel(loyalty: PrivateLoyalty): string {
-  return LOYALTY_LABELS[loyalty.kind] ?? loyalty.kind.replace(/[-_]/g, ' ');
+  return loyaltyKindLabel(loyalty.kind);
 }
 
 function isCurrentAndroidCard(
@@ -45,7 +37,20 @@ function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
   if (loyalty.kind === 'friend' && loyalty.partnerRoleId) {
     return findConsoleRole(loyalty.partnerRoleId)?.name ?? replacementRoleFor(loyalty.partnerRoleId)?.name;
   }
-  return loyalty.kind === 'friend' ? undefined : loyalty.partnerUid;
+  // #645: no non-Friend card names a partner today; if one ever carries a partner, it reads as
+  // neutral text, never the partner's account uid.
+  return loyalty.kind === 'friend' || !loyalty.partnerUid ? undefined : 'another crew member';
+}
+
+/**
+ * #645: the other Wolf agent as the Cult card names them, by the name and role the server recorded
+ * at delivery, never by an account id. An older card that recorded neither asks for a re-send.
+ */
+function wolfCultAgentLabel(intelligence: WolfCultIntelligence): string {
+  const name = intelligence.agentDisplayName ?? null;
+  const role = roleTitle(intelligence.agentRoleId ?? null);
+  if (name && role) return `${name} (${role})`;
+  return name ?? role ?? 'ask a facilitator to send your Wolf intel again';
 }
 
 function isEndgameEvaluationPhase(phase: unknown): boolean {
@@ -59,6 +64,8 @@ export default function PrivateLoyaltyPanel() {
   const wolfCultIntelligence = useSessionStore((state) => state.wolfCultIntelligence);
   const setPrivateLoyalty = useSessionStore((state) => state.setPrivateLoyalty);
   const sessionId = useSessionStore((state) => state.session?.id);
+  // #645: the investigation's reach in member words, the whole fleet or the agent's part of it.
+  const fleetSplit = useSessionStore((state) => readerFleetPartShipIds(state.session) !== undefined);
   const sessionPhase = useSessionStore((state) => state.session?.phase);
   const currentCycle = useSessionStore((state) => state.session?.currentTurn);
   const endgameEvaluation = useSessionStore((state) =>
@@ -398,7 +405,7 @@ export default function PrivateLoyaltyPanel() {
             )}
             {wolfActionAvailable && investigationTargets.length === 0 && (
               <p className="private-loyalty-panel__proof-status" role="status">
-                No other connected players are available in this fleet group.
+                No other connected players are available in {readerFleetAudience(fleetSplit)}.
               </p>
             )}
             {currentInvestigation && (
@@ -416,7 +423,7 @@ export default function PrivateLoyaltyPanel() {
             <h3 id="wolf-cult-intelligence-title">Wolf Cult intelligence</h3>
             <p>Active Wolf fortress // {currentWolfCultIntelligence.fortressCoordinate}</p>
             <p>Abandoned supplies // {currentWolfCultIntelligence.suppliesCoordinate}</p>
-            <p>Other Wolf agent // {currentWolfCultIntelligence.agentUid}</p>
+            <p className="role-brief__wolf-cult-agent">Other Wolf agent // {wolfCultAgentLabel(currentWolfCultIntelligence)}</p>
             <p>Code word // {currentWolfCultIntelligence.codeWord}</p>
           </section>
         )}
@@ -447,7 +454,7 @@ export default function PrivateLoyaltyPanel() {
             <h3>Wolf Cult intelligence</h3>
             <p>Active Wolf fortress // {currentWolfCultIntelligence.fortressCoordinate}</p>
             <p>Abandoned supplies // {currentWolfCultIntelligence.suppliesCoordinate}</p>
-            <p>Other Wolf agent // {currentWolfCultIntelligence.agentUid}</p>
+            <p>Other Wolf agent // {wolfCultAgentLabel(currentWolfCultIntelligence)}</p>
             <p>Code word // {currentWolfCultIntelligence.codeWord}</p>
           </section>
         )}

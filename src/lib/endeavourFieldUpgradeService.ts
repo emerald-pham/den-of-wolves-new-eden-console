@@ -370,7 +370,7 @@ export function prepareEndeavourFieldUpgrade(input: Readonly<{
     const target = record(candidate);
     if (!target || !hasExactKeys(target, ['shipId', 'systemId']) ||
         typeof target.shipId !== 'string' || typeof target.systemId !== 'string') {
-      throw new ClientGuardError('Choose canonical target consoles from the current fleet group.');
+      throw new ClientGuardError('Choose canonical target consoles from ships travelling with you.');
     }
     return { shipId: target.shipId, systemId: target.systemId };
   }).sort((a, b) => `${a.shipId}:${a.systemId}`.localeCompare(`${b.shipId}:${b.systemId}`));
@@ -381,7 +381,7 @@ export function prepareEndeavourFieldUpgrade(input: Readonly<{
     session, me.fleetGroupId ?? '', input.workspace,
   ).map(({ shipId, systemId }) => `${shipId}:${systemId}`));
   if (targets.some((target) => !options.has(`${target.shipId}:${target.systemId}`))) {
-    throw new ClientGuardError('Choose target consoles from your current fleet group.');
+    throw new ClientGuardError('Choose target consoles from ships travelling with you.');
   }
   const limit = session.shuttleFuelled?.endeavour === true ? 4 : 2;
   const remaining = Math.max(0, limit - input.purchaseState.targetsUsedThisCycle);

@@ -1567,6 +1567,10 @@ body {
     padding-left: max(min(1rem, 16px), env(safe-area-inset-left));
   }
   .role-brief { padding: clamp(min(1.1rem, 17.6px), 4vw, min(2.25rem, 36px)); }
+  /* The role title stops at 12vw, where a ten-letter word (ICEBREAKER, GORGONEION) still fits
+     the brief on a 320px phone at 200% text, so the brief never grows past the screen; at
+     default text it keeps its 1.8rem floor (ticket 617, from ticket 645). */
+  .role-brief h1 { font-size: min(clamp(1.8rem, 5vw, 3.3rem), 12vw); }
   .wolf-commander-panel { padding: min(1rem, 16px); }
   .wolf-commander-panel__header { flex-wrap: wrap; }
   .wolf-commander-panel__header > div { flex: 1 1 0; }
@@ -1652,6 +1656,9 @@ body {
   min-width: 0;
   padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem);
 }
+
+/* The PRESS title keeps the role list's 1rem gap above the held card (ticket 617). */
+.session-mode.held-press .role-select__title { margin-bottom: 1rem; }
 
 .role-card--held .role-card__name {
   color: var(--muted);
@@ -3248,6 +3255,17 @@ body {
   min-height: 13rem;
 }
 
+/* Between 960px and about 1150px (wider with enlarged text) the panel is narrower than its two
+   columns' minimums, gap and padding, and the role cards ran past it (ticket 617): the panel then
+   takes one column, as it does below 960px. The page measures itself, so the rule follows the
+   panel's real width at any text size; a wide desktop keeps its two columns. */
+.ship-role-select { container: ship-role-select / inline-size; }
+@container ship-role-select (width < calc(722px + clamp(1.5rem, 4vw, 3.5rem) + 2 * clamp(1.25rem, 4vw, 2.25rem))) {
+  .ship-role-select .session-mode__panel { grid-template-columns: minmax(0, 1fr); }
+  .ship-role-select__intro { max-width: 38rem; }
+  .ship-role-select .role-select__grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+}
+
 /* The two-column role select: at 200% text a nine-letter role name (COMMANDER) stays inside its card. The card's
    padding stops at its default-text size and the name is no wider than the card, as a ship name is no wider
    than its banner; default text is unchanged (issue 645, round 2). */
@@ -3259,6 +3277,16 @@ body {
 
   .ship-role-select .role-card__name {
     font-size: min(clamp(1.35rem, 2.5vw, 1.75rem), 100cqi / 6);
+  }
+
+  /* The title (AEGIS // STATION OVERVIEW) stops growing where its longest word still ends before the
+     role cards, at the widest monospace advance (0.64em per letter, as a ship title allows; the
+     title carries that word's letter count as --role-select-title-longest-word). At default text it
+     already ends there, so it keeps its size (ticket 617). */
+  .ship-role-select__intro { container-type: inline-size; }
+  .ship-role-select .role-select__title {
+    font-size: min(clamp(2rem, 6vw, 3.5rem), 10vw,
+      (100cqi + clamp(1.5rem, 4vw, 3.5rem)) / (0.64 * var(--role-select-title-longest-word, 1)));
   }
 }
 
@@ -5689,8 +5717,9 @@ body {
   transform-style: preserve-3d;
 }
 
-@media (max-width: 520px) {
-  /* The compass stops at its default-text size, leaving the effects beside it room (ticket 617). */
+@media (max-width: 520px), (max-height: 520px) {
+  /* The compass stops at its default-text size, leaving the effects beside it room (ticket 617);
+     in short landscape it also leaves the galactic coordinates above it uncovered. */
   .ship-plot__compass {
     width: min(9.5rem, 152px);
     padding: min(0.55rem, 8.8px);
@@ -5985,6 +6014,13 @@ body {
   .settings-button {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  /* A long rank (EXECUTIVE OFFICER) wraps inside the right-aligned header instead of running off
+     its left edge at enlarged text (ticket 617), as the session readouts do. */
+  .player-rank {
+    max-width: 100%;
+    white-space: normal;
   }
 
   .personnel-count {
@@ -6631,6 +6667,14 @@ body {
   font-size: 0.56rem !important;
   letter-spacing: 0.08em;
 }
+/* Where a passenger stands is a sentence to read (issue 645), so it takes the size of the
+   console's away notices, not the short caption's (ticket 617). */
+.aegis-craft__state--away,
+.aegis-craft .aegis-away-condition dd {
+  font-size: 0.78rem !important;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
 .aegis-craft__construction-action p {
   margin: 0.75rem 0 0.5rem;
   color: var(--cic-ink);
@@ -6712,6 +6756,7 @@ body {
     radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--cic-cyan) 55%, transparent), transparent)
       right center / 0.75rem 100% no-repeat scroll;
 }
+.aegis-ration-table:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
 .aegis-ration-table table {
   width: 100%;
   min-width: 30rem;
@@ -6876,10 +6921,12 @@ body {
     scroll-padding-top: calc(max(0.75em, env(safe-area-inset-top)) + 3em + 0.5em);
   }
 
-  /* Here the header scrolls away, so the brief's Back control needs no margin to clear it:
-     with enlarged text that margin and the control no longer fit below the ticker, and
-     focus left the control cut off at the bottom of the view (ticket 617). */
-  html:has(.app-top-flow:not(:empty)) .role-brief-screen .session-mode__back {
+  /* Here the header scrolls away, so a Back control needs no margin to clear it: with
+     enlarged text that margin and the control no longer fit below the ticker, and focus
+     left the control cut off at the bottom of the view (ticket 617: the brief, then every
+     Back control). scroll-padding-top above still keeps it below the ticker. */
+  html:has(.app-top-flow:not(:empty)) :is(.ship-console__back, .session-mode__back),
+  html:has(.ship-console--gameplay) .ship-console__back {
     scroll-margin-block-start: 0;
   }
 
@@ -6990,14 +7037,18 @@ body {
 }
 /* A wide screen with enlarged text (ticket 614): the workspace measures itself in
    root-text units. When its header's two minimum columns (12rem and 20rem, plus
-   gap and inset) no longer fit, the header takes one column and its four
-   readouts sit two by two; narrower screens already take one column by media
-   query, and at default text a workspace under 35rem is never 600px wide. The
+   gap and inset) no longer fit, the header takes one column, at any workspace
+   width (ticket 617: at 1024px with 200% text a ship console's workspace is about
+   537px); narrower screens already take one column by media query, and at
+   default text a desktop workspace is never under 35rem. From 600px its four
+   readouts sit two by two; below that they keep their own fit. The
    maintenance cycle and its systems (the jump drive) stack when the systems
    column would be narrower than the drive's controls; at default text the two
    columns only appear on workspaces wider than 40rem. */
-@container console-workspace (600px <= width < 35rem) {
+@container console-workspace (width < 35rem) {
   .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
+}
+@container console-workspace (600px <= width < 35rem) {
   .console-workspace__telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container console-workspace (width < 40rem) {
@@ -7101,6 +7152,10 @@ body {
   .aegis-system h3,
   .aegis-craft h3,
   .aegis-doctrine h3 { font-size: min(1.15rem, 7vw); }
+  /* A Fighter Wing card's away sentence stops at 5vw, where UNAVAILABLE stays whole in WebKit at
+     200% text on a 320px phone; at default text it keeps its 0.78rem (ticket 617). */
+  .aegis-craft__state--away,
+  .aegis-craft .aegis-away-condition dd { font-size: min(0.78rem, 5vw) !important; }
   /* A closed select shows one line: its text stops growing where the current
      choice still fits. The ration table keeps whole words and scrolls instead. */
   .maintenance-controls select { font-size: min(1em, 6vw); }
@@ -7122,8 +7177,10 @@ body {
      breaks only where a word cannot fit its line, so the label beside it wraps
      first. Each min() equals its rem value at the default root on any phone. */
   .maintenance-systems__cycle .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(0.72rem, 6vw); }
-  .maintenance-systems .maintenance-systems__cycle > ol > li > p,
-  .aegis-system > p { font-size: min(0.875rem, 7.5vw); }
+  .maintenance-systems .maintenance-systems__cycle > ol > li > p { font-size: min(0.875rem, 7.5vw); }
+  /* A ship-system card's sentence stops at 6.5vw, where the stores card's "shuttlecraft."
+     keeps its full stop in its card on a 320px phone at 200% text (ticket 617). */
+  .aegis-system > p { font-size: min(0.875rem, 6.5vw); }
   /* The fighter launch boxes nest one frame deeper in a ship-system card, about 200px wide
      on a 320px phone at 200% text: their status lines (UNAVAILABLE, AUTHORITY) stop at the
      same 7.5vw, above their 1rem default there (ticket 617). */
@@ -7151,6 +7208,9 @@ body {
      stop growing where the whole word fits. 10vw is above the default 1.2rem
      on any phone 192px or wider, so default text is unchanged. */
   .console-workspace__header { padding: min(1rem, 16px); }
+  /* A section heading (ASSIGNED SHUTTLECRAFT) stops at 8vw, where its 12-letter word fits a
+     320px phone at SF Mono's width; 8vw is above its 1.1rem default on any phone (ticket 617). */
+  .console-workspace__section > h3 { font-size: min(1.1rem, 8vw); }
   .maintenance-systems__cycle > h3,
   .maintenance-systems__other > section > h3 { font-size: min(1.2rem, 10vw); }
   /* The Roles screen on a 320px phone at 200% text: its gutters and the fleet
@@ -7948,6 +8008,20 @@ body {
   font: 16px/1.4 var(--cic-mono);
 }
 
+/* Ticket 645: the delivered facts the facilitator re-sends, one per line under the status line; a long name
+   or code word wraps on a phone. */
+.gm-wolf-cult-intelligence__delivered {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--cic-ink);
+  font: 0.875rem/1.45 var(--cic-mono);
+}
+
+.gm-wolf-cult-intelligence__delivered p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .gm-wolf-cult-intelligence__form button {
   min-height: 44px;
   width: fit-content;
@@ -7976,6 +8050,12 @@ body {
 .role-brief__rules--wolf-cult-intelligence > p:last-child {
   font-size: 16px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Ticket 645 review S2: the other Wolf agent's self-chosen name may have no spaces. `anywhere` (not
+   `break-word`) also lowers the line's minimum width, which the card's grid sizes itself by. */
+.role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent {
   overflow-wrap: anywhere;
 }
 
@@ -8273,7 +8353,8 @@ body {
 .president-workspace > header p,
 .president-workspace > header h3 { margin: 0; }
 .president-workspace > header > p:first-child,
-.president-workspace form > label {
+.president-workspace form > label,
+.president-workspace__visit > label {
   color: var(--cic-cyan); font: 0.68rem/1.3 var(--cic-mono);
   letter-spacing: 0.1em; text-transform: uppercase;
 }
@@ -8366,7 +8447,7 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
 /* A replacement station shares the screen with the compact DRADIS (ticket 617). On a desktop
    it keeps its place, and its right gutter grows only as far as the plot fixed at the top
    right reaches into it; where enlarged text then leaves its workspace narrower than 35rem,
-   the workspace header takes one column, as it does on phones. On phones and short screens,
+   the workspace header takes one column, as every console's does. On phones and short screens,
    where the plot scrolls with the page, the station starts below the plot, as a ship's role
    list does, unless a top-of-route notice has already cleared it. */
 @media (min-width: 42.01rem) and (min-height: 42.01rem) {
@@ -8375,14 +8456,18 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
       max(0.75rem, env(safe-area-inset-right)) + 0.75rem - (100% - min(68rem, 100%)) / 2));
   }
 }
-@container console-workspace (width < 35rem) {
-  .replacement-role-workspace .console-workspace__header { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 42rem), (max-height: 42rem) {
   html:has(.ship-plot[data-aboard='true'][data-expanded='false']):not(:has(.app-top-flow:not(:empty))) .replacement-role-workspace {
     align-content: start;
     padding-top: calc(var(--console-plot-top) + var(--ship-plot-widget-size) + 1rem);
   }
+}
+/* Enlarged text on phones (ticket 617): the replacement station's page and panel gutters stop at
+   their default-text size, as the escape screen's do, so COMMANDER and ASSIGNMENT stay whole on
+   a 320px phone. Each min() equals its rem value at the default root. */
+@media (max-width: 42rem) {
+  .replacement-role-workspace { padding-inline: clamp(min(1rem, 16px), 5vw, 3rem); }
+  .replacement-role-workspace > .session-mode__panel { padding: clamp(min(1.25rem, 20px), 4vw, 2.25rem); }
 }
 /* In short landscape the wrapped status header can fill most of the screen, so while a
    top-of-route notice is showing the header scrolls away with the page and the fleet
@@ -8630,7 +8715,10 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
   .gm-console .away-mission-start-panel > label { display: grid; gap: 0.35rem; min-width: 0; }
   .gm-console .away-mission-start-panel__roster legend,
   .gm-console .away-mission-start-panel__participant,
-  .gm-console .away-mission-start-panel__leader { font-size: min(1em, 4.6vw); }
+  .gm-console .away-mission-start-panel__leader,
+  .gm-console .away-mission-start-panel__receipt dd { font-size: min(1em, 4.6vw); }
+  /* The start log's values name participants (ticket 645), so they take the full row width. */
+  .gm-console .away-mission-start-panel__receipt dd { margin-inline-start: 0; }
   /* The replacement panel (ticket 620) sets its hint, note and actions at 0.875rem to 1rem;
      inside the console its gutters drop to 8px and its text stops where "Connectivity" and
      "replacement" still fit a line. */

@@ -257,3 +257,27 @@ it('reopens after an expired member’s listener is denied and offers the afterm
   const panel = screen.getByRole('region', { name: 'Doctor Medical Aid' });
   expect(within(panel).getByRole('checkbox', { name: /AEGIS.*500 population loss/i })).toBeInTheDocument();
 });
+
+// #645 round 3: aftermath choices name each ship by its printed name in capitals, never its id.
+const refineryHit: WolfAttackMemberView = { ...member, results: [{ ...member.results[0]!, targetId: 'refinery-124',
+  contactReference: 'REFINERY 124 damage record', effect: 'Wolf attack applies 3 damage to REFINERY 124' }] };
+
+it('names the Doctor\'s damaged ship by its printed name', () => {
+  renderPanel('doctor');
+  act(() => publish?.(refineryHit));
+  expect(within(screen.getByRole('region', { name: 'Doctor Medical Aid' }))
+    .getByRole('checkbox', { name: 'REFINERY 124 // 500 population loss' })).toBeInTheDocument();
+});
+
+it('names the Scrap ships by their printed names', () => {
+  installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'refinery-124', dockedAt: 'SESSION START' }],
+    activeVesselIds: ['aegis', 'capybara', 'refinery-124'],
+    attackScrapPickups: { 'refinery-124': [{ attackId: 'attack-6', turn: 6, destroyed: false }] } });
+  renderPanel({ shuttleId: 'macaw' });
+  act(() => publish?.(refineryHit));
+  const panel = screen.getByRole('region', { name: 'Macaw Scrap collection' });
+  expect(within(panel).getByText('REFINERY 124 // cycle 6 attack // 1 Scrap pickup')).toBeInTheDocument();
+  expect(within(panel).getByRole('button', { name: 'Collect Scrap from REFINERY 124 (cycle 6 attack)' })).toBeInTheDocument();
+  expect(within(panel).getByText('REFINERY 124 // 3 damage // 1 Scrap opportunity')).toBeInTheDocument();
+  expect(within(panel).getByRole('button', { name: 'Collect Scrap from REFINERY 124' })).toBeInTheDocument();
+});

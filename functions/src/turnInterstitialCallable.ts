@@ -1,7 +1,5 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { ACTION_ADMISSION } from './actionAdmission';
-import { admitActor } from './actor';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
@@ -64,12 +62,6 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
       actorUid:uid,instanceId:null,expectedRevision:cycle,payload:{pausedAt}};
     return deps.db.runTransaction(async tx => {
       const [session,player,hold] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef)]);
-      const now = new Date();
-      // Only a clear of a still-held briefing can mark members; a replay or a later clear reads no member record.
-      // The caller's own record must pass the declared actor path first, so a caller the receipt will refuse
-      // (a non-member, a kicked, disconnected or stale member) reads and locks no other member's record (#666 N1).
-      const admitted = ACTION_ADMISSION.clearTurnAdvanceInterstitial.actor.some(path => admitActor(path,{uid,player,now}).admitted);
-      const members = admitted && hold.get('status') === 'held' ? await deps.connectedMemberRecords?.(tx,sessionId) ?? [] : [];
       if (!session.exists) throw new HttpsError('not-found','No such session.');
       const phase = turnPhaseState(session.get('turnPhase'));
       const storedEntity = session.get('turnState');
@@ -82,7 +74,7 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
       const { reply } = await runCommandReceipt(tx, deps.db, {
         admission: {
           action: 'clearTurnAdvanceInterstitial',
-          actor: { uid, player, now },
+          actor: { uid, player, now: new Date() },
           denialWording: RECONNECT_WORDING,
           // Before the receipt, as before: the game must be in play and the
           // request must name the current cycle's held briefing, so a retry
@@ -105,7 +97,7 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
         createdAt: deps.serverTimestamp(),
         isReply: (value): value is Result => resultState(value,cycle,pausedAt) !== undefined,
         replayed: (original) => currentResult(original),
-        step: (): CommandStepResult<Result> => {
+        step: async (): Promise<CommandStepResult<Result>> => {
           // Another member already cleared this hold: answer with its clear, keeping no receipt, as before.
           if (hold.get('status') === 'cleared') {
             const original = resultState(hold.get('result'),cycle,pausedAt);
@@ -116,6 +108,11 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
           const now = deps.now?.() ?? Date.now();
           const resumed = clearHeldTurnAdvancePhase(phase!,cycle,pausedAt,now);
           if (!resumed) throw commandError('failed-precondition','Clear the current briefing before resuming the clock.','stale-revision');
+          // Only the clear that commits reads the connected members: after admission, authorization, the receipt,
+          // the revision rule and every check above, so a refused caller, a replay or a later clear reads and locks
+          // no other member's record (#666). The envelope applies writes only after this step, so every read still
+          // precedes every write.
+          const members = await deps.connectedMemberRecords?.(tx,sessionId) ?? [];
           const entity = currentEntity ? updateTurnStateForPhase(resumed,currentEntity) : undefined;
           const result: Result = {status:'cleared',cycle,pausedAt,turnPhase:resumed,...(entity ? {turnState:entity} : {})};
           return { kind: 'commit', reply: result, writes: [

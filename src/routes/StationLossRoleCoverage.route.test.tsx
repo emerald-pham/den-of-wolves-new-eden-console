@@ -69,7 +69,7 @@ const returningPdfColonel: Player = {
   activeConsoleRoleId: PDF,
 };
 const PDF_RELAY_DRAFT_KEY = 'pc10:pdf-news-relay-draft:s-pdf:u1:fleet-1';
-const relayText = () => screen.findByRole('textbox', { name: 'News for your current fleet group' }, slow);
+const relayText = () => screen.findByRole('textbox', { name: 'News for the whole fleet' }, slow);
 
 it('keeps the P.D.F. Colonel news relay draft through a station loss reload and restores it after reselect', async () => {
   const user = userEvent.setup();
@@ -79,7 +79,7 @@ it('keeps the P.D.F. Colonel news relay draft through a station loss reload and 
     expect(JSON.parse(sessionStorage.getItem(PDF_RELAY_DRAFT_KEY) ?? 'null'))
       .toMatchObject({ value: 'Wolf raiders sighted near the refinery.' });
   });
-  expect(screen.queryByRole('textbox', { name: 'News for your current fleet group' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox', { name: 'News for the whole fleet' })).not.toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: 'Dismiss error' }));
   await user.click(screen.getByRole('link', { name: /refinery 124 \/\/ p\.d\.f\. colonel/i }));

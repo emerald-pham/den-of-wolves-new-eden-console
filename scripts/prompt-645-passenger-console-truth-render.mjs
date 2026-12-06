@@ -30,6 +30,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
+import { selectRenderViews } from './render-view-filter.mjs';
 import { READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits } from './large-text-measure.mjs';
 
 const ROOT = process.cwd();
@@ -474,6 +475,8 @@ async function checkRoleSelect(page, label) {
 }
 
 async function main() {
+  // PROMPT_645_ONLY=view[,view] narrows a diagnostic rerun; a recorded run leaves it unset.
+  const views = selectRenderViews(VIEWS, process.env.PROMPT_645_ONLY, 'PROMPT_645_ONLY');
   mkdirSync(OUTPUT_DIR, { recursive: true });
   const port = await freePort();
   const appUrl = `http://127.0.0.1:${port}`;
@@ -488,11 +491,9 @@ async function main() {
     browser = ENGINE === 'webkit' ? await webkit.launch({ headless: true,
       ...(process.env.PROMPT_645_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_645_WEBKIT_EXECUTABLE } : {}) })
       : await chromium.launch({ headless: true, args: ['--font-render-hinting=none'] });
-    // PROMPT_645_ONLY=view[,view] narrows a diagnostic rerun; a recorded run leaves it unset.
-    const only = process.env.PROMPT_645_ONLY?.split(',').filter(Boolean);
     for (const viewport of VIEWPORTS) {
       for (const text of TEXT_SIZES) {
-        for (const view of VIEWS.filter((candidate) => !only || only.includes(candidate.name))) {
+        for (const view of views) {
           const label = `${ENGINE} ${viewport.name} ${viewport.width}x${viewport.height} ${text.name} ${view.name}`;
           const { context, page, pageErrors } = await openView(browser, appUrl, viewport, text, view);
           try {

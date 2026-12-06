@@ -28,11 +28,40 @@ import ts from 'typescript';
  */
 export const RUNNER_PATTERNS = [
   /^scripts\/(?:.+\/)?test-[^/]+\.emulator\.mjs$/,
+  /^scripts\/test-[^/]+-http\.mjs$/,
   /^functions\/src\/(?:.+\/)?[^/]+\.emulator\.test\.ts$/,
   /^companion\/(?:.+\/)?[^/]+\.emulator\.mjs$/,
 ];
 
 export const isRunner = (path) => RUNNER_PATTERNS.some((pattern) => pattern.test(path));
+
+/**
+ * The shared emulator session factory. A top-level script built on it drives
+ * the Functions emulator (it clears the cycle 1 briefing by default), so it is
+ * a native runner whatever its name.
+ */
+export const SESSION_FACTORY = 'createPc07AuthenticatedSession';
+const ENTRY_CANDIDATE = /^scripts\/[^/]+\.mjs$/;
+const UNIT_TEST = /\.test\.[mc]?[jt]sx?$/;
+
+/**
+ * Every runner `sources` holds: the files `isRunner` names, and each top-level
+ * script whose own text or local imports name the session factory and that no
+ * other script imports (a module another script imports is a helper; a unit
+ * test importing it does not count).
+ */
+export function runnersIn(sources) {
+  const importers = new Map();
+  for (const [path, text] of Object.entries(sources)) {
+    if (UNIT_TEST.test(path)) continue;
+    for (const target of importTargets(path, text)) {
+      if (target !== path && sources[target] !== undefined) importers.set(target, true);
+    }
+  }
+  const factory = tokenPattern(SESSION_FACTORY);
+  return Object.keys(sources).filter((path) => isRunner(path) || (ENTRY_CANDIDATE.test(path) && !UNIT_TEST.test(path)
+    && !importers.has(path) && closure(path, sources).some((file) => factory.test(sources[file])))).sort();
+}
 
 /**
  * Every emulator proof file, runner or not. A proof that is not itself a
@@ -115,19 +144,21 @@ function closure(runner, sources, bodies = []) {
  *
  * @param {{ callables?: Iterable<string>, projections?: Iterable<string>,
  *   changedFiles?: Iterable<string>, modules?: Iterable<string>,
- *   sources: Record<string, string> }} input
+ *   sources: Record<string, string>, bodies?: Record<string, string[]>,
+ *   runners?: Iterable<string> }} input
  *   `sources` maps repository paths to text for every runner and the local
  *   modules they import. `bodies` maps a wrapper runner to the proof files
- *   its Vitest config includes, which count as part of it.
+ *   its Vitest config includes, which count as part of it. `runners` names the
+ *   runners among `sources` (by default, `runnersIn(sources)`).
  * @returns {{ runner: string, reasons: string[] }[]} sorted by runner path.
  */
-export function affectedRunners({ callables = [], projections = [], changedFiles = [], modules = [], sources, bodies = {} }) {
+export function affectedRunners({ callables = [], projections = [], changedFiles = [], modules = [], sources, bodies = {}, runners = runnersIn(sources) }) {
   const changed = new Set(changedFiles);
   const affectedModules = new Set(modules);
   const names = [...new Set(callables)].map((name) => [name, tokenPattern(name)]);
   const documents = [...new Set(projections)];
   const result = [];
-  for (const runner of Object.keys(sources).filter(isRunner).sort()) {
+  for (const runner of [...runners].sort()) {
     const files = closure(runner, sources, bodies[runner]);
     const reasons = files.filter((file) => changed.has(file)).sort().map((file) => `changed ${file}`);
     const loaded = new Set(files.flatMap((file) => importTargets(file, sources[file])));
@@ -867,11 +898,7 @@ async function wrapperBodies(root, runner, text, proofFiles) {
  */
 async function loadRunnerSources(root) {
   const proofFiles = await listProofFiles(root);
-  const runners = proofFiles.filter(isRunner);
-  const sources = {};
-  const bodies = {};
-  const pending = [...runners];
-  const load = async (path) => {
+  const loader = (sources, pending) => async (path) => {
     if (sources[path] !== undefined) return;
     let text;
     try {
@@ -885,6 +912,18 @@ async function loadRunnerSources(root) {
       if (/\.(?:mjs|js|cjs|ts|tsx)$/.test(target) && existsSync(join(root, target))) pending.push(target);
     }
   };
+  // Every top-level script and what it imports, to find the entry scripts
+  // built on the session factory (`runnersIn`), which no name pattern marks.
+  const scripts = {};
+  const scriptPending = (await readdir(join(root, 'scripts')).catch(() => []))
+    .map((name) => `scripts/${name}`).filter((path) => ENTRY_CANDIDATE.test(path));
+  const loadScript = loader(scripts, scriptPending);
+  while (scriptPending.length > 0) await loadScript(scriptPending.pop());
+  const runners = [...new Set([...proofFiles.filter(isRunner), ...runnersIn(scripts)])].sort();
+  const sources = {};
+  const bodies = {};
+  const pending = [...runners];
+  const load = loader(sources, pending);
   for (const runner of runners) {
     await load(runner);
     const credited = await wrapperBodies(root, runner, sources[runner] ?? '', proofFiles);
@@ -894,7 +933,7 @@ async function loadRunnerSources(root) {
   while (pending.length > 0) await load(pending.pop());
   const creditedFiles = new Set(Object.values(bodies).flat());
   const uncreditedProofs = proofFiles.filter((path) => !isRunner(path) && !creditedFiles.has(path));
-  return { sources, bodies, uncreditedProofs };
+  return { sources, bodies, runners, uncreditedProofs };
 }
 
 /**
@@ -1139,7 +1178,7 @@ export async function analyseChange({ root, diff, readOld }) {
     }
   }
 
-  const { sources, bodies, uncreditedProofs } = await loadRunnerSources(root);
+  const { sources, bodies, runners: runnerPaths, uncreditedProofs } = await loadRunnerSources(root);
   const changedFiles = [...new Set(files.flatMap(({ oldPath, newPath }) => [oldPath, newPath]).filter(Boolean))].sort();
   const runners = affectedRunners({
     callables: [...callables].sort(),
@@ -1148,12 +1187,13 @@ export async function analyseChange({ root, diff, readOld }) {
     modules: affectedModules,
     sources,
     bodies,
+    runners: runnerPaths,
   });
 
   const everyRunner = changedFiles.filter((path) => EVERY_RUNNER_FILES.has(path));
   if (everyRunner.length > 0) {
     const byRunner = new Map(runners.map((entry) => [entry.runner, entry]));
-    for (const runner of Object.keys(sources).filter(isRunner)) {
+    for (const runner of runnerPaths) {
       if (!byRunner.has(runner)) byRunner.set(runner, { runner, reasons: [] });
       byRunner.get(runner).reasons.push(...everyRunner.map((path) => `changed ${path} (every runner)`));
     }

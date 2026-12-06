@@ -522,8 +522,8 @@ it('shows the facilitator-only loyalty census without exposing private card extr
   renderConsole();
 
   const census = screen.getByRole('region', { name: 'Private loyalty census' });
-  expect(census).toHaveTextContent('u2');
-  expect(census).toHaveTextContent('wolf-agent');
+  expect(census).toHaveTextContent('Crew member 1');
+  expect(census).toHaveTextContent('Wolf Agent');
   expect(census).toHaveTextContent('10');
   expect(census).not.toHaveTextContent(/brief|notes|link|proof/i);
 });
@@ -795,6 +795,12 @@ it('shows the latest Wolf clue only in the facilitator console', async () => {
 
 it('shows the complete Wolf action receipt only in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
+  // The facilitator holds the roster, so they read who acted by name.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
   vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
     onReceipt({
       type: 'wolf-action-receipt',
@@ -830,9 +836,9 @@ it('shows the complete Wolf action receipt only in the facilitator console', asy
 
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('COMMITTED // Cycle 3 // revision 1');
-  expect(receipt).toHaveTextContent('u2');
-  expect(receipt).toHaveTextContent('dione-engineer');
-  expect(receipt).toHaveTextContent('philia');
+  expect(receipt).toHaveTextContent('ActorAliceCoverDione Engineer');
+  expect(receipt).toHaveTextContent('CoverDione Engineer');
+  expect(receipt).toHaveTextContent('CraftF.S. Philia');
   expect(receipt).toHaveTextContent('ACTIVE');
   expect(receipt).toHaveTextContent('Projection revision5');
   expect(receipt).toHaveTextContent('Requestwolf-supply-1');
@@ -891,13 +897,19 @@ it('shows homing-beacon pressure as eligible only after the next cycle starts', 
 
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('Homing beacon');
-  expect(receipt).toHaveTextContent('5143 // fleet-1 // eligible after cycle 5 starts');
+  expect(receipt).toHaveTextContent('5143 // Part of the fleet // eligible after cycle 5 starts');
   expect(receipt).toHaveTextContent('11 + 5 = 16');
   expect(receipt).not.toHaveTextContent(/at cycle start/i);
 });
 
 it('shows durable Wolf suspicion history in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
+  // The facilitator holds the roster, so they read who acted by name.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
   vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
     onHistory([{
       type: 'wolf-suspicion-history', status: 'committed',
@@ -916,7 +928,7 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   renderConsole();
 
   const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
-  expect(history).toHaveTextContent('Cycle 3 // u2 // dione-engineer');
+  expect(history).toHaveTextContent('Cycle 3 // Alice // Dione Engineer');
   expect(history).toHaveTextContent('8 + 2 = 10; d6 6; total 16; Wolf activity with hint.');
   expect(history).toHaveTextContent('Point out the wolf activity, and give a hint.');
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
@@ -938,7 +950,7 @@ it('renders and saves facilitator notes and hydrates the hidden Wolf assignment'
   renderConsole();
 
   const census = await screen.findByRole('region', { name: 'Private loyalty census' });
-  expect(within(census).getByLabelText('Facilitator note for u2')).toHaveValue('Watch the transfer window');
+  expect(within(census).getByLabelText('Facilitator note for Crew member 1')).toHaveValue('Watch the transfer window');
   await user.click(within(census).getByRole('button', { name: 'Save note' }));
   expect(setFacilitatorCensusNote).toHaveBeenCalledWith('u2', 'Watch the transfer window');
   expect(await screen.findByRole('region', { name: 'Private Wolf assignment' })).toHaveTextContent('Admiral');
@@ -968,6 +980,121 @@ it('makes the facilitator-authored Wolf Cult delivery reachable from the GM cons
     '4454', '1964', 'u3', 'NIGHTFALL',
   ));
   expect(delivery).toHaveTextContent(/WOLF INTEL DELIVERED/i);
+});
+
+// #645 S3 and N6: the facilitator re-sends after a re-role or mutiny, so the form shows what was
+// delivered, by name and role rather than uid, and starts from those facts.
+function seedDeliveredWolfCultIntel(): void {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [
+    { uid: 'u2', kind: 'wolf-cult', suspicion: 15 }, { uid: 'u3', kind: 'wolf-agent', suspicion: 0 },
+  ] });
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Ari', assignedRoleId: 'dione-engineer',
+        seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never,
+      { uid: 'u3', sessionId: 's1', role: 'player', displayName: 'Bea', assignedRoleId: 'icebreaker-miner',
+        seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never,
+    ]);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfCultIntelligence).mockImplementation((_sessionId, onIntelligence) => {
+    onIntelligence({ sessionId: 's1', recipientUid: 'u2', revision: 4, fortressCoordinate: '4454',
+      suppliesCoordinate: '1964', agentUid: 'u3', codeWord: 'NIGHTFALL', label: 'WOLF INTEL' } as never);
+    return vi.fn();
+  });
+}
+
+it('shows the delivered Wolf Cult facts to the facilitator by name and role, never by uid (#645)', async () => {
+  seedDeliveredWolfCultIntel();
+  streamInstances([local]);
+  renderConsole();
+
+  const delivery = await screen.findByRole('region', { name: /Wolf Cult intelligence delivery/i });
+  const delivered = await within(delivery).findByRole('group', { name: 'Delivered Wolf intel' });
+  expect(delivered).toHaveTextContent('Active Wolf fortress // 4454');
+  expect(delivered).toHaveTextContent('Abandoned supplies // 1964');
+  // Review R2-N4: the facilitator's projection holds no name, so this line names the agent from today's roster
+  // and says so; the leader's card keeps the name and role as delivered.
+  expect(delivered).toHaveTextContent('Other Wolf agent, as named now // Bea (Icebreaker Miner)');
+  expect(delivered).toHaveTextContent('Code word // NIGHTFALL');
+  expect(within(delivery).getByRole('option', { name: 'Bea (Icebreaker Miner)' })).toHaveValue('u3');
+  expect(within(delivery).getByRole('status')).toHaveTextContent(
+    'Current delivery // revision 4 // Ari (Dione Engineer)');
+  expect(delivery).not.toHaveTextContent(/\bu[23]\b/);
+});
+
+it('starts the Wolf Cult form from the delivered facts, so a re-send repeats them (#645)', async () => {
+  const user = userEvent.setup();
+  seedDeliveredWolfCultIntel();
+  vi.mocked(deliverWolfCultIntelligence).mockResolvedValue('applied');
+  streamInstances([local]);
+  renderConsole();
+
+  const delivery = await screen.findByRole('region', { name: /Wolf Cult intelligence delivery/i });
+  await waitFor(() => expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL'));
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('4454');
+  expect(within(delivery).getByLabelText('Abandoned supplies coordinate')).toHaveValue('1964');
+  expect(within(delivery).getByLabelText('Other Wolf agent')).toHaveValue('u3');
+  await user.click(within(delivery).getByRole('button', { name: /deliver private Wolf intel/i }));
+
+  await waitFor(() => expect(deliverWolfCultIntelligence).toHaveBeenCalledWith('4454', '1964', 'u3', 'NIGHTFALL'));
+});
+
+// Review R2-S1, R2-N1 (adapted from the reviewer's R2-C, R2-D1 and R2-D2): another facilitator device may
+// deliver newer facts, and a send's reply and its new revision may arrive in either order.
+let cultIntelListener: ((value: never) => void) | undefined;
+const cultIntelRevision = (revision: number, extra: Record<string, unknown> = {}) => ({ sessionId: 's1',
+  recipientUid: 'u2', revision, fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid: 'u3',
+  codeWord: 'NIGHTFALL', label: 'WOLF INTEL', ...extra });
+const pushCultIntel = (value: unknown) => act(() => { cultIntelListener!(value as never); });
+
+async function openPrefilledWolfCultForm() {
+  seedDeliveredWolfCultIntel();
+  vi.mocked(subscribeGmWolfCultIntelligence).mockImplementation((_sessionId, onIntelligence) => {
+    cultIntelListener = onIntelligence as never;
+    onIntelligence(cultIntelRevision(4) as never);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+  const delivery = await screen.findByRole('region', { name: /Wolf Cult intelligence delivery/i });
+  await waitFor(() => expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL'));
+  return delivery;
+}
+
+it('moves the fields it filled to a newer delivery from another device, and keeps what the facilitator typed (#645)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(deliverWolfCultIntelligence).mockResolvedValue('applied');
+  const delivery = await openPrefilledWolfCultForm();
+  await user.clear(within(delivery).getByLabelText('Abandoned supplies coordinate'));
+  await user.type(within(delivery).getByLabelText('Abandoned supplies coordinate'), '7777');
+
+  pushCultIntel(cultIntelRevision(5, { fortressCoordinate: '2222', suppliesCoordinate: '3333', codeWord: 'EMBER' }));
+
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('2222');
+  expect(within(delivery).getByLabelText('Abandoned supplies coordinate')).toHaveValue('7777');
+  expect(within(delivery).getByLabelText('Code word')).toHaveValue('EMBER');
+  await user.click(within(delivery).getByRole('button', { name: /deliver private Wolf intel/i }));
+  await waitFor(() => expect(deliverWolfCultIntelligence).toHaveBeenCalledWith('2222', '7777', 'u3', 'EMBER'));
+});
+
+it.each([
+  ['the new revision arrives before the reply', true],
+  ['the reply arrives before the new revision', false],
+] as const)('holds the delivered code word after a send when %s (#645)', async (_label, revisionFirst) => {
+  const user = userEvent.setup();
+  vi.mocked(deliverWolfCultIntelligence).mockImplementation(async () => {
+    if (revisionFirst) cultIntelListener!(cultIntelRevision(5) as never);
+    return 'applied';
+  });
+  const delivery = await openPrefilledWolfCultForm();
+  await user.click(within(delivery).getByRole('button', { name: /deliver private Wolf intel/i }));
+  await waitFor(() => expect(delivery).toHaveTextContent(/WOLF INTEL DELIVERED/i));
+  expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL');
+  if (!revisionFirst) pushCultIntel(cultIntelRevision(5));
+  expect(within(delivery).getByLabelText('Code word')).toHaveValue('NIGHTFALL');
+  expect(within(delivery).getByLabelText('Active Wolf fortress coordinate')).toHaveValue('4454');
 });
 
 it('authorizes a labeled private Universal Arbour call from the GM console', async () => {
@@ -1031,7 +1158,7 @@ it('refills the census note form from an expired queued census note, without sen
   renderConsole();
 
   const census = await screen.findByRole('region', { name: 'Private loyalty census' });
-  await waitFor(() => expect(within(census).getByLabelText('Facilitator note for u2')).toHaveValue('Watch the transfer window'));
+  await waitFor(() => expect(within(census).getByLabelText('Facilitator note for Crew member 1')).toHaveValue('Watch the transfer window'));
   expect(readSessionDraft(facilitatorDraft('census-note:u2'), (value) => value)).toBeNull();
   expect(setFacilitatorCensusNote).not.toHaveBeenCalled();
 });
@@ -1281,7 +1408,7 @@ it('records a facilitator-attributed Civil Unrest response with grievance links 
     grievanceRevisions: [
       { shipId: 'dione', revision: 2 }, { shipId: 'icebreaker', revision: null },
       { shipId: 'shepherd', revision: null }, { shipId: 'quellon', revision: null }, { shipId: 'refinery-124', revision: null },
-    ], recordedBy: 'facilitator', actorUid: 'gm-1', updatedAt: '2026-01-01T00:00:00.000Z',
+    ], recordedBy: 'facilitator', actorUid: 'u1', updatedAt: '2026-01-01T00:00:00.000Z',
   };
   let publishCrisis: ((state: CrisisStateProjection | null) => void) | undefined;
   let publishResolution: ((resolution: CivilUnrestResolution | null) => void) | undefined;
@@ -1303,7 +1430,7 @@ it('records a facilitator-attributed Civil Unrest response with grievance links 
   expect(within(panel).getByRole('textbox', { name: 'Facilitator-recorded President response' })).toHaveValue(responseA.presidentResponse);
   expect(within(panel).getByRole('textbox', { name: 'Facilitator-recorded Civil Unrest consequence' })).toHaveValue(responseA.consequence);
   expect(panel).toHaveTextContent('Decision source // Facilitator response on behalf of the President');
-  expect(panel).toHaveTextContent('Decision actor // facilitator // gm-1');
+  expect(within(panel).getByText('Decision actor // facilitator // Bridge laptop', { exact: true })).toBeInTheDocument();
   expect(panel).toHaveTextContent('Decision time //');
   await user.click(within(panel).getByRole('button', { name: 'Record private Civil Unrest resolution' }));
   await waitFor(() => expect(recordCivilUnrestResolution).toHaveBeenCalledWith(
@@ -1778,7 +1905,7 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   await user.keyboard('{Enter}');
   await waitFor(() => expect(setReplacementEligibility).toHaveBeenCalledWith('u2', 'dead', 0, 0));
   expect(within(panel).getByRole('region', { name: 'Decision attribution' })).toHaveTextContent(
-    'Decision actor // facilitator // u1',
+    'Decision actor // facilitator // Bridge laptop',
   );
   expect(within(panel).getByRole('region', { name: 'Decision attribution' })).toHaveTextContent(
     'Decision time // 9/20/2026',
@@ -3872,7 +3999,7 @@ it('shows the pursuit failure outcome and freezes cycle and setup mutations', as
   expect(setupControls().getByRole('button', { name: /disable capybara/i })).toBeDisabled();
   expect(setupControls().getByRole('button', { name: /disable dione/i })).toBeDisabled();
   const census = screen.getByRole('region', { name: /private loyalty census/i });
-  expect(within(census).getByLabelText(/facilitator note for u2/i)).toBeDisabled();
+  expect(within(census).getByLabelText(/facilitator note for crew member 1/i)).toBeDisabled();
   expect(within(census).getAllByRole('button', { name: /save note/i })[0]).toBeDisabled();
   const cultIntel = screen.getByRole('region', { name: /wolf cult intelligence delivery/i });
   expect(within(cultIntel).getByLabelText(/active wolf fortress coordinate/i)).toBeDisabled();
@@ -5512,15 +5639,15 @@ describe('#620 review 8: the escape record repair preview and record', () => {
     showPlayer({ assignedRoleId: 'dione-captain',
       escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
       escapeRepair: { requestId: 'repair-1', outcome: 'restored', shipId: 'dione',
-        replaced: '{"status":"pending","revision":"two"}', actorUid: 'gm-2', cycle: 3,
+        replaced: '{"status":"pending","revision":"two"}', actorUid: 'u1', cycle: 3,
         recordedAt: '2026-12-03T14:00:00.000Z' } }, { dione: destroyed });
     const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
     await user.selectOptions(within(panel).getByRole('combobox', { name: 'Player record' }), 'u5');
     expect(panel).toHaveTextContent(
       'Escape record repaired in Cycle 3 // returned to the escape choice for the Dione. ' +
       'Replaced record: {"status":"pending","revision":"two"}');
-    expect(within(panel).getByRole('region', { name: 'Decision attribution' }))
-      .toHaveTextContent('Decision actor // facilitator // gm-2');
+    expect(within(within(panel).getByRole('region', { name: 'Decision attribution' }))
+      .getByText('Decision actor // facilitator // Bridge laptop', { exact: true })).toBeInTheDocument();
     expect(within(panel).queryByRole('button', { name: 'Repair escape record' })).toBeNull();
   });
 });
@@ -6528,4 +6655,242 @@ it('#596 shows the facilitator the Wolf Commander targeting rerolls lost to a la
   const lost = await screen.findByRole('region', { name: 'Targeting choices lost to a lapse' });
   expect(within(lost).getAllByRole('listitem').map((item) => item.textContent)).toEqual([rerolls]);
   expect(screen.queryByRole('region', { name: 'Boarding choices lost to a lapse' })).not.toBeInTheDocument();
+});
+
+// #645: the facilitator picks the Wolf threat's target part by its ships, never by its group id.
+it('names each target part in the facilitator threat controls by its ships, not its group id', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({
+    ...activeSession, phase: 'active', currentTurn: 3,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' },
+    pursuitGroups: { 'fleet-1': 2, 'fleet-2': 7 },
+    turnPhase: { turn: 3, teamPhaseEndsAt: new Date(Date.now() - 1_000).toISOString(),
+      openAirspaceEndsAt: new Date(Date.now() + 300_000).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+  } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackWindow).mockImplementation((_id, onWindow) => {
+    onWindow({ status: 'resolved', turn: 2, revision: 2 });
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_id, onState) => {
+    onState({ status: 'resolved', turn: 2, attackNumber: 1, revision: 3, currentStep: 'resolved',
+      deadlineAt: new Date(Date.now()).toISOString(), airspaceLocked: false, parkedCraftIds: [], launchedCraftIds: [],
+      attackId: 'attack-1' } as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const controls = await screen.findByRole('region', { name: /cycle controls/i });
+  const group = within(controls).getByRole('combobox', { name: 'Target fleet group' });
+  expect(within(group).getAllByRole('option').map((option) => option.textContent))
+    .toEqual(['Select a fleet group', 'Part with AEGIS and Dione', 'Part with Shepherd']);
+});
+
+it('names the homing beacon\'s target part by its ships, not its group id', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession,
+    activeVesselIds: ['aegis', 'dione', 'shepherd'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', shepherd: 'fleet-2' } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
+    onReceipt({
+      type: 'wolf-action-receipt', status: 'committed', action: 'homing-beacon',
+      projectionRevision: 7, sessionId: 's1', requestId: 'wolf-beacon-1', cycle: 4,
+      actorUid: 'u2', actorRoleId: 'dione-engineer', phase: 'active', revision: 3,
+      idempotencyKey: 'wolf-beacon-1', auditId: 'wolf-homing-beacon-wolf-beacon-1',
+      groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
+      arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
+      newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: 'Beacon clue instruction.',
+    });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
+  expect(receipt).toHaveTextContent('5143 // Part with AEGIS and Dione // eligible after cycle 5 starts');
+  expect(receipt).not.toHaveTextContent(/fleet-\d/i);
+});
+
+// #645 F2: the facilitator's roster readouts name players by display name and role title,
+// roles and craft by their printed names, and the deciding facilitator by their console name,
+// never by an account uid, a role id, a craft id or a loyalty id.
+it('names players, roles and craft in the facilitator roster readouts without uids or ids (#645)', async () => {
+  const raw = /\bu2\b|dione-engineer|\bphilia\b|wolf-agent/;
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [{ uid: 'u2', kind: 'wolf-agent', suspicion: 10 }] });
+  vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
+    onReceipt({ type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies', projectionRevision: 5,
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, actorUid: 'u2', actorRoleId: 'dione-engineer',
+      vesselId: 'philia', phase: 'active', revision: 1, idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1', resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: 'Tell the table a Wolf acted here.' });
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
+    onHistory([{ type: 'wolf-suspicion-history', status: 'committed', action: 'sabotage-supplies',
+      source: 'wolf-supply-sabotage', sessionId: 's1', requestId: 'wolf-supply-2', cycle: 3, actorUid: 'u2',
+      actorRoleId: 'dione-engineer', oldSuspicion: 8, increment: 2, newSuspicion: 10, roll: 6, total: 16,
+      clueTier: 'wolf-activity-hint', disclosure: 'Tell the table a Wolf acted here.',
+      auditId: 'audit-2', createdAt: '2026-09-20T20:00:00.000Z' }]);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfClueDisclosure).mockImplementation((_sessionId, onDisclosure) => {
+    onDisclosure({ revision: 5, actorUid: 'u2', action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-3',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: 'Tell the table a Wolf acted here.' });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const census = await screen.findByRole('region', { name: 'Private loyalty census' });
+  expect(within(census).getByRole('rowheader', { name: 'Alice (Dione Engineer)' })).toBeVisible();
+  expect(within(census).getByLabelText('Facilitator note for Alice (Dione Engineer)')).toBeInTheDocument();
+  expect(census).toHaveTextContent('Wolf Agent');
+  const receipt = screen.getByRole('region', { name: 'Latest Wolf action receipt' });
+  expect(receipt).toHaveTextContent('ActorAlice');
+  expect(receipt).toHaveTextContent('CoverDione Engineer');
+  expect(receipt).toHaveTextContent('CraftF.S. Philia');
+  expect(screen.getByRole('region', { name: 'Private Wolf suspicion history' }))
+    .toHaveTextContent('Cycle 3 // Alice // Dione Engineer');
+  expect(screen.getByRole('region', { name: 'Latest Wolf suspicion clue' }))
+    .toHaveTextContent('player Alice (Dione Engineer)');
+  for (const name of ['Private loyalty census', 'Latest Wolf action receipt', 'Private Wolf suspicion history',
+    'Latest Wolf suspicion clue']) {
+    const region = screen.getByRole('region', { name });
+    expect(region.textContent).not.toMatch(raw);
+    for (const element of region.querySelectorAll('[aria-label]')) expect(element.getAttribute('aria-label')).not.toMatch(raw);
+  }
+});
+
+it('offers rule-call recipients by name and role, not by uid (#645)', async () => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator rule call' });
+  await user.selectOptions(within(panel).getByLabelText('Audience'), 'selected-player');
+  expect(within(panel).getByRole('option', { name: 'Alice (Dione Engineer)' })).toHaveValue('u2');
+});
+
+it('names the deciding facilitator by their console name, not their uid (#645)', async () => {
+  const crisis: CrisisStateProjection = { sessionId: 's1', crisisId: 'unrest-a', state: 'debated', revision: 3,
+    title: 'Civil Unrest A', details: 'Team grievances.', crisisKind: 'civil-unrest' };
+  vi.mocked(subscribeGmCrisisState).mockImplementation((_sessionId, onState) => { onState(crisis); return vi.fn(); });
+  vi.mocked(subscribeGmCivilUnrestResolution).mockImplementation((_sessionId, onResolution) => {
+    onResolution({ sessionId: 's1', crisisId: 'unrest-a', crisisRevision: 3, state: 'debated', revision: 1,
+      presidentResponse: 'Response', consequence: 'Consequence', rationale: 'Rationale', grievanceRevisions: [],
+      recordedBy: 'facilitator', actorUid: 'u1', updatedAt: '2026-01-01T00:00:00.000Z' } as never);
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Private Civil Unrest resolution' });
+  expect(panel).toHaveTextContent('Decision actor // facilitator // Bridge laptop');
+  expect(panel.textContent).not.toMatch(/\bu1\b/);
+});
+
+// #617 attack-status follow-up 1: the facilitator reads how long is left before the attack
+// deadline, beside the declaration and in the private receipt, outside the live announcement.
+// The attack state has no server time, so the session root's server-written updatedAt is the
+// reference when this device clock runs behind it.
+it('shows the facilitator the time left before a declared attack deadline, counted down without a live announcement', async () => {
+  const now = Date.parse('2026-09-24T19:57:30.000Z');
+  vi.useFakeTimers({ now, toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    const deadlineAt = '2026-09-24T20:00:00.000Z';
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({
+      ...activeSession,
+      phase: 'active',
+      currentTurn: 1,
+      // The server last wrote the session at 19:58:10; this device still reads 19:57:30.
+      updatedAt: '2026-09-24T19:58:10.000Z',
+      turnPhase: {
+        turn: 1,
+        teamPhaseEndsAt: '2026-09-24T19:45:00.000Z',
+        openAirspaceEndsAt: deadlineAt,
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      },
+    } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState({
+        status: 'declared', turn: 1, revision: 6, preparationRevision: 2,
+        currentStep: 'long-range', deadlineAt, airspaceLocked: true,
+        parkedCraftIds: [], launchedCraftIds: [],
+      });
+      return vi.fn();
+    });
+    renderConsole();
+
+    const preparation = await screen.findByRole('region', { name: 'Private Wolf attack preparation' });
+    const line = await within(preparation).findByText(/^Attack deadline/);
+    expect(line).toHaveTextContent(/^Attack deadline .+ \/\/ 1 min left$/);
+    expect(line.closest('[aria-live]')).toBeNull();
+    expect(within(preparation).getByText(/^Current revision 6/)).toHaveTextContent(/\/\/ 1 min left$/);
+    // The live announcement keeps only the clock time, so it is not re-announced every tick.
+    expect(within(preparation).getByText(/^Declaration \/\/ committed/)).not.toHaveTextContent(/left/);
+
+    // 110 s were left by the server reference; 51 s later, 59 s are left.
+    act(() => { vi.advanceTimersByTime(51_000); });
+    expect(line).toHaveTextContent(/\/\/ under a minute left$/);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(line).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #645 round 3: an actor the roster no longer holds reads by one shared rule, so the census and the
+// Wolf action receipt name them alike ("Crew member N" from their census row).
+it('names an actor missing from the roster the same way in the census and the Wolf action receipt', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({ revision: 7, entries: [
+    { uid: 'u9', kind: 'fleet-loyalist', suspicion: 0 }, { uid: 'u2', kind: 'wolf-agent', suspicion: 10 },
+  ] });
+  vi.mocked(subscribeGmWolfActionReceipt).mockImplementation((_sessionId, onReceipt) => {
+    onReceipt({
+      type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies', projectionRevision: 5,
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, actorUid: 'u2', actorRoleId: 'dione-engineer',
+      vesselId: 'philia', phase: 'active', revision: 1, idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1', resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: 'Handle the clue.', createdAt: '2026-09-20T20:00:00.000Z',
+    });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+  const census = screen.getByRole('region', { name: 'Private loyalty census' });
+  expect(within(census).getByRole('rowheader', { name: 'Crew member 2' })).toBeInTheDocument();
+  const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
+  expect(receipt).toHaveTextContent('ActorCrew member 2Cover');
 });

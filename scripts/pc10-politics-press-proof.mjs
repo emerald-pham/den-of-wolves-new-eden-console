@@ -631,13 +631,13 @@ export async function provePoliticsAndPress(context, choices = {}) {
         ['explicit-current-group-member-and-note-required'], { required: required(choices, 'fleet-group-note') }));
     } else {
       const { actor } = await enterSelectedRole(context, roleId);
-      const panel = context.crew.page.getByRole('region', { name: 'Fleet group communication', exact: true });
+      const panel = context.crew.page.getByRole('region', { name: 'Fleet communication', exact: true });
       if (!(await panel.isVisible().catch(() => false))) {
         result.blocked.push(blockedSourceBranch('pending-politics-press', 'fleet-group-note',
           ['current-member-has-no-mounted-group-communication'], { required: required(choices, 'fleet-group-note') }));
       } else {
-        const button = panel.getByRole('button', { name: 'Send group note', exact: true });
-        await panel.getByLabel('Note to your fleet group', { exact: true }).fill(text);
+        const button = panel.getByRole('button', { name: 'Send note', exact: true });
+        await panel.getByLabel(/^Note to (the whole fleet|your part of the fleet)$/).fill(text);
         const afterFill = await demandButton(button, 'pending-politics-press', 'fleet-group-note', choices);
         if (afterFill) result.blocked.push(afterFill);
         else {

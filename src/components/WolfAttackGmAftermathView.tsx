@@ -1,6 +1,7 @@
 import { pickupShipDestroyed, retainedFromDestroyedShip, type ScrapCustodyContext } from '@/lib/attackScrapCustody';
 import type { AttackScrapPickup, GameSession, WolfAttackDeclarationState } from '@/types/game';
 import './WolfAttackGmAftermathView.css';
+import { vesselName } from '@/lib/personName';
 
 type UnknownRecord = Record<string, unknown>;
 type GmScrapContext = ScrapCustodyContext & Readonly<{
@@ -130,16 +131,19 @@ export function projectWolfAttackGmAftermathView(
   };
 }
 
+/** A fleet ship by its printed name, in the receipt's capitals (#645): never its id. */
+const shipCaps = (shipId: string) => vesselName(shipId).toUpperCase();
+
 export function WolfAttackGmAftermathView({ view }: Readonly<{ view: WolfAttackGmAftermathViewModel }>) {
   const claims = view.scrapClaims ?? {};
   const recoveryRows: string[] = [];
-  view.pendingWork.doctorShipIds.forEach((shipId) => recoveryRows.push(`Doctor Medical Aid // ${shipId}`));
+  view.pendingWork.doctorShipIds.forEach((shipId) => recoveryRows.push(`Doctor Medical Aid // ${shipCaps(shipId)}`));
   if (view.pendingWork.salvageAvailable) recoveryRows.push('Warrior Salvage Drones // resolve charged salvage');
-  view.pendingWork.scrapShipIds.forEach((shipId) => recoveryRows.push(`Collect Scrap // ${shipId}`));
+  view.pendingWork.scrapShipIds.forEach((shipId) => recoveryRows.push(`Collect Scrap // ${shipCaps(shipId)}`));
   view.pendingWork.carriedPickups.forEach(({ shipId, turn, destroyed }) => recoveryRows.push(
-    `Collect carried Scrap // ${shipId.toUpperCase()} // cycle ${turn} attack${destroyed ? ' // retained shuttle only' : ''}`));
+    `Collect carried Scrap // ${shipCaps(shipId)} // cycle ${turn} attack${destroyed ? ' // retained shuttle only' : ''}`));
   view.pendingWork.damagedSystems.forEach(({ shipId, systemIds }) =>
-    systemIds.forEach((systemId) => recoveryRows.push(`Repair ${systemId} on ${shipId.toUpperCase()}`)));
+    systemIds.forEach((systemId) => recoveryRows.push(`Repair ${systemId} on ${shipCaps(shipId)}`)));
   view.pendingWork.survivingThreatInstanceIds.forEach((instanceId) => recoveryRows.push(`Surviving threat // ${instanceId}`));
 
   return (
@@ -154,7 +158,7 @@ export function WolfAttackGmAftermathView({ view }: Readonly<{ view: WolfAttackG
         {view.damage.length ? <ul className="wolf-attack-gm-aftermath__damage">
           {view.damage.map((row) => (
             <li key={row.shipId}>
-              <strong>{row.shipId.toUpperCase()} // {row.amount} damage{row.destroyed ? ' // destroyed' : ''}</strong>
+              <strong>{shipCaps(row.shipId)} // {row.amount} damage{row.destroyed ? ' // destroyed' : ''}</strong>
               <p>Population {row.populationBefore.toLocaleString()} → {row.populationAfter.toLocaleString()}</p>
               {row.draws.map((draw, index) => <p key={`${row.shipId}-draw-${index}`}>
                 {draw.destroyed ? 'Required damage draw exhausted // catastrophe applied' :
@@ -169,15 +173,15 @@ export function WolfAttackGmAftermathView({ view }: Readonly<{ view: WolfAttackG
         <h4>Committed aftermath actions</h4>
         <ul>
           {view.doctor?.mitigated.map((entry) => <li key={`doctor-${entry.shipId}`}>
-            Doctor Medical Aid // {entry.shipId.toUpperCase()} // {entry.casualtiesPrevented} casualty prevented //
+            Doctor Medical Aid // {shipCaps(entry.shipId)} // {entry.casualtiesPrevented} casualty prevented //
             {' '}{entry.foodSpent} food, {entry.waterSpent} water
           </li>)}
           {view.warriorSalvage && <li>
-            Warrior Salvage Drones // {view.warriorSalvage.hostShipId.toUpperCase()} // {view.warriorSalvage.materialsGained} materials //
+            Warrior Salvage Drones // {shipCaps(view.warriorSalvage.hostShipId)} // {view.warriorSalvage.materialsGained} materials //
             {' '}server dice {view.warriorSalvage.damageDice.join(', ') || 'none'}
           </li>}
           {Object.entries(claims).map(([shipId, claim]) => <li key={`scrap-${shipId}`}>
-            {claim.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} // 1 Scrap // {shipId.toUpperCase()}
+            {claim.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} // 1 Scrap // {shipCaps(shipId)}
           </li>)}
           {!view.doctor && !view.warriorSalvage && Object.keys(claims).length === 0 && <li>No recovery action has been committed yet.</li>}
         </ul>

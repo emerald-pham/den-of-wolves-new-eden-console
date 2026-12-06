@@ -56,6 +56,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { planFuelFerry } from './pc10-runner-table-choices.mjs';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss,
+  retryInFreshProcesses } from './dice-precondition-retry.mjs';
+import { secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
 
 const script = 'node scripts/test-pc10-8-capybara.emulator.mjs';
 const DEV_CLOCK = process.env.CAPY_DEV_CLOCK === '1';
@@ -101,7 +104,23 @@ const PRODUCTION_CONSOLES = new Set(['hydroponics', 'water-reclamation', 'mining
   'advanced-hydroponics', 'advanced-hydroponics-ii', 'water-production', 'water-production-ii',
   'fuel-refinery', 'fuel-refinery-ii', 'scrap-refinery']);
 
-if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
+// #530: every stage after combat needs the Capybara to survive its attacks, and
+// the server's targeting and damage dice decide that. The parent runs the
+// whole proof as fresh emulator runs, each in a new session, at most this many
+// times; an attempt whose dice destroy the Capybara is recorded as
+// "precondition not met", and every claim is asserted only on the attempt that
+// meets it. No attempt meeting it fails the run.
+const CAPYBARA_SURVIVAL_ATTEMPTS = 8;
+if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
+  await retryInFreshProcesses({ label: 'PC10.8 Capybara', maxAttempts: CAPYBARA_SURVIVAL_ATTEMPTS,
+    directory: process.env.PC10_8_CAPY_EVIDENCE_DIR ?? join(tmpdir(), 'dow-pc10-8-capybara'),
+    run: async ({ env }) => {
+      Object.assign(process.env, env);
+      try { await enterReconnectRow({ script, kind: 'pc10-8-capybara' }); } finally {
+        for (const name of Object.keys(env)) delete process.env[name];
+      }
+    } });
+} else if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
   const { chromium } = await import('playwright');
   const { createPc07AuthenticatedSession } = await import('./pc07-authenticated-session.mjs');
   const require = createRequire(join(repository, 'functions/package.json'));
@@ -119,7 +138,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
     kind: 'normal-authenticated-local-emulator-browser-capybara-vertical',
     sourceCommit: git('rev-parse', 'HEAD'), worktreeClean: git('status', '--porcelain') === '',
     nodeVersion: process.version, project: process.env.VITE_FIREBASE_PROJECT_ID, preparedScene: false,
-    devClock: DEV_CLOCK, capybaraStays: CAPYBARA_STAYS,
+    devClock: DEV_CLOCK, capybaraStays: CAPYBARA_STAYS, diceAttempt: freshProcessAttempt(),
     shortcuts: ['local GM access grant', 'setup seat claim/console open over HTTP with each account\'s own token',
       'consoles opened by deep link', 'mission participant hand read with the admin SDK to choose cards',
       ...(DEV_CLOCK ? ['DEV ONLY: Team Phase deadline moved into the past'] : [])],
@@ -903,8 +922,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       attack.destroyedShips = FLEET.filter((shipId) => false);
       for (const shipId of FLEET) if ((await now()).shipDamage?.[shipId]?.destroyed) attack.destroyedShips.push(shipId);
       if (attack.destroyedShips.includes('capybara')) {
-        throw new Error(`The Capybara was destroyed in attack ${number} (a genuine combat outcome); ` +
-          'the Capybara stages after combat cannot continue in this session.');
+        // A genuine combat outcome: the Capybara stages after combat cannot continue in this session.
+        throw new DicePreconditionMiss(`the Capybara survives attack ${number}`, { attack: number,
+          attackId: attack.attackId, targeting: attack.targeting, fleetDamage: attack.fleetDamage,
+          destroyedShips: attack.destroyedShips });
       }
       // A ship that took three or more damage and survived offers one Scrap pickup. The Macaw
       // collects where it can dock: its own Capybara first, else a ship with a working shuttle bay.
@@ -1072,6 +1093,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       const ships = FLEET.filter((shipId) => blockers[shipId] === null);
       const stayed = FLEET.filter((shipId) => blockers[shipId] !== null)
         .map((shipId) => ({ shipId, reason: blockers[shipId], fuel: stock[shipId].fuel, cost: cost(shipId) }));
+      // #530: the attacks' dice can leave no ship able to jump: destroyed, a damaged Jump Drive, or a
+      // Jump Drive cycle-2 maintenance skipped because it was damaged. When that alone keeps every
+      // ship back (in STAYS the Capybara stays by choice), this attempt is a dice miss and the parent
+      // starts a fresh session; any other reason still fails the assertion below.
+      if (secondJumpBlockedByCombatAlone({ ships, stayed, cycleTwoMaintenance, capybaraStays: CAPYBARA_STAYS })) {
+        throw new DicePreconditionMiss('the attacks leave at least one ship able to make the second jump', {
+          stayed, attacks: attacks.map(({ cycle, attackId, fleetDamage }) => ({ cycle, attackId, fleetDamage })) });
+      }
       // Prefer the Capybara in the jump; if combat left it unable, the ships that can still jump go.
       assert.ok(ships.length > 0, `No ship can make the second jump: ${JSON.stringify(stayed)}`);
       const secondJump = await jumpFleet(SECOND_JUMP, 'cycle 2', ships);
@@ -1420,7 +1449,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       // The line can be brief: once the loss reaches the session, the lost ship's console becomes its loss screen.
       const status = panel.getByRole('status')
         .filter({ hasText: /^CAPYBARA rolled [1-6] and was lost in the Deep Nebula \/\/ \d+ fuel spent\./ });
-      const lostScreen = page.getByRole('heading', { name: 'CAPYBARA lost in the Deep Nebula', exact: true });
+      const lostScreen = page.getByRole('heading', { name: 'Capybara lost in the Deep Nebula', exact: true });
       await status.or(lostScreen).first().waitFor({ state: 'visible', timeout: 90_000 });
       lossEntry.panelStatus = await status.innerText({ timeout: 1_000 }).then((text) => text.trim()).catch(() => null);
       await lostScreen.waitFor({ state: 'visible', timeout: 90_000 });
@@ -1448,7 +1477,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       // 613-A-parity: the crew rolled the die in the open, so its loss screen names that face and why it fell short,
       // never the hidden preparation bonus or the total. The member read that carries the face lands within one refresh.
       const lossScreenRoll = async (label) => {
-        const roll = page.getByText(new RegExp(`^CAPYBARA rolled ${attempt.die} on its long jump into the Deep Nebula\\. `));
+        const roll = page.getByText(new RegExp(`^Capybara rolled ${attempt.die} on its long jump into the Deep Nebula\\. `));
         await roll.waitFor({ state: 'visible', timeout: 30_000 });
         const text = (await roll.innerText()).trim();
         assert.doesNotMatch(text, /total|modifier|bonus|\d\s*\+|\+\s*\d/i, `${label}: the loss screen hides the calculation.`);
@@ -1675,6 +1704,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
   } catch (error) {
     evidence.result = 'failed';
     evidence.failures.push({ message: String(error?.stack ?? error).slice(0, 4000), at: new Date().toISOString() });
+    // A dice miss is recorded for the parent, which starts a fresh attempt; this attempt still fails.
+    if (await recordDicePreconditionMiss(error)) {
+      evidence.result = 'precondition not met';
+      await writeFile(join(evidenceDirectory, `evidence.attempt-${freshProcessAttempt()}.precondition-not-met.json`),
+        JSON.stringify(evidence, null, 2)).catch(() => {});
+    }
     console.error(error);
     for (const [name, member] of Object.entries(members)) {
       try { await member.page.screenshot({ path: join(evidenceDirectory, `failure-${name}.png`), fullPage: true }); } catch { /* closed */ }

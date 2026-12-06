@@ -9,6 +9,7 @@ import type {
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfForceFieldChoicePanel.css';
 import { clockTime } from '@/lib/clockTime';
+import { DeadlineTimeLeft } from './DeadlineTimeLeft';
 
 function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
@@ -20,7 +21,7 @@ function unavailableMessage(reason: Extract<WolfForceFieldChoiceReadResult, { ty
     case 'ambiguous-current-captain': return 'The current Captain assignment is ambiguous; the projector remains unavailable.';
     case 'gorgoneion-not-admitted': return 'Gorgoneion is not admitted as a valid active extra ship.';
     case 'projector-not-ready': return 'The current Force Field Projector charge is unavailable or the ship cannot use it.';
-    case 'captain-berth-unavailable': return 'The Captain’s current host and fleet group cannot be verified.';
+    case 'captain-berth-unavailable': return 'The Captain’s current host and place in the fleet cannot be verified.';
   }
 }
 
@@ -30,8 +31,11 @@ export function WolfForceFieldChoicePanelView({
   onPass,
   busy = false,
   message,
+  serverTime,
 }: Readonly<{
   view: WolfForceFieldChoiceReadResult;
+  /** #617: the member projection's server time, a floor for this device's clock. */
+  serverTime?: string | undefined;
   onChoose: (targetShipId: WolfAttackTargetId) => void;
   onPass: () => void;
   busy?: boolean;
@@ -69,6 +73,7 @@ export function WolfForceFieldChoicePanelView({
       </header>
       <p className="wolf-force-field__deadline">
         Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
+        <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={serverTime} />
       </p>
       {view.choiceStatus === 'selected' ? (
         <p className="wolf-force-field__notice" role="status">
@@ -79,7 +84,7 @@ export function WolfForceFieldChoicePanelView({
       ) : (
         <>
           <p className="wolf-force-field__notice" role="status">
-            The choice is still pending. Choose one active ship in your current fleet group or explicitly pass before targeting rolls are exposed.
+            The choice is still pending. Choose one active ship travelling with you or explicitly pass before targeting rolls are exposed.
             A disconnect leaves this choice pending until the Captain reconnects.
           </p>
           <fieldset className="wolf-force-field__targets" disabled={busy}>
@@ -147,7 +152,7 @@ export default function WolfForceFieldChoicePanel({
   }
 
   const displayMessage = error ?? message;
-  return <WolfForceFieldChoicePanelView view={view} busy={busy}
+  return <WolfForceFieldChoicePanelView view={view} busy={busy} serverTime={memberView.serverTime}
     {...(displayMessage ? { message: displayMessage } : {})}
     onChoose={(targetShipId) => runMutation(
       () => commitWolfForceFieldChoice(view.turn, view.revision, targetShipId),

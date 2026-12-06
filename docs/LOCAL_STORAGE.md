@@ -9,8 +9,9 @@ substantial storage even when Git shares its object database.
 Before creating additional worktrees or installing dependencies, run
 `npm run storage:status` from an existing checkout. It is a fast, read-only
 filesystem/headcount check with advisory warnings below 20 GiB available or
-above 20 registered worktrees. It does not block CI, install hooks, remove files,
-or certify cleanup safety. `npm run storage:status -- --sizes` measures registered
+above 20 registered worktrees, and it counts leftover
+[Functions emulator sockets](#functions-emulator-sockets). It does not block CI,
+install hooks, remove files, or certify cleanup safety. `npm run storage:status -- --sizes` measures registered
 checkouts individually; it may take several minutes. APFS clones can make summed
 directory sizes larger than the physical space deletion would reclaim.
 
@@ -119,6 +120,26 @@ Build output, logs, and test evidence require an explicit review of whether they
 are still needed for debugging or release proof. Preserve `.env*`, Firebase local
 configuration, private references, Git state, task history, and user documents.
 Do not treat every ignored file or everything under `.codex` as a cache.
+
+## Functions emulator sockets
+
+The Functions emulator binds one `fire_emu_<hex>.sock` socket per runtime
+worker in the OS temp folder (`$TMPDIR` on macOS) and leaves it behind when the
+worker ends, so thousands can accumulate. `npm run storage:status` reports how
+many there are and how many are older than 24 hours.
+
+To remove the leftovers, preview first, then remove:
+
+```bash
+npm run storage:status -- --remove-stale-emulator-sockets --dry-run
+npm run storage:status -- --remove-stale-emulator-sockets
+```
+
+It removes only sockets in the temp folder itself whose names match
+`fire_emu_<hex>.sock`, that are older than 24 hours, and that no live process
+holds open, as `lsof` reports. A running emulator's sockets are kept whatever
+their age. If `lsof` cannot answer, it removes nothing. Do not remove these
+sockets by hand or with a wildcard: another task's emulator may be using them.
 
 macOS-wide cleanup (simulators, app caches, backups, containers, and snapshots)
 is separate from repository cleanup. This repository does not delete those.

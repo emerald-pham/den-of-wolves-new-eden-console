@@ -24,6 +24,7 @@ import { BASE_MISSION_ROLE_PRIORITY, assessLiveBaseAction, baseShipForRole, base
 import { assertBasePostCombatActorIdentity, observeBasePostCombatActor } from './pc10-base-post-combat-actor-observation.mjs';
 import { assertWolfChoiceActor } from './pc10-combat-choice-readiness.mjs';
 import { readActionState } from './pc10-pending-procedure-ui-recipes.mjs';
+import { printedShipName } from './pc10-printed-ship-names.mjs';
 
 const BASE_CORE_MOVEMENT_SHUTTLE_ID = 'endeavour';
 const BASE_CORE_MOVEMENT_ROLE_ID = 'shepherd-scientist';
@@ -640,7 +641,8 @@ export async function runBaseGameplay(context, integration) {
       const allowed = opportunityIds.filter(value => value === opportunity.id);
       if (allowed.length !== 1) continue;
       if (await selector.count() === 1) await selector.selectOption(opportunity.id);
-      const expectedPaint = `Newly reached ${opportunity.siteCode} location from ${opportunity.sourceShipId} (${opportunity.sourceTransitionId}).`;
+      // #645: the source ship reads by its printed name, and the transition id is no longer shown.
+      const expectedPaint = `Newly reached ${opportunity.siteCode} location from ${printedShipName(opportunity.sourceShipId)}.`;
       const painted = panel.getByText(expectedPaint, { exact: true });
       if (await painted.count() !== 1) continue;
       await painted.waitFor({ state: 'visible', timeout: 10_000 });
@@ -683,6 +685,8 @@ export async function runBaseGameplay(context, integration) {
       'The same source carrier remains available at the opportunity.');
     return { ...source, currentTeam };
   }
+  // #645: the mission panel is named by its system, never by its mission id.
+  const missionSiteCodes = new Map();
   async function missionPanel(role, missionId) {
     const surface = await a.select(role, { enter: false });
     if (role !== 'gm') {
@@ -694,7 +698,7 @@ export async function runBaseGameplay(context, integration) {
       await surface.until('The same normally admitted participant opens their private brief', value =>
         value.sameActor && value.sessionId === initial.sessionId && value.connection === 'live' && value.freshness === 'server');
     }
-    const panel = surface.page.getByRole('region', { name: `Away mission // ${missionId}`, exact: true });
+    const panel = surface.page.getByRole('region', { name: `Away mission // system ${missionSiteCodes.get(missionId)}`, exact: true });
     await panel.waitFor();
     return { surface, panel };
   }
@@ -961,6 +965,7 @@ export async function runBaseGameplay(context, integration) {
           'The exact server mission-start receipt must confirm at least one currently offered source carrier.');
         assert.equal(receiptSummary.groupId, candidate.opportunity.groupId);
         assert.equal(receiptSummary.sourceCycle, candidate.opportunity.sourceCycle);
+        missionSiteCodes.set(dealt.missionId, candidate.opportunity.siteCode);
         mission = { id: dealt.missionId, groupId: candidate.opportunity.groupId,
           participantRoleIds: candidate.team.participantRoleIds,
           missionLeaderRoleId: candidate.team.missionLeaderRoleId,

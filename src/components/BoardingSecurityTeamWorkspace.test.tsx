@@ -69,11 +69,20 @@ beforeEach(() => {
   installGm();
 });
 
+// The region renders at once, while the server read is still loading; the
+// counters appear only when the reply lands. Wait for the loaded totals before
+// asserting on them, so a slow reply under load cannot race the assertions.
+async function findLoadedRegion() {
+  const region = await screen.findByRole('region', { name: 'Security team locations' });
+  await screen.findByLabelText('Security-team location totals');
+  return region;
+}
+
 describe('read-only boarding-security location workspace', () => {
   it('shows server counters, docked and undocked shuttle locations, and no combat resolution', async () => {
     renderWorkspace();
 
-    const region = await screen.findByRole('region', { name: 'Security team locations' });
+    const region = await findLoadedRegion();
     expect(region).toHaveTextContent('5');
     expect(region).toHaveTextContent('2');
     expect(region).toHaveTextContent('7');
@@ -89,7 +98,7 @@ describe('read-only boarding-security location workspace', () => {
 
   it('refreshes an authoritative snapshot on demand', async () => {
     renderWorkspace();
-    await screen.findByRole('region', { name: 'Security team locations' });
+    await findLoadedRegion();
 
     fireEvent.click(screen.getByRole('button', { name: /refresh locations/i }));
     await waitFor(() => expect(transport.calls).toHaveLength(2));
@@ -101,7 +110,7 @@ describe('read-only boarding-security location workspace', () => {
   it('clears old location counts and reloads after shared resource or docking authority changes', async () => {
     let resolveNext: ((value: typeof projection) => void) | undefined;
     renderWorkspace();
-    const region = await screen.findByRole('region', { name: 'Security team locations' });
+    const region = await findLoadedRegion();
     expect(region).toHaveTextContent('7');
     transport.handle(() => new Promise((resolve) => { resolveNext = resolve; }));
 

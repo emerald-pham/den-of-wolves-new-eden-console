@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import type { WolfBoardingDefenceChoiceView } from '@/types/game';
@@ -57,4 +57,30 @@ it('shows the attack deadline as a clock time', () => {
   expect(deadline?.dateTime).toBe('2026-10-03T12:10:00.000Z');
   expect(deadline?.textContent).toMatch(/^\d{1,2}[:.]\d{2}[:.]00(\s?[AaPp]\.?\s?[Mm]\.?)?$/u);
   expect(container.textContent).not.toMatch(/2026-10-03T12:10/);
+});
+
+// #617 attack-status follow-up 1: the deadline also says how long is left, ticking without a
+// live announcement, and claims no outcome once it passes.
+it('shows the time left beside the attack deadline and counts it down', () => {
+  vi.useFakeTimers({ now: new Date('2026-10-03T12:07:30.000Z') });
+  try {
+    const view = render(<WolfBoardingDefencePanelView view={pending} onChoose={vi.fn()}
+      serverTime="2026-10-03T12:07:00.000Z" />);
+    const line = view.container.querySelector('time')!.closest('p')!;
+    expect(line).toHaveTextContent(/^Attack deadline .+ \/\/ 2 min left$/);
+    expect(line.closest('[aria-live]')).toBeNull();
+    act(() => { vi.advanceTimersByTime(150_000); });
+    expect(line).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('counts from the server reference when this device clock runs behind it', () => {
+  vi.useFakeTimers({ now: new Date('2026-10-03T12:07:30.000Z') });
+  try {
+    const { container } = render(<WolfBoardingDefencePanelView view={pending} onChoose={vi.fn()}
+      serverTime="2026-10-03T12:09:10.000Z" />);
+    expect(container.querySelector('time')!.closest('p')).toHaveTextContent(/\/\/ under a minute left$/);
+  } finally { vi.useRealTimers(); }
 });

@@ -613,3 +613,49 @@ test('a scheduler reached within three factories is printed as not analysed even
     [{ declaration: 'sweepSessions', file: 'functions/src/index.ts' }]);
   assert.match(result.notAnalysedWrites[0].reason, /scheduler or trigger/);
 });
+
+// Native runners outside `test-*.emulator.mjs` (#657): the HTTP runners and the
+// entry scripts built on the shared emulator session factory, which drive the
+// same callables (the factory clears the cycle 1 briefing by default).
+const factorySources = {
+  'scripts/pc07-authenticated-session.mjs': [
+    'export async function createPc07AuthenticatedSession(name, count, { clearBriefing = true } = {}) {',
+    "  if (clearBriefing) await call('clearTurnAdvanceInterstitial', {});",
+    '}',
+  ].join('\n'),
+  'scripts/pc09-omega-proof.mjs': [
+    "import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';",
+    "await createPc07AuthenticatedSession('omega');",
+  ].join('\n'),
+  'scripts/pc09-omega-proof.test.mjs': "import { omega } from './pc09-omega-proof.mjs';\n",
+  'scripts/omega-driver.mjs': "import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';\nexport const drive = () => createPc07AuthenticatedSession('drive');\n",
+  'scripts/omega-render.mjs': "import { drive } from './omega-driver.mjs';\nawait drive();\n",
+  'scripts/test-zeta-http.mjs': "await call('joinSession', {});\n",
+  'scripts/unrelated-tool.mjs': "await call('clearTurnAdvanceInterstitial', {});\n",
+};
+
+test('an HTTP runner (scripts/test-*-http.mjs) that calls a changed callable is listed', () => {
+  const result = affectedRunners({ callables: ['joinSession'], sources: factorySources });
+  assert.deepEqual(result, [{ runner: 'scripts/test-zeta-http.mjs', reasons: ['calls joinSession'] }]);
+});
+
+test('an entry script built on createPc07AuthenticatedSession is a runner, but the factory, a helper another script imports, a unit test and an unrelated tool are not', () => {
+  const result = affectedRunners({ callables: ['clearTurnAdvanceInterstitial'], sources: factorySources });
+  assert.deepEqual(result.map(({ runner }) => runner), ['scripts/omega-render.mjs', 'scripts/pc09-omega-proof.mjs']);
+});
+
+test('a change to clearTurnAdvanceInterstitial lists the runners outside test-*.emulator.mjs that reach it', async () => {
+  const diff = await editInside('functions/src/index.ts', /^export const clearTurnAdvanceInterstitial\b/);
+  const result = await analyseChange({ root, diff, readOld: readCurrent });
+  assert.ok(result.callables.includes('clearTurnAdvanceInterstitial'));
+  const listed = new Set(result.runners.map(({ runner }) => runner));
+  for (const runner of [
+    'scripts/test-pc07-navigation-http.mjs',
+    'scripts/test-pc08-union-shuttle-proof.mjs',
+    'scripts/pc09-p-station-producer-auth-proof.mjs',
+    'scripts/test-pc07-normal-ui.mjs',
+    'scripts/test-pc09-wolf-agent-detector-http.mjs',
+    'scripts/test-pc09-composed-attack-http.mjs',
+  ]) assert.ok(listed.has(runner), `${runner} is listed: ${JSON.stringify([...listed])}`);
+  assert.ok(!listed.has('scripts/pc07-authenticated-session.mjs'), 'the factory module is not a runner');
+});

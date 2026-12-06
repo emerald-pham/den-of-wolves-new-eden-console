@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { act, cleanup, render as renderBase, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
@@ -322,7 +322,8 @@ it('shows a Press holder card with its private partner pointer when present', ()
   const panel = screen.getByRole('region', { name: /private loyalty card/i });
   expect(panel).toHaveTextContent('Fleet Loyalist');
   expect(panel).toHaveTextContent('Suspicion // 5');
-  expect(panel).toHaveTextContent('Partner assignment // press-partner-uid');
+  expect(panel).toHaveTextContent('Partner assignment // another crew member');
+  expect(panel).not.toHaveTextContent('press-partner-uid');
 });
 
 it('lets the Android holder voluntarily disclose proof and records the committed state', async () => {
@@ -462,11 +463,35 @@ it('shows facilitator-authored Wolf Cult intelligence only on the entitled Cult 
   expect(panel).toHaveTextContent(/Wolf Cult intelligence/);
   expect(panel).toHaveTextContent('Active Wolf fortress // 4454');
   expect(panel).toHaveTextContent('Abandoned supplies // 1964');
-  expect(panel).toHaveTextContent('Other Wolf agent // u3');
+  expect(panel).toHaveTextContent('Other Wolf agent // ask a facilitator to send your Wolf intel again');
+  expect(panel).not.toHaveTextContent('u3');
   expect(panel).toHaveTextContent('Code word // NIGHTFALL');
 
   act(() => useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 }));
   expect(screen.getByRole('region', { name: /private loyalty card/i })).not.toHaveTextContent(/Wolf Cult intelligence/);
+});
+
+// #645: the Cult leader's card names the other Wolf agent as a person, never by an account id.
+it.each([
+  ['a name and role', { agentDisplayName: 'Bea', agentRoleId: 'icebreaker-miner' }, 'Bea (Icebreaker Miner)'],
+  ['a replacement role', { agentDisplayName: 'Bea', agentRoleId: 'doctor' }, 'Bea (Quellon Doctor)'],
+  ['a role only', { agentDisplayName: null, agentRoleId: 'icebreaker-miner' }, 'Icebreaker Miner'],
+  ['a name only', { agentDisplayName: 'Bea', agentRoleId: null }, 'Bea'],
+  ['an older card that names neither', { agentDisplayName: null, agentRoleId: null },
+    'ask a facilitator to send your Wolf intel again'],
+] as const)('names the other Wolf agent on the Cult card from %s', (_label, agent, shown) => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-cult', suspicion: 15 });
+  useSessionStore.getState().setWolfCultIntelligence({
+    sessionId: 's1', recipientUid: 'u2', revision: 1,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964',
+    agentUid: 'agent-uid-7', ...agent, codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+  });
+
+  render(<PrivateLoyaltyPanel />);
+
+  const card = screen.getByRole('region', { name: /wolf cult intelligence/i });
+  expect(within(card).getByText(`Other Wolf agent // ${shown}`, { exact: true })).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent('agent-uid-7');
 });
 
 it('renders no panel before the entitled secret hydrates', () => {
@@ -548,4 +573,32 @@ it('shows a Friend partner by the server-authored role on the private card', () 
   const panel = screen.getByRole('region', { name: /private loyalty card/i });
   expect(panel).toHaveTextContent('Friend trust // partner role // Admiral');
   expect(panel).not.toHaveTextContent('hidden-partner-uid');
+});
+
+// #645 round 3: with no one else to investigate, the agent reads the whole fleet, or their part of it.
+it('says no one else is connected in the whole fleet, or in the agent’s part of it, without saying fleet group', () => {
+  prepareLivePlayer();
+  useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, displayName: 'Agent', fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'intelligence-agent', suspicion: 6 });
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', role: 'player', displayName: 'Agent' }] as never);
+    return vi.fn();
+  });
+  const { unmount } = render(<PrivateLoyaltyPanel />);
+  expect(screen.getByText('No other connected players are available in the whole fleet.')).toBeInTheDocument();
+  unmount();
+  useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2, fleetPartitionRevision: 1,
+    activeVesselIds: ['aegis', 'dione'], memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] } } as never);
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.getByText('No other connected players are available in your part of the fleet.')).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/fleet group/i);
+});
+
+// #645 round 3 (from the Wolf Cult lane): a non-Friend card never shows its partner's account uid.
+it('never shows a partner uid on a non-Friend card', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0, partnerUid: 'Xy7fPartnerUid' });
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.queryByText(/Xy7fPartnerUid/)).not.toBeInTheDocument();
+  expect(screen.getByText('Partner assignment // another crew member')).toBeInTheDocument();
 });

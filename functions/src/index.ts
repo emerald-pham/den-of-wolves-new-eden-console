@@ -138,6 +138,7 @@ import {
   type PressLogEvent,
 } from './pressLogEvent';
 import { isWireSafeEntityId } from './identifiers';
+import { printedVesselName } from './printedVesselNames';
 import { appendPendingTeamAnnouncement, parsePendingTeamAnnouncements, type TeamStartFormalAnnouncement } from './teamAnnouncements';
 import {
   calculateElectionTally, normalizeElectionPolicy, resolveElectionWinner, resolveVicePresidentElection,
@@ -16658,6 +16659,43 @@ function isWolfCultIntelligenceResult(
     result.codeWord.length <= 80 && result.label === 'WOLF INTEL';
 }
 
+/**
+ * How the Wolf Cult card names the other Wolf agent (#645, assumption 645-WC-A1): the display
+ * name and current role the server holds for them at delivery. A malformed value is written as
+ * null, never replaced by the uid, so the card never shows an account id.
+ */
+function wolfCultAgentPerson(player: DocumentSnapshot | undefined): { displayName: string | null; roleId: string | null } {
+  const rawName = player?.get('displayName');
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  const roleId = ['replacementRoleId', 'assignedRoleId']
+    .map((field) => player?.get(field))
+    .find((value): value is string => isWireSafeEntityId(value));
+  return { displayName: name.length > 0 && name.length <= 40 ? name : null, roleId: roleId ?? null };
+}
+
+/**
+ * #645 round 2 (645-WC-A1): the Cult card names the other Wolf agent by role, so a transaction that moves
+ * players' roles reads the card with its other reads and, when the card names one of the moved players,
+ * returns the role it must now show (null when they hold none). Only the holder's card is rewritten,
+ * keeping its revision; the facilitator projection, which carries no role, is left alone.
+ */
+async function readWolfCultCardRoleMove(
+  tx: Transaction,
+  sessionId: string,
+  roleMoves: ReadonlyMap<string, string | null>,
+): Promise<Readonly<{ ref: DocumentReference; agentRoleId: string | null }> | null> {
+  const current = await tx.get(db.doc(`sessions/${sessionId}/wolfCultIntelligence/current`));
+  const agentUid = current.get('agentUid');
+  const recipientUid = current.get('recipientUid');
+  if (!current.exists || current.get('type') !== 'wolf-cult-intelligences' ||
+      typeof agentUid !== 'string' || !roleMoves.has(agentUid) || !isWireSafeEntityId(recipientUid)) return null;
+  const ref = db.doc(`sessions/${sessionId}/wolfCultIntelligence/${recipientUid}`);
+  const card = await tx.get(ref);
+  if (!card.exists || card.get('type') !== 'wolf-cult-intelligence' || card.get('agentUid') !== agentUid ||
+      card.get('recipientUid') !== recipientUid) return null;
+  return { ref, agentRoleId: roleMoves.get(agentUid) ?? null };
+}
+
 /** The uids of the session's active facilitators, who see facilitator-only projections. */
 function activeFacilitatorUids(players: readonly DocumentSnapshot[]): string[] {
   return players.filter((player) => playerRecordMeetsWithTruthyKick(['active-player', 'gm-role'], player, new Date())).map((player) => player.id);
@@ -16771,6 +16809,7 @@ export const deliverWolfCultIntelligence = onCall<{
     const writes = recordCommandWrites();
     const recipientUid = cultHolders[0]!.uid;
     const agentUid = wolfAgents[0]!.uid;
+    const agentPerson = wolfCultAgentPerson(players.docs.find((player) => player.id === agentUid));
     const revision = currentRevision + 1;
     const result: WolfCultIntelligenceResult = {
       status: 'committed',
@@ -16796,6 +16835,9 @@ export const deliverWolfCultIntelligence = onCall<{
       fortressCoordinate: intelligence.fortressCoordinate,
       suppliesCoordinate: intelligence.suppliesCoordinate,
       agentUid,
+      // #645: the card names the agent as a person, as recorded at delivery (assumption 645-WC-A1).
+      agentDisplayName: agentPerson.displayName,
+      agentRoleId: agentPerson.roleId,
       codeWord: intelligence.codeWord,
       label: 'WOLF INTEL',
       updatedAt: FieldValue.serverTimestamp(),
@@ -19787,9 +19829,15 @@ export const relayPdfColonelNews = onCall(async request => {
             sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
           }), session);
         }
+        // #672: the facilitator's record names the sending part by its ships as they stood now, so a
+        // later regroup cannot rename an old relay. Facilitator-only, like the rest of this record.
+        const inPlay = activeVesselIdsForSession(session);
+        const partShipIds = group.vesselIds.filter(shipId => inPlay.includes(shipId));
         writes.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
           actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
-          handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
+          handedToPress: data.handToPress, partShipIds,
+          wholeFleet: inPlay.length > 0 && inPlay.every(shipId => partShipIds.includes(shipId)),
+          createdAt: FieldValue.serverTimestamp() });
         const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
           handedToPress: data.handToPress };
         return { kind: 'commit', reply: result, writes: writes.writes };
@@ -20332,7 +20380,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
         const currentNotes = storedGroupNotes(await tx.get(notesRef), plan.target.groupId);
         if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
         const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
-          text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
+          text: `Scout taxi from ${printedVesselName(plan.anchorShipId)}: ${plan.text}`, sentAt: new Date().toISOString() };
         return {
           kind: 'commit',
           reply: { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId,
@@ -44374,6 +44422,8 @@ export const resolveShipMutiny = onCall<{
           ? db.doc(`sessions/${data.sessionId}/seats/${storedSeatId}`)
           : undefined;
         const newSeat = newSeatRef ? await tx.get(newSeatRef) : undefined;
+        const cultCardMove = await readWolfCultCardRoleMove(tx, data.sessionId,
+          new Map([[oldCaptain.id, null], [newCaptain.id, replacementRoleId]]));
         const eligibilityRevision = replacementRevision(eligibility);
         // The module has compared the eligibility revision with the request's.
         if (!eligibility.exists || eligibility.get('eligible') !== true ||
@@ -44433,6 +44483,7 @@ export const resolveShipMutiny = onCall<{
         if (newSeatRef) {
           writes.update(newSeatRef, { status: 'open', holderUid: null, claimedAt: null });
         }
+        if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
         writes.delete(db.doc(`sessions/${data.sessionId}/roleBriefs/${oldCaptain.id}`));
         writes.delete(playerDiscoveryProjectionRef(data.sessionId, oldCaptain.id));
         writes.delete(playerDiscoveryProjectionRef(data.sessionId, newCaptain.id));
@@ -44676,6 +44727,8 @@ export const resolveShipMutiny = onCall<{
       const friendRefs = [...new Set(friendUids.filter((friendUid): friendUid is string => friendUid !== null))]
         .map(friendUid => db.doc(`sessions/${data.sessionId}/secrets/loyalty-${friendUid}`));
       const friendSecrets = await Promise.all(friendRefs.map(ref => tx.get(ref)));
+      const cultCardMove = await readWolfCultCardRoleMove(tx, data.sessionId,
+        new Map([[oldCaptain.id, priorRoleId], [newCaptain.id, captainRoleId]]));
       const friendUpdates = new Map<string, Record<string, unknown>>();
       for (const [holder, holderRoleId, holderSecret, partnerUid] of [
         [oldCaptain, captainRoleId, oldSecret, friendUids[0]],
@@ -44757,6 +44810,7 @@ export const resolveShipMutiny = onCall<{
       for (const [friendUid, payload] of friendUpdates) {
         writes.update(db.doc(`sessions/${data.sessionId}/secrets/loyalty-${friendUid}`), { payload });
       }
+      if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
       if (oldWolf !== newWolf) {
         const nextWolfRoles = (wolfRoleIds as string[]).filter(roleId =>
           roleId !== captainRoleId && roleId !== priorRoleId);

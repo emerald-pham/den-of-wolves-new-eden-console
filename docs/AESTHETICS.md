@@ -1202,12 +1202,30 @@ mission start) draws its own arrow and wraps at spaces, as the election selects
 do. A full-width uppercase action on a phone gives up inline padding before
 font size: the replacement panel's 1rem actions take 0.5rem padding at 720px
 and below, so ELIGIBILITY and REPLACEMENT stay whole on a 320px phone at both
-default and enlarged text. Fleet-group notes, outside that panel, stop at 6vw on phones. The Deep
+default and enlarged text. Fleet-group notes, outside that panel, stop at 6vw on phones, and the fleet group heading, which names a part by its ships, at 8.5vw; the facilitator's starmap part headings stop at 6vw, so an 11-character word such as ICEBREAKER, stays whole. The Deep
 Nebula panel gives its side insets to its text when the identity panel is
 narrower than 14rem. Loss and escape readouts are amber 0.75rem labels over cyan
 values at the lede's 0.8rem, never larger than the paragraph that explains them.
 The expanded DRADIS moves its orientation label below Close DRADIS under 20rem,
 which also covers a 320px phone at default text.
+In short landscape its orientation compass also stops at its default-text size,
+so it never covers the galactic coordinates above it.
+A console workspace header takes one column wherever its workspace is narrower
+than 35rem, at any screen width, and the ship role list's panel takes one column
+wherever its two columns' minimums, gap and padding no longer fit (the page is
+an inline-size container); its title stops growing where its longest word still
+ends before the role cards. The replacement station's page and panel gutters
+stop at their default-text size on phones, as the escape screen's do, and a
+console section heading (ASSIGNED SHUTTLECRAFT) stops at 8vw. A ship-system
+card's sentence stops at 6.5vw, so a word keeps its full stop on its line, and
+the role brief's title stops at 12vw, so its longest word never widens the brief
+past a phone screen. In short landscape the starmap instrument strip's readings
+stop at 2vw, so its three columns keep whole words. A sentence a
+player must read, such as where a passenger stands, is never set in a 0.56rem
+caption: it takes the 0.78rem away-notice size. On phones the header's rank
+badge wraps instead of running off the left edge. In short landscape, wherever
+the header scrolls away, a Back control drops the header's scroll margin, so
+keyboard focus shows it whole below the pinned ticker.
 The endgame debrief applies the same rule to its dialog gutters, its route and
 survivor-ledger insets, and Continue's padding and cover bands, so its words and
 survivor counts stay whole on a 320px phone and a short landscape phone keeps at
@@ -1225,7 +1243,9 @@ a `jump-drive` inline-size container measured in rem: when enlarged text no
 longer fits, its stage labels stack in place along the rail, its status readouts
 take one column and its title takes its own line. When a narrow phone cannot
 hold four 44px digit steppers in a row, they wrap two by two. The ration table
-keeps whole header words and scrolls inside its own frame. Select placeholders
+keeps whole header words and scrolls inside its own frame; where it scrolls, the
+frame is a named region with a Tab stop, so the keyboard reaches and scrolls it in
+Safari too. Select placeholders
 stay short (`Choose ship`, `Choose player`) so a closed select shows the whole
 choice. Where a value still cannot fit at enlarged text, its existing readout
 carries it: the ration table for ration levels, and for refuelling a readout

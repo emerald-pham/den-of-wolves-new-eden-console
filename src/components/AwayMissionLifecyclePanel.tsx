@@ -1,6 +1,9 @@
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import './AwayMissionLifecyclePanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { fleetGroupReaderName } from '@/lib/fleetPartName';
+import { personName, vesselName } from '@/lib/personName';
+import { useSessionStore } from '@/store/useSessionStore';
 
 interface PublicOpportunity {
   readonly id: string;
@@ -109,6 +112,19 @@ export default function AwayMissionLifecyclePanel({
   children,
 }: AwayMissionLifecyclePanelProps) {
   const id = useId();
+  // #645: the mission's part of the fleet, named for this reader and never by its group id.
+  const session = useSessionStore((state) => state.session);
+  const readerGroupId = useSessionStore((state) => state.me?.fleetGroupId);
+  const partName = fleetGroupReaderName(publicState.groupId, session, { isGm, fleetGroupId: readerGroupId });
+  // #645 F2: people by the seat they hold (a member reads the seats of their own part), never by uid.
+  const seats = useSessionStore((state) => state.seats);
+  const nameOf = (uid: string, fallback?: string) => personName(uid, { readerUid: isGm ? null : actorUid, seats, fallback });
+  // A participant the reader cannot name still reads apart from the others, so a choice stays possible.
+  const participantName = (uid: string) => nameOf(uid,
+    `Crew member ${publicState.requestCounts.findIndex(({ participantUid }) => participantUid === uid) + 1}`);
+  const missionTitle = `Away mission // system ${publicState.siteCode}`;
+  const leaderLine = !isGm && publicState.missionLeaderUid === actorUid
+    ? 'You are the Mission Leader' : `Mission Leader // ${nameOf(publicState.missionLeaderUid)}`;
   const [extraCount, setExtraCount] = useState(1);
   const [recipientUid, setRecipientUid] = useState('');
   const [distributionOpportunity, setDistributionOpportunity] = useState('');
@@ -167,14 +183,14 @@ export default function AwayMissionLifecyclePanel({
     (publicState.phase === 'assignment-ready' || publicState.phase === 'assigning');
 
   return (
-    <section className="away-mission-lifecycle cic-frame" aria-label={`Away mission // ${publicState.missionId}`}>
+    <section className="away-mission-lifecycle cic-frame" aria-label={missionTitle}>
 
 
       <header className="away-mission-lifecycle__header">
         <div>
-          <h2 className="gm-console__section-title">Away mission // {publicState.missionId}</h2>
+          <h2 className="gm-console__section-title">{missionTitle}</h2>
           <p className="gm-console__hint">
-            Fleet group {publicState.groupId} // mission leader {publicState.missionLeaderUid} // system {publicState.siteCode}
+            {partName} // {leaderLine}
             {publicState.overrun ? ' // continuing after Team Phase' : ''}
           </p>
         </div>
@@ -365,7 +381,7 @@ export default function AwayMissionLifecyclePanel({
           <h3>Private requests // counts only</h3>
           <ul>
             {requestOptions.map(({ participantUid, count }) => (
-              <li key={participantUid}>{participantUid} // requested {count} extra card{count === 1 ? '' : 's'}</li>
+              <li key={participantUid}>{participantName(participantUid)} // requested {count} extra card{count === 1 ? '' : 's'}</li>
             ))}
           </ul>
           {publicState.phase === 'awaiting-card-selection' && (
@@ -374,7 +390,7 @@ export default function AwayMissionLifecyclePanel({
                 Participant for extra card
                 <select value={recipientUid} onChange={(event) => setRecipientUid(event.target.value)}>
                   <option value="">Choose participant</option>
-                  {requestOptions.map(({ participantUid }) => <option key={participantUid} value={participantUid}>{participantUid}</option>)}
+                  {requestOptions.map(({ participantUid }) => <option key={participantUid} value={participantUid}>{participantName(participantUid)}</option>)}
                 </select>
               </label>
               <label>
@@ -411,12 +427,12 @@ export default function AwayMissionLifecyclePanel({
 
       {publicState.status === 'resolved' && isMissionLeader && legalDropOffIds.length > 0 && (
         <section aria-label="Mission reward custody">
-          <p className="gm-console__status">Mission Leader custody // {publicState.custody.holderUid}</p>
+          <p className="gm-console__status">Mission Leader custody // held by {nameOf(publicState.custody.holderUid)}</p>
           <div className="away-mission-lifecycle__actions">
             <label>
               Ship for reward drop-off
               <select value={chosenDropOffShipId} onChange={(event) => setDropOffShipId(event.target.value)}>
-                {legalDropOffIds.map((shipId) => <option key={shipId} value={shipId}>{shipId.toUpperCase()}</option>)}
+                {legalDropOffIds.map((shipId) => <option key={shipId} value={shipId}>{vesselName(shipId)}</option>)}
               </select>
             </label>
             <button type="button" aria-label="Drop mission rewards at selected ship" disabled={busy || !chosenDropOffShipId}
@@ -436,7 +452,7 @@ export default function AwayMissionLifecyclePanel({
             <label>
               Ship in play for the rewards
               <select value={chosenFacilitatorShipId} onChange={(event) => setFacilitatorShipId(event.target.value)}>
-                {facilitatorShipIds.map((shipId) => <option key={shipId} value={shipId}>{shipId.toUpperCase()}</option>)}
+                {facilitatorShipIds.map((shipId) => <option key={shipId} value={shipId}>{vesselName(shipId)}</option>)}
               </select>
             </label>
             <button type="button" disabled={busy || !chosenFacilitatorShipId}
@@ -449,7 +465,7 @@ export default function AwayMissionLifecyclePanel({
 
       {publicState.status === 'complete' && publicState.custody.shipId && (
         <p className="gm-console__status" role="status" aria-label="Mission reward delivery">
-          Mission rewards delivered to {publicState.custody.shipId.toUpperCase()} // custody complete
+          Mission rewards delivered to {vesselName(publicState.custody.shipId)} // custody complete
         </p>
       )}
       {children}

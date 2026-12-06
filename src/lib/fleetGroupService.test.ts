@@ -117,3 +117,47 @@ it('shows normalised copy instead of the server text when group notes cannot be 
   await expect(createCurrentFleetGroupActions(transport).read())
     .rejects.toThrow('This command is not available to the current station.');
 });
+
+// #645 F3: the note controls' own guard messages reach a member, so they never say "fleet group".
+it('asks a member to wait or refresh without saying fleet group', async () => {
+  context = { ...context, groupId: 'fleet-1', live: false };
+  const transport = vi.fn();
+  const waiting = createFleetGroupActions(() => context, transport, () => 'request-1');
+  await expect(waiting.read()).rejects.toThrow('Wait for the live server session and your current place in the fleet.');
+
+  context = { ...context, groupId: 'fleet-1', live: true };
+  let finish!: (value: unknown) => void;
+  const pending = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const moved = createFleetGroupActions(() => context, pending, () => 'request-2');
+  const read = moved.read();
+  context = { ...context, groupId: 'fleet-2' };
+  finish({ groupId: 'fleet-1', messages: [] });
+  await expect(read).rejects.toThrow('Your place in the fleet or your station changed. Refresh to continue.');
+  expect(transport).not.toHaveBeenCalled();
+});
+
+// #645 round 3: the facilitator reads facilitator wording ("fleet group"), and a member never does.
+it('asks the facilitator to wait or refresh in facilitator wording', async () => {
+  context = { ...context, groupId: 'fleet-1', live: false, role: 'gm' } as typeof context;
+  const waiting = createFleetGroupActions(() => context, vi.fn(), () => 'request-1');
+  await expect(waiting.read()).rejects.toThrow('Wait for the live server session and the current fleet group.');
+
+  context = { ...context, groupId: 'fleet-1', live: true, role: 'gm' } as typeof context;
+  let finish!: (value: unknown) => void;
+  const moved = createFleetGroupActions(() => context, vi.fn(() => new Promise(resolve => { finish = resolve; })), () => 'request-2');
+  const read = moved.read();
+  context = { ...context, groupId: 'fleet-2' };
+  finish({ groupId: 'fleet-1', messages: [] });
+  await expect(read).rejects.toThrow('The fleet group or facilitator console changed. Refresh the current fleet group.');
+  context = { ...context, role: undefined } as typeof context;
+});
+
+it('never tells a member about another fleet group when their plot or notes go astray', async () => {
+  context = { ...context, groupId: 'fleet-1', live: true, navigationRevision: 4, fleetPartitionRevision: 1,
+    role: undefined } as typeof context;
+  const misdirected = createFleetGroupActions(() => context, vi.fn().mockResolvedValue({ groupId: 'fleet-2',
+    navigationRevision: 4, fleetPartitionRevision: 1, sampledAt: '2026-10-03T14:00:00.000Z',
+    ships: [{ shipId: 'aegis', fleetGroupId: 'fleet-2', coordinate: '0000' }], dockedShuttles: [], transits: [] }), () => 'request-3');
+  await expect(misdirected.readNavigation()).rejects.toThrow('The server returned another part of the fleet. Refresh before using the plot.');
+  await expect(misdirected.readNavigation('aegis')).rejects.toThrow('Players cannot choose another part of the fleet.');
+});

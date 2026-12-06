@@ -172,7 +172,7 @@ function setConnection(connection: 'live' | 'offline'): void {
 
 async function openColonelMission(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
   await user.click(screen.getByRole('link', { name: 'Open private brief' }));
-  return screen.findByRole('region', { name: 'Away mission // mission-pdf' });
+  return screen.findByRole('region', { name: 'Away mission // system L' });
 }
 
 function expectResolvedResult(mission: HTMLElement): void {
@@ -219,7 +219,7 @@ it('retries an interrupted Colonel assignment with the identical request and kee
     placements: [{ cardId: '10♦', opportunityId: 'L-1' }, { cardId: 'A♥', opportunityId: 'L-2' }],
   });
   expect(missionFeed.call.mock.calls[1]?.[0]).toEqual(missionFeed.call.mock.calls[0]?.[0]);
-  await waitFor(() => expectResolvedResult(screen.getByRole('region', { name: 'Away mission // mission-pdf' })));
+  await waitFor(() => expectResolvedResult(screen.getByRole('region', { name: 'Away mission // system L' })));
 
   cleanup();
   const route = await reloadAt('/brief');
@@ -251,6 +251,6 @@ it('shows the Colonel the server-committed result after a reconnect instead of s
   setConnection('live');
   act(() => missionFeed.publish(missionReady(resolvedPublic, resolvedHand)));
 
-  await waitFor(() => expectResolvedResult(screen.getByRole('region', { name: 'Away mission // mission-pdf' })));
+  await waitFor(() => expectResolvedResult(screen.getByRole('region', { name: 'Away mission // system L' })));
   expect(missionFeed.call).toHaveBeenCalledTimes(1);
 });

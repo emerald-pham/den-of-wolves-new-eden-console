@@ -4,6 +4,7 @@ import { VULCAN_ADDITIONAL_LABOUR_CONSOLES, VULCAN_LABOUR_TARGETS } from '@/data
 import { vulcanLabourAction } from '@/lib/vulcanLabourService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
+import { vesselName } from '@/lib/personName';
 
 /** Player-facing Vulcan action surface. The callable remains the authority. */
 export default function VulcanAdditionalLabourPanel() {
@@ -79,7 +80,7 @@ export default function VulcanAdditionalLabourPanel() {
     <section className="role-brief__rules vulcan-labour-panel" aria-labelledby="vulcan-labour-title">
       <h2 id="vulcan-labour-title">Additional Labour</h2>
       <p>During Coordination, spend one charged console to charge one permitted console on another active ship.</p>
-      <p role="status">Remaining uses this cycle: {sourceCharges.length} // {sourceState?.hostShipId ? `docked with ${sourceState.hostShipId}` : 'dock the Vulcan first'}</p>
+      <p role="status">Remaining uses this cycle: {sourceCharges.length} // {sourceState?.hostShipId ? `docked with ${vesselName(sourceState.hostShipId)}` : 'dock the Vulcan first'}</p>
       {!sourceState && <p role="status">Vulcan state is unavailable. Reconnect to the session.</p>}
       {sourceState && sourceState.cycle.step !== 5 && <p role="status">Finish Vulcan maintenance before using Additional Labour.</p>}
       {sourceState && sourceState.cycle.step === 5 && sourceState.cycle.turn !== session.currentTurn && <p role="status">The charged consoles belong to another cycle.</p>}

@@ -57,6 +57,7 @@ import type {
   PrivateLoyalty,
   ReplacementEligibilityProjection,
   RoleBrief,
+  RoleId,
   RoleOwnedCraftRecord,
   Seat,
   SessionSetup,
@@ -393,8 +394,24 @@ function wolfCultIntelligence(
     fortressCoordinate: raw.fortressCoordinate,
     suppliesCoordinate: raw.suppliesCoordinate,
     agentUid,
+    ...wolfCultAgentPerson(raw),
     codeWord: raw.codeWord,
     label: 'WOLF INTEL',
+  };
+}
+
+/**
+ * #645: the other Wolf agent as the server named them on the Cult card. A missing (older card),
+ * malformed or overlong name, or a role the app does not know, reads as null, never as the uid.
+ */
+function wolfCultAgentPerson(raw: Record<string, unknown>): {
+  agentDisplayName: string | null; agentRoleId: RoleId | null;
+} {
+  const name = typeof raw.agentDisplayName === 'string' ? raw.agentDisplayName.trim() : '';
+  const roleId = parseEntityId('role', raw.agentRoleId);
+  return {
+    agentDisplayName: name.length > 0 && name.length <= 40 ? name : null,
+    agentRoleId: roleId && (findConsoleRole(roleId) || replacementRoleFor(roleId)) ? roleId : null,
   };
 }
 
@@ -5439,6 +5456,22 @@ export interface PdfNewsRelayAudit {
   readonly text: string;
   readonly handedToPress: boolean;
   readonly createdAt: string;
+  /**
+   * #672: the sending part's ships as they stood when the relay was sent, and whether that part
+   * held every ship in play then. Absent on records written before the server stored them.
+   */
+  readonly partShipIds?: readonly string[];
+  readonly wholeFleet?: boolean;
+}
+
+/** The stored sending part, both fields or neither; undefined when the pair is malformed. */
+function pdfNewsRelayPart(raw: Record<string, unknown>):
+  Pick<PdfNewsRelayAudit, 'partShipIds' | 'wholeFleet'> | undefined {
+  if (raw.partShipIds === undefined && raw.wholeFleet === undefined) return {};
+  const ships = raw.partShipIds;
+  if (!Array.isArray(ships) || ships.length > 32 || !ships.every(isWireSafeEntityId) ||
+      new Set(ships).size !== ships.length || typeof raw.wholeFleet !== 'boolean') return undefined;
+  return { partShipIds: [...ships], wholeFleet: raw.wholeFleet };
 }
 
 function pdfNewsRelayAudit(value: unknown, sessionId: string, auditId: string): PdfNewsRelayAudit | null {
@@ -5450,8 +5483,10 @@ function pdfNewsRelayAudit(value: unknown, sessionId: string, auditId: string): 
       !Number.isSafeInteger(raw.cycle) || (raw.cycle as number) < 0 ||
       typeof raw.text !== 'string' || !raw.text.trim() || raw.text.length > 240 ||
       typeof raw.handedToPress !== 'boolean' || !createdAt) return null;
+  const part = pdfNewsRelayPart(raw);
+  if (!part) return null;
   return { requestId: auditId, actorRoleId: raw.actorRoleId, groupId: raw.groupId, cycle: raw.cycle as number,
-    text: raw.text, handedToPress: raw.handedToPress, createdAt };
+    text: raw.text, handedToPress: raw.handedToPress, createdAt, ...part };
 }
 
 /** Subscribe to the facilitator-only P.D.F. news relay records, newest first; malformed records are dropped. */

@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { findShip } from '@/data/ships';
 import { activeFleetShipIds, rolesForShip, findConsoleRole } from '@/data/roles';
@@ -49,7 +50,9 @@ export default function ShipRoleSelect() {
             style={{ viewTransitionName: 'shared-ship-flag' }}
           />
           <p className="eyebrow">{session.name} // {ship.name}</p>
-          <h1 className="role-select__title">{ship.name} // Station overview</h1>
+          <h1 className="role-select__title" style={titleStyle(`${ship.name} // Station overview`)}>
+            {ship.name} // Station overview
+          </h1>
           <p className="role-select__lede">
             Overview only // viewing this overview does not enter a station. Choose an open station to enter
             or an occupied station to view read-only.
@@ -96,6 +99,11 @@ export default function ShipRoleSelect() {
       </section>
     </main>
   );
+}
+
+/** The title's longest word, so the stylesheet can stop the title where that word still fits its column. */
+function titleStyle(title: string): CSSProperties & { '--role-select-title-longest-word': number } {
+  return { '--role-select-title-longest-word': Math.max(...title.split(/\s+/).map((word) => word.length)) };
 }
 
 function shipStationStatus(

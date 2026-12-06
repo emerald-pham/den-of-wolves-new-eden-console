@@ -3,6 +3,7 @@ import { findVessel } from '@/data/ships';
 import { fleetPartHeading } from '@/lib/fleetPartName';
 import type { FleetGroupNavigationProjection, FleetGroupNote, FleetTaxiPayload, FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import './FleetGroupWorkspace.css';
+import { vesselName } from '@/lib/personName';
 
 interface TaxiPlayer { readonly uid: string; readonly label: string }
 const EMPTY_OPTIONS = [] as const;
@@ -25,9 +26,11 @@ interface Props {
   readonly canShare?: boolean;
   /**
    * Table parity (A3): a member's part by its ships while the fleet is split, or
-   * null for the whole fleet. Absent for the facilitator, who keeps the group id.
+   * null for the whole fleet. Absent for the facilitator, who reads `groupName`.
    */
   readonly partShipIds?: readonly string[] | null;
+  /** #645: the facilitator's readable name for the group, such as "Part with AEGIS and Dione"; never its id. */
+  readonly groupName?: string;
   readonly onDraft: (text: string) => void; readonly onSend: () => void; readonly onRefresh: () => void;
   readonly onConfirm?: () => void;
   readonly onShare?: (coordinate: string, recipients: 'all' | readonly string[]) => void;
@@ -37,14 +40,14 @@ interface Props {
 function shipLabel(shipId: string): string {
   const vessel = findVessel(shipId);
   const label = vessel && 'shortName' in vessel && typeof vessel.shortName === 'string'
-    ? vessel.shortName : vessel?.name ?? shipId;
+    ? vessel.shortName : vessel?.name ?? vesselName(shipId);
   return label.toUpperCase();
 }
 
-export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy, held = false, notice, navigation = null,
+export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = false, notice, navigation = null,
   positionsWithheld = false,
   scannedCoordinates = EMPTY_OPTIONS, taxiDestinations = EMPTY_OPTIONS, taxiShuttles = EMPTY_OPTIONS,
-  taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, onDraft, onSend, onRefresh,
+  taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, groupName = 'Part of the fleet', onDraft, onSend, onRefresh,
   onConfirm, onShare, onTaxi }: Props) {
   const [coordinate, setCoordinate] = useState('');
   const [recipientShipIds, setRecipientShipIds] = useState<readonly string[]>([]);
@@ -77,9 +80,12 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
     set(items.includes(value) ? items.filter(item => item !== value) : [...items, value]);
 
   const hold = held ? { 'aria-disabled': true } as const : {};
+  // #645 F3: member copy names the part or the whole fleet (lexicon); only the facilitator reads "fleet group".
+  const noteAudience = partShipIds === undefined ? 'this fleet group'
+    : partShipIds === null ? 'the whole fleet' : partShipIds.length > 0 ? 'your part of the fleet' : 'the fleet';
   const command = (action: () => void) => held ? undefined : action;
-  return <section className="fleet-group-workspace" aria-label="Fleet group communication" aria-busy={held || undefined}>
-    <h2>{partShipIds === undefined ? `Fleet group // ${groupId}` : fleetPartHeading(partShipIds ?? undefined)}</h2>
+  return <section className="fleet-group-workspace" aria-label="Fleet communication" aria-busy={held || undefined}>
+    <h2>{partShipIds === undefined ? `Fleet group // ${groupName}` : fleetPartHeading(partShipIds ?? undefined)}</h2>
     <p>Notes and announcements here stay with {partShipIds === undefined ? 'this fleet group'
       : partShipIds ? 'your part of the fleet' : 'the fleet'}. The cycle and phase clock is shared across the session.</p>
     <section aria-label="Ship positions">
@@ -90,17 +96,17 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
           {shipLabel(ship.shipId)} // {ship.coordinate}
         </li>)}</ul>
         {navigation.transits.length > 0 && <ul aria-label="Current group shuttle transits">{navigation.transits.map(transit =>
-          <li key={transit.shuttleId}>{transit.shuttleId.toUpperCase()} in transit // {transit.destinationShipId} // sampled {new Date(transit.sampledAt).toLocaleTimeString()}</li>)}</ul>}
+          <li key={transit.shuttleId}>{shipLabel(transit.shuttleId)} in transit // {shipLabel(transit.destinationShipId)} // sampled {new Date(transit.sampledAt).toLocaleTimeString()}</li>)}</ul>}
       </> : positionsWithheld ? <p role="status">Your role no longer serves a ship, so ship positions are not shown. They return
         when the facilitator gives you a role aboard a ship.</p>
         : <p role="status">Current group positions are unavailable until a fresh server sample arrives.</p>}
     </section>
     <ul aria-label="Current group announcements">{notes.map(note => <li key={note.id}><p>{note.text}</p>
       <small>{note.actorUid === actorUid ? 'You' : 'Group participant'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
-    <label>Note to your fleet group<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
+    <label>Note to {noteAudience}<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
     <div className="fleet-group-workspace__actions">
-      <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send group note</button>
-      <button type="button" disabled={busy} {...hold} onClick={command(onRefresh)}>Refresh group notes</button>
+      <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send note</button>
+      <button type="button" disabled={busy} {...hold} onClick={command(onRefresh)}>Refresh notes</button>
       {onConfirm && <button type="button" disabled={busy} {...hold} onClick={command(onConfirm)}>Confirm separated fleet groups</button>}
     </div>
     {canShare && onShare && <section className="fleet-group-workspace__tool" aria-label="Share scanned system">
@@ -113,7 +119,7 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
       {ships.length > 0 ? <fieldset disabled={busy}>
         <legend>Ships that can receive this system</legend>
         <label><input type="checkbox" checked={allRecipients} onChange={event => setAllRecipients(event.target.checked)} />
-          All ships in {partShipIds === undefined ? groupId : partShipIds ? 'your part of the fleet' : 'the fleet'}</label>
+          All ships in {partShipIds === undefined ? 'this fleet group' : partShipIds ? 'your part of the fleet' : 'the fleet'}</label>
         {!allRecipients && ships.map(ship => <label key={ship.shipId}>
           <input type="checkbox" aria-label={shipLabel(ship.shipId)} checked={recipientShipIds.includes(ship.shipId)}
             onChange={() => toggle(recipientShipIds, ship.shipId, setRecipientShipIds)} />{shipLabel(ship.shipId)}
@@ -127,7 +133,7 @@ export default function FleetGroupPanel({ groupId, actorUid, notes, draft, busy,
       <h3>Scout taxi // one round trip</h3>
       <p>One eligible shuttle attempt can carry up to two connected group members or one or two fuel units. The server checks current range, phase, shuttle authority, fuel, and membership before committing.</p>
       <label>Taxi shuttle<select aria-label="Taxi shuttle" value={shuttleId} disabled={busy} onChange={event => setShuttleId(event.target.value as FleetTaxiShuttleId)}>
-        {taxiShuttles.map(id => <option key={id} value={id}>{id.toUpperCase()}</option>)}
+        {taxiShuttles.map(id => <option key={id} value={id}>{shipLabel(id)}</option>)}
       </select></label>
       <label>Taxi destination ship<select aria-label="Taxi destination ship" value={destinationShipId} disabled={busy || taxiDestinations.length === 0}
         onChange={event => setDestinationShipId(event.target.value)}>

@@ -48,7 +48,7 @@ it('recovers the original Ring passage after reload without offering a new choic
   render(<CandidatePreparationPanel />);
 
   const retry = await screen.findByRole('button', { name: 'Retry original candidate request' });
-  expect(screen.getByRole('button', { name: 'Cross Ring // shepherd // five fuel' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Cross Ring // Shepherd // five fuel' })).toBeDisabled();
   await user.click(retry);
 
   expect(service.execute).toHaveBeenCalledTimes(1);
