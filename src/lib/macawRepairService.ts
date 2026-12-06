@@ -137,7 +137,7 @@ function captureAttemptAuthority(
     expectedCycle: command.expectedCycle,
   };
   if (!currentAuthorityMatches(attempt, true)) {
-    throw new Error('The current Macaw holder, fleet group, dock, or Coordination state is unavailable.');
+    throw new Error('The current Macaw holder, place in the fleet, dock, or Coordination state is unavailable.');
   }
   return attempt;
 }
