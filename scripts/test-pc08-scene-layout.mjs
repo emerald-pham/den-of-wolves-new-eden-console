@@ -117,6 +117,15 @@ test('PC08 real-presenter review is isolated and usable in eight viewport and mo
                   const text = document.createRange(); text.selectNodeContents(tag);
                   const painted = text.getBoundingClientRect();
                   if (painted.width === 0 || painted.height === 0) return [];
+                  // In normal motion, a return the sweep has not yet picked up is
+                  // painted at opacity 0, and the label engine leaves its name out
+                  // of layout until pickup caps it. Skip only text the player cannot
+                  // see now: hidden, or with an effective opacity of exactly 0. A
+                  // faded return keeps a nonzero opacity and is still measured.
+                  if (getComputedStyle(tag).visibility !== 'visible') return [];
+                  let opacity = 1;
+                  for (let node = tag; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+                  if (opacity === 0) return [];
                   const frame = tag.closest('.contact-plot').getBoundingClientRect();
                   return painted.left < frame.left - 1 || painted.right > frame.right + 1 ||
                     painted.top < frame.top - 1 || painted.bottom > frame.bottom + 1
