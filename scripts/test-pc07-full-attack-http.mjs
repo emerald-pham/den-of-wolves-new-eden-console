@@ -8,6 +8,8 @@ import { createWolfAttackDriver } from './wolf-attack-driver.mjs';
 const evidencePath = process.env.PC07_FULL_ATTACK_EVIDENCE_PATH;
 assert.ok(evidencePath, 'An external evidence path is required.');
 const uiDirectory = process.env.PC07_ATTACK_UI_DIR;
+// The row's own Vite, as the shared session fixture reads it.
+const appOrigin = process.env.PC07_LOCAL_GM_ORIGIN ?? 'http://127.0.0.1:5174';
 let browser, commanderPage;
 const browserErrors = [];
 const f = await createPc07AuthenticatedSession('PC07 ordinary complete attack', 18, { keepAlive: true,
@@ -23,7 +25,7 @@ async function normalBrowserCommander(joinCode) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
   commanderPage = await context.newPage();
   commanderPage.on('pageerror', error => browserErrors.push(error.message));
-  await commanderPage.goto('http://127.0.0.1:5174');
+  await commanderPage.goto(appOrigin);
   await commanderPage.getByRole('button', { name: /^REDUCED MOTION/i }).click();
   await commanderPage.getByRole('textbox', { name: 'Session code', exact: true }).fill(joinCode);
   await commanderPage.getByRole('button', { name: 'Join a session', exact: true }).click();
