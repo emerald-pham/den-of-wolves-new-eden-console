@@ -90,3 +90,14 @@ it('closes the VIP Host reroll for crew aboard the AEGIS once Team Time ends (#6
   const reroll = await screen.findByRole('region', { name: 'VIP Host maintenance reroll' });
   expect(within(reroll).getByRole('button', { name: 'Reroll one maintenance die' })).toBeDisabled();
 });
+
+it('says the VIP Host reroll closed with Team Time, not that it waits for the unrest step (#617)', async () => {
+  seat('aegis', 'fleet-1');
+  endTeamTime();
+  renderLane();
+
+  const reroll = await screen.findByRole('region', { name: 'VIP Host maintenance reroll' });
+  expect(within(reroll).getByText(
+    'Team Time ended // The VIP Host reroll is only available during Team Phase. Wait for the next cycle.')).toBeVisible();
+  expect(reroll).not.toHaveTextContent('The reroll is available during this ship’s open unrest step.');
+});
