@@ -12,6 +12,7 @@ import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import { awaitsFleetPlacement } from '@/lib/fleetPart';
 import HeldPressPage from '@/routes/HeldPressPage';
 import { useAwayFromConsoleShip } from '@/lib/aboardShip';
+import { shipRoleName } from '@/lib/inlineRoleName';
 
 function dismantlingConnection(
   connection: 'idle' | 'connecting' | 'live' | 'offline',
@@ -138,7 +139,7 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     : !isGm && captainRole && !isPressShuttle && ownerShipAvailable
     ? {
         to: consoleRoleRoute(captainRole.id),
-        label: `Back to ${findShip(captainRole.shipId)?.name ?? captainRole.shipId} ${captainRole.name} console`,
+        label: `Back to ${shipRoleName(findShip(captainRole.shipId)?.name ?? captainRole.shipId, captainRole.name)} console`,
       }
     : !isGm && !isPressShuttle
     ? { to: '/console', label: 'Back to role selection' }
