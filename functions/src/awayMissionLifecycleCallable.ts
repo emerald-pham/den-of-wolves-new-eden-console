@@ -648,8 +648,9 @@ export function createAwayMissionLifecycleCallables(
         const rolls = committedSecretRolls(record);
 
         // Pointers written before 0.5.77 still hold the thresholds where their
-        // participant can read them. Replace only that exact legacy form with
-        // the redacted projection, in this transaction; a repeat finds none.
+        // participant can read them. Replace only that legacy form (exact apart
+        // from task wording, #681) with the redacted projection, in this
+        // transaction; a repeat finds none.
         const redactions = await legacyPointerRedactions((path) => dependencies.db.doc(path), transaction, sessionId, missionId, p403, record);
         redactions.forEach((write) => write());
 
@@ -742,8 +743,8 @@ export function createAwayMissionLifecycleCallables(
 
 /**
  * Reads one mission's participant pointers and returns a write for each that
- * still holds the exact pre-0.5.77 secret-threshold projection. All reads
- * happen before the caller applies any write.
+ * still holds the pre-0.5.77 secret-threshold projection, exact apart from
+ * task wording (#681). All reads happen before the caller applies any write.
  */
 async function legacyPointerRedactions(
   doc: (path: string) => unknown,
@@ -1135,8 +1136,8 @@ function requireStoredLifecycleRecord(
       fail('failed-precondition', 'A stored participant projection could not be derived safely.');
     }
     // Older secret d6 (K) pointers included the protected thresholds. Accept
-    // only that exact canonical representation; replies still use the
-    // redacted projector.
+    // only that canonical representation, exact apart from task wording
+    // (#681); replies still use the redacted projector.
     const legacyPublic = safeLegacySecretThresholdProjection(record, participant.uid);
     const publicProjectionMatches =
       sameJson(withCurrentTaskWording(pointer.lifecyclePublicState, expectedPublic), expectedPublic) ||
