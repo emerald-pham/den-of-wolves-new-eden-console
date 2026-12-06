@@ -6892,14 +6892,22 @@ for (const engineName of ['chromium', 'webkit']) {
 // #617 (0.5.99): at 200% text on a 320 px phone the private loyalty card ran past the screen. An
 // Intelligence Agent's card on the AEGIS role list scrolled the page 15px in Chromium, from its
 // Intelligence Bureau section (#645 round 3 follow-up), and a Wolf agent's card on /brief scrolled
-// WebKit 3px, from its Wolf action box (#645 Wolf Cult lane follow-up 2). On a 320 px phone with 200%
-// text, each card stays on the phone, the page never scrolls sideways, and the card keeps whole words.
+// WebKit 3px, from its Wolf action box (#645 Wolf Cult lane follow-up 2). The 0.5.98 typography review
+// (S2) found the Wolf Cult card does the same and "Send intelligence" splits, at 390 px in WebKit too.
+// On 320 and 390 px phones with 200% text, each card stays on the phone, the page never scrolls
+// sideways, and the card keeps whole words.
 const LOYALTY_CARD_SCENES = [
   {name: 'intelligence-agent-roles', target: {name: 'loyalty-intelligence-agent', route: '/ships/aegis/roles',
     state: liveSession('admiral'), ready: 'main'}, live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
   section: 'Investigate a player'},
   {name: 'wolf-agent-brief', target: BRIEF_PLAYER, brief: true,
     live: {...BRIEF_PLAYER.live, privateLoyalty: {kind: 'wolf-agent', suspicion: 0}}, section: 'Deploy homing beacon'},
+  // The 0.5.98 typography review (S2): the Wolf Cult card's own Wolf action box does the same.
+  {name: 'wolf-cult-roles', target: {name: 'loyalty-wolf-cult', route: '/ships/aegis/roles', state: liveSession('admiral'),
+    ready: 'main'}, live: {privateLoyalty: {kind: 'wolf-cult', suspicion: 15}, store: [['wolfCultIntelligence',
+    'setWolfCultIntelligence', {sessionId: 'console-text', recipientUid: UID, revision: 1, fortressCoordinate: '4454',
+      suppliesCoordinate: '1964', agentUid: 'p-engineer', agentDisplayName: 'Bea Okafor', agentRoleId: 'shepherd-engineer',
+      codeWord: 'NIGHTFALL', label: 'WOLF INTEL'}]]}, section: 'Deploy homing beacon'},
 ];
 
 async function loyaltyCardProblems(page) {
@@ -6915,20 +6923,25 @@ async function loyaltyCardProblems(page) {
 }
 
 for (const engineName of ['chromium', 'webkit']) {
-  engineTest(engineName, `in ${engineName} on a 320 px phone with 200% text, the Intelligence Agent's and Wolf agent's private cards stay on the phone and keep whole words (#617)`,
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones with 200% text, the Intelligence Agent's, Wolf agent's and Wolf Cult's private cards stay on the phone and keep whole words (#617)`,
     async () => {
       const problems = [];
-      for (const scene of LOYALTY_CARD_SCENES) {
-        const at = `${scene.name} 320px root 32px`;
-        await withConsolePage(scene.target, NARROW_PHONE, async (page) => {
+      for (const scene of LOYALTY_CARD_SCENES) for (const viewport of [NARROW_PHONE, PHONE]) {
+        const at = `${scene.name} ${viewport.width}px root 32px`;
+        await withConsolePage(scene.target, viewport, async (page) => {
           if (scene.brief) await openBrief(page, {live: scene.live});
           else await applyLiveState(page, scene.live);
+          const dialog = page.getByRole('dialog', {name: 'Private result'});
+          if (await dialog.isVisible()) {
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state: 'hidden', timeout: 5_000});
+          }
           const section = page.locator('.private-loyalty-panel__wolf-action', {hasText: scene.section}).first();
           try { await section.waitFor({state: 'visible', timeout: 15_000}); } catch {
             problems.push(`${at}: the card's "${scene.section}" section is not shown`); return;
           }
           await page.locator('.private-loyalty-panel').first().scrollIntoViewIfNeeded();
-          await page.screenshot({path: `${EVIDENCE}/loyalty-card-${scene.name}-${engineName}-320-root32.png`, fullPage: true});
+          await page.screenshot({path: `${EVIDENCE}/loyalty-card-${scene.name}-${engineName}-${viewport.width}-root32.png`, fullPage: true});
           problems.push(...(await loyaltyCardProblems(page)).map((problem) => `${at}: ${problem}`));
         }, {rootFontSize: '32px', engine: engineFor(engineName)});
       }
