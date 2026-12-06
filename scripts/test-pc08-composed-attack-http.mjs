@@ -5,14 +5,28 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
+  spawnScriptAttempt } from './dice-precondition-retry.mjs';
+import { hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC08_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC08_UI_URL;
 assert.ok(evidencePath && uiUrl, 'External evidence and the isolated app URL are required.');
 await mkdir(dirname(evidencePath), { recursive: true });
+// #596: the attack's server dice can destroy the Dione, which takes its Maliades out of the
+// Executive Officer's member view before the member read below. As in the PC09 composed runner
+// (#530), the parent runs the whole proof as fresh child processes, each in a new session, at most
+// eight times; an attempt whose dice destroy the Dione is recorded as "precondition not met", and
+// every claim is asserted only on the attempt that meets it. No attempt meeting it fails the run.
+if (freshProcessAttempt() === null) {
+  await retryInFreshProcesses({ label: 'PC08 composed attack', maxAttempts: 8, directory: dirname(evidencePath),
+    run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
+  process.exit(0);
+}
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const { MAINTENANCE_ORDERS } = require('../functions/lib/maintenanceOrder.js');
 const { SHIP_DAMAGE_DECKS } = require('../functions/lib/shipDamage.js');
@@ -482,9 +496,19 @@ try {
       { headers: { Authorization: `Bearer ${eo.idToken}` } });
     assert.equal(reply.status, 403, 'Ordinary direct reads cannot disclose private authority.');
   }
+  // #596: a destroyed Dione is no claim but the ground the member read stands on, so it is checked
+  // here, after every claim that does not need it, and recorded as a dice miss for a fresh attempt.
+  if (hostDestroyedByAttack(finalSession.shipDamage, 'dione')) {
+    const receipt = finalState.calculationReceipt;
+    throw new DicePreconditionMiss('the attack leaves dione intact (the member read of the Maliades it carries)', {
+      attempt: freshProcessAttempt(), attackId: finalState.attackId,
+      targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
+      fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
+  }
   const member = await command(eo, 'getCurrentMemberSession');
   assert.ok(member.session);
   assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
+  assert.ok(member.session.maliadesState, 'The member reads the surviving Dione\'s Maliades through its operational view.');
   assert.equal(JSON.stringify(member.session.maliadesState).includes('rolls'), false);
   checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
 
@@ -637,6 +661,11 @@ try {
     identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2)}\n`);
   console.log('PC08 ordinary composed source attack and live phone warhead proof passed.');
 } catch (error) {
+  // A dice precondition miss is recorded for the parent, which starts a fresh attempt; it is never a pass.
+  if (await recordDicePreconditionMiss(error)) {
+    console.log(`PC08 composed attack attempt ${freshProcessAttempt()}: ${error.message}`);
+    process.exitCode = 1;
+  } else {
   const state = f ? await attackState() : undefined;
   // #530: the inputs the local DRADIS fix waits for, so a missing readout names its cause.
   const localDradisInputs = await page.evaluate(async storeModuleUrl => {
@@ -652,6 +681,7 @@ try {
     step: state?.currentStep, revision: state?.revision, status: state?.status, resolutionBlocker: state?.resolutionBlocker,
     decisionSummary: state?.decisionSummary, localDradisInputs, observations, browserErrors, sessionStoreModuleUrl }, null, 2)}\n`);
   throw error;
+  }
 } finally {
   const keepCleanupAlive = setInterval(() => {}, 1000);
   try { await browser.close(); if (f) { await f.cleanup(); await f.db.terminate(); } }
