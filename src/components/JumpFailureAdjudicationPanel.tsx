@@ -9,6 +9,7 @@ import {
   type FailedJumpAdjudicationAttempt,
   type FailedJumpSummary,
 } from '@/lib/sessionService';
+import { vesselName } from '@/lib/personName';
 
 interface Props {
   readonly active: boolean;
@@ -164,7 +165,7 @@ export default function JumpFailureAdjudicationPanel({ active }: Props) {
           const isBusy = busyId === failure.requestId;
           return <li key={failure.requestId} className="jump-failure-panel__item">
             <div className="jump-failure-panel__failure">
-              <strong>{failure.shipId.toUpperCase()} // {failureLabel(failure.failureStatus)}</strong>
+              <strong>{vesselName(failure.shipId).toUpperCase()} // {failureLabel(failure.failureStatus)}</strong>
               <span>{failure.origin} → {failure.destination} // cycle {failure.currentTurn}</span>
               {failure.failureStatus === 'fuel-shortage' && <span>
                 {failure.fuelAtFailure} fuel available; {failure.requiredFuel ?? '?'} required
@@ -179,7 +180,7 @@ export default function JumpFailureAdjudicationPanel({ active }: Props) {
             <label className="jump-failure-panel__destination">
               <span>Facilitator consequence</span>
               <select
-                aria-label={`Failed-jump consequence for ${failure.shipId.toUpperCase()}`}
+                aria-label={`Failed-jump consequence for ${vesselName(failure.shipId).toUpperCase()}`}
                 value={selectedConsequence}
                 disabled={checking || busyId !== null || Boolean(captured)}
                 onChange={(event) => {
@@ -195,7 +196,7 @@ export default function JumpFailureAdjudicationPanel({ active }: Props) {
             {needsDestination && <label className="jump-failure-panel__destination">
               <span>Reachable printed destination</span>
               <select
-                aria-label={`Adjudication destination for ${failure.shipId.toUpperCase()}`}
+                aria-label={`Adjudication destination for ${vesselName(failure.shipId).toUpperCase()}`}
                 value={captured?.destination ?? destinations[failure.requestId] ?? ''}
                 disabled={checking || busyId !== null || Boolean(captured)}
                 onChange={(event) => {
@@ -215,8 +216,8 @@ export default function JumpFailureAdjudicationPanel({ active }: Props) {
             >{isBusy
               ? 'Committing…'
               : captured
-                ? `Retry exact adjudication for ${failure.shipId.toUpperCase()}`
-                : `Complete failed jump for ${failure.shipId.toUpperCase()}`}</button>
+                ? `Retry exact adjudication for ${vesselName(failure.shipId).toUpperCase()}`
+                : `Complete failed jump for ${vesselName(failure.shipId).toUpperCase()}`}</button>
           </li>;
         })}
       </ul>}

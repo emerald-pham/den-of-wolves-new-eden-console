@@ -164,7 +164,7 @@ export function captureServiceShuttleRechargeAuthority(
       !control || !maintenance || typeof control.ownerRoleId !== 'string' ||
       typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
       typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new ClientGuardError('The current service-shuttle holder, host, or fleet group is unavailable.');
+    throw new ClientGuardError('The current service-shuttle holder, host, or place in the fleet is unavailable.');
   }
   const binding: ServiceShuttleRechargeAuthorityBinding = {
     sessionId: session.id, uid: me.uid, role: me.role,

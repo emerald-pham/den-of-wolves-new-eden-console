@@ -52,3 +52,21 @@ it('gives the proof runners the printed name the product shows for every vessel'
 it('gives server-written notes the printed name the product shows for every vessel', () => {
   for (const vessel of ALL_VESSEL_DEFINITIONS) expect(printedVesselName(vessel.id)).toBe(vesselName(vessel.id));
 });
+
+// #645 round 3 (from the Wolf Cult lane): a re-roled player reads by the role they hold now, as the
+// server's Wolf Cult card names them (replacement, then assigned).
+it('names a re-roled player by their replacement role, not the role they no longer hold', () => {
+  expect(personName('Xy7fUid', { players: [{ uid: 'Xy7fUid', displayName: 'Alice',
+    assignedRoleId: 'dione-engineer', replacementRoleId: 'vulcan-captain' }] })).toBe('Alice (Vulcan Captain)');
+});
+
+// #645 round 3 (from the Wolf Cult lane): a replacement role names its ship, as a printed role does.
+it('names a replacement role by its ship where it has one', () => {
+  expect(roleTitle('doctor')).toBe('Quellon Doctor');
+  expect(roleTitle('rosal-militia-leader')).toBe('Shepherd Rosal Militia Leader');
+  expect(roleTitle('comms-officer')).toBe('AEGIS Comms Officer');
+  expect(roleTitle('vulcan-captain')).toBe('Vulcan Captain');
+  expect(roleTitle('gorgoneion-captain')).toBe('Gorgoneion Captain');
+  expect(personName('Xy7fUid', { players: [{ uid: 'Xy7fUid', displayName: 'Alice',
+    assignedRoleId: 'dione-engineer', replacementRoleId: 'doctor' }] })).toBe('Alice (Quellon Doctor)');
+});

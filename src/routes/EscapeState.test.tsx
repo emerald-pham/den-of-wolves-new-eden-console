@@ -100,7 +100,7 @@ it('keeps a replacement-role holder on the authoritative flee route', async () =
   });
   renderRoute();
 
-  expect(screen.getByText('vip-host')).toBeVisible();
+  expect(screen.getByText('Dione VIP Host')).toBeVisible();
   await user.click(screen.getByRole('button', { name: /flee destroyed ship/i }));
   expect(fleeDestroyedShip).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/escape recorded/i)).toBeVisible();
@@ -217,4 +217,19 @@ it('names the vessel in the facilitator\'s repair line, not its stored id', () =
   renderRoute();
   expect(screen.getByRole('status', { name: 'Escape record repair' })).toHaveTextContent(
     'The facilitator repaired your escape record in Cycle 2. It is back to your escape from the Refinery 124.');
+});
+
+// #645 round 3: the destroyed ship reads by its printed name, never its id.
+it('names the destroyed ship by its printed name', () => {
+  useSessionStore.getState().setMe({ ...player, escapeState: { ...player.escapeState, shipId: 'refinery-124',
+    destructionEventId: 'damage-destroyed-refinery-124' } });
+  renderRoute();
+  expect(screen.getByText('Destroyed ship').nextElementSibling).toHaveTextContent(/^Refinery 124$/);
+});
+
+// #645 round 3 (found by the rendered check): the escape screen names the reader's role by its ship and
+// printed title, never its role id.
+it('names the reader\'s retained role by its ship and printed title', () => {
+  renderRoute();
+  expect(screen.getByText('Identity').nextElementSibling).toHaveTextContent(/^AEGIS Admiral$/);
 });

@@ -161,3 +161,9 @@ it.each([
 
   await expect(result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
+
+// #645 round 3: a member's refresh guidance names their place in the fleet, never a fleet group.
+it('asks for the service-shuttle holder, host or place in the fleet without saying fleet group', () => {
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: null });
+  expect(holderAuthority).toThrow('The current service-shuttle holder, host, or place in the fleet is unavailable.');
+});

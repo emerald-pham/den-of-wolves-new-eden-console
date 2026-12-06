@@ -178,3 +178,11 @@ it('shows normalised copy instead of the server text when the Maliades repair is
   expect(await screen.findByRole('status')).toHaveTextContent('This command is not available to the current station.');
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+// #645 round 3: the repair receipt names the host by its printed name, never its id.
+it('names the repaired host by its printed name', async () => {
+  const user = userEvent.setup();
+  render(<MaliadesPanel control={control} docking={docking} fuelled />, { wrapper: Commands });
+  await user.click(screen.getByRole('button', { name: /repair 1 damage/i }));
+  expect(await screen.findByText('Repair committed // Dione // damage 0/3.')).toBeVisible();
+});

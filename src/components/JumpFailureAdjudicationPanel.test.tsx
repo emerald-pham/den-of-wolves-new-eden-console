@@ -108,3 +108,15 @@ it('does not expose facilitator controls outside an active session', () => {
   expect(listUnresolvedJumpFailures).not.toHaveBeenCalled();
   expect(createFailedJumpAdjudicationAttempt).not.toHaveBeenCalled();
 });
+
+// #645 round 3: the facilitator reads the failed ship by its printed name in capitals, never its id.
+it('names the failed ship by its printed name in the heading and every control', async () => {
+  const user = userEvent.setup();
+  vi.mocked(listUnresolvedJumpFailures).mockResolvedValue({ failures: [{ ...failure, shipId: 'refinery-124' }] });
+  render(<JumpFailureAdjudicationPanel active />);
+  await user.click(screen.getByRole('button', { name: /check failed jumps/i }));
+  expect(await screen.findByText('REFINERY 124 // FUEL SHORTAGE', { exact: false })).toBeInTheDocument();
+  expect(screen.getByLabelText('Adjudication destination for REFINERY 124')).toBeInTheDocument();
+  expect(screen.getByLabelText('Failed-jump consequence for REFINERY 124')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Complete failed jump for REFINERY 124' })).toBeInTheDocument();
+});

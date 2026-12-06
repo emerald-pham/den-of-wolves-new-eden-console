@@ -136,7 +136,7 @@ function captureAuthorityBinding(
   const fleetGroupId = me.fleetGroupId;
   if (!control || typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
       typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new Error('The current Ally holder, fleet group, or dock is unavailable.');
+    throw new Error('The current Ally holder, place in the fleet, or dock is unavailable.');
   }
   const binding: AllyRepairAuthorityBinding = {
     sessionId: session.id, uid: me.uid, role: me.role,

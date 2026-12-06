@@ -235,7 +235,7 @@ export function maliadesRepairAction(
     ownerUid: control.ownerUid, expectedHostShipId, expectedControlRevision: control.revision,
   };
   if (!attempt.fleetGroupId.trim() || !currentMaliadesRepairAuthorityMatches(attempt)) {
-    throw new Error('The current Maliades holder, fleet group, dock, or Team Phase is unavailable.');
+    throw new Error('The current Maliades holder, place in the fleet, dock, or Team Phase is unavailable.');
   }
   const payload = {
     expectedCycle, expectedControlRevision: control.revision, expectedRevision, expectedHostShipId, damageToRepair,

@@ -41,14 +41,14 @@ it('lets the player choose again after the server refuses a Ring choice, also af
   const user = userEvent.setup();
   const first = render(<CandidatePreparationPanel />);
 
-  await user.click(await screen.findByRole('button', { name: 'Cross Ring // shepherd // five fuel' }));
+  await user.click(await screen.findByRole('button', { name: 'Cross Ring // Shepherd // five fuel' }));
 
   expect(await screen.findByRole('status')).toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
   expect(screen.queryByRole('button', { name: 'Retry original candidate request' })).not.toBeInTheDocument();
-  expect(await screen.findByRole('button', { name: 'Cross Ring // shepherd // five fuel' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: 'Cross Ring // Shepherd // five fuel' })).toBeEnabled();
   first.unmount();
 
   render(<CandidatePreparationPanel />);
-  expect(await screen.findByRole('button', { name: 'Cross Ring // shepherd // five fuel' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: 'Cross Ring // Shepherd // five fuel' })).toBeEnabled();
   expect(screen.queryByRole('button', { name: 'Retry original candidate request' })).not.toBeInTheDocument();
 });

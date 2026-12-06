@@ -4004,12 +4004,12 @@ const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'sec
   navigation: {shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '0733', quellon: '0733', 'refinery-124': '0412'},
     playerDiscovery: {...EMERGENCY_DISCOVERY, currentCoordinate: '0412', knownCoordinates: ['0412', '0733']}},
   live: {states: [SABOTAGE_ALERTS_READY,
-    {match: ['Group notes could not be loaded.'], index: 0, value: {key: FLEET_KEY, notes: [
+    {match: ['Fleet notes could not be loaded.'], index: 0, value: {key: FLEET_KEY, notes: [
       {id: 'note-1', actorUid: 'p-dione', sentAt: STAMP,
         text: 'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.'},
       {id: 'note-2', actorUid: 'console-text-player', sentAt: STAMP,
         text: 'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.'}]}},
-    {match: ['Group notes could not be loaded.'], index: 4, value: 'Current ship positions confirmed. Colocated groups merge '
+    {match: ['Fleet notes could not be loaded.'], index: 4, value: 'Current ship positions confirmed. Colocated groups merge '
       + 'automatically and keep the highest prior pursuit score. Fleet group fleet-2 away mission arrival at 0733 (Derelict '
       + 'Freighter Graveyard), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there, so the '
       + 'regrouped fleet keeps one away mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the '
@@ -6642,6 +6642,85 @@ for (const engineName of ['chromium', 'webkit']) {
           await note.scrollIntoViewIfNeeded();
           await page.screenshot({path: `${EVIDENCE}/645-raw-values-${engineName}-member-fleet-notes-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
         }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #645 round 3 (0.5.98): a member reads each ship by its printed name and their own part, or the
+// whole fleet, never a ship id or "fleet group": the escape screen and the roster's escape notice name
+// the destroyed Refinery 124 ("Refinery 124", "REFINERY 124 destroyed"), the P.D.F. Colonel's news
+// relay says "News for the whole fleet" and "Relay to the whole fleet", and an Intelligence Agent with
+// nobody to investigate reads "No other connected players are available in the whole fleet."
+const refineryEscape = (roleId) => {
+  const state = preparedSession(roleId);
+  state.me.escapeState = {status: 'pending', shipId: 'refinery-124', destructionEventId: 'destroyed-refinery-124', revision: 1};
+  return state;
+};
+const RAW3_SCENES = [
+  {name: '645-r3-escape', route: '/escape', state: refineryEscape('refinery-124-pdf-colonel'), ready: '.escape-state h1',
+    region: '.escape-state', lines: '.escape-state h1, .escape-state p, .escape-state dd',
+    expect: async (page) => {
+      const shown = await page.locator('.escape-state dt', {hasText: 'Destroyed ship'}).locator('xpath=following-sibling::dd').textContent();
+      return shown.trim() === 'Refinery 124' ? [] : [`the destroyed ship reads "${shown.trim()}"`];
+    }},
+  {name: '645-r3-roster-escape', route: '/console', state: refineryEscape('refinery-124-pdf-colonel'),
+    ready: '[aria-label="Your ship"] h2', region: '[aria-label="Your ship"]', lines: '[aria-label="Your ship"] h2, [aria-label="Your ship"] p',
+    expect: async (page) => {
+      const shown = (await page.locator('[aria-label="Your ship"] h2').textContent()).replace(/\s+/g, ' ').trim();
+      return shown === 'REFINERY 124 destroyed' ? [] : [`the roster's escape notice reads "${shown}"`];
+    }},
+  {name: '645-r3-pdf-relay', route: '/ships/refinery-124/roles/refinery-124-pdf-colonel',
+    state: liveSession('refinery-124-pdf-colonel', {activeRoleIds: [...LIVE_ROLES, 'refinery-124-pdf-colonel']}),
+    ready: '.pdf-news-relay', region: '.pdf-news-relay', lines: '.pdf-news-relay label, .pdf-news-relay button, .pdf-news-relay p',
+    expect: async (page) => {
+      const relay = page.locator('.pdf-news-relay');
+      const label = (await relay.locator('label.pdf-news-relay__field').innerText()).trim();
+      return [...(label === 'News for the whole fleet' ? [] : [`the relay field reads "${label}"`]),
+        ...(await relay.getByRole('button', {name: 'Relay to the whole fleet', exact: true}).count() === 1 ? []
+          : ['no "Relay to the whole fleet" button'])];
+    }},
+  {name: '645-r3-loyalty', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: 'main',
+    live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
+    region: '.private-loyalty-panel', lines: '.private-loyalty-panel p',
+    // The Intelligence Bureau section already runs 15px past a 320 px phone at 200% text on the
+    // base build (its eyebrow and heading); that layout is a #617 follow-up, not this copy check.
+    layout: false,
+    expect: async (page) => {
+      const status = page.locator('.private-loyalty-panel', {hasText: 'No other connected players'});
+      await status.first().waitFor({state: 'visible', timeout: 10_000}).catch(() => {});
+      const shown = await page.locator('.private-loyalty-panel p', {hasText: 'No other connected players'}).allInnerTexts();
+      return shown.length === 1 && shown[0].trim() === 'No other connected players are available in the whole fleet.' ? []
+        : [`the empty investigation line reads ${JSON.stringify(shown)}`];
+    }},
+];
+const RAW3_LEAK = /refinery-124|REFINERY-124|fleet group/i;
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, a member reads ships by their printed names and their own part or the whole fleet, never an id or a fleet group (#645 round 3)`,
+    async () => {
+      const problems = [];
+      for (const scene of RAW3_SCENES) {
+        for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+          const at = `${scene.name} ${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(scene, viewport, async (page) => {
+            await applyLiveState(page, scene.live ?? {});
+            await page.locator(scene.region).first().waitFor({state: 'visible', timeout: 15_000});
+            problems.push(...(await scene.expect(page)).map((problem) => `${at}: ${problem}`));
+            const readings = await page.locator(scene.region).evaluateAll((panels) => panels.flatMap((panel) => [panel.innerText,
+              ...[panel, ...panel.querySelectorAll('[aria-label], [title]')].flatMap((node) => [node.getAttribute('aria-label'),
+                node.getAttribute('title')]).filter(Boolean)]));
+            for (const value of readings) {
+              const flat = value.replace(/\s+/g, ' '); const hit = flat.search(RAW3_LEAK);
+              if (hit >= 0) problems.push(`${at}: reads "…${flat.slice(Math.max(0, hit - 60), hit + 60)}…"`);
+            }
+            if (scene.layout !== false) {
+              problems.push(...(await rawIdLayoutProblems(page, scene.region, scene.lines)).map((problem) => `${at}: ${problem}`));
+            }
+            await page.locator(scene.region).first().scrollIntoViewIfNeeded();
+            await page.screenshot({path: `${EVIDENCE}/${scene.name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
       }
       assert.deepEqual(problems, [], problems.join('\n'));
     });

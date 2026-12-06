@@ -322,7 +322,8 @@ it('shows a Press holder card with its private partner pointer when present', ()
   const panel = screen.getByRole('region', { name: /private loyalty card/i });
   expect(panel).toHaveTextContent('Fleet Loyalist');
   expect(panel).toHaveTextContent('Suspicion // 5');
-  expect(panel).toHaveTextContent('Partner assignment // press-partner-uid');
+  expect(panel).toHaveTextContent('Partner assignment // another crew member');
+  expect(panel).not.toHaveTextContent('press-partner-uid');
 });
 
 it('lets the Android holder voluntarily disclose proof and records the committed state', async () => {
@@ -572,4 +573,32 @@ it('shows a Friend partner by the server-authored role on the private card', () 
   const panel = screen.getByRole('region', { name: /private loyalty card/i });
   expect(panel).toHaveTextContent('Friend trust // partner role // Admiral');
   expect(panel).not.toHaveTextContent('hidden-partner-uid');
+});
+
+// #645 round 3: with no one else to investigate, the agent reads the whole fleet, or their part of it.
+it('says no one else is connected in the whole fleet, or in the agent’s part of it, without saying fleet group', () => {
+  prepareLivePlayer();
+  useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, displayName: 'Agent', fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'intelligence-agent', suspicion: 6 });
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', role: 'player', displayName: 'Agent' }] as never);
+    return vi.fn();
+  });
+  const { unmount } = render(<PrivateLoyaltyPanel />);
+  expect(screen.getByText('No other connected players are available in the whole fleet.')).toBeInTheDocument();
+  unmount();
+  useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2, fleetPartitionRevision: 1,
+    activeVesselIds: ['aegis', 'dione'], memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis'], craftIds: [] } } as never);
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.getByText('No other connected players are available in your part of the fleet.')).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/fleet group/i);
+});
+
+// #645 round 3 (from the Wolf Cult lane): a non-Friend card never shows its partner's account uid.
+it('never shows a partner uid on a non-Friend card', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0, partnerUid: 'Xy7fPartnerUid' });
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.queryByText(/Xy7fPartnerUid/)).not.toBeInTheDocument();
+  expect(screen.getByText('Partner assignment // another crew member')).toBeInTheDocument();
 });

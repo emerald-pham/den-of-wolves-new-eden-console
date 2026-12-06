@@ -12,6 +12,7 @@ import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 import { projectionNamesVisitedShip } from '@/lib/sessionReconciliation';
 import { ClientGuardError } from '@/lib/clientGuardError';
+import { vesselName } from '@/lib/personName';
 
 const TAXI_SHUTTLES = {
   starlight: { ownerRoleId: 'wing-commander', anchorShipId: 'aegis' },
@@ -54,7 +55,7 @@ function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase:
     : arrival.boaPick === 'cleared' ? ' The Boa Recycler’s pending Boa choice was cleared; the Recycler is told why only ' +
       `while Boa is with ${partPhrase(arrival.groupId)} at this system.` : '';
   return `Away mission arrival at ${arrival.coordinate} (${arrival.siteName}), ` +
-    `from the ${arrival.sourceShipId.toUpperCase()}, was retired: ${reason}${pick}`;
+    `from the ${vesselName(arrival.sourceShipId).toUpperCase()}, was retired: ${reason}${pick}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -115,7 +116,7 @@ export default function FleetGroupWorkspace() {
     let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
     if (!shown) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
-      .catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Group notes could not be loaded.')); });
+      .catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Fleet notes could not be loaded.')); });
     if (me!.role === 'player') {
       const unsubscribe = subscribeConnectedPlayers(session!.id, players => {
         if (current && activeKey.current === key) setConnectedPlayers(players.filter(player =>
@@ -168,7 +169,7 @@ export default function FleetGroupWorkspace() {
     if (held) return;
     setBusy(true); setNotice('');
     try {
-      if (kind === 'send') { await actions.send(draft); if (activeKey.current !== key) return; setDraft(''); setNotice('Group note sent.'); }
+      if (kind === 'send') { await actions.send(draft); if (activeKey.current !== key) return; setDraft(''); setNotice('Note sent.'); }
       if (kind === 'partition') {
         const reply = await actions.confirmPartition(); if (activeKey.current !== key) return;
         setNotice(['Current ship positions confirmed. Colocated groups merge automatically and keep the highest prior pursuit score.',
@@ -184,7 +185,7 @@ export default function FleetGroupWorkspace() {
       if (kind === 'taxi') {
         const reply = await actions.transferTaxi(value as Parameters<typeof actions.transferTaxi>[0]); if (activeKey.current !== key) return;
         setNotice(reply.kind === 'fuel' ? `Scout taxi delivered ${reply.units} fuel unit${reply.units === 1 ? '' : 's'}. ${reply.sourceFuelRemaining} fuel units remain at the launch ship.`
-          : `Scout taxi carried ${reply.playerUids.length} connected player${reply.playerUids.length === 1 ? '' : 's'} to ${reply.targetShipId}.`);
+          : `Scout taxi carried ${reply.playerUids.length} connected player${reply.playerUids.length === 1 ? '' : 's'} to ${vesselName(reply.targetShipId)}.`);
       }
       if (kind !== 'share' && kind !== 'taxi') {
         const reply = await actions.read(); if (activeKey.current !== key) return; setLoaded({ key, notes: reply.messages });
