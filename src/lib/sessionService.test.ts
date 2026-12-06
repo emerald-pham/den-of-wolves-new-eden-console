@@ -4771,6 +4771,24 @@ it('#596 reads docked craft teams in the boarding choice and commits teams from 
   expect(commit).toHaveBeenCalledWith(expect.objectContaining({ securityTeams: 2, craftSecurityTeams: { philia: 1 } }));
 });
 
+it('#596 refuses a boarding defence receipt whose craft teams differ from the ones sent', async () => {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ ...session, phase: 'active' as const } as never,
+    { ...player, role: 'player' as const, activeConsoleRoleId: 'aegis-command' } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const commit = vi.fn(async (payload: Record<string, unknown>) => ({ data: {
+    status: 'committed', type: 'wolf-boarding-defence-choice', sessionId: 's1',
+    requestId: payload.requestId, attackId: 'wolf-1', turn: 1, revision: 13, targetShipId: 'aegis',
+    securityTeams: 2, craftSecurityTeams: { philia: 2 }, currentStep: 'boarding',
+  } }));
+  Object.assign(commit, { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(commit as never);
+
+  await expect(commitWolfBoardingDefenceChoice(1, 12, 'aegis', 2, { philia: 1 }))
+    .rejects.toThrow(/invalid boarding defence receipt/i);
+});
+
 describe('Colonel Chepu boarding relocation delivery', () => {
   const chepuMove = { kind: 'relocation', craftId: 'chepu', targetShipId: 'dione', expectedControlRevision: 0 } as const;
   const receipt = (payload: Record<string, unknown>) => ({ data: {
