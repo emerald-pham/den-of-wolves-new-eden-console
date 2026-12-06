@@ -1229,11 +1229,14 @@ In short landscape its orientation compass also stops at its default-text size,
 so it never covers the galactic coordinates above it.
 The facilitator's Fleet DRADIS dialog is an inline-size container. Its return
 names, ranges and centre ship stop at a share of the plot's short side, so the
-centre ship's docked craft stay inside the plot. Under 18rem, which only
-enlarged text reaches on a phone, Close DRADIS, the DRADIS label and the galactic
-coordinates stack above the plot. The airspace clock and orientation compass
-stack below it. The dialog scrolls as one, so no reading lies over the globe and
-each perspective button takes the whole width it needs.
+centre ship's docked craft stay inside the plot. Where the plot's column is
+under 18rem on a phone or a short landscape screen, which only enlarged text
+reaches, Close DRADIS, the DRADIS label and the galactic coordinates stack above
+the plot. The airspace clock and orientation compass stack below it. No reading
+lies over the globe or over another. On a phone the dialog scrolls as one and
+each perspective button takes the whole width it needs; in short landscape the
+plot's column scrolls beside the controls. The desktop layout keeps its overlay.
+The dialog's backdrop is opaque, so no console text shows through its plot.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column
 wherever its two columns' minimums, gap and padding no longer fit (the page is

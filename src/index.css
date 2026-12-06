@@ -7635,6 +7635,11 @@ body {
   .gm-dradis-modal__plot {
     height: auto;
     min-height: 0;
+    /* Where the plot's readouts stack (below), the plot column scrolls, as the controls beside it do;
+       otherwise the plot fills the column exactly and nothing scrolls. */
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .gm-dradis-modal .gm-dradis__controls {
@@ -7686,54 +7691,61 @@ body {
 .gm-dradis-modal .contact-plot__tag { font-size: min(clamp(0.45rem, 1.4vw, 0.55rem), 3.4cqmin); }
 .gm-dradis-modal .contact-plot__range { font-size: min(0.46rem, 2.85cqmin); }
 .gm-dradis-modal .contact-plot__origin { font-size: min(0.56rem, 3.6cqmin); }
-/* Under 18rem, which only enlarged text reaches on a phone (a 320px phone's dialog is 18.5rem at
-   default text), Close DRADIS, the DRADIS label and the galactic coordinates stack above a square
-   plot and the airspace clock and orientation compass below it, in the dialog's own scroll, so
-   none of them lies over the globe; the perspective buttons take one column, so ICEBREAKER stays
-   whole. */
+/* Where the plot's column is under 18rem on a phone or a short landscape screen, which only
+   enlarged text reaches (a 320px phone's dialog is 18.5rem at default text), Close DRADIS, the DRADIS
+   label and the galactic coordinates stack above a plot a little taller than wide, and the airspace
+   clock and orientation compass below it, so none of them lies over the globe or over another. On a
+   phone the dialog scrolls as one and the perspective buttons take one column, so ICEBREAKER stays
+   whole; in short landscape the plot's column scrolls beside the controls. The desktop layout keeps
+   its overlay. */
+.gm-dradis-modal__plot { container: gm-dradis-plot / inline-size; }
 @container gm-dradis-modal (width < 18rem) {
   /* The plot and the perspective controls keep their whole content and the dialog scrolls, rather
      than squeezing the controls into a scroller of their own. */
   .gm-dradis-modal__plot { height: auto; min-height: 0; }
   .gm-dradis-modal .gm-dradis__controls { min-height: auto; overflow: visible; }
-  .gm-dradis-modal .ship-plot--gm[data-aboard='true'][data-expanded='true'] {
-    container-type: inline-size;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-content: start;
-    gap: min(0.5rem, 8px);
-    height: auto;
-  }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > :is(.contact-plot, .ship-plot__close, .dradis-label,
-    .ship-plot__withheld-status, .ship-plot__galactic-coordinate, .ship-plot__attack-readout, .turn-phase-timer,
-    .ship-plot__compass) {
-    position: relative;
-    inset: auto;
-    margin: 0;
-  }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__close { order: 1; justify-self: end; }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > :is(.dradis-label, .ship-plot__withheld-status) { order: 2; }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__galactic-coordinate { order: 3; }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__attack-readout { order: 4; }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__attack-readout:empty { display: none; }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .contact-plot {
-    order: 5;
-    width: 100%;
-    height: auto;
-    /* A little taller than wide: the centre ship's docked craft hang below the centre. */
-    aspect-ratio: 10 / 11;
-  }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .turn-phase-timer { order: 6; justify-self: start; }
-  .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__compass { order: 7; justify-self: start; }
   .gm-dradis-modal .gm-dradis__ships { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
-  /* The centre ship's name and docked craft keep their default-text indent, so they stay clear of
-     the centre marker without running past the plot's right edge. Only here: on a wider plot the
-     enlarged indent keeps them clear of the orientation compass. */
-  .gm-dradis-modal .contact-plot__origin {
-    max-width: calc(var(--plot-size) / 2 - min(0.8rem, 12.8px));
-    text-indent: min(0.8rem, 12.8px);
+}
+@media (max-width: 60rem), (max-height: 42rem) {
+  @container gm-dradis-plot (width < 18rem) {
+    .gm-dradis-modal .ship-plot--gm[data-aboard='true'][data-expanded='true'] {
+      container-type: inline-size;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-content: start;
+      gap: min(0.5rem, 8px);
+      height: auto;
+    }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > :is(.contact-plot, .ship-plot__close, .dradis-label,
+      .ship-plot__withheld-status, .ship-plot__galactic-coordinate, .ship-plot__attack-readout, .turn-phase-timer,
+      .ship-plot__compass) {
+      position: relative;
+      inset: auto;
+      margin: 0;
+    }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__close { order: 1; justify-self: end; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > :is(.dradis-label, .ship-plot__withheld-status) { order: 2; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__galactic-coordinate { order: 3; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__attack-readout { order: 4; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__attack-readout:empty { display: none; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .contact-plot {
+      order: 5;
+      width: 100%;
+      height: auto;
+      /* A little taller than wide: the centre ship's docked craft hang below the centre. */
+      aspect-ratio: 10 / 11;
+    }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .turn-phase-timer { order: 6; justify-self: start; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__compass { order: 7; justify-self: start; }
+    /* The centre ship's name and docked craft keep their default-text indent, so they stay clear of
+       the centre marker without running past the plot's right edge. Only here: on a wider plot the
+       enlarged indent keeps them clear of the orientation compass. */
+    .gm-dradis-modal .contact-plot__origin {
+      max-width: calc(var(--plot-size) / 2 - min(0.8rem, 12.8px));
+      text-indent: min(0.8rem, 12.8px);
+    }
+    .gm-dradis-modal .contact-plot__origin > .contact-plot__docked-craft { padding-left: min(0.8rem, 12.8px); }
   }
-  .gm-dradis-modal .contact-plot__origin > .contact-plot__docked-craft { padding-left: min(0.8rem, 12.8px); }
 }
 
 /* Motion safety ------------------------------------------------------- */
