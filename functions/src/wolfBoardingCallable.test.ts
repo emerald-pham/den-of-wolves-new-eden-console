@@ -2856,7 +2856,7 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
   const raiseAegisTeams = () => adjustShipResource.run(request({ sessionId: 's1', instanceId: 'gm-instance',
     shipId: 'aegis', resourceId: 'securityTeams', delta: 1, requestId: 'n2-raise-aegis-teams',
     expectedRevision: ((fields(sessionPath).vesselActionRevisions as Fields | undefined)?.aegis as number | undefined) ?? 0 },
-    'gm-1'));
+    'gm-1') as Parameters<typeof adjustShipResource.run>[0]);
 
   it.each(['before', 'after'] as const)('holds on an unreadable AEGIS Security Teams record %s the dice lock, names the facilitator resource controls, and resumes when the facilitator sets the teams', async (when) => {
     dockedCraftFixture();
