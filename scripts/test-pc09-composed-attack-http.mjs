@@ -14,7 +14,7 @@ import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-afte
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
-import { fullRationsLostToStorageDamage, hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
+import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
@@ -837,9 +837,16 @@ try {
       } }).catch(async (error) => {
     if (!onlyDicePreconditionsMissing(error)) throw error;
     const receipt = finalState.calculationReceipt;
+    const fighterWingCounts = (await f.session.get()).get('fighterWingCounts') ?? null;
+    // #530: a fighter-slot shortfall is the dice only when every stored wing count is its launch
+    // count less its locked Short Range dice of 2 or less; any drift is a defect and fails here.
+    if (error.blockers.some(({ branch }) => branch === 'fighter-build')) {
+      assert.deepEqual(fighterCountDrift({ launched: launchSession.get('fighterWingCounts'), stored: fighterWingCounts,
+        ranges: receipt.ranges }), [], 'Stored AEGIS fighter counts must equal launch counts less the locked Short Range losses.');
+    }
     throw new DicePreconditionMiss(error.blockers.map(({ branch, reason }) => `${branch}: ${reason}`).join('; '), {
       attempt: freshProcessAttempt(), attackId: finalState.attackId,
-      fighterWingCounts: (await f.session.get()).get('fighterWingCounts') ?? null,
+      fighterWingCounts,
       targeting: receipt.targeting ?? null, ranges: receipt.ranges ?? null,
       fleetDamage: (receipt.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
   });
