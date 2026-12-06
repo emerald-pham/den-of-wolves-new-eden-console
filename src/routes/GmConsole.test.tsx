@@ -21,6 +21,7 @@ import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import GmConsole from './GmConsole';
+import { replacementRoleFor } from '@/data/replacementRoles';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
   `system-${String(index + 1).padStart(2, '0')}`, system.coordinate,
@@ -2041,6 +2042,29 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   expect(within(panel).getByRole('region', { name: 'Decision attribution' }).querySelector('time')).toHaveAttribute(
     'datetime', '2026-09-20T17:01:00.000Z',
   );
+});
+
+// #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
+it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+    activeRoleIds: ['admiral'], expansion: 'base', capybaraEnabled: true,
+    smallShipStates: {
+      'capybara-small': {
+        id: 'capybara-small', hostShipId: 'aegis', dockingRevision: 1,
+        population: 2_000, unrest: 0, cycle: { step: 0, revision: 0, results: {}, charges: [] },
+      },
+    },
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const capybaraVessel = replacementRoleFor('capybara-small-captain')!.vesselName;
+  expect(within(panel).getByRole('option', { name: `Capybara Captain, base small ship // ${capybaraVessel}` }))
+    .toBeInTheDocument();
 });
 
 it('renders charged base Capybara production controls in the live GM console', async () => {
