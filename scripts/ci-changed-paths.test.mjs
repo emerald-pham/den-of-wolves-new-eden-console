@@ -17,7 +17,6 @@ function fixture(overrides = {}) {
     },
     fetchRevision: (revision) => {
       calls.push(['fetch', revision]);
-      // eslint-disable-next-line no-undef -- FETCHED is never declared; defining it would change what the test checks, so it is a follow-up
       return revision === FETCHED;
     },
     mergeBase: (...args) => {
