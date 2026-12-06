@@ -20,7 +20,7 @@ Seams tested, chosen from the existing focused boundaries:
 
 Rule check first (the `den-of-wolves-new-eden` skill, P — Ancient Space Station
 and the Wolf attack reference): to free the Station, the fleet has to beat every
-Wolf force nearby, because those forces go on attacking after each attack ends
+Wolf force nearby; those forces go on attacking after each attack ends
 until they are destroyed; the facilitator note adds that Wolves left standing
 attack again at once, until none remain. The Battlestation card has 6
 damage capacity and cannot be damaged at Short range. The rules never say
