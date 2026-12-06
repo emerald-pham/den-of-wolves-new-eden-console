@@ -54,3 +54,18 @@ it('names a split part by its ships and an unsplit fleet as the whole fleet', ()
   render(<FleetGroupContext groupId="fleet-1" currentCoordinate="0000" vesselIds={['aegis', 'dione']} pursuitValue={2} />);
   expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('The whole fleet');
 });
+
+// #645 F3: member copy names the fleet or the reader's part and never says "fleet group".
+it('names its region and the reach of ordinary communications without saying fleet group', () => {
+  const { unmount } = render(<FleetGroupContext groupId="fleet-2" currentCoordinate="6798"
+    vesselIds={['dione', 'shepherd']} partShipIds={['dione', 'shepherd']} pursuitValue={7} />);
+  let context = screen.getByRole('region', { name: 'Current fleet and location' });
+  expect(context).toHaveTextContent('Ordinary communicationsYour part of the fleet only');
+  expect(context.textContent).not.toMatch(/fleet group/i);
+  unmount();
+
+  render(<FleetGroupContext groupId="fleet-1" currentCoordinate="0000" vesselIds={['aegis', 'dione']} pursuitValue={2} />);
+  context = screen.getByRole('region', { name: 'Current fleet and location' });
+  expect(context).toHaveTextContent('Ordinary communicationsThe whole fleet');
+  expect(context.textContent).not.toMatch(/fleet group/i);
+});
