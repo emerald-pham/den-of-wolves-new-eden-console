@@ -37,7 +37,7 @@ import { ApproachingVesselResponseWorkspaceView } from '@/components/Approaching
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';
 import { normalizeDisplayName } from '@/lib/displayName';
-import { personName, roleTitle, vesselName } from '@/lib/personName';
+import { inlineRoleTitle, personName, roleTitle, vesselName } from '@/lib/personName';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 import { nextGmClockUpdate } from '@/lib/gmClock';
 import { sessionServerNow, useSessionServerClock } from '@/lib/useServerClock';
@@ -5322,7 +5322,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 {wolfSuspicionHistory.map((entry) => (
                   <li key={entry.requestId}>
                     <p className="gm-wolf-action-receipt__context">
-                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {roleTitle(entry.actorRoleId) ?? 'role unavailable'}
+                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {inlineRoleTitle(entry.actorRoleId) ?? 'role unavailable'}
                     </p>
                     <p>
                       {entry.oldSuspicion} + {entry.increment} = {entry.newSuspicion}; d6 {entry.roll}; total {entry.total}; {WOLF_CLUE_TIER_LABELS[entry.clueTier]}.
