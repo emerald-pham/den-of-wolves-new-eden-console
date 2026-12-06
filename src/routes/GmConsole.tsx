@@ -3567,8 +3567,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             </label>
             {crisisKindDraft === 'approaching-vessel' && (
               <p className="gm-console__hint">
-                Delivery publishes the scouting report to all session members. Record whether the vessel is real
-                or a trap and your difficulty reasoning in the private notes below. Those notes and the
+                Delivery publishes the scouting report to all session members. In the private notes below, record
+                if the vessel is genuine or a trap and why you set its difficulty. Those notes and the
                 configuration override are never included in the player report.
               </p>
             )}

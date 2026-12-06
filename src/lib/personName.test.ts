@@ -20,6 +20,11 @@ it('names a role by its ship and printed title', () => {
   expect(roleTitle('no-such-role')).toBeUndefined();
 });
 
+it('names a role whose printed title already carries its ship once', () => {
+  expect(roleTitle('capybara-captain')).toBe('Capybara Captain');
+  expect(roleTitle('capybara-recycler')).toBe('Capybara Recycler');
+});
+
 it('names a ship by its printed name', () => {
   expect(vesselName('aegis')).toBe('AEGIS');
   expect(vesselName('refinery-124')).toBe('Refinery 124');
