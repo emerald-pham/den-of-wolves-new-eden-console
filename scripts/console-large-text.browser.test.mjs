@@ -3999,7 +3999,9 @@ const GM_WOLF_BOARDING = gmState('gm-wolf-boarding', ['.gm-wolf-decisions'], {li
 
 // The fleet has split across two systems, the facilitator's group notes hold player text, and the
 // last confirmation retired a second arrival that carried a pending Boa choice.
-const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/true';
+// The workspace's notes key: session, facilitator uid, group, facilitator instance, held for
+// placement, ended role, shown.
+const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/false/true';
 const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'section[aria-label="Fleet partition warning"]'], {
   navigation: {shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '0733', quellon: '0733', 'refinery-124': '0412'},
     playerDiscovery: {...EMERGENCY_DISCOVERY, currentCoordinate: '0412', knownCoordinates: ['0412', '0733']}},
