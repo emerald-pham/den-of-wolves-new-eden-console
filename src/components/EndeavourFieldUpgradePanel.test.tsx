@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -480,4 +481,30 @@ it('shows the purchase fallback copy, not the engine text, when the Scientist wo
 
   expect(await screen.findByText('The field-upgrade purchase could not be confirmed. Refresh and try again.')).toBeVisible();
   expect(screen.queryByText(/fieldUpgradeState/)).not.toBeInTheDocument();
+});
+
+// #679 round 7: the server takes a field-upgrade purchase while a hold keeps Coordination time
+// left, even past the original deadline, and refuses it once the held window has none. The panel
+// mirrors it.
+it('sends a field-upgrade purchase while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  const user = userEvent.setup();
+  renderPanel(purchaseState, makeSession({ turnPhase: heldCoordinationPhase(3, 300_000) }));
+
+  expect(screen.queryByText('Purchases are available during the live Coordination window.')).not.toBeInTheDocument();
+  await user.click(await screen.findByLabelText('Shepherd // Reactor // 7 materials'));
+  await user.click(screen.getByRole('button', { name: 'Purchase selected upgrades' }));
+  await waitFor(() => expect(purchases()).toEqual([sentFor(purchaseState, [{ shipId: 'shepherd', systemId: 'reactor' }])]));
+  expect(await screen.findByRole('status')).toHaveTextContent('Installed 1 console for this cycle.');
+});
+
+it('closes a field-upgrade purchase with its reason once the held Coordination window has no time left (#679)', async () => {
+  const user = userEvent.setup();
+  renderPanel(purchaseState, makeSession({ turnPhase: heldCoordinationPhase(3, 0) }));
+
+  expect(screen.getByText('Purchases are available during the live Coordination window.')).toBeVisible();
+  expect(await screen.findByLabelText('Shepherd // Reactor // 7 materials')).toBeDisabled();
+  const purchase = screen.getByRole('button', { name: 'Purchase selected upgrades' });
+  expect(purchase).toBeDisabled();
+  await user.click(purchase);
+  expect(purchases()).toEqual([]);
 });

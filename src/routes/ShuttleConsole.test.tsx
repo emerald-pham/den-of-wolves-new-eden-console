@@ -12,6 +12,7 @@ import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -4283,4 +4284,87 @@ it('withdraws the stale recharge retry with current revisions once the Coordinat
   expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
   expect(within(panel).getByText(RECHARGE_CLOSED)).toBeVisible();
   expect(sentShuttleCommands()).toHaveLength(1);
+});
+
+// #679 round 7: the server takes a new service recharge and a new Blacksmith repair while a hold
+// keeps Coordination time left, even past the original deadline, and refuses them once the held
+// window has none. The console mirrors it: open during such a hold, closed with its reason after.
+function holdCoordination(remainingMs: number): void {
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({
+    ...current, turnPhase: heldCoordinationPhase(current.currentTurn ?? 1, remainingMs),
+  }));
+}
+
+it('sends a new service recharge while a hold keeps Coordination time left past the deadline (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  holdCoordination(300_000);
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).queryByText('Service recharge opens during Coordination Phase.')).not.toBeInTheDocument();
+  expect(within(panel).queryByText(RECHARGE_CLOSED)).not.toBeInTheDocument();
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeEnabled();
+  await user.click(recharge);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  expect(sentShuttleCommands()[0]).toMatchObject({
+    callable: 'rechargeHostConsoleFromShuttle', payload: { consoleId: 'hydroponics', expectedHostShipId: 'quellon' },
+  });
+});
+
+it('closes a new service recharge with its reason once the held Coordination window has no time left (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  holdCoordination(0);
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(RECHARGE_CLOSED);
+  expect(within(panel).getByText(RECHARGE_CLOSED)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('sends a Blacksmith repair while a hold keeps Coordination time left past the deadline (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  holdCoordination(300_000);
+  answerBlacksmithRepairs(blacksmithRepairReply());
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).queryByText('Blacksmith repairs open during Coordination Phase.')).not.toBeInTheDocument();
+  await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  expect(await screen.findByText(/repaired 1 console.*4 materials remain/i)).toHaveAttribute('role', 'status');
+});
+
+it('closes a Blacksmith repair with its reason once the held Coordination window has no time left (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  holdCoordination(0);
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).getByText('Blacksmith repairs open during Coordination Phase.')).toBeVisible();
+  expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(blacksmithRepairCalls()).toEqual([]);
 });
