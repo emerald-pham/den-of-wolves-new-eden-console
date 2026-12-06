@@ -8733,6 +8733,20 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
      "replacement" still fit a line. */
   .gm-console .gm-casting-board { padding-inline: 8px; }
   .gm-console .gm-casting-board__header h3 { font-size: min(0.9rem, 5.2vw); }
+  /* The Voyage 33-0 workspace (ticket 617): its panels' and readout tiles' insets drop to
+     8px, and its headings, labels and notes stop where FACILITATOR, COORDINATION,
+     POPULATION and destination. still fit a line. */
+  .gm-console :is(.voyage33-movement, .voyage33-maintenance, .voyage33-maintenance__readouts p,
+    .voyage33-maintenance__notice, .voyage33-maintenance__feedback, .voyage33-maintenance__result,
+    .voyage33-maintenance__receipt) { padding-inline: 8px; }
+  .gm-console .voyage33-movement__header h3,
+  .gm-console .voyage33-maintenance__header h3 { font-size: min(1.17em, 6vw); }
+  .gm-console :is(.voyage33-movement__eyebrow, .voyage33-movement__label, .voyage33-movement__connection,
+    .voyage33-movement__action h4, .voyage33-maintenance__eyebrow, .voyage33-maintenance__step,
+    .voyage33-maintenance__readouts span) { font-size: min(0.68rem, 4.6vw); }
+  .gm-console :is(.voyage33-movement__identity, .voyage33-movement__note, .voyage33-movement__guidance,
+    .voyage33-movement__outcome, .voyage33-movement__readout strong) { font-size: min(0.78rem, 6vw); }
+  .gm-console .voyage33-maintenance__readouts strong { font-size: min(0.85rem, 6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-player-roster__hint, .gm-player-roster__note, .gm-casting-board__header > span) { font-size: min(0.875rem, 4.6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-casting-board__assign select, .gm-casting-board__action) { padding-inline: 8px; font-size: min(1rem, 5vw); }
   /* A closed native select shows one line, so these selects draw their own arrow and wrap
