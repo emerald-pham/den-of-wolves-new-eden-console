@@ -4918,6 +4918,8 @@ body {
 .gm-configuration-effects dd { margin: 0; color: var(--cic-cyan); overflow-wrap: anywhere; }
 .private-loyalty-panel {
   display: grid;
+  /* Ticket 617: one column the panel's width, never its widest child's (0.5.98 typography review S2). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.35rem;
   width: min(100% - 2rem, 42rem);
   margin: 0.75rem auto;
@@ -4965,6 +4967,7 @@ body {
 
 .private-loyalty-panel__wolf-action {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
   min-width: 0;
   padding-top: 0.8rem;
@@ -4996,6 +4999,19 @@ body {
 }
 
 .private-loyalty-panel__wolf-action .cic-action-button { min-height: 44px; }
+
+/* Ticket 617: with enlarged text on a phone, the private card's side gutters, padding and action
+   button insets stop at their default-text size, and its headings stop where their longest word
+   (INTELLIGENCE) still fits, so the card stays on a 320px phone. Default text is unchanged. */
+@media (max-width: 42rem) {
+  .private-loyalty-panel {
+    width: min(100% - min(2rem, 32px), 42rem);
+    padding: min(0.8rem, 12.8px);
+  }
+  .private-loyalty-panel h2 { font-size: min(1rem, 6.5vw); }
+  .private-loyalty-panel__wolf-action h3 { font-size: min(1.17rem, 8.5vw); }
+  .private-loyalty-panel .cic-action-button { padding-inline: min(1rem, 16px); }
+}
 .gm-start-receipt {
   display: grid;
   gap: 0.55rem;
