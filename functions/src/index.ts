@@ -1479,7 +1479,7 @@ const FLEET_TICKER_COPY = {
   turnZero: 'AIRSPACE CONTROL // AIRSPACE CLOSED',
   airspaceClosed: 'AIRSPACE CONTROL // AIRSPACE CLOSED',
   airspaceOpen: 'AIRSPACE CONTROL // AIRSPACE OPEN',
-  emergency: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // GM RESUME REQUIRED',
+  emergency: 'AIRSPACE CONTROL // EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // FACILITATOR RESUME REQUIRED',
   emptySession: 'AIRSPACE CONTROL // FLEET CLOCKS ON HOLD // RESUMES WHEN CREW RECONNECT',
   redAlertDefault: 'RED ALERT // WOLF ATTACK IMMINENT ALL HANDS TO BATTLE STATIONS. NON-CREW MUST SHELTER IN PLACE UNTIL ALERT LIFTED',
   standDown: 'AEGIS // RED ALERT CANCELLED BY AEGIS, STAND DOWN, STAND DOWN ALL BATTLESTATIONS. REPEAT, STAND DOWN, STAND DOWN ALL BATTLESTATIONS. RED ALERT CANCELLED BY AEGIS.',
@@ -4462,7 +4462,7 @@ function requirePlayerReplacementSettled(player: DocumentSnapshot): void {
   if (player.get('replacementStatus') != null) {
     throw commandError(
       'failed-precondition',
-      'A GM must assign your new role before you can take another ship action.',
+      'A facilitator must assign your new role before you can take another ship action.',
       'conflict',
     );
   }
@@ -4874,7 +4874,7 @@ function requireTurnOneForGameplay(session: DocumentSnapshot): void {
   if (sessionTurn(session.get('currentTurn')) === 0) {
     throw commandError(
       'failed-precondition',
-      'Cycle 0 is for setup. Wait for the GM to advance to Cycle 1.',
+      'Cycle 0 is for setup. Wait for the facilitator to advance to Cycle 1.',
       'invalid-phase',
     );
   }

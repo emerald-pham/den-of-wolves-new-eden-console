@@ -198,7 +198,7 @@ export default function FleetBroadcast() {
           'AIRSPACE CONTROL',
           phase.timerPause.reason === 'empty-session'
             ? 'FLEET CLOCKS ON HOLD // RESUMES WHEN CREW RECONNECT'
-            : 'EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // GM RESUME REQUIRED',
+            : 'EMERGENCY TIMER PAUSED // ALL FLEET CLOCKS ON HOLD // FACILITATOR RESUME REQUIRED',
         ),
         tone: phase.timerPause.reason === 'empty-session' ? 'normal' as const : 'danger' as const,
         gap: 'long' as const,

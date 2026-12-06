@@ -16,11 +16,19 @@ vendors, web-product jargon, or retired fictional middleware.
 | Optional setup controls | `enable` / `disable` | `turn on` / `turn off` |
 | Motion control | `Reduce motion` | announcing that an inactive system preference is off |
 | A split fleet's separated ships, to their own crews | `your part of the fleet`, named by its ships; `the whole fleet` when unsplit | `fleet group` or a group id in member copy (facilitator controls keep `fleet group`) |
+| The person running the game, in anything a player can read | `facilitator` | `GM` in player copy (facilitator-only controls, the GM console and its review scenes may keep `GM`) |
 
 Call the numbered game clock a **cycle** in all player-facing labels, help,
 announcements, accessible names, errors, and release notes. Never label it a
 turn. Existing wire fields, callable names, document IDs, and internal symbols
 such as `currentTurn` remain compatible; this is a product-copy convention.
+
+Name the person running the game the **facilitator** in every line a player can
+read: notices, blockers, next-actor lines, the fleet ticker, the debrief, and
+server refusals that reach a player. A control only the facilitator can reach
+may keep `GM`. The copy guard cannot enforce this rule: it scans by file, and
+whether a line is player-read depends on the role that renders it at run time,
+often in the same file as a facilitator-only control. Review it by hand.
 
 ATC, Press, Aegis, DRADIS, CIC, fleet, ship, station, role, phase, session,
 cycle, and console are established terms. Player-visible errors state what the

@@ -126,13 +126,13 @@ function CandidateSummary({ snapshot, session }: {
               ))}</ul>
             ) : <p>No losses were recorded for this fleet.</p>}
           </section>
-          <section aria-label="Recorded GM calls">
-            <h5>Recorded GM calls</h5>
+          <section aria-label="Recorded facilitator calls">
+            <h5>Recorded facilitator calls</h5>
             {group.humanCalls.length > 0 ? (
               <ul>{group.humanCalls.map((call, callIndex) => (
                 <li key={`${call.id}-${callIndex}`}>{readableId(call.id)} (Cycle {call.cycle}){gmOnly(call)}</li>
               ))}</ul>
-            ) : <p>No GM calls were recorded for this fleet.</p>}
+            ) : <p>No facilitator calls were recorded for this fleet.</p>}
           </section>
         </article>
       ))}
@@ -226,10 +226,10 @@ export default function EndgameDialog() {
         <div className="endgame-debrief">
           <p className="endgame-debrief__status">{endgameCopy(session)}</p>
           {!hasLiveGmInstance && (session.phase === 'failure' || session.phase === 'success') && <p>
-            Next actor // A live GM freezes the {endingWord} into a debrief. Review the retained result while waiting.
+            Next actor // A live facilitator freezes the {endingWord} into a debrief. Review the retained result while waiting.
           </p>}
           {!hasLiveGmInstance && session.phase === 'debrief' && <p>
-            Next actor // A live GM closes the session after the committed debrief is reviewed.
+            Next actor // A live facilitator closes the session after the committed debrief is reviewed.
           </p>}
           {snapshot && <>
             <p className="endgame-debrief__result">Server result // {readableId(snapshot.result)} // Cycle {snapshot.cycle}</p>
