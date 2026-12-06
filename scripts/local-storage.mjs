@@ -55,10 +55,25 @@ function runLsofUnixSockets() {
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
-/** Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer. */
+// Linux lsof follows a Unix socket's path with its type and, in newer versions, its state:
+// `/tmp/x.sock type=STREAM (LISTEN)`. macOS lsof gives the path alone.
+const LSOF_LINUX_SOCKET_SUFFIX = / type=[A-Za-z_]+(?: \([A-Za-z_]+\))?$/;
+
+/**
+ * Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer.
+ * Each name is kept as listed and also without a Linux type suffix, so the open set only ever grows:
+ * a path that really ends like a suffix is still matched, and a live socket is never missed.
+ */
 export function listOpenSocketPaths(runLsof = runLsofUnixSockets) {
   const output = runLsof();
-  return new Set(output.split('\n').filter((line) => line.startsWith('n/')).map((line) => line.slice(1)));
+  const paths = new Set();
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('n/')) continue;
+    const name = line.slice(1);
+    paths.add(name);
+    paths.add(name.replace(LSOF_LINUX_SOCKET_SUFFIX, ''));
+  }
+  return paths;
 }
 
 /**
