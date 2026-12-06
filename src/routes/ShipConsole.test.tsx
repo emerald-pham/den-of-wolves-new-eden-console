@@ -1713,7 +1713,7 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   await user.click(within(workspace).getByRole('button', { name: 'Combat doctrine' }));
   expect(within(workspace).getByText(/medium range/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/damage on 5\+/i)).toBeInTheDocument();
-  expect(within(workspace).getByText(/short range/i)).toBeInTheDocument();
+  expect(within(workspace).getByText(/^short range$/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/damage on 3\+.*every 1 or 2 rolled destroys one fighter/i)).toBeInTheDocument();
   expect(within(workspace).queryByText(/command and control|missile launchers|point defence|pallas/i))
     .not.toBeInTheDocument();

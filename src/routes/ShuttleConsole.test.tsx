@@ -587,7 +587,7 @@ it('opens Ally with its Shepherd / Icebreaker Union envelope and returns by keyb
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
   expect(screen.getByText(/repair up to 2 consoles.*4 materials each/i))
     .toBeInTheDocument();
-  expect(screen.queryByText(/damage a console.*permission.*gain 3 materials/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/permission.*damage consoles instead for 3 materials each/i)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
   expect(screen.queryByText(/fuelled.*repair or scrap/i)).not.toBeInTheDocument();
@@ -828,7 +828,7 @@ it('opens a printed shipboard shuttle for its owning role and returns by keyboar
   expect(screen.getByText('Food and water only')).toBeInTheDocument();
   expect(screen.getByText(/one system no more than 3 jumps from Quellon/i)).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*roll 2d6.*food.*water/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3 to exploration and \+1 to mining checks/i)).toBeInTheDocument();
+  expect(screen.getByText(/exploration checks \+3 and mining checks \+1/i)).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Press dispatch desk' })).not.toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Newspaper confetti dispenser' })).not.toBeInTheDocument();
   const back = screen.getByRole('link', { name: /back to quellon explorer console/i });
@@ -1567,7 +1567,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
   );
   expect(screen.getByText(/one system each cycle.*regardless of range/i)).toBeInTheDocument();
   expect(screen.getByText(/up to 2 consoles per cycle.*target ship.*material cost.*fuelled.*2 additional/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3 to any science check/i)).toBeInTheDocument();
+  expect(screen.getByText(/science checks \+3/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
   expect(await screen.findByRole('region', { name: 'Endeavour research controls' })).toBeVisible();
   expect(await screen.findByRole('region', { name: 'Endeavour field-upgrade purchase controls' })).toBeVisible();
@@ -1652,7 +1652,7 @@ it('opens Maliades on its Dione Engineer route and returns by keyboard', async (
   expect(screen.getByRole('heading', { name: 'Damage capacity' })).toBeInTheDocument();
   expect(screen.getByText(/up to 3 damage.*destroyed.*fuelled.*1 material per point/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Medium range' })).toBeInTheDocument();
-  expect(screen.getByText(/1 and 6 wrapping.*up to 1 die.*4\+/i)).toBeInTheDocument();
+  expect(screen.getByText(/at most 1 die.*4\+.*wrapping between 1 and 6/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Short range' })).toBeInTheDocument();
   expect(screen.getByText(/up to 2 dice.*2\+.*different target/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
@@ -1694,7 +1694,7 @@ it('opens Blacksmith on its Icebreaker Engineer route with its repair and cargo 
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i))
+  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
@@ -2058,7 +2058,7 @@ it('opens Chacau on its Refinery 124 Engineer route with its repair and cargo en
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
   expect(screen.getByText(/repair up to 2 consoles.*4 materials each\./i))
     .toBeInTheDocument();
-  expect(screen.queryByText(/damage a console.*permission.*gain 3 materials/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/permission.*damage consoles instead for 3 materials each/i)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chacau console repair' })).toBeInTheDocument();
@@ -2101,8 +2101,8 @@ it('opens Starlight on its Wing Commander route with its routed operation envelo
     /docked.*aegis/i,
   );
   expect(screen.getByRole('heading', { name: 'Scouting' })).toBeInTheDocument();
-  expect(screen.getByText(/within 2 jumps.*fuelled.*second system/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3.*exploration.*\+1.*salvage/i)).toBeInTheDocument();
+  expect(screen.getByText(/no more than 2 jumps from AEGIS.*fuelled.*second system/i)).toBeInTheDocument();
+  expect(screen.getByText(/exploration checks \+3 and salvage checks \+1/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
 });
 
@@ -2174,7 +2174,7 @@ it('opens Philia on its Dione Engineer route with its repair and cargo envelope'
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i))
+  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
