@@ -643,6 +643,9 @@ try {
   await dradis.waitFor({ state: 'visible', timeout: 15_000 });
   const reconnectZoom = page.getByRole('button', { name: 'Zoom into DRADIS panel', exact: true });
   if (await reconnectZoom.isVisible()) await reconnectZoom.click();
+  // #596: the reconnected DRADIS renders its committed rows just after the panel itself appears, so wait
+  // for the first row, within the same 15 s as the panel wait above, before asserting there is at least one.
+  await dradis.locator('.wolf-attack-dradis__result').first().waitFor({ state: 'attached', timeout: 15_000 });
   assert.ok(await dradis.locator('.wolf-attack-dradis__result').count() > 0);
   checks.p605aSameIdentityReconnectReload = true;
   p605a = { visibleTargetIds: projectionAndVisibility.targetIds, eligibleRows: safeRows.length,
