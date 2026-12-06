@@ -138,3 +138,10 @@ it('describes jump charge consumption and exact recovery beside the controls', (
     /same saved action/i,
   );
 });
+
+// #645 raw values: the craft's own docked host reads by its printed name, never its id.
+it('names the docked host by its printed name, never its id', () => {
+  renderPanel({ projection: { ...coordinationProjection, hostShipId: 'shepherd' } });
+  const host = screen.getByText('Docked host').nextElementSibling;
+  expect(host).toHaveTextContent(/^Shepherd$/);
+});
