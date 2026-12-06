@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { act, cleanup, render as renderBase, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
@@ -467,6 +467,29 @@ it('shows facilitator-authored Wolf Cult intelligence only on the entitled Cult 
 
   act(() => useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 }));
   expect(screen.getByRole('region', { name: /private loyalty card/i })).not.toHaveTextContent(/Wolf Cult intelligence/);
+});
+
+// #645: the Cult leader's card names the other Wolf agent as a person, never by an account id.
+it.each([
+  ['a name and role', { agentDisplayName: 'Bea', agentRoleId: 'icebreaker-miner' }, 'Bea (Icebreaker Miner)'],
+  ['a replacement role', { agentDisplayName: 'Bea', agentRoleId: 'doctor' }, 'Bea (Doctor)'],
+  ['a role only', { agentDisplayName: null, agentRoleId: 'icebreaker-miner' }, 'Icebreaker Miner'],
+  ['a name only', { agentDisplayName: 'Bea', agentRoleId: null }, 'Bea'],
+  ['an older card that names neither', { agentDisplayName: null, agentRoleId: null },
+    'ask a facilitator to send your Wolf intel again'],
+] as const)('names the other Wolf agent on the Cult card from %s', (_label, agent, shown) => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-cult', suspicion: 15 });
+  useSessionStore.getState().setWolfCultIntelligence({
+    sessionId: 's1', recipientUid: 'u2', revision: 1,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964',
+    agentUid: 'agent-uid-7', ...agent, codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+  });
+
+  render(<PrivateLoyaltyPanel />);
+
+  const card = screen.getByRole('region', { name: /wolf cult intelligence/i });
+  expect(within(card).getByText(`Other Wolf agent // ${shown}`, { exact: true })).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent('agent-uid-7');
 });
 
 it('renders no panel before the entitled secret hydrates', () => {

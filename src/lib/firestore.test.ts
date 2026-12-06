@@ -2013,6 +2013,39 @@ it.each(['permission-denied', 'not-found'] as const)(
   },
 );
 
+// #645: the Cult card names the other Wolf agent as the server recorded them at delivery.
+it.each([
+  ['a name and role', { agentDisplayName: 'Bea', agentRoleId: 'icebreaker-miner' },
+    { agentDisplayName: 'Bea', agentRoleId: 'icebreaker-miner' }],
+  ['no name', { agentDisplayName: null, agentRoleId: 'icebreaker-miner' },
+    { agentDisplayName: null, agentRoleId: 'icebreaker-miner' }],
+  ['an older card without either', {}, { agentDisplayName: null, agentRoleId: null }],
+  ['an unknown role and an overlong name', { agentDisplayName: 'x'.repeat(41), agentRoleId: 'not-a-role' },
+    { agentDisplayName: null, agentRoleId: null }],
+] as const)('reads the other Wolf agent on the Cult card with %s', (_label, fields, expected) => {
+  const { callbacks } = captureSessionListener();
+  const onWolfCultIntelligence = vi.fn();
+  subscribeSessionState('s1', 'u1', {
+    onSession: vi.fn(), onPlayer: vi.fn(), onKicked: vi.fn(), onSeats: vi.fn(),
+    onPrivateLoyalty: vi.fn(), onWolfCultIntelligence, onError: vi.fn(),
+  });
+
+  callbacks[4]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-cult-intelligence', sessionId: 's1', recipientUid: 'u1',
+      visibleToUids: ['u1'], revision: 1,
+      fortressCoordinate: '4454', suppliesCoordinate: '1964',
+      agentUid: 'u3', codeWord: 'NIGHTFALL', label: 'WOLF INTEL', ...fields,
+    }),
+  });
+
+  expect(onWolfCultIntelligence).toHaveBeenLastCalledWith(expect.objectContaining({
+    agentUid: 'u3', codeWord: 'NIGHTFALL', ...expected,
+  }));
+});
+
 it('rebinds a same-UID Wolf Cult listener after entitlement arrives and resets its revision floor', () => {
   const { callbacks, errors } = captureSessionListener();
   const onPrivateLoyalty = vi.fn();
