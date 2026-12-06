@@ -22,6 +22,9 @@ export function phaseWindowDeadlinePassed(turnPhase: unknown, window: AirspaceWi
   return !(now < windowDeadline(phase, window));
 }
 
+/** The longest delay a browser or Node timer keeps (2^31 - 1 ms, about 24.8 days). */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 function windowDeadline(phase: TurnPhase, window: AirspaceWindow): number {
   return Date.parse(window === 'restricted' ? phase.teamPhaseEndsAt : phase.openAirspaceEndsAt);
 }
@@ -46,7 +49,9 @@ export function usePhaseWindowClosed(turnPhase: unknown, window: AirspaceWindow,
     if (!applies || !phase || phase.timerPause) return undefined;
     const remainingMs = windowDeadline(phase, window) - serverNow();
     if (!(remainingMs > 0)) return undefined;
-    const timer = globalThis.setTimeout(() => setDeadlineChecks((count) => count + 1), remainingMs);
+    // A delay above the 32-bit timer limit fires at once, so a far deadline is checked again at the cap.
+    const timer = globalThis.setTimeout(() => setDeadlineChecks((count) => count + 1),
+      Math.min(remainingMs, MAX_TIMER_DELAY_MS));
     return () => globalThis.clearTimeout(timer);
   }, [applies, phase, window, serverNow, deadlineChecks]);
   return applies && phaseWindowDeadlinePassed(phase, window, serverNow());
