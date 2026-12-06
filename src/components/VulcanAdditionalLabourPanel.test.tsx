@@ -17,7 +17,7 @@ beforeEach(() => {
     id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', ownerUid: 'gm1', currentTurn: 1,
     createdAt: '', updatedAt: '', activeVesselIds: ['aegis', 'dione'],
     turnPhase: {
-      turn: 1, teamPhaseEndsAt: '2026-09-12T17:00:00.000Z', openAirspaceEndsAt: '2026-09-12T18:00:00.000Z',
+      turn: 1, teamPhaseEndsAt: '2099-09-12T17:00:00.000Z', openAirspaceEndsAt: '2099-09-12T18:00:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
     },
     smallShipStates: {
