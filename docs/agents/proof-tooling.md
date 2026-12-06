@@ -68,9 +68,15 @@ npm run proofs:affected -- origin/main --json
 It compares the working tree with the merge base of `<base>` and `HEAD`
 (untracked files are not included) and prints each affected runner with its
 reasons, then the changed callables, projection path segments and Functions
-modules. A runner is `scripts/**/test-*.emulator.mjs`,
-`functions/src/**/*.emulator.test.ts` or `companion/**/*.emulator.mjs`. A
-wrapper runner that starts Vitest with a config (such as
+modules. A runner is `scripts/**/test-*.emulator.mjs`, an HTTP runner
+`scripts/test-*-http.mjs`, `functions/src/**/*.emulator.test.ts` or
+`companion/**/*.emulator.mjs`. A top-level script built on the shared session
+factory `createPc07AuthenticatedSession` (directly or through a module it
+imports) is a runner too, whatever its name, unless another script imports it:
+such as `test-pc08-union-shuttle-proof.mjs`, `test-pc07-normal-ui.mjs`,
+`pc09-p-station-producer-auth-proof.mjs` and the `prompt-596-*` renders. The
+factory clears the cycle 1 briefing by default, so a briefing change lists them
+all. A wrapper runner that starts Vitest with a config (such as
 `test-pc10-3-projection-reconnect` with its `tests/reconnect/**/*.emulator.test.ts`)
 owns the proof files the config's literal `include` names. The local modules
 the runner and those proof files import count as part of it: scripts (such as
@@ -150,6 +156,8 @@ something is printed, the runner list reads "none traced" and points to it:
 Known blind spots, which the command neither traces nor prints:
 
 - A callable whose name a runner builds at run time is not matched.
+- A script outside the runner names above that reaches the emulators without
+  the session factory (its own `fetch` to a callable URL) is not a runner.
 - A reference built inside a callback handed to another function (such as
   `(path) => db.doc(path)`) is not seen as a write.
 - An unresolved reference is printed only in a write's reference position: the
@@ -304,3 +312,44 @@ production TypeScript check. These are candidate mocked-handler results, not
 released behavior, emulator/Rules proof or native gameplay. Reuse the contract
 and existing fixtures; do not import the candidate's unpublished modules or
 require its test count as a new release gate.
+
+## Dice preconditions in native runners
+
+Random results stay on the server: no client, runner or emulator-only seam
+chooses or seeds a die. When a runner's later claims need a dice outcome (the
+Capybara surviving its first attack, open fighter slots after combat), use
+[`scripts/dice-precondition-retry.mjs`](../../scripts/dice-precondition-retry.mjs).
+The runner throws `DicePreconditionMiss` with the dice it saw before it asserts
+any claim that needs the outcome. The helper records that attempt as
+"precondition not met" and starts a fresh session, up to a cap the runner
+states. A failed claim ends the run at once, and a run whose attempts all miss
+fails. Each claim is asserted only on the attempt that meets the precondition.
+
+- In-process attempts (`retryOnDicePreconditionMiss`) suit an HTTP runner whose
+  per-session state is small, such as `test-pc09-aftermath-branches-http.mjs`,
+  which lists its attempts in its evidence's `attempts`.
+- Fresh child processes (`retryInFreshProcesses`) suit runners that hold
+  browsers or start a whole emulator row, such as
+  `test-pc09-composed-attack-http.mjs` and `test-pc10-8-capybara.emulator.mjs`.
+  The child writes its miss to the file the parent names, so only this
+  attempt's own miss is retried. Attempts are listed in
+  `dice-precondition-attempts.json` beside the runner's evidence.
+
+Throw each miss just before the first step that needs the outcome, so every
+claim that does not need it still runs on that attempt. Keep the decision between
+a miss and a failure in a pure, unit-tested function, such as
+`ordinaryBranchBlockers` in `scripts/pc09-aftermath-proof.mjs` or the rules in
+[`scripts/runner-dice-preconditions.mjs`](../../scripts/runner-dice-preconditions.mjs).
+Docking, windows, stores, actors and wiring are never dice. The one exception is
+a ration shortfall that only an attack's Storage damage caused
+(`fullRationsLostToStorageDamage`). Check a server count the dice decide against
+the locked dice before calling it a miss, as `fighterCountDrift` does. The proof
+preflight runs these tests.
+
+A missed attempt's failure files move into `attempt-N-precondition-not-met/`
+beside the evidence, so a passing attempt never sits next to a stale failure. A
+failed child's own message appears in its attempt entry.
+
+Waive nothing for a miss: report every attempt, with its dice, in the release
+record. A run that needs several attempts, or never meets its precondition, is a
+reason to look for a defect that only makes the outcome rarer.

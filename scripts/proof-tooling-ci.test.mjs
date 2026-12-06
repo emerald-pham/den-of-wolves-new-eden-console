@@ -63,8 +63,10 @@ test('the named proof preflight runs only its maintained source contracts', () =
   // PT2B Capybara population-alert binding and PT2C Station source reinspection
   // join the always-on preflight; the reinspection suite evaluates browser
   // modules through vm.SourceTextModule, which needs --experimental-vm-modules.
+  // #530: the native runners' dice-precondition retry and its miss-or-failure rules join it,
+  // so a change that turns a failed claim into a retried miss fails CI.
   assert.equal(packageJson.scripts['test:proof-preflight'],
-    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs');
+    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs');
 });
 
 test('tooling and shared UI selector risks use the existing unit gate and bounded browser smoke', () => {

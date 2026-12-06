@@ -4,18 +4,32 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { createPc09BrowserProof } from './pc09-browser-proof.mjs';
 import { runPc09DeductionPrelude } from './pc09-deduction-prelude.mjs';
-import { runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
+import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
+  spawnScriptAttempt } from './dice-precondition-retry.mjs';
+import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
 assert.ok(evidencePath && uiUrl, 'External evidence and the isolated app URL are required.');
 await mkdir(dirname(evidencePath), { recursive: true });
+// #530: the fighter-build aftermath needs open wing slots that only the attack's
+// server dice leave. The parent runs the whole proof as fresh child processes,
+// each in a new session, at most eight times; an attempt whose dice leave too
+// few slots is recorded as "precondition not met", and every claim is asserted
+// only on the attempt that meets it. No attempt meeting it fails the run.
+if (freshProcessAttempt() === null) {
+  await retryInFreshProcesses({ label: 'PC09 composed attack', maxAttempts: 8, directory: dirname(evidencePath),
+    run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
+  process.exit(0);
+}
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const { MAINTENANCE_ORDERS } = require('../functions/lib/maintenanceOrder.js');
 const { SHIP_DAMAGE_DECKS } = require('../functions/lib/shipDamage.js');
@@ -159,7 +173,7 @@ async function grantCurrentShip(shipId) {
 async function fundFixtureResource(shipId, resourceId, minimum) {
   await grantCurrentShip(shipId);
   const initial = (await f.session.get()).get('shipResources')[shipId][resourceId];
-  while (true) {
+  for (;;) {
     const current = await f.session.get();
     const amount = current.get('shipResources')[shipId][resourceId];
     if (amount >= minimum) break;
@@ -625,6 +639,17 @@ try {
     assert.ok(boarding.some(choice => choice.kind === kind), `The ordinary attack traverses a genuine ${kind} decision.`);
   }
   const finalSession = (await f.session.get()).data();
+  // #530: the attack's dice can destroy a host a later step needs. That is no claim, so each
+  // host is checked just before its first dependent step, after every claim that does not need
+  // it: a destroyed host there is a recorded dice miss and the parent starts a fresh session.
+  const requireHostSurvived = (hostId, need) => {
+    if (!hostDestroyedByAttack(finalSession.shipDamage, hostId)) return;
+    const receipt = finalState.calculationReceipt;
+    throw new DicePreconditionMiss(`the attack leaves ${hostId} intact (${need})`, {
+      attempt: freshProcessAttempt(), attackId: finalState.attackId,
+      targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
+      fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
+  };
   assert.equal(finalState.currentStep, 'resolved');
   assert.equal(finalState.airspaceLocked, false);
   assert.equal(finalSession.turnPhase.airspace.state, 'lifted');
@@ -681,6 +706,7 @@ try {
   const replaySession = (await f.session.get()).data();
   assert.deepEqual({ phase: replaySession.turnPhase, resources: replaySession.shipResources, damage: replaySession.shipDamage,
     population: replaySession.shipSurvivors, ticker: replaySession.fleetTicker }, snapshot);
+  requireHostSurvived('aegis', 'the Starlight departure and the next-Team fighter branch');
   await command(wing, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId: 'starlight', destinationShipId: 'icebreaker',
     expectedControlRevision: 0, expectedCycle: attackTurn });
   checks.finalReplayAndActualMovementAfterReopening = true;
@@ -689,9 +715,11 @@ try {
       { headers: { Authorization: `Bearer ${eo.idToken}` } });
     assert.equal(reply.status, 403, 'Ordinary direct reads cannot disclose private authority.');
   }
+  requireHostSurvived('dione', 'the member read of the Maliades it carries');
   const member = await command(eo, 'getCurrentMemberSession');
   assert.ok(member.session);
   assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
+  assert.ok(member.session.maliadesState, 'The member reads the surviving Dione\'s Maliades through its operational view.');
   assert.equal(JSON.stringify(member.session.maliadesState).includes('rolls'), false);
   checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
   // A server-selected damage card may disable the Construction Bay. Recover
@@ -732,7 +760,7 @@ try {
     const beforeScrap = current.shipResources.capybara.scrap;
     await exactRetry(macaw, 'repairConsolesFromMacaw', { requestId: randomUUID(),
       expectedControlRevision: current.shuttleControl.macaw.revision,
-      expectedRepairRevision: current.macawRepairs.revision, expectedCycle: attackTurn,
+      expectedRepairRevision: current.macawRepairs?.revision ?? 0, expectedCycle: attackTurn,
       expectedHostShipId: 'aegis', systemIds: ['construction-bay'] });
     const repaired = (await f.session.get()).data();
     assert.equal(repaired.shipResources.capybara.scrap, beforeScrap - 1);
@@ -793,9 +821,35 @@ try {
           expectedSetupRevision: (await f.session.get()).get('setupRevision') });
         await command(arrestTarget, 'refreshPresence', { activeConsoleRoleId: null });
         checks.arrestNextTeamDispositionAndNormalReplacement = true;
+        // #530: an attack that drew the AEGIS Storage card halves its stores at this maintenance;
+        // when only that halving leaves too little for printed full rations, the dice missed.
+        const nextTeam = (await f.session.get()).data();
+        const fullRations = shipRationSchedule('aegis', nextTeam.shipSurvivors?.aegis ?? INITIAL_SHIP_SURVIVORS.aegis);
+        if (fullRationsLostToStorageDamage({ damagedSystemIds: nextTeam.shipDamage?.aegis?.damagedSystemIds,
+          resources: nextTeam.shipResources.aegis, rations: { food: fullRations.food[3], water: fullRations.water[3] } })) {
+          throw new DicePreconditionMiss('the AEGIS stores still cover printed full rations after the attack\'s Storage damage', {
+            attempt: freshProcessAttempt(), attackId: finalState.attackId,
+            aegis: { damagedSystemIds: nextTeam.shipDamage.aegis.damagedSystemIds, resources: nextTeam.shipResources.aegis,
+              fullRations: { food: fullRations.food[3], water: fullRations.water[3] } } });
+        }
         await maintain('aegis', ['construction-bay'], []);
         return {status: 'complete'};
-      } });
+      } }).catch(async (error) => {
+    if (!onlyDicePreconditionsMissing(error)) throw error;
+    const receipt = finalState.calculationReceipt;
+    const fighterWingCounts = (await f.session.get()).get('fighterWingCounts') ?? null;
+    // #530: a fighter-slot shortfall is the dice only when every stored wing count is its launch
+    // count less its locked Short Range dice of 2 or less; any drift is a defect and fails here.
+    if (error.blockers.some(({ branch }) => branch === 'fighter-build')) {
+      assert.deepEqual(fighterCountDrift({ launched: launchSession.get('fighterWingCounts'), stored: fighterWingCounts,
+        ranges: receipt.ranges }), [], 'Stored AEGIS fighter counts must equal launch counts less the locked Short Range losses.');
+    }
+    throw new DicePreconditionMiss(error.blockers.map(({ branch, reason }) => `${branch}: ${reason}`).join('; '), {
+      attempt: freshProcessAttempt(), attackId: finalState.attackId,
+      fighterWingCounts,
+      targeting: receipt.targeting ?? null, ranges: receipt.ranges ?? null,
+      fleetDamage: (receipt.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
+  });
   checks.aftermath = aftermath.checks;
   assert.ok(aftermath.checks, 'The ordinary aftermath workflow must return its committed proof checks.');
   await wingBrowser.page.goto(`${uiUrl}/#/console`);
@@ -836,6 +890,11 @@ try {
     identitiesRetained: false, completedAt: new Date().toISOString() }, null, 2)}\n`);
   console.log('PC09 ordinary deduction, composed attack and aftermath proof passed.');
 } catch (error) {
+  // A dice precondition miss is recorded for the parent, which starts a fresh attempt; it is never a pass.
+  if (await recordDicePreconditionMiss(error)) {
+    console.log(`PC09 composed attack attempt ${freshProcessAttempt()}: ${error.message}`);
+    process.exitCode = 1;
+  } else {
   const state = f ? await attackState() : undefined;
   if (state) await writeFile(`${evidencePath}.private-state.json`, `${JSON.stringify({ sourceCommit, state }, null, 2)}\n`);
   await page.screenshot({ path: `${dirname(evidencePath)}/failure.png`, fullPage: true }).catch(() => {});
@@ -850,6 +909,7 @@ try {
     aceBrowserErrors: aceBrowser.errors,
     visibleStatus: await page.getByRole('status').allInnerTexts().catch(() => []) }, null, 2)}\n`);
   throw error;
+  }
 } finally {
   const keepCleanupAlive = setInterval(() => {}, 1000);
   try { await browser.close(); await wingBrowser.browser.close(); await aceBrowser.browser.close();
