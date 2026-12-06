@@ -9,17 +9,20 @@ import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { useSessionStore } from '@/store/useSessionStore';
 import { fleetGroupPartName } from '@/lib/fleetPartName';
+import { personName, type NamedPlayer } from '@/lib/personName';
 import Starmap, { type StarmapFleetMarker } from './Starmap';
 
 interface Props {
   readonly session: GameSession;
+  /** #645: the facilitator's roster, so each part's note names its author by name and role. */
+  readonly players?: readonly NamedPlayer[];
 }
 
 /**
  * GM-only adapter for the reusable map instrument. It reads the authoritative
  * fleet coordinate snapshot and selected setup chart. Only node selection is local.
  */
-export default function GmStarmapModule({ session }: Props) {
+export default function GmStarmapModule({ session, players }: Props) {
   const chart = session.setup?.chartId ?? session.chartId ?? 'A';
   const [selectedCoordinate, setSelectedCoordinate] = useState(ORIGIN_GALACTIC_COORDINATE);
   const [selectedShipId, setSelectedShipId] = useState('aegis');
@@ -200,7 +203,8 @@ export default function GmStarmapModule({ session }: Props) {
                       ? <p>No group notes in this part yet.</p>
                       : <ul aria-label={`${partName} group notes`}>{notes.map((note) => <li key={note.id}>
                         <p>{note.text}</p>
-                        <small>{note.actorUid === me?.uid ? 'You' : 'Crew member'} // {new Date(note.sentAt).toLocaleTimeString()}</small>
+                        <small>{note.actorUid === me?.uid ? 'You'
+                          : personName(note.actorUid, { players, fallback: 'Another crew member' })} // {new Date(note.sentAt).toLocaleTimeString()}</small>
                       </li>)}</ul>}
                 </div>;
               })()}

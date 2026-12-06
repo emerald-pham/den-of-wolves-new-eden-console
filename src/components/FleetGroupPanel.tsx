@@ -3,7 +3,8 @@ import { findVessel } from '@/data/ships';
 import { fleetPartHeading } from '@/lib/fleetPartName';
 import type { FleetGroupNavigationProjection, FleetGroupNote, FleetTaxiPayload, FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import './FleetGroupWorkspace.css';
-import { vesselName } from '@/lib/personName';
+import { personName, vesselName, type NamedPlayer } from '@/lib/personName';
+import type { Seat } from '@/types/game';
 
 interface TaxiPlayer { readonly uid: string; readonly label: string }
 const EMPTY_OPTIONS = [] as const;
@@ -31,6 +32,12 @@ interface Props {
   readonly partShipIds?: readonly string[] | null;
   /** #645: the facilitator's readable name for the group, such as "Part with AEGIS and Dione"; never its id. */
   readonly groupName?: string;
+  /**
+   * #645: the facilitator's roster and seats, so a note names its author by name and role. Read only
+   * in the facilitator's panel; a member's panel keeps "Another crew member".
+   */
+  readonly players?: readonly NamedPlayer[];
+  readonly seats?: readonly Seat[];
   readonly onDraft: (text: string) => void; readonly onSend: () => void; readonly onRefresh: () => void;
   readonly onConfirm?: () => void;
   readonly onShare?: (coordinate: string, recipients: 'all' | readonly string[]) => void;
@@ -47,7 +54,7 @@ function shipLabel(shipId: string): string {
 export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = false, notice, navigation = null,
   positionsWithheld = false,
   scannedCoordinates = EMPTY_OPTIONS, taxiDestinations = EMPTY_OPTIONS, taxiShuttles = EMPTY_OPTIONS,
-  taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, groupName = 'Part of the fleet', onDraft, onSend, onRefresh,
+  taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, groupName = 'Part of the fleet', players, seats, onDraft, onSend, onRefresh,
   onConfirm, onShare, onTaxi }: Props) {
   const [coordinate, setCoordinate] = useState('');
   const [recipientShipIds, setRecipientShipIds] = useState<readonly string[]>([]);
@@ -102,7 +109,9 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
         : <p role="status">Ship positions are unavailable until a fresh server sample arrives.</p>}
     </section>
     <ul aria-label="Fleet notes">{notes.map(note => <li key={note.id}><p>{note.text}</p>
-      <small>{note.actorUid === actorUid ? 'You' : 'Another crew member'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
+      <small>{note.actorUid === actorUid ? 'You' : partShipIds === undefined
+        ? personName(note.actorUid, { players, seats, fallback: 'Another crew member' })
+        : 'Another crew member'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
     <label>Note to {noteAudience}<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
     <div className="fleet-group-workspace__actions">
       <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send note</button>

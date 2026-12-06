@@ -3934,7 +3934,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             local?.sessionId === session.id && local.uid === me.uid &&
             sessionSnapshotFreshness === 'server' && connection === 'live' &&
             <BoardingSecurityTeamWorkspace />}
-          <GmStarmapModule session={session} />
+          <GmStarmapModule session={session} players={allPlayers} />
           <Suspense fallback={(
             <section className="gm-console__module away-mission-start-panel cic-frame" aria-label="New-location mission start">
               <p role="status">Opening mission start controls…</p>
