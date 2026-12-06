@@ -55,12 +55,12 @@ it('relays to the current group only, with the Press hand-off off by default', a
   const panel = screen.getByRole('region', { name: 'P.D.F. Colonel news relay' });
   const handOff = screen.getByRole('checkbox', { name: 'Also hand to the Press' });
   expect(handOff).not.toBeChecked();
-  await user.type(screen.getByRole('textbox', { name: 'News for your current fleet group' }), 'Outer marker clear.');
-  await user.click(screen.getByRole('button', { name: 'Relay to current fleet group' }));
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Outer marker clear.');
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
 
   expect(relayed()).toEqual([expect.objectContaining({ expectedGroupId: 'fleet-2', text: 'Outer marker clear.', handToPress: false })]);
   expect(await screen.findByRole('status')).toHaveTextContent('Relayed to your part of the fleet. Not handed to the Press.');
-  expect(screen.getByRole('textbox', { name: 'News for your current fleet group' })).toHaveValue('');
+  expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toHaveValue('');
   expect(storedDraft()).toBeNull();
   expect(panel).toBeVisible();
 });
@@ -92,9 +92,9 @@ it('hands only this relay to the Press when the Colonel explicitly chooses it, t
   const user = userEvent.setup();
   renderPanel();
 
-  await user.type(screen.getByRole('textbox', { name: 'News for your current fleet group' }), 'Convoy re-forming.');
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Convoy re-forming.');
   await user.click(screen.getByRole('checkbox', { name: 'Also hand to the Press' }));
-  await user.click(screen.getByRole('button', { name: 'Relay to current fleet group' }));
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
 
   expect(relayed()).toEqual([expect.objectContaining({ text: 'Convoy re-forming.', handToPress: true })]);
   expect(await screen.findByRole('status'))
@@ -108,28 +108,28 @@ it('hides the Press hand-off while the Press is not enabled', async () => {
   renderPanel();
 
   expect(screen.queryByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeInTheDocument();
-  await user.type(screen.getByRole('textbox', { name: 'News for your current fleet group' }), 'Hold position.');
-  await user.click(screen.getByRole('button', { name: 'Relay to current fleet group' }));
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Hold position.');
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
   expect(relayed()).toEqual([expect.objectContaining({ text: 'Hold position.', handToPress: false })]);
 });
 
 it('keeps an unsent draft in this tab across a remount and after a rejected relay', async () => {
   const user = userEvent.setup();
   const { unmount } = renderPanel();
-  await user.type(screen.getByRole('textbox', { name: 'News for your current fleet group' }), 'Draft before reselect.');
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Draft before reselect.');
   expect(storedDraft()).toBe('Draft before reselect.');
   unmount();
 
   renderPanel();
-  expect(screen.getByRole('textbox', { name: 'News for your current fleet group' })).toHaveValue('Draft before reselect.');
+  expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toHaveValue('Draft before reselect.');
   transport.handle(() => {
     throw Object.assign(new Error('relay blocked: wolf-attack attack-4 holds fleet-2'), { code: 'functions/failed-precondition' });
   });
-  await user.click(screen.getByRole('button', { name: 'Relay to current fleet group' }));
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
   expect(await screen.findByRole('alert'))
     .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
   expect(screen.queryByText(/attack-4/)).not.toBeInTheDocument();
-  expect(screen.getByRole('textbox', { name: 'News for your current fleet group' })).toHaveValue('Draft before reselect.');
+  expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toHaveValue('Draft before reselect.');
 });
 
 it('does not show another group’s draft after the Colonel moves to a different fleet group', async () => {
@@ -137,14 +137,14 @@ it('does not show another group’s draft after the Colonel moves to a different
   seed({}, { fleetGroupId: 'fleet-3' });
   renderPanel();
 
-  expect(screen.getByRole('textbox', { name: 'News for your current fleet group' })).toHaveValue('');
+  expect(screen.getByRole('textbox', { name: 'News for the whole fleet' })).toHaveValue('');
   expect(storedDraft()).toBe('Only for fleet-2.');
 });
 
 it('hides but keeps each group draft when the Colonel switches group, and restores it on return', async () => {
   const user = userEvent.setup();
   renderPanel();
-  const text = () => screen.getByRole('textbox', { name: 'News for your current fleet group' });
+  const text = () => screen.getByRole('textbox', { name: 'News for the whole fleet' });
   await user.type(text(), 'Fleet two only.');
 
   act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: 'fleet-3' }));
@@ -163,7 +163,7 @@ it('does not relay while the connection or server snapshot is stale', () => {
   renderPanel();
 
   expect(screen.getByRole('status')).toHaveTextContent(/reconnect/i);
-  expect(screen.getByRole('button', { name: 'Relay to current fleet group' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Relay to the whole fleet' })).toBeDisabled();
   expect(relayed()).toEqual([]);
 });
 

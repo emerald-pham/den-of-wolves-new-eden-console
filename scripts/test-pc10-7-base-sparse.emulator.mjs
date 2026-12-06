@@ -617,7 +617,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
     }
 
     // ---- G3.2 dropout: both browsers lose the backend mid-lane; the table plays on; both return.
-    const relayText = members[PDF].page.getByRole('textbox', { name: 'News for your current fleet group' });
+    const relayText = members[PDF].page.getByRole('textbox', { name: /^News for (?:the whole fleet|your part of the fleet)$/ });
     async function openRelay() {
       if (await relayText.count() === 0 || !(await relayText.first().isVisible())) {
         await members[PDF].page.getByRole('button', { name: 'Ship systems' }).first().click();
@@ -703,7 +703,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
       assert.equal(replay.status, 200, `The exact retry is answered: ${replay.error?.message}`);
       assert.equal(g32.exactRetry.revisionAfter, committedCycle.revision, 'The exact retry writes nothing new.');
       // The Colonel now sends the draft deliberately: exactly one relay.
-      await members[PDF].page.getByRole('button', { name: 'Relay to current fleet group' }).click();
+      await members[PDF].page.getByRole('button', { name: /^Relay to (?:the whole fleet|your part of the fleet)$/ }).click();
       await members[PDF].page.getByText(/^Relayed to your part of the fleet\./).waitFor({ timeout: 60_000 });
       g32.auditsAfterSend = await relayAudits();
       assert.equal(g32.auditsAfterSend, g32.auditsBefore + 1, 'One deliberate relay writes one relay.');
