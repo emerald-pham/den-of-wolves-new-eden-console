@@ -3959,3 +3959,35 @@ it('says a taxi passenger\'s Highwall mining record is unavailable, not two of t
   expect(mining).not.toHaveTextContent(/Operations remaining|must be docked/);
   for (const button of within(mining).getAllByRole('button')) expect(button).toBeDisabled();
 });
+
+// #645 round 3: a member waiting to retry reads their place in the fleet, never a fleet group.
+it('keeps an uncertain cargo request until the holder, role, place in the fleet and dock are current again', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'), activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1',
+      holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => { throw callableTimeout(); });
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  expect(await within(cargo).findByRole('button', { name: 'Retry exact cargo request' })).toBeEnabled();
+
+  act(() => useSessionStore.getState().setSessionSnapshotFreshness('cache'));
+  expect(within(cargo).getByText('The exact cargo request is retained. Retry becomes available when the same live '
+    + 'session, holder, role, place in the fleet, and dock are current.')).toBeVisible();
+});

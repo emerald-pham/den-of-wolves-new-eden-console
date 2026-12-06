@@ -197,3 +197,28 @@ it('shows normalised copy instead of the server text when mining is rejected', a
   expect(await screen.findByRole('status')).toHaveTextContent('This command is not available to the current station.');
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+// #645 round 3: a member's refresh guidance names their place in the fleet, never a fleet group.
+it('asks the member to refresh their place in the fleet, never a fleet group, when Highwall authority changes', async () => {
+  const user = userEvent.setup();
+  transport.handle(staleReply);
+  const view = render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
+  await screen.findByRole('button', { name: /retry selected highwall operation/i });
+  updateSession({
+    shuttleControl: { highwall: { ...control, holderUid: 'other', revision: 5 } },
+    highwallMining: { cycle: 2, revision: 3, operations: [operation] },
+  });
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Highwall authority changed // Refresh the current holder, place in the fleet, and dock before retrying.');
+  view.unmount();
+
+  const current = useSessionStore.getState();
+  act(() => current.setIdentity({
+    ...current.session!, shuttleControl: { highwall: control }, highwallMining: undefined,
+  } as never, { ...current.me!, fleetGroupId: undefined }));
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'The current Highwall holder, role, place in the fleet, or dock changed. Refresh before mining.');
+});
