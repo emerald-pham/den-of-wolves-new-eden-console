@@ -300,7 +300,7 @@ it('rejects non-Coordination, expired, and paused cycles before mutation', async
   session.turnPhase = {
     ...session.turnPhase as Fields,
     openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
-    timerPause: { window: 'open', remainingMs: 1_000, pausedAt: '2026-09-22T08:00:00.000Z' },
+    timerPause: { window: 'open', remainingMs: 0, pausedAt: '2026-09-22T08:00:00.000Z' },
   };
   await expect(repairGorgoneionWithDrones.run(request({ ...command, requestId: 'paused' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
