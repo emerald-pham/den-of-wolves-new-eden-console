@@ -75,6 +75,7 @@ import {
   upgradeEndeavourFieldTargets,
 } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 
 const targets = (...pairs: readonly [string, string][]) =>
   pairs.map(([shipId, systemId]) => ({ shipId, systemId }));
@@ -591,4 +592,11 @@ it('upgrades a ship in the Scientist\'s own part of a split fleet (#645)', async
   await expect(upgradeEndeavourFieldTargets.run(request({
     ...command, requestId: 'upgrade-same-part', targets: targets(['shepherd', 'reactor']),
   }))).resolves.toMatchObject({ status: 'committed' });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Endeavour field upgrade', mock,
+  run: (data, uid) => upgradeEndeavourFieldTargets.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

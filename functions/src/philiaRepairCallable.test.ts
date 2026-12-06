@@ -51,6 +51,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: 
 
 import { repairConsolesFromPhilia } from './index';
 import { attackRestrictedTurnPhase, declaredSplitAttack, wolfAttackStatePath } from './testing/splitFleetAttack';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
 import { planFleetTaxiTransfer } from './fleetGroupOperations';
 import type { FleetGroupRecord } from './fleetGroups';
 
@@ -367,7 +368,7 @@ it('rejects Team Phase, insufficient materials, and malformed repair history wit
 });
 
 it.each([
-  ['paused', { timerPause: { window: 'open', remainingMs: 60_000, pausedAt: '2099-09-21T12:01:00.000Z' } }],
+  ['paused-spent', { timerPause: { window: 'open', remainingMs: 0, pausedAt: '2099-09-21T12:01:00.000Z' } }],
   ['expired', { openAirspaceEndsAt: '2000-01-01T00:00:00.000Z' }],
 ])('rejects a %s Coordination window without mutation', async (_label, phasePatch) => {
   const session = mock.documents.get('sessions/s1')!;
@@ -591,4 +592,11 @@ describe('a Philia repair while a Wolf attack holds one part of a split fleet (#
       expect(mock.update).not.toHaveBeenCalled();
     }
   });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Philia repair', mock,
+  run: (data, uid) => repairConsolesFromPhilia.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });
