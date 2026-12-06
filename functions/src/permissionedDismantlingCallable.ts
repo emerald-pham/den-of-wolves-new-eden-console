@@ -1125,6 +1125,9 @@ export function createPermissionedDismantlingCallables(
           ...rewardGain(existing.craftId),
         };
       }
+      // #679 round 11: engineering dismantling pauses for a pursuit emergency as Macaw dismantling
+      // (above) and every other crew action do, after the exact replay.
+      if (!isMacawDismantling(command)) requirePursuitEmergencyWindowAbsent(session);
       if (inboxSnapshot.exists) {
         const inbox = parseDismantlingInbox(
           inboxSnapshot.data(), command.sessionId, command.targetShipId,
@@ -1275,6 +1278,8 @@ export function createPermissionedDismantlingCallables(
           targetRevision: proposal.targetRevision,
         };
       }
+      // #679 round 11: engineering consent pauses for a pursuit emergency, as the Macaw's does, after the exact replay.
+      if (!isMacawDismantling(proposal)) requirePursuitEmergencyWindowAbsent(session);
       if (inbox.status !== 'pending') {
         precondition('A revoked dismantling request is closed; the craft holder must submit a new request.');
       }
@@ -1503,6 +1508,9 @@ export function createPermissionedDismantlingCallables(
       if (isMacawDismantling(proposal)) {
         await requireMacawFleetAuthority({ tx, db, sessionId: command.sessionId, session,
           holder: proposer, holderUid: actorUid, targetShipId: proposal.targetShipId });
+      } else {
+        // #679 round 11: engineering apply pauses for a pursuit emergency, as the Macaw's does.
+        requirePursuitEmergencyWindowAbsent(session);
       }
       if (proposal.status !== 'pending') {
         precondition('This dismantling proposal has already been consumed.');

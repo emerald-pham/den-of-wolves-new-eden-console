@@ -15,6 +15,7 @@ import {
 } from './warriorRepairDrones';
 import { serviceRechargeDamageState, serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { isResourceShipId } from './resources';
 import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
@@ -263,6 +264,8 @@ export const repairWarriorWithDrones = onCall<{
           if (session.get('phase') !== 'active') {
             throw new HttpsError('failed-precondition', 'Warrior Repair Drones are available only during active gameplay.');
           }
+          // #679 round 11: a pursuit emergency pauses this as it pauses every crew action; a replay never reaches here.
+          requirePursuitEmergencyWindowAbsent(session);
           currentCycle = session.get('currentTurn');
           const phase = turnPhaseState(session.get('turnPhase'));
           // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
