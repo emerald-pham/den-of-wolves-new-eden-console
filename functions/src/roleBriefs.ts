@@ -13,15 +13,15 @@ import { voyage33MotivationForRole } from './voyageArrival';
 const COMMON_ROLE_RULES_BASE = [
   'Keep this brief private. Do not show, photograph, or read another player\'s brief.',
   'Each cycle has a Team Phase followed by a Coordination Phase. Work with your team during the first phase, then coordinate fleet movement and actions during the second.',
-  'Your facilitator resolves Wolf attacks in this order: targeting, Long Range, Medium Range, Short Range, then Boarding. Follow the current vessel and shuttle sheets for exact actions.',
-  'The fleet objective is to reach New Eden with as many survivors as possible. The facilitator and server-authoritative console state decide results; this brief never grants permission to change shared state.',
+  'Your facilitator runs each Wolf attack in stages: targeting first, then the Long, Medium and Short Range strikes, then Boarding. Follow the current vessel and shuttle sheets for exact actions.',
+  'The fleet wins by bringing as many survivors as it can to New Eden. The facilitator and server-authoritative console state decide results; this brief never grants permission to change shared state.',
 ].join(' ');
 
 /** Base-game copy retained as a named fixture for projection tests. */
 export const COMMON_ROLE_RULES = COMMON_ROLE_RULES_BASE;
 const COMMON_ROLE_RULES_CAPYBARA = `${COMMON_ROLE_RULES_BASE} In the Capybara expansion, Wolf targeting uses a d8: 7 targets Capybara and 8 is rerolled; Scrap is a Capybara-only resource used by its ship and shuttles.`;
 export const CAPYBARA_SHARED_OBJECTIVE =
-  'Protect the Capybara and the S.A.N. survivors, make sure the S.A.N. is heard in fleet decisions, and do not let the Capybara be taken for granted.';
+  'Keep the Capybara and its S.A.N. survivors safe, make sure the S.A.N. has a voice in fleet decisions, and do not let the fleet take the Capybara for granted.';
 
 export interface RoleBriefContent {
   readonly roleId: string;
@@ -44,17 +44,17 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'wing-commander': {
     roleName: 'Wing Commander',
     vesselName: 'AEGIS',
-    text: 'Operate Fighter Wings Alpha and Bravo, scout with the Starlight, and join away missions. Coordinate scouting with the Scientist and Explorer and protect the fleet in combat.',
+    text: 'Fly Fighter Wings Alpha and Bravo, take the Starlight out scouting, and take part in away missions. Plan scouting with the Scientist and Explorer, and defend the fleet in combat.',
   },
   'dione-captain': {
     roleName: 'Captain',
     vesselName: 'Dione',
-    text: 'Coordinate the Dione team, set ship policy, and liaise with other ships. Protect the Dione\'s large survivor population while securing the food and water the ship consumes.',
+    text: 'Lead the Dione team, decide ship policy, and speak for the ship to the rest of the fleet. Protect the Dione\'s large survivor population while securing the food and water the ship consumes.',
   },
   'dione-engineer': {
     roleName: 'Engineer',
     vesselName: 'Dione',
-    text: 'Run maintenance, gather supplies, transfer resources, and repair with the Philia. Use the Maliades in Wolf attacks and choose which Dione console must remain uncharged.',
+    text: 'Carry out maintenance, collect supplies, move resources between ships, and make repairs with the Philia. Use the Maliades in Wolf attacks and choose which Dione console must remain uncharged.',
   },
   'dione-president': {
     roleName: 'President',
@@ -64,57 +64,57 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'icebreaker-captain': {
     roleName: 'Captain',
     vesselName: 'Icebreaker',
-    text: 'Coordinate the Icebreaker team, set ship policy, and liaise with other ships. Use the ship\'s materials and strytium production to secure food, water, and repairs.',
+    text: 'Lead the Icebreaker team, decide ship policy, and speak for the ship to the rest of the fleet. Use the ship\'s materials and strytium production to secure food, water, and repairs.',
   },
   'icebreaker-engineer': {
     roleName: 'Engineer',
     vesselName: 'Icebreaker',
-    text: 'Run maintenance and gather supplies. Use the Blacksmith to transfer resources and repair ships, and track demand for materials and strytium ore across the fleet.',
+    text: 'Run maintenance and gather supplies. Fly the Blacksmith to move resources and fix damaged ships, and track demand for materials and strytium ore across the fleet.',
   },
   'icebreaker-miner': {
     roleName: 'Miner',
     vesselName: 'Icebreaker',
-    text: 'Produce materials and strytium ore with Highwall, help fight Wolf attacks, and represent the C.P.A. on away missions. Balance mining against the fleet\'s current demand.',
+    text: 'Mine materials and strytium ore with Highwall, help fend off Wolf attacks, and act as the C.P.A.\'s representative on away missions. Weigh how much to mine against what the fleet needs now.',
   },
   'shepherd-captain': {
     roleName: 'Captain',
     vesselName: 'Shepherd',
-    text: 'Coordinate the Shepherd team, set ship policy, and liaise with other ships. Use Shepherd\'s food production and Endeavour upgrades to secure water and repairs.',
+    text: 'Lead the Shepherd team, decide ship policy, and speak for the ship to the rest of the fleet. Use Shepherd\'s food production and Endeavour upgrades to secure water and repairs.',
   },
   'shepherd-engineer': {
     roleName: 'Engineer',
     vesselName: 'Shepherd',
-    text: 'Run maintenance, obtain water and supplies, distribute food, and use the Black Sheep to transfer resources or charge consoles. Keep the ship ready for the fleet.',
+    text: 'Carry out maintenance, bring in water and supplies, hand out food, and fly the Black Sheep to move resources or charge consoles. Keep the ship ready for the fleet.',
   },
   'shepherd-scientist': {
     roleName: 'Scientist',
     vesselName: 'Shepherd',
-    text: 'Research console upgrades, use Endeavour\'s long-range sensors to scout, and represent Rosal on away missions. Identify shortages early so research arrives in time.',
+    text: 'Research console upgrades, scout with Endeavour\'s long-range sensors, and speak for Rosal on away missions. Spot shortages early so research is ready when it is needed.',
   },
   'quellon-captain': {
     roleName: 'Captain',
     vesselName: 'Quellon',
-    text: 'Coordinate the Quellon team, set ship policy, and liaise with other ships. Trade Quellon\'s water production and Hummingbird scouting for food, repairs, and political consideration.',
+    text: 'Lead the Quellon team, decide ship policy, and speak for the ship to the rest of the fleet. Trade Quellon\'s water production and Hummingbird scouting for food, repairs, and political consideration.',
   },
   'quellon-engineer': {
     roleName: 'Engineer',
     vesselName: 'Quellon',
-    text: 'Run maintenance, gather and distribute water, and use the Condor to transfer resources or charge consoles. Keep Quellon supporting the fleet.',
+    text: 'Carry out maintenance, collect water and hand it out, and fly the Condor to move resources or charge consoles. Keep Quellon supporting the fleet.',
   },
   'quellon-explorer': {
     roleName: 'Explorer',
     vesselName: 'Quellon',
-    text: 'Scout with Hummingbird and represent Proxima on away missions. Coordinate with the Wing Commander and Scientist, verify reports when needed, and choose useful harvests for the fleet.',
+    text: 'Scout with Hummingbird and speak for Proxima on away missions. Coordinate with the Wing Commander and Scientist, verify reports when needed, and choose useful harvests for the fleet.',
   },
   'refinery-124-captain': {
     roleName: 'Captain',
     vesselName: 'Refinery 124',
-    text: 'Coordinate Refinery 124, set ship policy, and liaise with other ships. Use the refinery\'s fuel production and military support to secure food, water, and repairs.',
+    text: 'Lead the Refinery 124 team, decide ship policy, and speak for the ship to the rest of the fleet. Use the refinery\'s fuel production and military support to secure food, water, and repairs.',
   },
   'refinery-124-engineer': {
     roleName: 'Engineer',
     vesselName: 'Refinery 124',
-    text: 'Run maintenance, gather ore, refine and distribute fuel, and use Chacau to transfer resources and repair ships. Track every ship\'s likely jump cost.',
+    text: 'Carry out maintenance, collect ore, refine fuel and hand it out, and fly Chacau to move resources and fix damaged ships. Keep track of each ship\'s likely jump cost.',
   },
   'refinery-124-pdf-colonel': {
     roleName: 'P.D.F. Colonel',
@@ -154,17 +154,17 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'comms-officer': {
     roleName: 'Comms Officer',
     vesselName: 'AEGIS',
-    text: 'Scout one system within one jump of AEGIS each cycle. Keep the fleet current with the news and coordinate fleet secrets while protecting the privacy of every player\'s brief.',
+    text: 'Scout one system within one jump of AEGIS each cycle. Keep the fleet up to date on the news and coordinate fleet secrets while protecting the privacy of every player\'s brief.',
   },
   'vip-host': {
     roleName: 'VIP Host',
     vesselName: 'Dione',
-    text: 'When spending Team Time at a ship other than Dione, help that ship reroll one die during its maintenance cycle. Make sure the fleet remains welcome and coordinated.',
+    text: 'While you spend Team Time aboard any ship except Dione, help that ship reroll one die in its maintenance cycle. Make sure the fleet remains welcome and coordinated.',
   },
   commissar: {
     roleName: 'Commissar',
     vesselName: 'Icebreaker',
-    text: 'With the captain\'s agreement, purge survivors as if the ship had taken damage, then reduce unrest by 1. Use this choice carefully and only through the authoritative console.',
+    text: 'If the captain agrees, purge survivors the way ship damage would remove them, then lower unrest by 1. Use this choice carefully and only through the authoritative console.',
   },
   'rosal-militia-leader': {
     roleName: 'Rosal Militia Leader',
@@ -184,22 +184,22 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'gorgoneion-captain': {
     roleName: 'Gorgoneion Captain',
     vesselName: 'I.C.S.S. Gorgoneion',
-    text: 'Defend the fleet and contribute to away missions using Gorgoneion\'s offensive, defensive, repair, and mission-support systems. Protect the fleet and uphold the Interstellar Council Navy\'s honour.',
+    text: 'Use Gorgoneion\'s attack, defence, repair, and mission-support systems to guard the fleet and help on away missions. Keep the fleet safe and keep the Interstellar Council Navy\'s good name.',
   },
   'capybara-small-captain': {
     roleName: 'Capybara Captain // base small ship',
     vesselName: 'S.A.N.S. Capybara',
-    text: 'Supply and transfer food, water, and materials and assist on away missions. Protect the Capybara and S.A.N. survivors; this brief applies to the base small ship, not the Capybara expansion.',
+    text: 'Bring food, water, and materials to the fleet, move them between ships, and help on away missions. Keep the Capybara and its S.A.N. survivors safe; this brief is for the base-game small ship, not the Capybara expansion.',
   },
   'warrior-captain': {
     roleName: 'Warrior Captain',
     vesselName: 'RSS Warrior',
-    text: 'Supply materials and repair damaged ships through Wolf-attack salvage and away missions. Protect the Warrior and Rosal survivors and preserve Rosal\'s voice.',
+    text: 'Turn salvage from Wolf attacks and away missions into materials and repairs for damaged ships. Keep the Warrior and its Rosal survivors safe, and make sure Rosal is still heard.',
   },
   'vulcan-captain': {
     roleName: 'Vulcan Captain',
     vesselName: 'Vulcan',
-    text: 'Care for and rehabilitate prisoners, identify useful work for them, and manage its risks. Protect the Vulcan and Proxima survivors and preserve Proxima\'s voice.',
+    text: 'Look after the prisoners and help them reform, find them useful work, and manage the risks that brings. Keep the Vulcan and its Proxima survivors safe, and make sure Proxima is still heard.',
   },
 };
 
