@@ -48,7 +48,8 @@ export function coordinationWindowCases(cases: CoordinationWindowCases): void {
     function clockAt(instant: number, timerPause?: Fields): void {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date(instant));
-      const { timerPause: _old, ...phase } = storedPhase();
+      const phase: Fields = { ...storedPhase() };
+      delete phase.timerPause;
       mock.documents.get(sessionPath)!.turnPhase = { ...phase, ...(timerPause ? { timerPause } : {}) };
     }
     function heldWith(remainingMs: number): Fields {
