@@ -350,7 +350,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       });
       evidence.checks[`${line.name}-reading`] = reading;
       const quiet = found && reading.insideLiveRegion === false && reading.reducedMotion === true &&
-        reading.animationName === 'none' && /^0s(, 0s)*$/.test(reading.transitionDuration);
+        reading.animationName === 'none' &&
+        // The app's reduced-motion profile shortens transitions to 0.01 ms rather than removing them.
+        reading.transitionDuration.split(',').every((value) => parseFloat(value) <= 0.00001);
       if (check(line.name, found && quiet, reading)) {
         await sweep(line.page, { engine: line.engine, view: line.view, selector: `[data-sweep-617="${tag}"]` });
       } else {
