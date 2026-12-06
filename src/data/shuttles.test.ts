@@ -80,7 +80,7 @@ describe('fleet shuttlebays', () => {
         expect.objectContaining({
           name: 'Medium range',
           phase: 'Wolf attack',
-          effect: expect.stringMatching(/\+1 or −1.*1 and 6 wrapping.*up to 1 die.*4\+.*1, 2, or 3/i),
+          effect: expect.stringMatching(/at most 1 die.*4\+.*different target.*1, 2 or 3.*Maliades.*target number up or down by 1.*wrapping between 1 and 6/i),
         }),
         expect.objectContaining({
           name: 'Short range',
@@ -201,7 +201,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Away missions',
         phase: 'Away mission',
-        effect: expect.stringMatching(/\+3.*exploration.*\+1.*mining/i),
+        effect: expect.stringMatching(/exploration checks \+3 and mining checks \+1/i),
       }),
     ]);
   });
@@ -228,7 +228,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Away missions',
         phase: 'Away mission',
-        effect: expect.stringMatching(/\+3 to any science check/i),
+        effect: expect.stringMatching(/science checks \+3/i),
       }),
     ]);
   });
@@ -272,7 +272,7 @@ describe('fleet shuttlebays', () => {
     expect(philia?.operations).toEqual([
       expect.objectContaining({
         name: 'Repair', phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair', phase: 'Coordination',
@@ -297,7 +297,7 @@ describe('fleet shuttlebays', () => {
     expect(ally?.operations).toEqual([
       expect.objectContaining({
         name: 'Repair', phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair', phase: 'Coordination',
@@ -323,7 +323,7 @@ describe('fleet shuttlebays', () => {
     expect(blacksmith?.operations).toEqual([
       expect.objectContaining({
         name: 'Repair', phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair', phase: 'Coordination',
@@ -351,7 +351,7 @@ describe('fleet shuttlebays', () => {
       expect.objectContaining({
         name: 'Repair',
         phase: 'Coordination',
-        effect: expect.stringMatching(/repair up to 2 consoles.*4 materials per console.*permission.*damage one console.*gain 3 materials/i),
+        effect: expect.stringMatching(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead for 3 materials each/i),
       }),
       expect.objectContaining({
         name: 'Fuelled repair',
