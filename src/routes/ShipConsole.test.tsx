@@ -1628,7 +1628,7 @@ it('shows authoritative AEGIS damage and its drawn card without exposing a damag
   );
 
   expect(screen.getByRole('article', { name: 'Reactor system // damaged' }))
-    .toHaveTextContent(/condition.*damaged.*if upgraded \(by shepherd\).*charge 6 consoles.*if damaged.*charge 2 consoles/i);
+    .toHaveTextContent(/condition.*damaged.*if upgraded \(by shepherd\).*charges as many as 6 consoles.*if damaged.*charges as many as 2 consoles/i);
   expect(screen.getByRole('article', { name: 'Storage system // operational' }))
     .toHaveTextContent(/condition.*operational/i);
   expect(screen.queryByRole('button', { name: /damage/i })).not.toBeInTheDocument();
@@ -1701,7 +1701,7 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   const workspace = screen.getByRole('region', { name: 'AEGIS Wing Commander console' });
   const starlight = within(workspace).getAllByRole('heading', { name: 'I.C.S.S. Starlight' })[0]?.closest('article');
   if (!starlight) throw new Error('Expected the Starlight flight card.');
-  expect(within(starlight).getByText(/within 2 jumps/i)).toBeInTheDocument();
+  expect(within(starlight).getByText(/no more than 2 jumps from AEGIS/i)).toBeInTheDocument();
   expect(within(starlight).getByText(/explore.*\+3.*salvage.*\+1/i)).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Fighter Wing Alpha' })).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Fighter Wing Bravo' })).toBeInTheDocument();
@@ -1713,7 +1713,7 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   await user.click(within(workspace).getByRole('button', { name: 'Combat doctrine' }));
   expect(within(workspace).getByText(/medium range/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/damage on 5\+/i)).toBeInTheDocument();
-  expect(within(workspace).getByText(/short range/i)).toBeInTheDocument();
+  expect(within(workspace).getByText(/^short range$/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/damage on 3\+.*every 1 or 2 rolled destroys one fighter/i)).toBeInTheDocument();
   expect(within(workspace).queryByText(/command and control|missile launchers|point defence|pallas/i))
     .not.toBeInTheDocument();

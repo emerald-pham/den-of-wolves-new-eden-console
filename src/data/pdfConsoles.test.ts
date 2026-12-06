@@ -46,5 +46,7 @@ describe('PDF Escort Fighter Wing registration', () => {
     expect(PDF_ESCORT_FIGHTER_WING.combat.mediumRange).toMatch(/target number.*±1.*0 hits refinery 124.*7 hits the aegis.*damage on 5\+/i);
     expect(PDF_ESCORT_FIGHTER_WING.combat.shortRange).toMatch(/one die per fighter.*damage on 3\+/i);
     expect(PDF_ESCORT_FIGHTER_WING.combat.lossRule).toMatch(/every 1 or 2 rolled destroys one fighter/i);
+    // #681: the loss applies only to Short Range rolls.
+    expect(PDF_ESCORT_FIGHTER_WING.combat.lossRule).toMatch(/^At Short Range, /);
   });
 });

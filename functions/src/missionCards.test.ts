@@ -146,7 +146,7 @@ describe('server-owned canonical away mission cards', () => {
           traits: ['science'],
           difficulty: 24,
           criticalThreshold: null,
-          description: 'Download exploration data from the output computers.',
+          description: 'Recover exploration records from the outpost computers.',
           reward: {
             success: {},
             successEffects: [{
@@ -412,7 +412,7 @@ describe('server-owned canonical away mission cards', () => {
       },
       opportunities: [{
         id: 'J-1',
-        description: 'Mine the rich Strytium Ore deposits from the system’s asteroids.',
+        description: 'Mine this system’s asteroids for their rich strytium-ore deposits.',
         traits: ['mining'],
         difficulty: 14,
         criticalThreshold: 25,
@@ -431,7 +431,7 @@ describe('server-owned canonical away mission cards', () => {
       siteRules: { pursuit: null, hazards: [], repeatability: 'everyTurn' },
       opportunities: [{
         id: 'K-1',
-        description: 'It’s impossible to tell if danger lurks in the outpost, but there are plenty of supplies.',
+        description: 'Plenty of supplies remain here, though nobody can tell whether danger waits inside.',
         traits: ['searchAndRescue'],
         difficulty: null,
         difficultyRule: {
@@ -482,7 +482,7 @@ describe('server-owned canonical away mission cards', () => {
       opportunities: [
         {
           id: 'L-1',
-          description: 'Salvage materials from the wreckage of the Wolf station.',
+          description: 'Salvage materials from the wrecked Wolf station.',
           traits: ['salvage'],
           difficulty: 15,
           criticalThreshold: 20,
@@ -531,7 +531,7 @@ describe('server-owned canonical away mission cards', () => {
       opportunities: [
         {
           id: 'M-1',
-          description: 'Salvage materials from the wreckage of the Wolf station.',
+          description: 'Salvage materials from the wrecked Wolf station.',
           traits: ['salvage'],
           difficulty: 15,
           criticalThreshold: 20,

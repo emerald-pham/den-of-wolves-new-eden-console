@@ -27,6 +27,23 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
     },
     changes: [
+      'Ships, roles and people now read by their printed names everywhere. Away missions, mission cards and facilitator records name people by their name or role, ships by their printed names and missions by their system, and fleet messages speak of your part of the fleet or the whole fleet. Crew on an away mission see their own part of the fleet by its ships.',
+      'Facilitators: fleet groups now go by their ships, such as "Part with AEGIS and Dione" or "Whole fleet", instead of an id like "FLEET-1", on the starmap, in mission and Wolf-threat controls, at the pursuit emergency and in the debrief.',
+      'Every Wolf attack deadline now also shows how long is left, such as "9 min left" or "under a minute left", for players and the facilitator. It reads "deadline reached, awaiting the server" once the time is up, and names the hold while the clock is held.',
+      'The Wolf Cult leader\'s card now names the other Wolf agent by name and role instead of a code, and scout taxi notes name the ship they came from.',
+      'Facilitators running a Wolf Cult: after this update, re-send the Wolf Cult intel once, so the leader\'s card names the other Wolf agent. The delivery form now shows the intel last delivered and starts from it; before you send, check the form against "Delivered Wolf intel". A mutiny that moves the agent\'s role updates the card for you.',
+      'Large text reads better across the consoles. Words no longer break mid-word on the replacement station, the facilitator\'s fleet groups and starmap, ship sections or the AEGIS stores. The rank badge, role cards, console headers and role briefs stay on screen. Back controls show whole in short landscape. The Fighter Wing\'s away notice is easier to read. In Safari, the keyboard can scroll the ration table.',
+      'Facilitators: the P.D.F. news relay record now names each relay\'s part of the fleet by the ships it held when the relay was sent, so a later regroup no longer changes it. Relays sent before this update keep the current naming.',
+      '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
+    ],
+  },
+  {
+    version: '0.5.97',
+    implementationProgress: {
+      completed: 738, total: 751, percentage: '98.27%',
+      done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
+    },
+    changes: [
       'An attack no longer stalls on an Admiral or Executive Officer whose fleet link lapsed: their locked dice can be released, and the boarding AEGIS and Pallas rerolls and the Enriched Warheads choice go on without them. The GM console now names whom a boarding AEGIS reroll waits for and how to move it on.',
       'A Wolf boarding or targeting no longer waits for a player whose fleet link lapsed: their Commander lead, shuttle relocation, Militia dice, rerolls, Enriched Warheads and Command and Control go unused, and every player and the GM console read which choice was lost and why. For now, a lapsed crew\'s defence defaults to every available Security Team.',
       'Facilitators: the GM console now says when a Wolf attack range waits for an offline operator to assign support hits, and its AEGIS weapons list shows the ranges where the weapons fired.',

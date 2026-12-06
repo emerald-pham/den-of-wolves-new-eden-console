@@ -48263,7 +48263,7 @@ export const setSmallShipDocking = onCall<{
           if (isSmallShipInMutiny(current)) {
             throw commandError(
               'failed-precondition',
-              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot change docking until a new captain is installed.`,
+              `${SMALL_SHIP_RULES[id].name} is in mutiny, so its docking cannot change until the facilitator installs a new captain.`,
               'conflict',
             );
           }
@@ -48469,7 +48469,7 @@ export const runSmallShipMaintenance = onCall<{
           if (isSmallShipInMutiny(docked!)) {
             throw commandError(
               'failed-precondition',
-              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot be used until a new captain is installed.`,
+              `${SMALL_SHIP_RULES[id].name} is in mutiny and stays out of use until the facilitator installs a new captain.`,
               'conflict',
             );
           }
@@ -49066,7 +49066,7 @@ export const runVulcanAdditionalLabour = onCall<{
           if (isSmallShipInMutiny(vulcan())) {
             throw commandError(
               'failed-precondition',
-              'Vulcan is in mutiny and cannot be used until a new captain is installed.',
+              'Vulcan is in mutiny and stays out of use until the facilitator installs a new captain.',
               'conflict',
             );
           }

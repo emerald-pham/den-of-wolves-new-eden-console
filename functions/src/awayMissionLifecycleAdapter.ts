@@ -507,8 +507,9 @@ export function projectAwayMissionPublicState(
 
 /**
  * Older member pointers for a secret d6 card carried its thresholds. This is
- * that exact canonical representation, accepted only when validating a stored
- * pointer; replies always use the redacted projector. Null when the card has
+ * that canonical representation, accepted only when validating a stored
+ * pointer, where task wording may differ (#681); replies always use the
+ * redacted projector. Null when the card has
  * no secret thresholds or no outcomes yet.
  */
 export function projectLegacySecretThresholdPublicState(

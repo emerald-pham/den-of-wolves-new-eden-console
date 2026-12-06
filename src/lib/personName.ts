@@ -26,14 +26,15 @@ export function shipSystemName(shipId: string | null | undefined, systemId: stri
 
 /**
  * A role by its ship and printed title (#645): "Dione Engineer", "AEGIS Captain".
- * Stations without a ship of their own ("Press Officer", "Wolf Commander") read by title alone.
+ * Stations without a ship of their own ("Press Officer", "Wolf Commander") read by title alone,
+ * and a printed title that already carries its ship ("Capybara Recycler") names it once.
  */
 export function roleTitle(roleId: string | null | undefined): string | undefined {
   if (!roleId) return undefined;
   const role = findConsoleRole(roleId);
   if (role) {
     const ship = findVessel(role.shipId)?.name;
-    return ship ? `${ship} ${role.name}` : role.name;
+    return ship && !role.name.startsWith(`${ship} `) ? `${ship} ${role.name}` : role.name;
   }
   // A replacement role on a fleet ship reads with that ship ("Quellon Doctor"); an extra-ship
   // captain's printed name already carries its ship ("Vulcan Captain").

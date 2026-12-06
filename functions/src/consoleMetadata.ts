@@ -155,13 +155,13 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   },
   'aegis:fighter-bay-alpha': {
     phase: 'Wolf attack', step: null, charge: reactorCharge,
-    damage: printed('Cannot launch fighters when damaged.'), upgrade: noUpgrade,
+    damage: printed('Cannot launch fighters from this bay when damaged.'), upgrade: noUpgrade,
     effect: 'A charged, undamaged bay permits this fighter wing to launch during a Wolf Attack.',
     resolver: unavailable('Fighter Bay launch remains unavailable until the attack resolver lands.', ['182']),
   },
   'aegis:fighter-bay-bravo': {
     phase: 'Wolf attack', step: null, charge: reactorCharge,
-    damage: printed('Cannot launch fighters when damaged.'), upgrade: noUpgrade,
+    damage: printed('Cannot launch fighters from this bay when damaged.'), upgrade: noUpgrade,
     effect: 'A charged, undamaged bay permits this fighter wing to launch during a Wolf Attack.',
     resolver: unavailable('Fighter Bay launch remains unavailable until the attack resolver lands.', ['182']),
   },
