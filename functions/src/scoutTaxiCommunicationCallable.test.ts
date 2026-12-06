@@ -471,7 +471,7 @@ it('delivers one separate courier note and consumes exactly one shared scouting 
   expect(await calls.sendScoutTaxiCourier.run(request())).toEqual({ status: 'committed', requestId: 'taxi-1',
     shuttleId: 'hummingbird', targetShipId: 'aegis', cycle: 3 });
   const notes = mock.documents.get('sessions/s1/fleetGroupMessages/fleet-1')!;
-  expect(notes).toMatchObject({ groupId: 'fleet-1', messages: [{ id: 'taxi-1', text: 'Scout taxi from quellon: Hold position.' }] });
+  expect(notes).toMatchObject({ groupId: 'fleet-1', messages: [{ id: 'taxi-1', text: 'Scout taxi from Quellon: Hold position.' }] });
   expect(mock.documents.get('sessions/s1/scoutCadence/3-hummingbird')).toMatchObject({ scans: [{ requestId: 'taxi-1', actorUid: 'explorer' }] });
   expect(mock.documents.has('sessions/s1/scoutRequests/taxi-1')).toBe(false);
   expect(mock.documents.get('sessions/s1')).toEqual(beforeSession);

@@ -462,7 +462,8 @@ it('shows facilitator-authored Wolf Cult intelligence only on the entitled Cult 
   expect(panel).toHaveTextContent(/Wolf Cult intelligence/);
   expect(panel).toHaveTextContent('Active Wolf fortress // 4454');
   expect(panel).toHaveTextContent('Abandoned supplies // 1964');
-  expect(panel).toHaveTextContent('Other Wolf agent // u3');
+  expect(panel).toHaveTextContent('Other Wolf agent // ask a facilitator to send your Wolf intel again');
+  expect(panel).not.toHaveTextContent('u3');
   expect(panel).toHaveTextContent('Code word // NIGHTFALL');
 
   act(() => useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 }));
