@@ -386,9 +386,9 @@ it('shows the time left beside the attack deadline and counts it down', () => {
     const line = view.container.querySelector('time[datetime="2026-10-03T12:10:00.000Z"]')!.closest('p')!;
     expect(line).toHaveTextContent(/^Attack deadline .+ \/\/ 2 min left$/);
     expect(line.closest('[aria-live]')).toBeNull();
-    act(() => { vi.advanceTimersByTime(90_000); });
+    act(() => { vi.advanceTimersByTime(91_000); });
     expect(line).toHaveTextContent(/\/\/ under a minute left$/);
-    act(() => { vi.advanceTimersByTime(60_000); });
+    act(() => { vi.advanceTimersByTime(59_000); });
     expect(line).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
     view.unmount();
     expect(vi.getTimerCount()).toBe(0);

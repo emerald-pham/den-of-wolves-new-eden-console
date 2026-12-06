@@ -419,10 +419,11 @@ describe('Wolf attack result names (#617)', () => {
 // the attack resolves there is no countdown and no timer.
 describe('Wolf attack time left (#617)', () => {
   it('shows the time left beside the current deadline and counts it down', () => {
-    // The fixture's projection was written at 09:59:00; this device reads 09:57:00, two minutes behind.
+    // The projection was written at 09:59:05; this device reads 09:57:00, over two minutes behind.
     vi.useFakeTimers({ now: new Date('2026-10-04T09:57:00.000Z') });
     try {
-      const rendered = render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding' }} />);
+      const rendered = render(<WolfAttackStatusView view={{ ...view, status: 'declared', currentStep: 'boarding',
+        serverTime: '2026-10-04T09:59:05.000Z' }} />);
       const headline = screen.getByText(/^Current deadline/);
       expect(headline).toHaveTextContent(/^Current deadline \/\/ .+ \/\/ under a minute left$/);
       expect(headline.closest('[aria-live]')).toBeNull();

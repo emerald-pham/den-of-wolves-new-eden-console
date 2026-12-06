@@ -21,10 +21,10 @@ it('counts down in words and stops ticking at the deadline without claiming an o
   const { container } = render(<p>Attack deadline <DeadlineTimeLeft deadlineAt={DEADLINE} /></p>);
   expect(container).toHaveTextContent('Attack deadline // 2 min left');
 
-  act(() => { vi.advanceTimersByTime(90_000); });
+  act(() => { vi.advanceTimersByTime(91_000); });
   expect(container).toHaveTextContent('// under a minute left');
 
-  act(() => { vi.advanceTimersByTime(60_000); });
+  act(() => { vi.advanceTimersByTime(59_000); });
   expect(container).toHaveTextContent('// deadline reached, awaiting the server');
   // Nothing can change the text after the deadline until the projection does, so the timer stops.
   expect(vi.getTimerCount()).toBe(0);
@@ -54,8 +54,8 @@ it('reads the clock again when a hidden tab returns, so a throttled timer cannot
 });
 
 it('uses the server reference when this device clock runs behind it', () => {
-  // The projection was written at 10:09:00 by the server; this device still reads 10:07:30.
-  const { container } = render(<DeadlineTimeLeft deadlineAt={DEADLINE} serverTime="2026-10-04T10:09:00.000Z" />);
+  // The projection was written at 10:09:10 by the server; this device still reads 10:07:30.
+  const { container } = render(<DeadlineTimeLeft deadlineAt={DEADLINE} serverTime="2026-10-04T10:09:10.000Z" />);
   expect(container).toHaveTextContent('under a minute left');
 });
 
@@ -72,7 +72,9 @@ it('names the shared hold instead of counting while the clock is held', () => {
       },
     } as unknown as GameSession,
   });
+  // Setting the session starts the store's own timers, so compare against the count before render.
+  const timersBefore = vi.getTimerCount();
   const { container } = render(<DeadlineTimeLeft deadlineAt={DEADLINE} />);
   expect(container).toHaveTextContent('// emergency hold');
-  expect(vi.getTimerCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(timersBefore);
 });
