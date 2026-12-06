@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { vesselName } from '@/lib/personName';
 import './SmallShipJumpPanel.css';
 
 export interface SmallShipJumpPanelDestination {
@@ -51,7 +52,7 @@ export interface SmallShipJumpPanelProps {
   readonly waitingForLive?: boolean;
 }
 
-function vesselName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
+function smallCraftName(smallShipId: SmallShipJumpPanelProps['smallShipId']): string {
   return smallShipId === 'gorgoneion' ? 'Gorgoneion' : 'Base Capybara';
 }
 
@@ -93,7 +94,7 @@ export default function SmallShipJumpPanel({
   return (
     <section className="console-workspace extra-ship-workspace__procedure small-ship-jump-panel" aria-label={accessibleName}>
       <header className="console-workspace__header">
-        <p className="eyebrow">{vesselName(smallShipId)} // Jump Drive // {authorityLabel}</p>
+        <p className="eyebrow">{smallCraftName(smallShipId)} // Jump Drive // {authorityLabel}</p>
         <h3>Small-craft FTL procedure</h3>
       </header>
       <p>
@@ -114,7 +115,7 @@ export default function SmallShipJumpPanel({
         <>
           <dl className="console-workspace__telemetry">
             <div><dt>Current coordinate</dt><dd>{projection.currentCoordinate ?? 'Unavailable'}</dd></div>
-            <div><dt>Docked host</dt><dd>{projection.hostShipId ?? 'Detached'}</dd></div>
+            <div><dt>Docked host</dt><dd>{projection.hostShipId ? vesselName(projection.hostShipId) : 'Detached'}</dd></div>
             <div><dt>Host fuel</dt><dd>{projection.hostFuel ?? 'No docked host'}</dd></div>
             <div><dt>Cycle / phase</dt><dd>{projection.currentTurn} // {projection.phase}</dd></div>
             <div><dt>Jump Drive</dt><dd>{projection.charged ? 'Charged this cycle' : 'Not charged this cycle'}</dd></div>
