@@ -4505,3 +4505,40 @@ it('keeps the exact retry of an uncertain service recharge open while a pursuit 
   await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
   expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
 });
+
+// #679 round 13 (R1012-N2): a stale recharge retry is a new request with a fresh id, which the
+// server refuses during a pursuit emergency pause, so the console withdraws it and shows the line.
+it('withdraws the stale recharge retry with current revisions while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands((command) => ({
+    status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
+    shuttleId: 'condor', expectedHostShipId: 'quellon', hostShipId: 'quellon',
+    consoleId: command.consoleId,
+    expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
+    expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
+    expectedCycle: command.expectedCycle, currentCycle: 2,
+    productionScrap: command.productionScrap ?? null,
+    productionOreAmount: command.productionOreAmount ?? null,
+  }));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({
+    ...current,
+    shuttleControl: { condor: { ...current.shuttleControl!.condor!, revision: 5 } },
+    maintenanceCycles: { quellon: { ...current.maintenanceCycles!.quellon!, revision: 10 } },
+  }));
+  expect(await within(panel).findByRole('button', { name: 'Retry recharge with current revisions' })).toBeEnabled();
+
+  pauseFleetForPursuitEmergency();
+  expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  expect(sentShuttleCommands()).toHaveLength(1);
+});
