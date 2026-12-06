@@ -4743,6 +4743,34 @@ it('reads the current boarding choice and commits the exact entitled zero-team d
   }));
 });
 
+// #596: the crew reads the Security Teams of craft docked at their ship and commits teams from each holder.
+it('#596 reads docked craft teams in the boarding choice and commits teams from the ship and a docked craft', async () => {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ ...session, phase: 'active' as const } as never,
+    { ...player, role: 'player' as const, activeConsoleRoleId: 'aegis-command' } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const view = {
+    type: 'wolf-boarding-defence-choice-view', sessionId: 's1', turn: 1, revision: 12,
+    targetShipId: 'aegis', boardingParties: 3, availableSecurityTeams: 4,
+    dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }],
+    choiceStatus: 'pending', deadlineAt: '2026-10-03T12:10:00.000Z',
+  };
+  vi.mocked(httpsCallable).mockReturnValue(callableReturning({ data: view }) as never);
+  await expect(getWolfBoardingDefenceChoice()).resolves.toEqual(view);
+
+  const commit = vi.fn(async (payload: Record<string, unknown>) => ({ data: {
+    status: 'committed', type: 'wolf-boarding-defence-choice', sessionId: 's1',
+    requestId: payload.requestId, attackId: 'wolf-1', turn: 1, revision: 13, targetShipId: 'aegis',
+    securityTeams: 2, craftSecurityTeams: { philia: 1 }, currentStep: 'boarding',
+  } }));
+  Object.assign(commit, { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(commit as never);
+  await expect(commitWolfBoardingDefenceChoice(1, 12, 'aegis', 2, { philia: 1 })).resolves.toMatchObject({
+    securityTeams: 2, craftSecurityTeams: { philia: 1 } });
+  expect(commit).toHaveBeenCalledWith(expect.objectContaining({ securityTeams: 2, craftSecurityTeams: { philia: 1 } }));
+});
+
 describe('Colonel Chepu boarding relocation delivery', () => {
   const chepuMove = { kind: 'relocation', craftId: 'chepu', targetShipId: 'dione', expectedControlRevision: 0 } as const;
   const receipt = (payload: Record<string, unknown>) => ({ data: {

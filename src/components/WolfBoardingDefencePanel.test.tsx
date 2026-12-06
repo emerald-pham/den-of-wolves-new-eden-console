@@ -84,3 +84,38 @@ it('counts from the server reference when this device clock runs behind it', () 
     expect(container.querySelector('time')!.closest('p')).toHaveTextContent(/\/\/ under a minute left$/);
   } finally { vi.useRealTimers(); }
 });
+
+// #596 (596-A4..A6): the Security Teams of a craft docked at the boarded ship can defend it. The crew reads
+// where each team is, chooses how many from each holder, and reads that a team lost comes off its own holder.
+it('#596 offers the docked craft teams beside the ship\'s own, saying where each comes from', async () => {
+  const user = userEvent.setup();
+  const onChoose = vi.fn();
+  render(<WolfBoardingDefencePanelView onChoose={onChoose} view={{ ...pending, availableSecurityTeams: 4,
+    dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] }} />);
+
+  expect(screen.getByText(/7 Security Teams can defend this ship: 4 aboard the AEGIS and 3 aboard the F\.S\. Philia, docked here\./i))
+    .toBeInTheDocument();
+  expect(screen.getByText(/each team defends for its own holder: survivors return to it, and a team lost is lost from it/i))
+    .toBeInTheDocument();
+  const ship = screen.getByRole('combobox', { name: /security teams committed from the aegis/i });
+  const philia = screen.getByRole('combobox', { name: /security teams committed from the f\.s\. philia, docked here/i });
+  expect(ship.querySelectorAll('option[value]:not([value=""])')).toHaveLength(5);
+  expect(philia.querySelectorAll('option[value]:not([value=""])')).toHaveLength(4);
+
+  const commit = screen.getByRole('button', { name: /commit defence/i });
+  expect(commit).toBeDisabled();
+  expect(commit).toHaveAccessibleDescription(/choose a number of teams from each holder/i);
+  await user.selectOptions(ship, '2');
+  expect(commit).toBeDisabled();
+  await user.selectOptions(philia, '1');
+  expect(commit).toBeEnabled();
+  await user.click(commit);
+  expect(onChoose).toHaveBeenCalledWith(2, { philia: 1 });
+});
+
+it('#596 says why Commit defence waits before any number is chosen', () => {
+  render(<WolfBoardingDefencePanelView view={pending} onChoose={vi.fn()} />);
+
+  expect(screen.getByRole('button', { name: /commit defence/i }))
+    .toHaveAccessibleDescription(/choose a number of teams/i);
+});
