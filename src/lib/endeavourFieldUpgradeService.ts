@@ -10,6 +10,8 @@ import {
 } from './sessionMutationAuthority';
 import type { EndeavourResearchWorkspace } from './endeavourResearchService';
 import { useSessionStore } from '@/store/useSessionStore';
+import { sessionServerNow } from './useServerClock';
+import { liftedCoordinationOpen } from './phaseWindow';
 
 export interface EndeavourFieldUpgradeTarget {
   readonly shipId: string;
@@ -189,7 +191,6 @@ function currentScientistAuthorityMatches(
     ? currentEndeavourHostShipId(session, me.fleetGroupId ?? '') : null;
   const currentCycle = session?.currentTurn;
   const phase = session?.turnPhase;
-  const endsAt = Date.parse(phase?.openAirspaceEndsAt ?? '');
   return hasFreshSessionAuthority() && session?.id === binding.sessionId &&
     me?.sessionId === binding.sessionId && me.uid === binding.uid &&
     me.role === 'player' && isBoundScientist(me) && me.assignedRoleId === binding.assignedRoleId &&
@@ -201,16 +202,13 @@ function currentScientistAuthorityMatches(
     control.holderUid === binding.uid && isCounter(control.revision) &&
     control.revision >= binding.expectedControlRevision && isCounter(currentCycle) &&
     currentCycle >= binding.expectedCycle && (!requireLiveCoordination ||
-      (phase?.turn === currentCycle && phase.airspace?.state === 'lifted' &&
-        phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt));
+      (phase?.turn === currentCycle && liftedCoordinationOpen(phase, sessionServerNow())));
 }
 
 function hasLiveCoordinationWindow(session: GameSession, expectedCycle: number): boolean {
   const phase = session.turnPhase;
-  const endsAt = Date.parse(phase?.openAirspaceEndsAt ?? '');
   return session.phase === 'active' && session.currentTurn === expectedCycle &&
-    phase?.turn === expectedCycle && phase.airspace?.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt;
+    phase?.turn === expectedCycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 function researchTrackId(systemId: string, workspace: EndeavourResearchWorkspace): string | null {

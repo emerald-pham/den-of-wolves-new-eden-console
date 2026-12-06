@@ -492,6 +492,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
     const recycler = byRole('capybara-recycler');
     {
       const before = await now();
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the read throws if the session has no shuttle control, so it stays as written
       const control = before.shuttleControl.macaw;
       const targetShipId = 'capybara';
       const damage = new Set(before.shipDamage?.[targetShipId]?.damagedSystemIds ?? []);
@@ -919,7 +920,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       record(`attack ${number} resolved`, { cycle: attack.cycle, fleetDamage: attack.fleetDamage, targeting: attack.targeting });
       await acknowledgeAlerts(`after attack ${number}`);
       await delay(2_000);
-      attack.destroyedShips = FLEET.filter((shipId) => false);
+      attack.destroyedShips = FLEET.filter(() => false);
       for (const shipId of FLEET) if ((await now()).shipDamage?.[shipId]?.destroyed) attack.destroyedShips.push(shipId);
       if (attack.destroyedShips.includes('capybara')) {
         // A genuine combat outcome: the Capybara stages after combat cannot continue in this session.
@@ -1449,7 +1450,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       // The line can be brief: once the loss reaches the session, the lost ship's console becomes its loss screen.
       const status = panel.getByRole('status')
         .filter({ hasText: /^CAPYBARA rolled [1-6] and was lost in the Deep Nebula \/\/ \d+ fuel spent\./ });
-      const lostScreen = page.getByRole('heading', { name: 'CAPYBARA lost in the Deep Nebula', exact: true });
+      const lostScreen = page.getByRole('heading', { name: 'Capybara lost in the Deep Nebula', exact: true });
       await status.or(lostScreen).first().waitFor({ state: 'visible', timeout: 90_000 });
       lossEntry.panelStatus = await status.innerText({ timeout: 1_000 }).then((text) => text.trim()).catch(() => null);
       await lostScreen.waitFor({ state: 'visible', timeout: 90_000 });
@@ -1477,7 +1478,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       // 613-A-parity: the crew rolled the die in the open, so its loss screen names that face and why it fell short,
       // never the hidden preparation bonus or the total. The member read that carries the face lands within one refresh.
       const lossScreenRoll = async (label) => {
-        const roll = page.getByText(new RegExp(`^CAPYBARA rolled ${attempt.die} on its long jump into the Deep Nebula\\. `));
+        const roll = page.getByText(new RegExp(`^Capybara rolled ${attempt.die} on its long jump into the Deep Nebula\\. `));
         await roll.waitFor({ state: 'visible', timeout: 30_000 });
         const text = (await roll.innerText()).trim();
         assert.doesNotMatch(text, /total|modifier|bonus|\d\s*\+|\+\s*\d/i, `${label}: the loss screen hides the calculation.`);

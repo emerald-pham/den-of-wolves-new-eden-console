@@ -654,6 +654,9 @@ import {
 import {
   extendActiveTurnPhase,
   isTurnPhaseTimerActive,
+  openAirspaceDeadlinePassed,
+  phaseWindowDeadlinePassed,
+  teamPhaseDeadlinePassed,
   pauseActiveTurnPhase,
   resumePausedTurnPhase,
   startTurnPhase,
@@ -851,7 +854,7 @@ import {
   requireWolfConsoleVisitWindow,
   resolveWolfConsoleSabotage as resolveWolfConsoleSabotageTarget,
 } from './wolfConsoleSabotage';
-import { resolveWolfSuspicionClue } from './wolfSuspicionClue';
+import { WOLF_CLUE_TIERS, resolveWolfSuspicionClue, wolfClueTierForTotal } from './wolfSuspicionClue';
 import {
   authorizeRefineryFighterBayLaunch,
   type RefineryFighterBayAttackAuthority,
@@ -4874,13 +4877,48 @@ function requireTurnOneForGameplay(session: DocumentSnapshot): void {
   }
 }
 
+const AIRSPACE_WINDOW_CLOSED_WORDING = 'The airspace window has closed. Wait for the next cycle.';
+
 function requireLiveAirspaceWindow(phase: ActiveTurnPhase): void {
   if (phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
-    throw commandError(
-      'failed-precondition',
-      'The airspace window has closed. Wait for the next cycle.',
-      'invalid-phase',
-    );
+    throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
+  }
+}
+
+/**
+ * #679: whatever the stored airspace state, which stays lifted after the
+ * deadline until the facilitator advances the cycle, the window closes by the
+ * server clock (`openAirspaceDeadlinePassed`, which fails closed).
+ */
+function requireBeforeAirspaceDeadline(phase: ActiveTurnPhase): void {
+  if (openAirspaceDeadlinePassed(phase, Date.now())) {
+    throw commandError('failed-precondition', AIRSPACE_WINDOW_CLOSED_WORDING, 'invalid-phase');
+  }
+}
+
+/**
+ * #679: an ordinary Coordination action also closes at the open-airspace
+ * deadline by the server clock, with `requireActionPhase`'s own wording. A
+ * held timer keeps it open; a missing phase fails closed.
+ */
+function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: ActionId, now: number): void {
+  requirePhaseBeforeCoordinationDeadline(session.get('turnPhase'), action, now);
+}
+
+/**
+ * #679 round 4: a player's new Coordination action closes with the
+ * Coordination deadline of the phase it reads (the spared part's phase while a
+ * Wolf attack holds another part of a split fleet). The stored airspace stays
+ * lifted after that deadline until the cycle advances, so the state alone
+ * admits a late request. A hold is decided as phaseWindowDeadlinePassed
+ * decides it, and a phase without a readable clock is closed (fail closed).
+ * Callers run it only for a new command, after its receipt is read, so an
+ * exact replay of a request committed in time still replays.
+ */
+function requirePhaseBeforeCoordinationDeadline(turnPhase: unknown, action: ActionId, now: number): void {
+  const phase = turnPhaseState(turnPhase);
+  if (!phase || phaseWindowDeadlinePassed(phase, 'open', now)) {
+    throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
 
@@ -4907,8 +4945,10 @@ function requireActionPhase(
     actorScope,
     turnPhase,
   });
-  if (decision.allowed) return;
-  if (decision.reason === 'unknown-phase') {
+  if (decision.allowed) {
+    // #679: a closed Team window answers as the stored phase's wrong-phase refusal does.
+    if (!playerTeamWindowClosed(action, actorScope, turnPhase)) return;
+  } else if (decision.reason === 'unknown-phase') {
     throw commandError('failed-precondition', 'No current server phase is available.', 'invalid-phase');
   }
   const label = ACTION_METADATA[action].requiredPhase === 'team' ? 'Team' : 'Coordination';
@@ -4917,6 +4957,20 @@ function requireActionPhase(
     `${action} is only available during ${label} Phase.`,
     'invalid-phase',
   );
+}
+
+/**
+ * #679: a player's Team action closes with the Team deadline on the server
+ * clock. The stored airspace stays restricted after that deadline until
+ * something lifts it, and a Coordination Wolf attack locks it restricted on
+ * purpose, so the state alone admits both. Holds are decided as
+ * teamPhaseDeadlinePassed decides them. Facilitator corrections keep their
+ * timing. A phase without a readable clock is closed (fail closed).
+ */
+function playerTeamWindowClosed(action: ActionId, actorScope: ActorScope, turnPhase: unknown): boolean {
+  if (actorScope !== 'player' || ACTION_METADATA[action].requiredPhase !== 'team') return false;
+  const phase = turnPhaseState(turnPhase);
+  return !phase || teamPhaseDeadlinePassed(phase, Date.now());
 }
 
 /**
@@ -5087,8 +5141,8 @@ function pursuitEmergencyEligibleVessels(
     if (shipId === emergencyJumpShipId ||
         (!atRiskGroups.has(vesselGroups.get(shipId) ?? '') && !caughtShips.has(shipId))) return false;
     const state = jumpStates[shipId] ?? {};
-    // The emergency jump is once per game per ship, regardless of fuel or
-    // charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
+    // Each ship may take the emergency jump a single time in the whole game, and it
+    // needs no fuel or drive charge: an ordinary jump earlier this cycle does not exclude it (b2fix4
     // finding 3), so the decision does not depend on the order ships jumped in.
     if (state.emergencyJumpUsed === true || damage[shipId]?.destroyed === true) return false;
     // A ship whose fleet actions are closed (it reached New Eden, was lost in
@@ -8910,10 +8964,15 @@ export const transferShuttleCargoCommand = onCall<{
         },
         // Cargo moves on the shuttle's host, which keeps its open airspace
         // while a Wolf attack holds another part of a split fleet (#651).
-        preconditions: () => requireActionPhase(session, 'transfer', 'player', turnPhaseForSparedPart(
-          session.get('turnPhase'), attack.exists ? attack.data() : undefined,
-          shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
-        )),
+        // The transfer closes with the Coordination deadline of that phase (#679).
+        preconditions: () => {
+          const hostPhase = turnPhaseForSparedPart(
+            session.get('turnPhase'), attack.exists ? attack.data() : undefined,
+            shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId), Date.now(),
+          );
+          requireActionPhase(session, 'transfer', 'player', hostPhase);
+          requirePhaseBeforeCoordinationDeadline(hostPhase, 'transfer', Date.now());
+        },
         revision: {
           get current() { return cargoState().currentControl.revision; },
           stale: () => {
@@ -9140,6 +9199,8 @@ export const rechargeHostConsoleFromShuttle = onCall<{
       // another part of a split fleet (#651).
       const shipsPhase = turnPhaseForShips(session, wolfAttack, [shuttleDockedShipIds(session.get('shuttleDockings'), data.shuttleId)[0]]);
       requireActionPhase(session, 'transfer', 'player', shipsPhase);
+      // read() first runs after the receipt, so an exact replay still replays (#679).
+      requirePhaseBeforeCoordinationDeadline(shipsPhase, 'transfer', Date.now());
       const currentCycle = session.get('currentTurn');
       const phase = turnPhaseState(shipsPhase);
       if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
@@ -9497,9 +9558,8 @@ export const repairConsolesFromBlacksmith = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Blacksmith repair is available only during a live Coordination window.',
@@ -9794,9 +9854,8 @@ export const repairConsolesFromPhilia = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Philia Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Philia repair is available only during a live Coordination window.',
@@ -10033,9 +10092,8 @@ export const repairConsolesFromMacaw = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Macaw repair is available only during a live Coordination window.',
@@ -10230,9 +10288,8 @@ export const recycleWithBoa = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Boa recycling is available only during a live Coordination window.',
@@ -10495,9 +10552,8 @@ export const repairConsolesFromChacau = onCall(async request => {
       if (!Number.isSafeInteger(currentCycle) || !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The current Coordination state is unavailable.', 'invalid-phase');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError('failed-precondition', 'Chacau repair is available only during a live Coordination window.', 'invalid-phase');
       }
       return { currentCycle: currentCycle as number };
@@ -10842,9 +10898,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !phase || phase.turn !== currentCycle) {
         throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
       }
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (phase.airspace.state !== 'lifted' || phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw commandError(
           'failed-precondition',
           'Endeavour upgrades are available only during a live Coordination window.',
@@ -14033,6 +14088,10 @@ export const assignReplacementRole = onCall<{
           ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
           : undefined;
         const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
+        // #645 (645-WC-A1): a Cult card naming the target as the other Wolf agent now names their new role.
+        const cultCardMove = await readWolfCultCardRoleMove(tx, assignment.sessionId,
+          new Map([[assignment.targetUid, assignment.replacementRoleId]]));
+        if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
         if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
           targetSecret, assignment.targetUid, target.get('assignedRoleId'),
           friendPartnerSecret, friendPartnerUid, assignment.targetUid,
@@ -16397,6 +16456,10 @@ export const commitPdfFighterAceCombat = onCall<{
       ]);
       const seatId = player.get('seatId');
       const seat = typeof seatId === 'string' ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
+      // #645 (645-WC-A1): a fatal action leaves the Ace awaiting a re-role, so a Cult card naming them as the
+      // other Wolf agent then names no role. Read before any write, but only in the committing pass, which runs
+      // once the preflight pass admitted the caller (review 645 N1); written only if the Ace dies.
+      const cultCardMove = draw ? await readWolfCultCardRoleMove(tx, sessionId, new Map([[uid, null]])) : null;
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
       const openRange = readOnce(() => {
         const roster = pdfFighterAceTargetRoster(session, state);
@@ -16592,6 +16655,7 @@ export const commitPdfFighterAceCombat = onCall<{
             }
             writes.delete(db.doc(`sessions/${sessionId}/roleBriefs/${uid}`));
             writes.delete(playerDiscoveryProjectionRef(sessionId, uid));
+            if (cultCardMove) writes.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
             const eligibility = {
               sessionId, targetUid: uid, reason: 'dead', eligible: true, revision: eligibilityRevision,
               actorUid: 'server', requestId: `fighter-ace-death-${attackId}-${uid}`,
@@ -23101,7 +23165,15 @@ export const jumpShip = onCall<{
             }
             requireActiveGameplayPhase(session, true);
           } else {
-            requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+            const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+            requireActionPhase(session, 'jump', actorScope);
+            // #679: a player's jump closes with the Coordination deadline, including the
+            // failure-based emergency jump, which needs no offer (assumption 679-A1). The
+            // facilitator's jump keeps its timing; the offered pursuit emergency is the
+            // branch above.
+            if (actorScope === 'player') {
+              requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
+            }
           }
           requireHostMissionMovementAvailable(session, change.shipId);
           requireNavigableShip(session, change.shipId);
@@ -24044,7 +24116,10 @@ export const attemptNebulaJump = onCall<{
         }),
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
-          requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+          requireActionPhase(session, 'jump', actorScope);
+          // #679: the stored airspace stays lifted past the deadline until the cycle advances.
+          if (actorScope === 'player') requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
           // An arrived or lost ship hears its retained result from the step below.
           requireUsableShip(session, shipId, ['reached-new-eden', 'lost-in-nebula']);
         },
@@ -30798,6 +30873,10 @@ async function reconcileWolfAttackBoardingSteps(
       ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
     return { death, eligibility, seat };
   }));
+  // #645 (645-WC-A1): a front-line death leaves the character awaiting a re-role, so a Cult card naming them as
+  // the other Wolf agent then names no role. Read only when someone dies, before the writes below.
+  const cultCardMove = deathAuthorities.length > 0 ? await readWolfCultCardRoleMove(tx, sessionId,
+    new Map(deathAuthorities.map(({ death }) => [death.actorUid, null]))) : null;
   const audienceAlert = (shipId: string) => ({
     shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
     targetGmInstanceIds, createdAt: committedAt,
@@ -31127,6 +31206,7 @@ async function reconcileWolfAttackBoardingSteps(
     });
   }
 
+  if (cultCardMove) tx.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
   tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, sessionPatch));
   if (pStationRepeat?.status === 'repeat') {
     const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);
@@ -40067,15 +40147,10 @@ function isPendingWolfHackingAlert(
     'type', 'state', 'alertId', 'sessionId', 'requestId', 'action', 'source', 'cycle',
     'actorUid', 'actorRoleId', 'auditId', 'revision', 'clueTier', 'clueInstruction', 'createdAt',
   ];
-  const clueInstructions: Readonly<Record<string, string>> = {
-    none: 'Nothing.',
-    'natural-change': 'Point the change out to someone, framed as natural or accidental.',
-    'wolf-activity': 'Point out the wolf activity to someone.',
-    'wolf-activity-hint': 'Point out the wolf activity, and give a hint.',
-    'strong-hint': 'Give someone a strong hint.',
-    'traitor-name': "Give someone the traitor's name.",
-  };
-  if (clueInstructions[value.clueTier as string] !== value.clueInstruction) return false;
+  // A stored alert keeps the clue sentence of the release that wrote it, so
+  // only its band and shape are checked here; the history must repeat it.
+  if (!(WOLF_CLUE_TIERS as readonly string[]).includes(value.clueTier as string) ||
+      (value.clueInstruction as string).length > 160) return false;
   const actionKeys = value.action === 'sabotage-console'
     ? [
         'visitId', 'targetShipId', 'targetSystemId', 'targetSystemName', 'mode',
@@ -40134,13 +40209,8 @@ function pendingHackingAlertMatchesHistory(
   const expectedIncrement = alert.action === 'sabotage-console'
     ? alert.mode === 'chosen' ? 4 : 2
     : 2;
-  const expectedClue = Number.isSafeInteger(total)
-    ? (total as number) <= 6 ? ['none', 'Nothing.']
-      : (total as number) <= 11 ? ['natural-change', 'Point the change out to someone, framed as natural or accidental.']
-        : (total as number) <= 15 ? ['wolf-activity', 'Point out the wolf activity to someone.']
-          : (total as number) <= 19 ? ['wolf-activity-hint', 'Point out the wolf activity, and give a hint.']
-            : (total as number) <= 23 ? ['strong-hint', 'Give someone a strong hint.']
-              : ['traitor-name', "Give someone the traitor's name."]
+  const expectedClueTier = Number.isSafeInteger(total)
+    ? wolfClueTierForTotal(total as number)
     : null;
   if (!history.exists || !isRecord(storedHistory) ||
       Object.keys(storedHistory).some((key) => !historyKeys.includes(key)) ||
@@ -40159,8 +40229,7 @@ function pendingHackingAlertMatchesHistory(
       !Number.isSafeInteger(roll) || (roll as number) < 1 || (roll as number) > 6 ||
       !Number.isSafeInteger(total) ||
       (total as number) !== (newSuspicion as number) + (roll as number) ||
-      !expectedClue || expectedClue[0] !== alert.clueTier ||
-      expectedClue[1] !== alert.clueInstruction) return false;
+      !expectedClueTier || expectedClueTier !== alert.clueTier) return false;
   if (alert.action === 'sabotage-console') {
     return history.get('visitId') === alert.visitId &&
       history.get('targetShipId') === alert.targetShipId &&
@@ -41194,7 +41263,7 @@ export const unlockPressAirspace = onCall<{ sessionId?: unknown; instanceId?: un
         'invalid-phase',
       );
     }
-    requireLiveAirspaceWindow(phase);
+    requireBeforeAirspaceDeadline(phase);
     // A late command can be the first live request after the team deadline.
     // Heal the shared clock before evaluating a restriction-only exception.
     if (
@@ -46819,6 +46888,11 @@ export const requestScout = onCall<{
           if (priorRequest.exists) {
             throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
           }
+          // #679: a new request closes with the Coordination deadline. The
+          // authorize gate above rechecks the airspace state before replay; the
+          // clock is checked here, after the receipt, so an exact replay of a
+          // request committed in time still replays.
+          requirePhaseBeforeCoordinationDeadline(turnPhaseForShips(session, wolfAttack, scoutShipIds()), 'scouting', Date.now());
         },
       },
       fingerprint,
@@ -47339,6 +47413,9 @@ export const rollHummingbirdHarvest = onCall<{
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
     requireActionPhase(command.session, 'scouting', 'player', hummingbirdScoutingPhase(command));
+    // A new roll closes with the Coordination deadline before any dice are drawn, and
+    // again in the effect transaction, which reruns this read (#679).
+    requirePhaseBeforeCoordinationDeadline(hummingbirdScoutingPhase(command), 'scouting', Date.now());
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -47864,7 +47941,7 @@ export const setSmallShipDocking = onCall<{
           if (isSmallShipInMutiny(current)) {
             throw commandError(
               'failed-precondition',
-              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot change docking until a new captain is installed.`,
+              `${SMALL_SHIP_RULES[id].name} is in mutiny, so its docking cannot change until the facilitator installs a new captain.`,
               'conflict',
             );
           }
@@ -48070,7 +48147,7 @@ export const runSmallShipMaintenance = onCall<{
           if (isSmallShipInMutiny(docked!)) {
             throw commandError(
               'failed-precondition',
-              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot be used until a new captain is installed.`,
+              `${SMALL_SHIP_RULES[id].name} is in mutiny and stays out of use until the facilitator installs a new captain.`,
               'conflict',
             );
           }
@@ -48667,15 +48744,19 @@ export const runVulcanAdditionalLabour = onCall<{
           if (isSmallShipInMutiny(vulcan())) {
             throw commandError(
               'failed-precondition',
-              'Vulcan is in mutiny and cannot be used until a new captain is installed.',
+              'Vulcan is in mutiny and stays out of use until the facilitator installs a new captain.',
               'conflict',
             );
           }
           requireTurnOneForGameplay(session);
           // Vulcan's host and the target keep their open airspace while a Wolf
           // attack holds another part of a split fleet (#651).
-          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player',
-            turnPhaseForShips(session, wolfAttack, [vulcan().hostShipId, data.targetShipId]));
+          const labourPhase = turnPhaseForShips(session, wolfAttack, [vulcan().hostShipId, data.targetShipId]);
+          const labourScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
+          requireActionPhase(session, 'transfer', labourScope, labourPhase);
+          // #679: the Vulcan Captain's new order closes with the Coordination
+          // deadline; the facilitator's path keeps its timing.
+          if (labourScope === 'player') requirePhaseBeforeCoordinationDeadline(labourPhase, 'transfer', Date.now());
           if (!isResourceShipId(data.targetShipId) || data.targetShipId === 'vulcan' ||
               !activeVesselIdsForSession(session).includes(data.targetShipId)) {
             throw commandError('failed-precondition', 'Choose another active fleet ship.', 'conflict');

@@ -3124,7 +3124,7 @@ it('hydrates only canonical facilitator Wolf clue disclosures', () => {
       action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-1',
       oldSuspicion: 8, increment: 2, newSuspicion: 10,
       roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
       hiddenExtra: 'discard me',
     }),
   });
@@ -3133,7 +3133,7 @@ it('hydrates only canonical facilitator Wolf clue disclosures', () => {
     requestId: 'wolf-supply-1', oldSuspicion: 8, increment: 2,
     newSuspicion: 10, roll: 6, total: 16,
     clueTier: 'wolf-activity-hint',
-    facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+    facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
   });
 
   callbacks[0]?.({
@@ -3144,7 +3144,7 @@ it('hydrates only canonical facilitator Wolf clue disclosures', () => {
       action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-2',
       oldSuspicion: 10, increment: 2, newSuspicion: 12,
       roll: 7, total: 19, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     }),
   });
   expect(onDisclosure).toHaveBeenLastCalledWith(null);
@@ -3167,7 +3167,7 @@ it('hydrates only canonical complete facilitator Wolf action receipts', () => {
       resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
       oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10,
       roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
       hiddenExtra: 'discard me',
     }),
   });
@@ -3189,7 +3189,7 @@ it('hydrates only canonical complete facilitator Wolf action receipts', () => {
       targetSystemName: 'Command and Control', mode: 'chosen',
       oldSuspicion: 10, suspicionIncrement: 4, newSuspicion: 14,
       roll: 1, total: 15, clueTier: 'wolf-activity',
-      facilitatorInstruction: 'Point out the wolf activity to someone.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this.',
     }),
   });
   expect(onReceipt).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -3210,7 +3210,7 @@ it('hydrates only canonical complete facilitator Wolf action receipts', () => {
       targetSystemName: 'Armoured Hull I', mode: 'random',
       oldSuspicion: 10, suspicionIncrement: 2, newSuspicion: 12,
       roll: 1, total: 13, clueTier: 'wolf-activity',
-      facilitatorInstruction: 'Point out the wolf activity to someone.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this.',
     }),
   });
   expect(onReceipt).toHaveBeenLastCalledWith(null);
@@ -3225,7 +3225,7 @@ it('hydrates only canonical complete facilitator Wolf action receipts', () => {
       idempotencyKey: 'wolf-intel-1', auditId: 'wolf-intelligence-wolf-intel-1',
       message: 'Relay quiet.', oldSuspicion: 8, suspicionIncrement: 3, newSuspicion: 11,
       roll: 1, total: 12, clueTier: 'wolf-activity',
-      facilitatorInstruction: 'Point out the wolf activity to someone.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this.',
     }),
   });
   expect(onReceipt).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -3245,7 +3245,7 @@ it('hydrates only canonical complete facilitator Wolf action receipts', () => {
       groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
       arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
       newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     }),
   });
   expect(onReceipt).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -3333,7 +3333,7 @@ it('hydrates only canonical complete facilitator Wolf action receipts', () => {
       resourceId: 'food', destroyedAmount: 1, remainingAmount: 1,
       oldSuspicion: 2, suspicionIncrement: 2, newSuspicion: 4,
       roll: 7, total: 11, clueTier: 'natural-change',
-      facilitatorInstruction: 'Point the change out to someone, framed as natural or accidental.',
+      facilitatorInstruction: 'Let someone notice the change, made to look accidental or natural.',
     }),
   });
   expect(onReceipt).toHaveBeenLastCalledWith(null);
@@ -3350,7 +3350,7 @@ it('hydrates only canonical durable Wolf suspicion history from server snapshots
     actorUid: 'u2', actorRoleId: 'dione-engineer',
     oldSuspicion: 8, increment: 2, newSuspicion: 10,
     roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-    disclosure: 'Point out the wolf activity, and give a hint.',
+    disclosure: 'Tell someone a Wolf was behind this, and add a hint about who.',
     auditId: 'wolf-supply-sabotage-wolf-supply-1',
     createdAt: '2026-09-20T20:00:00.000Z', hiddenExtra: 'discard me',
   };
@@ -3359,7 +3359,7 @@ it('hydrates only canonical durable Wolf suspicion history from server snapshots
     ...valid,
     action: 'provide-intel', source: 'wolf-intelligence', requestId: 'wolf-intel-1',
     oldSuspicion: 8, increment: 3, newSuspicion: 11, roll: 1, total: 12,
-    clueTier: 'wolf-activity', disclosure: 'Point out the wolf activity to someone.',
+    clueTier: 'wolf-activity', disclosure: 'Tell someone a Wolf was behind this.',
     auditId: 'wolf-intelligence-wolf-intel-1',
   };
   const beacon = {
@@ -3367,7 +3367,7 @@ it('hydrates only canonical durable Wolf suspicion history from server snapshots
     action: 'homing-beacon', source: 'wolf-homing-beacon', requestId: 'wolf-beacon-1',
     oldSuspicion: 11, increment: 5, newSuspicion: 16, roll: 1, total: 17,
     clueTier: 'wolf-activity-hint',
-    disclosure: 'Point out the wolf activity, and give a hint.',
+    disclosure: 'Tell someone a Wolf was behind this, and add a hint about who.',
     auditId: 'wolf-homing-beacon-wolf-beacon-1',
   };
   const consoleSabotage = {
@@ -3509,6 +3509,166 @@ it('strictly projects pending GM sabotage alerts and clears malformed or stale c
   stop();
   expect(unsubscribeSpies[0]).toHaveBeenCalledOnce();
   callbacks[0]?.({ metadata: { fromCache: false }, docs: [{ id: 'console-1', data: () => alert }] });
+  expect(onAlerts).toHaveBeenLastCalledWith(null);
+});
+
+it('shows a stored Wolf clue record in the current wording, whatever sentence an earlier release stored for its band (#681)', () => {
+  // Records written by an earlier release carry that release's sentence for
+  // the same clue band. This stand-in has the same shape: a short sentence
+  // that is not the current wording. The band comes from the stored total.
+  const earlierSentence = 'A sentence an earlier release stored for this clue band.';
+  const currentHintWording = 'Tell someone a Wolf was behind this, and add a hint about who.';
+  const { callbacks } = captureSessionListener();
+  const onDisclosure = vi.fn();
+  const onReceipt = vi.fn();
+  const onHistory = vi.fn();
+  const onAlerts = vi.fn();
+  subscribeGmWolfClueDisclosure('s1', onDisclosure);
+  subscribeGmWolfActionReceipt('s1', onReceipt);
+  subscribeGmWolfSuspicionHistory('s1', onHistory);
+  subscribeGmWolfHackingAlerts('s1', onAlerts);
+
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-clue-disclosure', revision: 5, actorUid: 'u2',
+      action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-1',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: earlierSentence,
+    }),
+  });
+  callbacks[1]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies',
+      projectionRevision: 5, sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, revision: 1,
+      actorUid: 'u2', actorRoleId: 'dione-engineer', vesselId: 'philia',
+      phase: 'active', idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      facilitatorInstruction: earlierSentence,
+    }),
+  });
+  callbacks[2]?.({
+    metadata: { fromCache: false },
+    docs: [{ data: () => ({
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3,
+      actorUid: 'u2', actorRoleId: 'dione-engineer',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      disclosure: earlierSentence,
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+  callbacks[3]?.({
+    metadata: { fromCache: false },
+    docs: [{ id: 'console-1', data: () => ({
+      type: 'wolf-hacking-alert', state: 'pending', alertId: 'console-1',
+      sessionId: 's1', requestId: 'console-1', action: 'sabotage-console',
+      source: 'wolf-console-sabotage', cycle: 3, actorUid: 'u2',
+      actorRoleId: 'dione-engineer', auditId: 'wolf-console-sabotage-console-1',
+      revision: 1, visitId: 'visit-1', targetShipId: 'dione', targetSystemId: 'reactor',
+      targetSystemName: 'Reactor', mode: 'chosen', clueTier: 'wolf-activity-hint',
+      clueInstruction: earlierSentence, createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+
+  expect(onDisclosure).toHaveBeenLastCalledWith(expect.objectContaining({
+    clueTier: 'wolf-activity-hint', facilitatorInstruction: currentHintWording,
+  }));
+  expect(onReceipt).toHaveBeenLastCalledWith(expect.objectContaining({
+    clueTier: 'wolf-activity-hint', facilitatorInstruction: currentHintWording,
+  }));
+  expect(onHistory).toHaveBeenLastCalledWith([expect.objectContaining({
+    clueTier: 'wolf-activity-hint', disclosure: currentHintWording,
+  })]);
+  expect(onAlerts).toHaveBeenLastCalledWith([expect.objectContaining({
+    clueTier: 'wolf-activity-hint', clueInstruction: currentHintWording,
+  })]);
+});
+
+it('still refuses a stored Wolf clue record whose band does not match its total (#681)', () => {
+  const { callbacks } = captureSessionListener();
+  const onDisclosure = vi.fn();
+  subscribeGmWolfClueDisclosure('s1', onDisclosure);
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-clue-disclosure', revision: 5, actorUid: 'u2',
+      action: 'sabotage-supplies', cycle: 3, requestId: 'wolf-supply-1',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'strong-hint',
+      facilitatorInstruction: 'Give someone a strong hint.',
+    }),
+  });
+  expect(onDisclosure).toHaveBeenLastCalledWith(null);
+});
+
+
+it('refuses a stored Wolf action receipt or history entry whose band does not match its total, and an alert with an unknown band (#681 review)', () => {
+  // The console now shows the instruction for the stored band, so the band
+  // check is the only thing that keeps the shown instruction tied to the roll.
+  const { callbacks } = captureSessionListener();
+  const onReceipt = vi.fn();
+  const onHistory = vi.fn();
+  const onAlerts = vi.fn();
+  subscribeGmWolfActionReceipt('s1', onReceipt);
+  subscribeGmWolfSuspicionHistory('s1', onHistory);
+  subscribeGmWolfHackingAlerts('s1', onAlerts);
+
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    exists: () => true,
+    data: () => ({
+      type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies',
+      projectionRevision: 5, sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3, revision: 1,
+      actorUid: 'u2', actorRoleId: 'dione-engineer', vesselId: 'philia',
+      phase: 'active', idempotencyKey: 'wolf-supply-1',
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+      oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'traitor-name',
+      facilitatorInstruction: "Give someone the traitor's name.",
+    }),
+  });
+  callbacks[1]?.({
+    metadata: { fromCache: false },
+    docs: [{ data: () => ({
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-1', cycle: 3,
+      actorUid: 'u2', actorRoleId: 'dione-engineer',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'traitor-name',
+      disclosure: "Give someone the traitor's name.",
+      auditId: 'wolf-supply-sabotage-wolf-supply-1',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+  callbacks[2]?.({
+    metadata: { fromCache: false },
+    docs: [{ id: 'console-1', data: () => ({
+      type: 'wolf-hacking-alert', state: 'pending', alertId: 'console-1',
+      sessionId: 's1', requestId: 'console-1', action: 'sabotage-console',
+      source: 'wolf-console-sabotage', cycle: 3, actorUid: 'u2',
+      actorRoleId: 'dione-engineer', auditId: 'wolf-console-sabotage-console-1',
+      revision: 1, visitId: 'visit-1', targetShipId: 'dione', targetSystemId: 'reactor',
+      targetSystemName: 'Reactor', mode: 'chosen', clueTier: 'name-everyone',
+      clueInstruction: 'Nothing.', createdAt: '2026-09-20T20:00:00.000Z',
+    }) }],
+  });
+
+  expect(onReceipt).toHaveBeenLastCalledWith(null);
+  expect(onHistory).toHaveBeenLastCalledWith([]);
   expect(onAlerts).toHaveBeenLastCalledWith(null);
 });
 

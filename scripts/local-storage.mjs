@@ -49,11 +49,36 @@ export function emulatorSocketInventory(dir = tmpdir(), { now = Date.now(), minA
   return { total: sockets.length, stale: sockets.filter((socket) => now - socket.mtimeMs >= minAgeMs).length };
 }
 
-/** Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer. */
-export function listOpenSocketPaths() {
-  const output = execFileSync('lsof', ['-n', '-P', '-U', '-F', 'n'],
+/** The `lsof -n -P -U -F n` listing of open Unix sockets. Throws when lsof cannot answer. */
+function runLsofUnixSockets() {
+  return execFileSync('lsof', ['-n', '-P', '-U', '-F', 'n'],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-  return new Set(output.split('\n').filter((line) => line.startsWith('n/')).map((line) => line.slice(1)));
+}
+
+// Linux lsof follows a Unix socket's path with its type and, in newer versions, its state:
+// `/tmp/x.sock type=STREAM (LISTEN)`. macOS lsof gives the path alone.
+const LSOF_LINUX_SOCKET_SUFFIX = / type=[A-Za-z_]+(?: \([A-Za-z_]+\))?$/;
+
+/**
+ * Every Unix socket path a process of this user has open, from lsof. Throws when lsof cannot answer.
+ * Each name is kept as listed, without a Linux type suffix, and cut at each space, so the open set only ever grows:
+ * a path that really ends like a suffix is still matched, and a live socket is never missed.
+ */
+export function listOpenSocketPaths(runLsof = runLsofUnixSockets) {
+  const output = runLsof();
+  const paths = new Set();
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('n/')) continue;
+    const name = line.slice(1);
+    paths.add(name);
+    paths.add(name.replace(LSOF_LINUX_SOCKET_SUFFIX, ''));
+    // #617 N4: lsof name forms vary by version and options, so a known socket path followed by a space and
+    // anything else counts too: every prefix that ends where a space begins is added.
+    for (let space = name.indexOf(' '); space > 0; space = name.indexOf(' ', space + 1)) {
+      paths.add(name.slice(0, space));
+    }
+  }
+  return paths;
 }
 
 /**

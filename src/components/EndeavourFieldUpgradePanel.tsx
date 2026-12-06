@@ -18,6 +18,8 @@ import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import type { ShuttleControlEntry } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import './EndeavourFieldUpgradePanel.css';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -70,11 +72,7 @@ function hasLiveCoordinationWindow(
 ): boolean {
   if (!session || session.phase !== 'active' || session.currentTurn !== cycle) return false;
   const phase = session.turnPhase;
-  const endsAt = Date.parse(phase?.openAirspaceEndsAt ?? '');
-  return Boolean(
-    phase && phase.turn === cycle && phase.airspace?.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt,
-  );
+  return Boolean(phase && phase.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow()));
 }
 
 const FALLBACK_ERROR = 'The field-upgrade purchase could not be confirmed. Refresh and try again.';

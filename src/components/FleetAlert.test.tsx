@@ -648,6 +648,24 @@ it('shows the ten-minute cooldown and unlocks without requiring a session update
   expect(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' })).toBeEnabled();
 });
 
+// 0.5.99 (617-A1 extension): the cooldown reads the same server-time floor as the attack deadline.
+// The server still refuses an early alert; this only keeps a slow device from overstating the wait.
+it('counts the fleet alert cooldown from the server-time floor when this device clock runs behind', () => {
+  vi.useFakeTimers();
+  // This device reads 12:00:00; the session's server-written time is already 12:04:00.
+  vi.setSystemTime(new Date('2026-09-06T12:00:00.000Z'));
+  const state = useSessionStore.getState();
+  state.setSession({ ...state.session!, updatedAt: '2026-09-06T12:04:00.000Z', fleetRedAlert: {
+    active: false, revision: 2, raisedAt: '2026-09-06T11:55:00.000Z',
+  } });
+  render(<FleetAlertControl />);
+  fireEvent.click(screen.getByRole('button', { name: 'OPEN RED ALERT COMMAND COVER' }));
+  expect(screen.getByText('1 MINUTE REMAINING // FLEET ALERT COOLDOWN')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' })).toBeDisabled();
+  act(() => vi.advanceTimersByTime(60 * 1000));
+  expect(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' })).toBeEnabled();
+});
+
 it('prefixes and capitalizes custom Admiral alerts in the active warning sequence', () => {
   const state = useSessionStore.getState();
   state.setSession({ ...state.session!, fleetRedAlert: { active: true, revision: 1, text: 'hold position' }, pressDispatch: { dispatches: [{ id: 'dispatch-1', text: 'SNN // First report' }], revision: 1 } });

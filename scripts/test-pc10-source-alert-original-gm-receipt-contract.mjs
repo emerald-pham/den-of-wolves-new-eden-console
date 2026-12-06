@@ -159,7 +159,7 @@ function makeFixture({
     url: () => 'http://localhost/#/gm',
     on: (event, listener) => { if (event === 'request') listeners.add(listener); },
     off: (event, listener) => { if (event === 'request') listeners.delete(listener); },
-    getByRole: (role, options) => {
+    getByRole: (role) => {
       if (role === 'alertdialog') return dialog;
       if (role === 'status') return { allTextContents: async () => [lastResult ? `Dismiss ${currentMountedType()} alert committed.` : ''] };
       return absentLocator;

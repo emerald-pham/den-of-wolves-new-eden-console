@@ -86,9 +86,9 @@ it('shows the Force Field before-targeting deadline without offering retroactive
     name: 'Force Field Projector system // live-below',
   });
   expect(forceField).toHaveTextContent('Wolf attack // not charged');
-  expect(forceField).toHaveTextContent('Before targeting, choose 1 ship');
-  expect(forceField).toHaveTextContent('end of the Wolf attack');
-  expect(forceField).toHaveTextContent('damage that ship takes by 2');
+  expect(forceField).toHaveTextContent('Before targeting, pick 1 ship');
+  expect(forceField).toHaveTextContent('when the Wolf attack ends');
+  expect(forceField).toHaveTextContent('that ship takes 2 less damage');
   expect(forceField).toHaveTextContent(/live control.*Captain workspace.*before-targeting.*current Captain and charge permit/i);
   expect(within(forceField).queryByRole('button')).not.toBeInTheDocument();
 });

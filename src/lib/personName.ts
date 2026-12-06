@@ -1,9 +1,13 @@
 import { findVessel } from '@/data/ships';
 import { SHUTTLECRAFT } from '@/data/shuttles';
+import { VULCAN_LABOUR_TARGETS } from '@/data/vulcanLabour';
 import { findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import { normalizeDisplayName } from '@/lib/displayName';
 import type { Seat } from '@/types/game';
+import { inlineRoleName } from './inlineRoleName';
+
+export { inlineRoleName };
 
 /** A ship or craft by its printed name ("AEGIS", "Refinery 124", "Starlight"), never by its id (#645). */
 export function vesselName(shipId: string | null | undefined): string {
@@ -12,15 +16,25 @@ export function vesselName(shipId: string | null | undefined): string {
 }
 
 /**
+ * A ship's console by its printed name ("Jump Drive"), never its id (#645). Damage cards can name
+ * consoles a ship's own list leaves out, so the printed labour targets are read too.
+ */
+export function shipSystemName(shipId: string | null | undefined, systemId: string): string {
+  return findVessel(shipId ?? undefined)?.systems?.find((system) => system.id === systemId)?.name
+    ?? VULCAN_LABOUR_TARGETS[shipId ?? '']?.find((target) => target.id === systemId)?.name ?? 'an unlisted console';
+}
+
+/**
  * A role by its ship and printed title (#645): "Dione Engineer", "AEGIS Captain".
- * Stations without a ship of their own ("Press Officer", "Wolf Commander") read by title alone.
+ * Stations without a ship of their own ("Press Officer", "Wolf Commander") read by title alone,
+ * and a printed title that already carries its ship ("Capybara Recycler") names it once.
  */
 export function roleTitle(roleId: string | null | undefined): string | undefined {
   if (!roleId) return undefined;
   const role = findConsoleRole(roleId);
   if (role) {
     const ship = findVessel(role.shipId)?.name;
-    return ship ? `${ship} ${role.name}` : role.name;
+    return ship && !role.name.startsWith(`${ship} `) ? `${ship} ${role.name}` : role.name;
   }
   // A replacement role on a fleet ship reads with that ship ("Quellon Doctor"); an extra-ship
   // captain's printed name already carries its ship ("Vulcan Captain").
@@ -30,7 +44,16 @@ export function roleTitle(roleId: string | null | undefined): string | undefined
   return ship ? `${ship} ${replacement.name}` : replacement.name;
 }
 
-type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
+/**
+ * #645: roleTitle for a line or label that uses the UI's " // " separator: "Capybara Captain, base small ship"
+ * rather than "Capybara Captain // base small ship". roleTitle itself stays as printed.
+ */
+export function inlineRoleTitle(roleId: string | null | undefined): string | undefined {
+  const title = roleTitle(roleId);
+  return title === undefined ? undefined : inlineRoleName(title);
+}
+
+export type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
   replacementRoleId?: string | null; seatId?: string | null }>;
 
 /**
@@ -48,7 +71,8 @@ export function personName(
   if (readable.readerUid && uid === readable.readerUid) return 'you';
   const seat = readable.seats?.find((candidate) => candidate.holderUid === uid);
   const player = readable.players?.find((candidate) => candidate.uid === uid);
-  const role = roleTitle(player?.replacementRoleId ?? player?.assignedRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
+  // A person's name sits beside " // " on every screen that prints it, so the role reads inline (#645).
+  const role = inlineRoleTitle(player?.replacementRoleId ?? player?.assignedRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
   if (player) {
     const name = normalizeDisplayName(player.displayName);
     return role ? `${name} (${role})` : name;

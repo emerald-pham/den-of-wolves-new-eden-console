@@ -12,6 +12,7 @@ import { useCommandClient } from '@/lib/commandClientContext';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 interface Props {
   readonly control?: ShuttleControlEntry | undefined;
@@ -53,7 +54,7 @@ export default function HighwallMining({ control, docking, fuelled, away }: Prop
   const phase = phaseForSession(session);
   const coordinationOpen = session.phase === 'active' && (session.currentTurn ?? 0) >= 1 &&
     phase?.airspace.state === 'lifted' && !phase.timerPause &&
-    Date.now() < Date.parse(phase.openAirspaceEndsAt);
+    sessionServerNow() < Date.parse(phase.openAirspaceEndsAt);
   const localGroupAuthority = typeof me.fleetGroupId === 'string' && me.fleetGroupId.trim().length > 0 &&
     session.playerDiscovery?.groupId === me.fleetGroupId &&
     session.playerDiscovery.fleetGroupVesselIds?.includes(currentDocking?.shipId ?? '') === true;

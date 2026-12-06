@@ -1,5 +1,8 @@
 import './DecisionGuidance.css';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useSessionServerClock } from '@/lib/useServerClock';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { useSessionStore } from '@/store/useSessionStore';
 import {
   createJumpShipAttempt,
   isJumpShipOutcomeUncertain,
@@ -133,7 +136,9 @@ function JumpDriveControls({
   const emergencyLaunchRef = useRef<HTMLButtonElement>(null);
   const coordinateLockRef = useRef<HTMLButtonElement>(null);
   const recoveryFocusRef = useRef<{ source: HTMLButtonElement; emergency: boolean } | null>(null);
-  const [clock, setClock] = useState(Date.now);
+  // The same server-time floor as the attack deadline (617-A1); the server still owns the lockout.
+  const serverNow = useSessionServerClock();
+  const [clock, setClock] = useState(serverNow);
 
   function updateAttempt(value: JumpShipAttempt | null): void {
     attemptRef.current = value;
@@ -173,9 +178,9 @@ function JumpDriveControls({
 
   useEffect(() => {
     if (!lockoutActive || !effectiveLockout) return;
-    const timer = window.setTimeout(() => setClock(Date.now()), 1_000);
+    const timer = window.setTimeout(() => setClock(serverNow()), 1_000);
     return () => window.clearTimeout(timer);
-  }, [effectiveLockout, lockoutActive, clock]);
+  }, [effectiveLockout, lockoutActive, clock, serverNow]);
 
   const scrambleActive = pending && blindMode && attempt?.blind === true && !reducedMotion;
   useEffect(() => {
@@ -203,6 +208,15 @@ function JumpDriveControls({
   }, [attempt?.blind, attempt?.requestId, blindMode, pending, reducedMotion, scrambleActive]);
 
   const blocked = !presentationOnly && (!access.writable || consoleLocked);
+  // #617 rounds 4 and 5: a player's ordinary jump, and a player's failure-based emergency jump,
+  // close with the Coordination window on the server clock (#679), though the airspace stays lifted
+  // until the cycle advances. The facilitator's jump, the facilitator-offered pursuit emergency jump
+  // and an exact retry of an earlier attempt keep their timing. Cycle 0 has no window to close.
+  const session = useSessionStore((state) => state.session);
+  const me = useSessionStore((state) => state.me);
+  const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open',
+    !presentationOnly && Boolean(session) && me?.role !== 'gm' && session?.currentTurn !== 0);
+  const ordinaryClosed = coordinationClosed && attempt === null;
   const exactEmergencyRetry = attempt?.emergency === true;
   // #665: this ship's own pursuit decides. Its server-owned destination list is present
   // only while it is still at 10, even after another ship of its part jumped.
@@ -220,6 +234,12 @@ function JumpDriveControls({
   // #659 N3: while the offer stands the server refuses a new ordinary or blind jump.
   // An uncertain earlier request may still be confirmed with the same request id.
   const ordinaryRefusedByOffer = pursuitEmergencyOffered && attempt === null;
+  const emergencyClosed = coordinationClosed && !pursuitEmergencyOffered && !exactEmergencyRetry;
+  // #617 round 6: the shared notice shows only while a new jump is closed; beside the offered pursuit
+  // emergency jump or a pending retry, the jumps left open, it would name the wrong jump.
+  const windowClosedNoticeShown = ordinaryClosed && !ordinaryRefusedByOffer;
+  // #617 round 7: a window-closed emergency jump always says why beside itself, in its own words.
+  const emergencyClosedNoticeShown = emergencyClosed && emergencyAvailable && !blindMode;
   const emergencyCause = exactEmergencyRetry ? '' : pursuitEmergencyOffered
     ? ' The facilitator offered it because the pursuit track reached 10.'
     : lastFailureRequestId ? ' It is open because this ship\u2019s last jump failed.' : '';
@@ -255,8 +275,8 @@ function JumpDriveControls({
 
   async function submitJump(emergency = false): Promise<void> {
     if (presentationOnly || blocked || pending || !locked ||
-        (emergency ? !emergencyAvailable || blindMode
-          : disabled || ordinaryRefusedByOffer || (!attempt && (power < 100 || !charged)))) return;
+        (emergency ? !emergencyAvailable || blindMode || emergencyClosed
+          : disabled || ordinaryRefusedByOffer || ordinaryClosed || (!attempt && (power < 100 || !charged)))) return;
     let request = attempt;
     if (!request) {
       try {
@@ -471,13 +491,18 @@ function JumpDriveControls({
           {' '}until pursuit drops below 10; only the offered emergency jump can launch.
         </p>
       )}
+      {windowClosedNoticeShown && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-window-closed`} role="note">
+          {phaseWindowClosedNotice('open', 'Jumps are')}
+        </p>
+      )}
       <button
-        aria-describedby={`${id}-sequence-help ${id}-route-help${ordinaryRefusedByOffer ? ` ${id}-offered-refusal` : ''}`}
+        aria-describedby={`${id}-sequence-help ${id}-route-help${ordinaryRefusedByOffer ? ` ${id}-offered-refusal` : ''}${windowClosedNoticeShown ? ` ${id}-window-closed` : ''}`}
         ref={launchRef}
         className="cic-action-button jump-drive__launch"
         type="button"
         disabled={presentationOnly || disabled || !locked || attempt?.emergency === true || ordinaryRefusedByOffer ||
-          (!attempt && (power < 100 || !charged))}
+          ordinaryClosed || (!attempt && (power < 100 || !charged))}
         onClick={() => void submitJump()}
       >{pending ? blindMode ? 'Blind jumping…' : 'Jumping…' : attempt?.emergency ? 'Emergency jump pending' : attempt ? attempt.blind ? 'Retry blind-jump confirmation' : 'Retry jump confirmation' : blindMode ? 'Blind jump' : `Jump to ${destination}`}</button>
       {emergencyRefusedAsUsed && (
@@ -510,13 +535,19 @@ function JumpDriveControls({
         </div>
       )}
       {emergencyAvailable && !blindMode && <button
-        aria-describedby={`${id}-emergency-help`}
+        aria-describedby={`${id}-emergency-help${emergencyClosedNoticeShown ? ` ${id}-emergency-window-closed` : ''}`}
         ref={emergencyLaunchRef}
         className="cic-action-button jump-drive__launch jump-drive__emergency"
         type="button"
-        disabled={presentationOnly || blocked || pending || !locked || (attempt !== null && !attempt.emergency)}
+        disabled={presentationOnly || blocked || pending || !locked || emergencyClosed ||
+          (attempt !== null && !attempt.emergency)}
         onClick={() => void submitJump(true)}
       >{attempt?.emergency ? 'Retry emergency jump confirmation' : `Emergency jump to ${destination}`}</button>}
+      {emergencyClosedNoticeShown && (
+        <p className="jump-drive__blind-help decision-guidance" id={`${id}-emergency-window-closed`} role="note">
+          {phaseWindowClosedNotice('open', 'An emergency jump after a failed jump is')}
+        </p>
+      )}
     </section>
   );
 }

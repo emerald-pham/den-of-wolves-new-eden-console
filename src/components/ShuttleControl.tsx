@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { subscribeConnectedPlayers, subscribeSessionPlayers, subscribeShuttleDeparture } from '@/lib/firestore';
 import { transferShuttleControlAction } from '@/lib/shuttleControlService';
 import { useCommandClient } from '@/lib/commandClientContext';
@@ -52,6 +52,8 @@ import {
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import { useSessionServerClock } from '@/lib/useServerClock';
+import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -259,7 +261,16 @@ export default function ShuttleControl({ control }: Props) {
   const commands = useCommandClient();
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const resumeGeneration = useResumeGeneration();
-  const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server decides every movement.
+  const serverNow = useSessionServerClock();
+  const [deadlineClock, setDeadlineClock] = useState(serverNow);
+  // #679 round 4: a new cargo transfer or service recharge closes with the Coordination deadline on
+  // the server clock, though the airspace stays lifted until the cycle advances. The exact retry
+  // of an uncertain request keeps its timing.
+  const coordinationClosed = usePhaseWindowClosed(session.turnPhase, 'open',
+    session.turnPhase?.airspace.state === 'lifted');
+  const cargoClosedNoticeId = useId();
+  const rechargeClosedNoticeId = useId();
   const [players, setPlayers] = useState<readonly Player[]>([]);
   // #624: the GM-only full roster, null until a server roster (which always
   // carries the facilitator's own record) has arrived.
@@ -365,10 +376,12 @@ export default function ShuttleControl({ control }: Props) {
   const cargoAmountIsValid = Number.isSafeInteger(cargoAmount) && cargoAmount >= 1;
   // The server accepts docked transfers only during the current Coordination
   // Phase; mirror that window so Load/Unload never look available early.
-  const cargoWindowOpen = session.phase === 'active' &&
+  const cargoPhaseOpen = session.phase === 'active' &&
     session.turnPhase?.turn === session.currentTurn &&
     session.turnPhase?.airspace.state === 'lifted';
-  const cargoWindowMessage = cargoWindowOpen ? null
+  const cargoDeadlineClosed = cargoPhaseOpen && coordinationClosed;
+  const cargoWindowOpen = cargoPhaseOpen && !coordinationClosed;
+  const cargoWindowMessage = cargoPhaseOpen ? null
     : session.turnPhase?.airspace.state === 'restricted' && session.turnPhase.turn === session.currentTurn
       ? 'Cargo transfers are closed during Team Phase. They open when the Coordination Phase begins.'
       : 'Cargo transfers open during the Coordination Phase.';
@@ -404,9 +417,12 @@ export default function ShuttleControl({ control }: Props) {
       rechargeProductionOreAmount > refineryMax || rechargeProductionOreAmount > (hostResources?.ore ?? 0));
   const rechargeEntry = session.serviceShuttleRecharges?.[control.shuttleId];
   const rechargedThisCycle = rechargeEntry?.cycle === session.currentTurn;
-  const rechargeWindowOpen = session.phase === 'active' &&
+  const rechargePhaseOpen = session.phase === 'active' &&
     (session.currentTurn ?? 0) >= 1 && session.turnPhase?.turn === session.currentTurn &&
-    session.turnPhase?.airspace.state === 'lifted' && session.turnPhase.timerPause === undefined;
+    session.turnPhase?.airspace.state === 'lifted';
+  // #679 round 7: a hold with time left stays open; coordinationClosed decides the window, holds included.
+  const rechargeDeadlineClosed = rechargePhaseOpen && coordinationClosed;
+  const rechargeWindowOpen = rechargePhaseOpen && !coordinationClosed;
   const rechargeRecoveryOption = rechargeRecovery
     ? serviceRechargeConsoleOptions(rechargeRecovery.command.expectedHostShipId)
       .find((option) => option.id === rechargeRecovery.command.consoleId)
@@ -461,9 +477,9 @@ export default function ShuttleControl({ control }: Props) {
     if (!Number.isFinite(airspaceDeadline)) return;
     let timer: number | undefined;
     const refreshAtDeadline = () => {
-      const remaining = airspaceDeadline - Date.now();
+      const remaining = airspaceDeadline - serverNow();
       if (remaining <= 0) {
-        setDeadlineClock(Date.now());
+        setDeadlineClock(serverNow());
         return;
       }
       timer = window.setTimeout(refreshAtDeadline, Math.min(remaining, 2_147_000_000));
@@ -472,8 +488,8 @@ export default function ShuttleControl({ control }: Props) {
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [airspaceDeadline]);
-  const currentClockTime = Math.max(deadlineClock, Date.now());
+  }, [airspaceDeadline, serverNow]);
+  const currentClockTime = Math.max(deadlineClock, serverNow());
   const movementAuthorityCurrent = connection === 'live' && snapshotFreshness === 'server' && hasFreshSessionAuthority();
   const missionCommitted = session.playerDiscovery?.missionCommittedCraftIds?.includes(control.shuttleId) === true;
   const departureWindowOpen = movementAuthorityCurrent && !missionCommitted && session.phase === 'active' &&
@@ -517,11 +533,9 @@ export default function ShuttleControl({ control }: Props) {
     ? (hostDamage?.damagedSystemIds ?? []).filter((id) => !repairedOnHost.includes(id)) : [],
   [control.shuttleId, docking, hostDamage?.damagedSystemIds, repairedOnHost]);
   const repairMaterials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairDeadline = airspaceDeadline;
   const repairWindowOpen = session.phase === 'active' &&
-    session.turnPhase?.turn === session.currentTurn && session.turnPhase?.airspace.state === 'lifted' &&
-    session.turnPhase.timerPause === undefined && Number.isFinite(repairDeadline) &&
-    currentClockTime < repairDeadline;
+    session.turnPhase?.turn === session.currentTurn &&
+    liftedCoordinationOpen(session.turnPhase, currentClockTime);
   const repairResetKey = JSON.stringify([
     blacksmithRepairRevision, control.revision, control.shuttleId, docking?.shipId, session.currentTurn,
   ]);
@@ -647,7 +661,8 @@ export default function ShuttleControl({ control }: Props) {
     if (!Number.isFinite(arrivesAt)) return;
     let timer: number | undefined;
     const checkArrivalTime = () => {
-      const remaining = arrivesAt - Date.now();
+      // The same server-time floor as the attack deadline (617-A1); the server decides the arrival.
+      const remaining = arrivesAt - serverNow();
       if (remaining <= 0) {
         if (currentArrivalKeyRef.current === currentArrivalKey &&
             isCurrentSessionAuthority(checkpoint)) setArrivalReadyKey(currentArrivalKey);
@@ -660,7 +675,7 @@ export default function ShuttleControl({ control }: Props) {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [canRequestDeparture, connection, control.shuttleId, currentArrivalKey,
-    me.uid, session.id, snapshotFreshness, transit]);
+    me.uid, serverNow, session.id, snapshotFreshness, transit]);
   useEffect(() => {
     if (!arrivalReady || !transit || !canRequestDeparture ||
         transit.holderUid !== me.uid || arrivalComplete || busy) return;
@@ -1219,18 +1234,24 @@ export default function ShuttleControl({ control }: Props) {
       <div className="console-workspace__actions">
         <button className="cic-action-button shuttle-control__touch-target" type="button"
           disabled={busy || !cargoWindowOpen || cargoRetryMatchesDraft || uncertainCargo !== null || !currentCargoAuthority || !cargoResourceId || !cargoAmountIsValid}
+          aria-describedby={cargoDeadlineClosed ? cargoClosedNoticeId : undefined}
           onClick={() => void submitCargo('load')}>Load shuttle</button>
         <button className="cic-action-button shuttle-control__touch-target" type="button"
           disabled={busy || !cargoWindowOpen || cargoRetryMatchesDraft || uncertainCargo !== null || !currentCargoAuthority || !cargoResourceId || !cargoAmountIsValid}
+          aria-describedby={cargoDeadlineClosed ? cargoClosedNoticeId : undefined}
           onClick={() => void submitCargo('unload')}>Unload shuttle</button>
         {cargoRetryMatchesDraft && cargoRetryReady && <button
           className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy || !cargoWindowOpen}
+          aria-describedby={cargoDeadlineClosed ? cargoClosedNoticeId : undefined}
           onClick={() => void retryCargoTransfer()}>Retry cargo transfer with current revision</button>}
         {uncertainCargo && uncertainCargoReady && <button
           className="cic-action-button shuttle-control__touch-target" type="button" disabled={busy}
           onClick={() => void retryExactCargoTransfer()}>Retry exact cargo request</button>}
       </div>
       {cargoWindowMessage && <p>{cargoWindowMessage}</p>}
+      {cargoDeadlineClosed && <p id={cargoClosedNoticeId} role="note">
+        {phaseWindowClosedNotice('open', 'Cargo transfers are')}
+      </p>}
       {!currentCargoAuthority && <p role="status">
         Cargo transfers unlock when a fresh live server snapshot confirms the current shuttle holder and inventory.
       </p>}
@@ -1253,7 +1274,10 @@ export default function ShuttleControl({ control }: Props) {
       <h4>Recharge host console</h4>
       <p>Fuelled service shuttles add one charge during Coordination. Production effects resolve immediately.</p>
       {!session.shuttleFuelled?.[control.shuttleId] && <p>Fuel this shuttle during maintenance first.</p>}
-      {!rechargeWindowOpen && <p>Service recharge opens during Coordination Phase.</p>}
+      {!rechargePhaseOpen && <p>Service recharge opens during Coordination Phase.</p>}
+      {rechargeDeadlineClosed && <p id={rechargeClosedNoticeId} role="note">
+        {phaseWindowClosedNotice('open', 'Service recharges are')}
+      </p>}
       {!hostMaintenanceReady && <p>Complete host maintenance for this cycle before recharging.</p>}
       {hostDamage?.destroyed && <p>A destroyed host cannot receive a console charge.</p>}
       {rechargedThisCycle && rechargeEntry && <p>
@@ -1265,6 +1289,7 @@ export default function ShuttleControl({ control }: Props) {
       <select className="shuttle-control__touch-target" id={`service-recharge-console-${control.shuttleId}`} value={rechargeConsoleId}
         disabled={busy || !session.shuttleFuelled?.[control.shuttleId] ||
           !rechargeWindowOpen || !hostRechargeEligible || rechargedThisCycle || rechargeOptions.length === 0}
+        aria-describedby={rechargeDeadlineClosed ? rechargeClosedNoticeId : undefined}
         onChange={(event) => {
           setRechargeRecovery(null);
           setRechargeConsoleId(event.target.value);
@@ -1315,6 +1340,7 @@ export default function ShuttleControl({ control }: Props) {
             !rechargeWindowOpen || !hostRechargeEligible || rechargedThisCycle || !hostCycle ||
             invalidRechargeOre || (rechargeProductionScrap && (hostResources?.scrap ?? 0) < 1) ||
             rechargeRecoveryMatchesDraft}
+          aria-describedby={rechargeDeadlineClosed ? rechargeClosedNoticeId : undefined}
           onClick={() => void submitRecharge()}>Recharge console</button>
         {rechargeRetryReady && <button className="cic-action-button shuttle-control__touch-target" type="button"
           disabled={busy} onClick={() => void submitRecharge('stale-retry')}>Retry recharge with current revisions</button>}

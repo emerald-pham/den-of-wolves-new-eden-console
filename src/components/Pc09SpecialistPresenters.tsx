@@ -99,6 +99,7 @@ export function VipHostMaintenanceRerollPanel({
   canUseGrant,
   onReroll,
   away,
+  closedNotice,
 }: {
   readonly cycle: number;
   readonly cycleStep: number;
@@ -109,6 +110,8 @@ export function VipHostMaintenanceRerollPanel({
   readonly onReroll: (dieIndex: 0 | 1) => Promise<unknown>;
   /** #645 round 3: where a taxi passenger stands; the server refuses the reroll from another part. */
   readonly away?: string | undefined;
+  /** #617 round 6: why a closed phase window stops the reroll, shown in place of the unrest-step hint. */
+  readonly closedNotice?: string | undefined;
 }) {
   const [dieIndex, setDieIndex] = useState<0 | 1>(0);
   const [busy, setBusy] = useState(false);
@@ -147,7 +150,7 @@ export function VipHostMaintenanceRerollPanel({
         {busy ? 'Rerolling…' : 'Reroll one maintenance die'}
       </button>
       {!ready && <p role="status">{away ? `Reroll unavailable ${away}`
-        : 'The reroll is available during this ship’s open unrest step.'}</p>}
+        : closedNotice ?? 'The reroll is available during this ship’s open unrest step.'}</p>}
     </div>}
     {message && <p role="alert" className="pc09-specialist-panel__message">{message}</p>}
   </section>;

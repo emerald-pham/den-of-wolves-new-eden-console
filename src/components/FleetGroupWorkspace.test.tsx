@@ -13,6 +13,8 @@ vi.mock('@/lib/fleetGroupService', () => ({ createCurrentFleetGroupActions: () =
 }) }));
 vi.mock('@/lib/firestore', () => ({ subscribeConnectedPlayers: (_sessionId: string, onPlayers: (players: unknown[]) => void) => {
   onPlayers(mocks.roster); return vi.fn();
+}, subscribeSessionPlayers: (_sessionId: string, onPlayers: (players: unknown[]) => void) => {
+  onPlayers(mocks.roster); return vi.fn();
 } }));
 beforeEach(() => {
   useSessionStore.getState().reset();
@@ -353,7 +355,7 @@ it.each([
   ['killed and awaiting a re-role', { replacementRoleId: null, replacementStatus: 'awaiting-re-role' }, true],
 ])('clears the part\'s plot already on screen when the member is %s', async (_state, fields, projectionDeleted) => {
   seed(); const result = render(<FleetGroupWorkspace />);
-  const ships = await screen.findByRole('list', { name: 'Current group ships' });
+  const ships = await screen.findByRole('list', { name: 'Ship coordinates' });
   expect(ships).toHaveTextContent('1413');
 
   act(() => {
@@ -365,7 +367,7 @@ it.each([
   result.rerender(<FleetGroupWorkspace />);
 
   const positions = await screen.findByRole('region', { name: 'Ship positions' });
-  await waitFor(() => expect(screen.queryByRole('list', { name: 'Current group ships' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Ship coordinates' })).toBeNull());
   expect(positions).not.toHaveTextContent('1413');
   expect(positions).toHaveTextContent('Your role no longer serves a ship, so ship positions are not shown.');
 });
@@ -387,7 +389,7 @@ it.each([
   }));
   render(<FleetGroupWorkspace />);
 
-  expect(await screen.findByRole('list', { name: 'Current group ships' })).toHaveTextContent('1413');
+  expect(await screen.findByRole('list', { name: 'Ship coordinates' })).toHaveTextContent('1413');
   expect(screen.queryByLabelText('Scanned system to share')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Share scanned system' })).toBeNull();
 });
@@ -412,6 +414,22 @@ it('names the facilitator\'s fleet group by its ships, not its group id', async 
   const panel = screen.getByRole('region', { name: 'Fleet communication' });
   expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with Capybara and Quellon');
   expect(panel).not.toHaveTextContent(/fleet-\d/i);
+});
+
+// #645 round 2: the facilitator reads the whole roster, so a note's author is named by name and
+// role; a member keeps "Another crew member", as they read no roster of the authors.
+it('names a fleet note\'s author by name and role to the facilitator, and keeps a member\'s rule', async () => {
+  mocks.read.mockResolvedValue({ groupId: 'fleet-2', messages: [
+    { id: 'r1', actorUid: 'crew-1', text: 'Hold here.', sentAt: '2026-09-30T10:00:00Z' }] });
+  seed('gm'); const facilitator = render(<FleetGroupWorkspace />);
+  const note = (await screen.findByText('Hold here.')).closest('li')!;
+  await waitFor(() => expect(note).toHaveTextContent(/^Hold here\.Pilot Mira \(Quellon Engineer\) \/\/ /));
+  expect(note).not.toHaveTextContent(/crew member|crew-1/i);
+  facilitator.unmount();
+  seed(); render(<FleetGroupWorkspace />);
+  const memberNote = (await screen.findByText('Hold here.')).closest('li')!;
+  expect(memberNote).toHaveTextContent(/^Hold here\.Another crew member \/\/ /);
+  expect(memberNote).not.toHaveTextContent(/Pilot Mira|crew-1/);
 });
 
 it('names the parts in a retired mission arrival notice by their ships, not their group ids', async () => {
@@ -461,7 +479,7 @@ it('names the taxi shuttle, a shuttle in transit, its destination and a taxi arr
   mocks.transferTaxi.mockResolvedValue({ status: 'committed', requestId: 'taxi-1', kind: 'players',
     sourceGroupId: 'fleet-2', targetGroupId: 'fleet-1', targetShipId: 'refinery-124', playerUids: ['crew-1'] });
   seed(); render(<FleetGroupWorkspace />);
-  const transits = await screen.findByRole('list', { name: 'Current group shuttle transits' });
+  const transits = await screen.findByRole('list', { name: 'Shuttles in transit' });
   expect(transits).toHaveTextContent(/^P\.S\. CONDOR in transit \/\/ REFINERY 124 \/\/ sampled /);
   expect(screen.getByRole('option', { name: 'P.S. HUMMINGBIRD' })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Taxi destination ship'), { target: { value: 'aegis' } });
@@ -483,4 +501,42 @@ it('names the ship a retired mission arrival came from by its printed name', asy
   fireEvent.click(screen.getByRole('button', { name: 'Confirm separated fleet groups' }));
   const notice = await screen.findByText(/Current ship positions confirmed/);
   expect(notice).toHaveTextContent(/Away mission arrival at 6837 \(Abandoned Explorer Outpost\), from the REFINERY 124, was retired/);
+});
+
+// #645 (0.5.99): member copy never calls the fleet a "group" (docs/PLAYER_COPY_LEXICON.md), in its
+// lines, notices or the labels a screen reader announces.
+const bareGroupWords = (root: HTMLElement) => [root.textContent ?? '',
+  ...[...root.querySelectorAll('[aria-label]')].map((node) => node.getAttribute('aria-label') ?? '')]
+  .filter((words) => /\bgroups?\b/i.test(words));
+
+it('words a member\'s fleet panel, its labels and its share notice without a bare group', async () => {
+  seed(); const { container } = render(<FleetGroupWorkspace />);
+  expect(await screen.findByText('Hold here.')).toBeVisible();
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+  expect(await screen.findByText('System 1413 shared with 1 ship travelling with you.')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Taxi payload'), { target: { value: 'players' } });
+  expect(bareGroupWords(container)).toEqual([]);
+});
+
+it('words a member\'s unavailable plot and passengers without a bare group', async () => {
+  mocks.roster = [];
+  try {
+    seed(); const first = render(<FleetGroupWorkspace />);
+    fireEvent.change(await screen.findByLabelText('Taxi payload'), { target: { value: 'players' } });
+    expect(screen.getByText('No connected passengers are travelling with you.')).toBeVisible();
+    expect(bareGroupWords(first.container)).toEqual([]);
+    first.unmount();
+
+    // The taxi and share controls need a plot, so an unavailable plot leaves its notice and the panel lines.
+    mocks.readNavigation.mockReset().mockRejectedValue(new Error('navigation shard unavailable'));
+    const { container } = render(<FleetGroupWorkspace />);
+    expect(await screen.findByText('Ship positions are unavailable.')).toBeVisible();
+    expect(screen.getByText('Ship positions are unavailable until a fresh server sample arrives.')).toBeVisible();
+    expect(bareGroupWords(container)).toEqual([]);
+  } finally {
+    mocks.roster = [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2',
+      assignedRoleId: 'quellon-engineer' }];
+  }
 });

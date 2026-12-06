@@ -78,7 +78,7 @@ beforeEach(() => {
       turnPhase: {
         turn: 2,
         teamPhaseEndsAt: '2026-09-12T00:05:00.000Z',
-        openAirspaceEndsAt: '2026-09-12T00:20:00.000Z',
+        openAirspaceEndsAt: '2099-09-12T00:20:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
       },
       createdAt: '2026-09-12T00:00:00.000Z', updatedAt: '2026-09-12T00:00:00.000Z',
@@ -150,7 +150,7 @@ it('does not expose or retry a pending roll after its cycle advances', () => {
     turnPhase: {
       turn: 3,
       teamPhaseEndsAt: '2026-09-12T01:05:00.000Z',
-      openAirspaceEndsAt: '2026-09-12T01:20:00.000Z',
+      openAirspaceEndsAt: '2099-09-12T01:20:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
     },
   });
@@ -376,4 +376,62 @@ it('shows normalised copy instead of the server text when the roll is rejected',
 
   expect(await screen.findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+// #679 round 4: the server refuses a new Hummingbird harvest roll once the Coordination deadline
+// passes, though the airspace stays lifted until the cycle advances. The console counts the
+// deadline on the session's server-time floor, closes a new roll and says why beside it. The exact
+// retry of an uncertain roll keeps its timing, and the allocation of a pending roll, which awaits
+// the owner's ruling, is unchanged.
+const ROLL_CLOSED = 'Coordination window closed // Hummingbird harvest rolls are only available during Coordination Phase. Wait for the next cycle.';
+
+function setHarvestCoordination(open: boolean): void {
+  const session = useSessionStore.getState().session!;
+  const now = Date.now();
+  // Closed: this device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  useSessionStore.getState().setSession({
+    ...session,
+    updatedAt: new Date(open ? now : now + 90_000).toISOString(),
+    turnPhase: { ...session.turnPhase!, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + (open ? 600_000 : 30_000)).toISOString() },
+  });
+}
+
+it('closes a new harvest roll with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  setHarvestCoordination(false);
+  render(<HummingbirdHarvest docking={docking} fuelled={true} />);
+
+  const roll = screen.getByRole('button', { name: /roll 2d6/i });
+  expect(roll).toBeDisabled();
+  expect(roll).toHaveAccessibleDescription(ROLL_CLOSED);
+  expect(screen.getByText(ROLL_CLOSED)).toBeVisible();
+  await user.click(roll);
+  expect(transport.calls).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain harvest roll after the Coordination window closes (#679)', async () => {
+  const user = userEvent.setup();
+  setHarvestCoordination(true);
+  transport.handle(unavailable);
+  render(<HummingbirdHarvest docking={docking} fuelled={true} />);
+  await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
+  const retry = await screen.findByRole('button', { name: 'Retry roll request' });
+
+  act(() => setHarvestCoordination(false));
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  expect(sent('rollHummingbirdHarvest')).toEqual([
+    { sessionId: 's1', expectedRevision: 0, requestId: 'request-1' },
+    { sessionId: 's1', expectedRevision: 0, requestId: 'request-1' },
+  ]);
+});
+
+it('leaves the allocation of a pending roll open after the Coordination window closes (#679)', () => {
+  setHarvestCoordination(false);
+  render(<HummingbirdHarvest docking={docking} fuelled={true} />);
+  act(() => publishHarvest?.(pending));
+
+  expect(screen.getByRole('button', { name: /die 1: 2 food \/ 5 water/i })).toBeEnabled();
+  expect(screen.queryByText(ROLL_CLOSED)).not.toBeInTheDocument();
 });

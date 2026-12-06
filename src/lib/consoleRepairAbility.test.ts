@@ -95,6 +95,19 @@ it('keeps Philia repairs on the Dione Engineer console before sending', () => {
   expect(build).toThrow('Only the current Dione Engineer holding Philia at its in-group dock may repair during Coordination.');
 });
 
+// #617 round 2 (617-A1 extension, 0.5.99): the Coordination window check before sending reads the
+// session's server-time floor. The session's server-written time is past the window here, while this
+// device clock is not; the client stops the request, and the server would refuse it anyway.
+it('stops a console repair before sending once the server-time floor has passed the Coordination window', () => {
+  seat('philia', 'dione-engineer', 'dione');
+  const store = useSessionStore.getState();
+  store.setSession({ ...store.session!, updatedAt: '2099-09-22T12:15:05.000Z' });
+  const transport = createInMemoryCommandTransport(committed('philia', 'dione'));
+
+  expect(() => consoleRepairAction('philia', commandFor('dione'))).toThrow(ClientGuardError);
+  expect(transport.calls).toEqual([]);
+});
+
 it('refuses a craft without a declared console-repair ability', () => {
   seat('philia', 'dione-engineer', 'dione');
 

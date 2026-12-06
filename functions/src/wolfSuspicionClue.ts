@@ -19,38 +19,36 @@ export interface WolfSuspicionClueResult {
   readonly facilitatorInstruction: string;
 }
 
+/**
+ * The facilitator's instruction for each clue band, in the project's own
+ * words. Stored clue records keep the sentence of the release that wrote them,
+ * so readers match a record by its band and show this current wording.
+ */
+export const WOLF_CLUE_INSTRUCTIONS = {
+  none: 'Nothing.',
+  'natural-change': 'Let someone notice the change, made to look accidental or natural.',
+  'wolf-activity': 'Tell someone a Wolf was behind this.',
+  'wolf-activity-hint': 'Tell someone a Wolf was behind this, and add a hint about who.',
+  'strong-hint': 'Give someone a strong hint.',
+  'traitor-name': "Give someone the traitor's name.",
+} as const satisfies Readonly<Record<WolfClueTier, string>>;
+
 const CLUE_BANDS = [
-  { maximum: 6, clueTier: 'none', facilitatorInstruction: 'Nothing.' },
-  {
-    maximum: 11,
-    clueTier: 'natural-change',
-    facilitatorInstruction: 'Point the change out to someone, framed as natural or accidental.',
-  },
-  {
-    maximum: 15,
-    clueTier: 'wolf-activity',
-    facilitatorInstruction: 'Point out the wolf activity to someone.',
-  },
-  {
-    maximum: 19,
-    clueTier: 'wolf-activity-hint',
-    facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
-  },
-  {
-    maximum: 23,
-    clueTier: 'strong-hint',
-    facilitatorInstruction: 'Give someone a strong hint.',
-  },
-  {
-    maximum: Number.POSITIVE_INFINITY,
-    clueTier: 'traitor-name',
-    facilitatorInstruction: "Give someone the traitor's name.",
-  },
+  { maximum: 6, clueTier: 'none' },
+  { maximum: 11, clueTier: 'natural-change' },
+  { maximum: 15, clueTier: 'wolf-activity' },
+  { maximum: 19, clueTier: 'wolf-activity-hint' },
+  { maximum: 23, clueTier: 'strong-hint' },
+  { maximum: Number.POSITIVE_INFINITY, clueTier: 'traitor-name' },
 ] as const satisfies readonly {
   readonly maximum: number;
   readonly clueTier: WolfClueTier;
-  readonly facilitatorInstruction: string;
 }[];
+
+/** The clue band a suspicion-plus-roll total falls in. */
+export function wolfClueTierForTotal(total: number): WolfClueTier {
+  return CLUE_BANDS.find((candidate) => total <= candidate.maximum)!.clueTier;
+}
 
 /**
  * Apply a printed Wolf-action suspicion increment before resolving its one d6
@@ -72,14 +70,14 @@ export function resolveWolfSuspicionClue(
     throw new Error('The Wolf suspicion clue total exceeds the safe integer range.');
   }
   const total = newSuspicion + roll;
-  const band = CLUE_BANDS.find((candidate) => total <= candidate.maximum)!;
+  const clueTier = wolfClueTierForTotal(total);
   return {
     oldSuspicion,
     increment,
     newSuspicion,
     roll,
     total,
-    clueTier: band.clueTier,
-    facilitatorInstruction: band.facilitatorInstruction,
+    clueTier,
+    facilitatorInstruction: WOLF_CLUE_INSTRUCTIONS[clueTier],
   };
 }

@@ -48,6 +48,7 @@ export function createPresentationMemberResumeObserver(page, { sessionId, deadli
   });
   const snapshot = () => ({ purpose: 'presentation-account-normal-resume', acceptedTransitions: accepted,
     noSdkNavigationOrGameplayActionIssued: true, closed,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the binding omits parsed from each request row
     requests: [...requests.values()].map(({ parsed, ...row }) => row) });
   async function bounded(promise) {
     assert.ok(Date.now() < deadlineAt, 'Original presentation start readiness deadline expired.'); let timer;

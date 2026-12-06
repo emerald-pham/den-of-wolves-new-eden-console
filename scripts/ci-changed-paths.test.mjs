@@ -4,6 +4,8 @@ import { changedPaths, UNKNOWN_DIFF } from './ci-changed-paths.mjs';
 
 const HEAD = 'a'.repeat(40);
 const BEFORE = 'b'.repeat(40);
+// The one before commit the shared fixture's fetch can find.
+const FETCHED = 'c'.repeat(40);
 const MERGE_BASE = 'd'.repeat(40);
 
 function fixture(overrides = {}) {
@@ -103,6 +105,20 @@ test('uses origin/main merge-base when a force-push before commit cannot be fetc
   assert.deepEqual(calls, [
     ['exists', BEFORE],
     ['fetch', BEFORE],
+    ['merge-base', 'origin/main', HEAD],
+    ['diff', MERGE_BASE, HEAD],
+  ]);
+});
+
+test('falls back to the origin/main merge-base when an absent before commit is not the one the fetch can find', () => {
+  // The shared fixture's own fetch: it succeeds only for FETCHED, so this before commit stays missing.
+  const missing = 'f'.repeat(40);
+  const { calls, result } = fixture({ pushBeforeSha: missing });
+  assert.deepEqual(result.paths, ['src/example.ts']);
+  assert.equal(result.source, 'merge-base');
+  assert.deepEqual(calls, [
+    ['exists', missing],
+    ['fetch', missing],
     ['merge-base', 'origin/main', HEAD],
     ['diff', MERGE_BASE, HEAD],
   ]);

@@ -126,6 +126,7 @@ export function createHealthMetricsRecorder({ clock = () => performance.now() } 
         retryAttempts: callables.filter((record) => record.attempt > 1).length,
         callables: aggregate(callables, ['name', 'source', 'outcome']),
         listeners: aggregate(listeners.map((record) => ({ ...record, attempt: 1 })), ['projection', 'stage'])
+          // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the binding omits retryAttempts from each listener row
           .map(({ retryAttempts: _retryAttempts, ...record }) => record),
       };
     },

@@ -21,7 +21,7 @@ async function freePort() {
 async function waitForHttp(url) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    try { if ((await fetch(url)).ok) return; } catch {}
+    try { if ((await fetch(url)).ok) return; } catch { /* not listening yet; poll again */ }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
   }
   throw new Error(`Timed out waiting for ${url}`);

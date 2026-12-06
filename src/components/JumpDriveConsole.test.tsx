@@ -710,3 +710,174 @@ it('qualifies a crew member\'s emergency destinations for unexplored systems wit
   expect(screen.getByRole('group', { name: 'Pursuit after an emergency jump' }))
     .not.toHaveTextContent(/unexplored/i);
 });
+
+// #617 round 2 (617-A1 extension, 0.5.99): the integrity lockout counts down from the session's
+// server-time floor, like every other countdown; the server still refuses a jump while it is locked.
+it('counts the integrity lockout from the server-time floor when this device clock runs behind', () => {
+  vi.useFakeTimers({ now: new Date('2026-09-07T12:00:00.000Z') });
+  try {
+    useSessionStore.setState({ session: { updatedAt: '2026-09-07T12:05:00.000Z' } as never });
+    renderConsole({ integrityLockedUntil: '2026-09-07T12:10:00.000Z' });
+    expect(screen.getByRole('status', { name: /jump drive integrity locked/i }))
+      .toHaveTextContent('05:00 until drive integrity reestablishes');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByRole('status', { name: /jump drive integrity locked/i }))
+      .toHaveTextContent('04:59 until drive integrity reestablishes');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #617 round 4: an ordinary player jump closes with the Coordination window on the server clock
+// (#679), though the airspace stays lifted until the cycle advances. The console counts it on the
+// session's server-time floor and says why beside the launch control.
+it('closes an ordinary jump with the Coordination window on the server-time floor and says why (#617)', async () => {
+  const user = userEvent.setup();
+  const now = Date.now();
+  // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  useSessionStore.setState({
+    session: {
+      id: 's1', currentTurn: 3, updatedAt: new Date(now + 90_000).toISOString(),
+      turnPhase: {
+        turn: 3, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+        openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      },
+    } as never,
+    me: { uid: 'captain-1', sessionId: 's1', role: 'player' } as never,
+  });
+  renderConsole();
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+  const launch = screen.getByRole('button', { name: /jump to 1000/i });
+  expect(launch).toBeDisabled();
+  expect(launch).toHaveAccessibleDescription(
+    /Coordination window closed \/\/ Jumps are only available during Coordination Phase\. Wait for the next cycle\./,
+  );
+  expect(screen.getByText('Coordination window closed // Jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+});
+
+// #617 round 5 (review C-S2, C-S3, C-N5): each exemption from the closed Coordination window, and
+// the failure-based emergency jump that #679 now closes for a player.
+const CLOSED_NOTICE = 'Coordination window closed // Jumps are only available during Coordination Phase. Wait for the next cycle.';
+function seatOnTheServerFloor(role: 'player' | 'gm', closed: boolean, overrides: Record<string, unknown> = {}) {
+  const now = Date.now();
+  // Closed: this device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  useSessionStore.setState({
+    session: {
+      id: 's1', currentTurn: 3, updatedAt: new Date(closed ? now + 90_000 : now).toISOString(),
+      turnPhase: {
+        turn: 3, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+        openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      },
+      ...overrides,
+    } as never,
+    me: { uid: 'captain-1', sessionId: 's1', role } as never,
+  });
+}
+async function lockAndPower(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: 'Increase coordinate digit 1' }));
+  await user.click(screen.getByRole('button', { name: /lock destination coordinates/i }));
+  fireEvent.change(screen.getByRole('slider', { name: /jump drive power/i }), { target: { value: '100' } });
+}
+
+it('keeps the facilitator\'s jump open after the Coordination window closes (#617)', async () => {
+  const user = userEvent.setup();
+  seatOnTheServerFloor('gm', true);
+  renderConsole();
+  await lockAndPower(user);
+  expect(screen.getByRole('button', { name: /jump to 1000/i })).toBeEnabled();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+it('keeps the exact retry of an uncertain jump open after the Coordination window closes (#617)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole();
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
+});
+
+it('keeps the facilitator-offered pursuit emergency jump open after the Coordination window closes (#617)', async () => {
+  const user = userEvent.setup();
+  seatOnTheServerFloor('player', true);
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+  await lockAndPower(user);
+  expect(screen.getByRole('button', { name: /emergency jump to 1000/i })).toBeEnabled();
+});
+
+it('closes a player\'s failure-based emergency jump with the Coordination window and says why (#617 C-S3)', async () => {
+  const user = userEvent.setup();
+  seatOnTheServerFloor('player', true);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  const emergency = screen.getByRole('button', { name: /emergency jump to 1000/i });
+  expect(emergency).toBeDisabled();
+  // #617 round 7: the emergency jump gives its own closed reason, not the general jump notice.
+  expect(emergency).toHaveAccessibleDescription(new RegExp(EMERGENCY_CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
+});
+
+it('keeps the exact retry of an uncertain failure-based emergency jump open after the window closes (#617 C-S3)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(createJumpShipAttempt).mockReturnValue({ ...jumpAttempt, emergency: true, failureRequestId: 'jump-failure' });
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /emergency jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: /retry emergency jump confirmation/i })).toBeEnabled();
+});
+
+it('does not call Cycle 0 a closed Coordination window (#617 C-N5)', async () => {
+  seatOnTheServerFloor('player', true, { currentTurn: 0, turnPhase: undefined });
+  renderConsole();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+// #617 round 6 (review R5-N1): the shared closed-window notice names no closed jump when the only
+// jump left open is the facilitator-offered pursuit emergency jump or the retry of a pending one.
+it('shows no closed-window notice beside the offered pursuit emergency jump (#617)', async () => {
+  const user = userEvent.setup();
+  seatOnTheServerFloor('player', true);
+  renderConsole({ pursuitValue: 10, pursuitEmergencyWindowStatus: 'offered' });
+  await lockAndPower(user);
+  expect(screen.getByRole('button', { name: /emergency jump to 1000/i })).toBeEnabled();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+it('shows no closed-window notice beside the retry of a pending jump after an earlier failure (#617)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /^jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});
+
+// #617 round 7: while a pending ordinary jump keeps its retry open, the failure-based emergency jump
+// is still closed by the window, so it says why beside itself without the general notice.
+const EMERGENCY_CLOSED_NOTICE = 'Coordination window closed // An emergency jump after a failed jump is only available during Coordination Phase. Wait for the next cycle.';
+it('says why the failure-based emergency jump is closed beside the retry of a pending jump (#617)', async () => {
+  const user = userEvent.setup();
+  vi.mocked(jumpShip).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  seatOnTheServerFloor('player', false);
+  renderConsole({ lastFailureRequestId: 'jump-failure' });
+  await lockAndPower(user);
+  await user.click(screen.getByRole('button', { name: /^jump to 1000/i }));
+  act(() => seatOnTheServerFloor('player', true));
+  expect(screen.getByRole('button', { name: 'Retry jump confirmation' })).toBeEnabled();
+  const emergency = screen.getByRole('button', { name: /emergency jump to 1000/i });
+  expect(emergency).toBeDisabled();
+  expect(screen.getByText(EMERGENCY_CLOSED_NOTICE)).toBeVisible();
+  expect(emergency).toHaveAccessibleDescription(new RegExp(EMERGENCY_CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
+  expect(screen.queryByText(CLOSED_NOTICE)).not.toBeInTheDocument();
+});

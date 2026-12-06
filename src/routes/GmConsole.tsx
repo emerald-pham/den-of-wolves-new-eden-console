@@ -37,9 +37,10 @@ import { ApproachingVesselResponseWorkspaceView } from '@/components/Approaching
 import ResourceIcon from '@/components/ResourceIcon';
 import { DRADIS_RESIZE_MS } from '@/components/dradisMotion';
 import { normalizeDisplayName } from '@/lib/displayName';
-import { personName, roleTitle, vesselName } from '@/lib/personName';
+import { inlineRoleName, inlineRoleTitle, personName, roleTitle, vesselName } from '@/lib/personName';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 import { nextGmClockUpdate } from '@/lib/gmClock';
+import { sessionServerNow, useSessionServerClock } from '@/lib/useServerClock';
 import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 import { RESOURCE_DEFINITIONS, resourcesForShip, type ResourceId } from '@/data/resources';
 import { counterRulingChangeText } from '@/lib/counterRulingNoteText';
@@ -188,7 +189,10 @@ import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
 const ACTIVE_PLAYER_PRESENCE_LEASE_MS = 45_000;
 
 /** Mirrors Functions isActivePlayer for the server-backed GM roster projection. */
-function isCurrentActivePlayer(player: Player, now = Date.now()): boolean {
+// A display and gate of other players' presence on the server-backed roster, measured on the
+// session's server-time floor (617-A1). This device's own lease renewal (the App heartbeat) is a
+// write timing and stays on the device clock.
+function isCurrentActivePlayer(player: Player, now = sessionServerNow()): boolean {
   if (player.connected !== true) return false;
   if (player.lastSeenAtValid === false) return false;
   if (player.lastSeenAt === undefined) return true;
@@ -701,7 +705,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   }));
   const [wolfPreparationModifiers, setWolfPreparationModifiers] = useState<Readonly<Record<string, boolean>>>({});
   const [wolfPreparationNotes, setWolfPreparationNotes] = useState('');
-  const [clock, setClock] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server decides every outcome.
+  const serverNow = useSessionServerClock();
+  const [clock, setClock] = useState(serverNow);
   const [shipNumberWrite, setShipNumberWrite] = useState(false);
   const [scavengeRecipients, setScavengeRecipients] = useState<Readonly<Record<string, string>>>({});
   const [scavengeMutation, setScavengeMutation] = useState<string | null>(null);
@@ -1425,14 +1431,19 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }, []);
 
+  // A new server time moves the clock forward at once; the clock never runs backwards.
+  useEffect(() => {
+    setClock((current) => Math.max(current, serverNow()));
+  }, [serverNow]);
+
   useEffect(() => {
     if (nextClockUpdate === undefined) return;
     const timer = window.setTimeout(
-      () => setClock(Date.now()),
-      Math.max(1, nextClockUpdate - Date.now()),
+      () => setClock(serverNow()),
+      Math.max(1, nextClockUpdate - serverNow()),
     );
     return () => window.clearTimeout(timer);
-  }, [nextClockUpdate]);
+  }, [nextClockUpdate, serverNow]);
 
   useEffect(() => {
     setConfirmTurnAdvance(false);
@@ -3556,8 +3567,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             </label>
             {crisisKindDraft === 'approaching-vessel' && (
               <p className="gm-console__hint">
-                Delivery publishes the scouting report to all session members. Record whether the vessel is real
-                or a trap and your difficulty reasoning in the private notes below. Those notes and the
+                Delivery publishes the scouting report to all session members. In the private notes below, record
+                if the vessel is genuine or a trap and why you set its difficulty. Those notes and the
                 configuration override are never included in the player report.
               </p>
             )}
@@ -3934,7 +3945,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             local?.sessionId === session.id && local.uid === me.uid &&
             sessionSnapshotFreshness === 'server' && connection === 'live' &&
             <BoardingSecurityTeamWorkspace />}
-          <GmStarmapModule session={session} />
+          <GmStarmapModule session={session} players={allPlayers} />
           <Suspense fallback={(
             <section className="gm-console__module away-mission-start-panel cic-frame" aria-label="New-location mission start">
               <p role="status">Opening mission start controls…</p>
@@ -3948,7 +3959,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             />
           </Suspense>
           <Suspense fallback={<p role="status">Opening automatic procedure receipts…</p>}>
-            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} />
+            <AutomaticProcedureReceiptsPanel sessionId={session?.id} isGm={isGm} players={allPlayers} facilitators={instances}
+              shipFleetGroupIds={session?.shipFleetGroupIds} activeVesselIds={session?.activeVesselIds} />
           </Suspense>
           <GmScoutRevealController />
           <SameTableTradeBaselineWorkspace players={allPlayers} />
@@ -4345,6 +4357,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       redAlertActive={session.fleetRedAlert?.active === true}
                       emergencyWindowStatus={session.pursuitEmergencyWindow?.status}
                       pursuitSiteRule={pursuitSiteRuleForShip(ship.id, session)}
+                      scope={session.shipFleetGroupIds?.[ship.id]
+                        ? fleetGroupPartName(session.shipFleetGroupIds[ship.id]!, session.shipFleetGroupIds,
+                          session.activeVesselIds)
+                        : 'Whole fleet'}
                       {...(session.shipFleetGroupIds?.[ship.id] &&
                         session.pursuitGroups?.[session.shipFleetGroupIds[ship.id]!] !== undefined
                         ? { pursuitValue: session.pursuitGroups[session.shipFleetGroupIds[ship.id]!] }
@@ -4922,7 +4938,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     onChange={(event) => setReplacementRoleId(event.target.value)}
                   >
                     {replacementRoles.map((role) => (
-                      <option key={role.id} value={role.id}>{role.name} // {role.vesselName}</option>
+                      <option key={role.id} value={role.id}>{inlineRoleName(role.name)} // {role.vesselName}</option>
                     ))}
                   </select>
                   <button
@@ -5153,7 +5169,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   onChange={(event) => setWolfConsoleActorUid(event.target.value)}
                 >
                   {wolfConsoleRecipients.map((entry) => (
-                    <option key={entry.uid} value={entry.uid}>{entry.uid} // {entry.kind}</option>
+                    <option key={entry.uid} value={entry.uid}>{playerName(entry.uid)} // {loyaltyKindLabel(entry.kind)}</option>
                   ))}
                 </select>
                 <label htmlFor="wolf-console-ship">Visited ship</label>
@@ -5307,7 +5323,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 {wolfSuspicionHistory.map((entry) => (
                   <li key={entry.requestId}>
                     <p className="gm-wolf-action-receipt__context">
-                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {roleTitle(entry.actorRoleId) ?? 'role unavailable'}
+                      Cycle {entry.cycle} // {playerDisplayName(entry.actorUid)} // {inlineRoleTitle(entry.actorRoleId) ?? 'role unavailable'}
                     </p>
                     <p>
                       {entry.oldSuspicion} + {entry.increment} = {entry.newSuspicion}; d6 {entry.roll}; total {entry.total}; {WOLF_CLUE_TIER_LABELS[entry.clueTier]}.

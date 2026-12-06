@@ -21,6 +21,7 @@ import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import GmConsole from './GmConsole';
+import { replacementRoleFor } from '@/data/replacementRoles';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
   `system-${String(index + 1).padStart(2, '0')}`, system.coordinate,
@@ -764,6 +765,105 @@ it('wakes the console sabotage controls at eligibility and expiry boundaries', a
   }
 });
 
+// #617 round 3 (617-A1 extension, 0.5.99): the facilitator console's clock reads the session's
+// server-time floor. The session root was last written by the server 4 s after this device's clock,
+// so the observation has 6 s left, not 10; the server still decides when the visit is eligible.
+it('counts the Wolf console observation from the server-time floor when this device clock runs behind', async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.setSystemTime(now);
+    useSessionStore.getState().setSession({
+      ...useSessionStore.getState().session!,
+      updatedAt: new Date(now + 4_000).toISOString(),
+      phase: 'active', currentTurn: 2, activeVesselIds: ['aegis', 'dione'],
+      shipDamage: { dione: { damagedSystemIds: ['storage'], destroyed: false } },
+    });
+    useSessionStore.getState().setGmInstance(local);
+    useSessionStore.getState().setGmLoyaltyCensus({
+      revision: 4,
+      entries: [{ uid: 'wolf-player', kind: 'wolf-agent', suspicion: 1 }],
+    });
+    vi.mocked(startWolfConsoleVisit).mockResolvedValue({
+      status: 'observing', type: 'wolf-console-visit', sessionId: 's1', visitId: 'visit-floor',
+      cycle: 2, actorUid: 'wolf-player', coverRoleId: 'dione-engineer', targetShipId: 'dione',
+      startedAt: new Date(now).toISOString(),
+      eligibleAt: new Date(now + 10_000).toISOString(),
+      expiresAt: new Date(now + 60_000).toISOString(),
+    });
+    streamInstances([local]);
+    renderConsole();
+
+    const panel = screen.getByRole('region', { name: 'Wolf console sabotage observation' });
+    fireEvent.change(within(panel).getByLabelText('Visited ship'), { target: { value: 'dione' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Start 10-second observation' }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(panel).toHaveTextContent('OBSERVING // 6 seconds remain');
+    await act(async () => { vi.advanceTimersByTime(6_000); });
+    expect(panel).toHaveTextContent('ELIGIBLE');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('#645: names each observed Wolf by name, role and printed loyalty card, never by uid or card id', async () => {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    phase: 'active', currentTurn: 2, activeVesselIds: ['aegis', 'dione'],
+  });
+  useSessionStore.getState().setGmInstance(local);
+  // The facilitator holds the roster; the cult member below has left it, so reads by census row.
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'wolf-player', sessionId: 's1', role: 'player', displayName: 'Alice',
+      assignedRoleId: 'dione-engineer', seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmLoyaltyCensus({
+    revision: 4,
+    entries: [
+      { uid: 'wolf-player', kind: 'wolf-agent', suspicion: 1 },
+      { uid: 'cult-gone', kind: 'wolf-cult', suspicion: 0 },
+    ],
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Wolf console sabotage observation' });
+  const actor = within(panel).getByLabelText('Observed Wolf');
+  await waitFor(() => expect(within(actor).getAllByRole('option').map((option) => option.textContent))
+    .toEqual(['Alice (Dione Engineer) // Wolf Agent', 'Crew member 2 // Wolf Cult']));
+  expect(actor).not.toHaveTextContent(/wolf-player|cult-gone|wolf-agent|wolf-cult/);
+});
+
+it('#645: names each automatic procedure receipt actor by name and role, or facilitator console, never by uid', async () => {
+  const { subscribeGmActionAuditDetails } = await import('@/lib/firestore');
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'player-alice', sessionId: 's1', role: 'player', displayName: 'Alice',
+      assignedRoleId: 'dione-engineer', seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  const detail = { revision: 2, choice: {}, result: {}, createdAt: '2026-11-14T12:00:00.000Z' };
+  vi.mocked(subscribeGmActionAuditDetails).mockImplementation((_sessionId, onDetails) => {
+    onDetails([
+      { ...detail, requestId: 'repair-1', action: 'blacksmith-repair', actorUid: 'player-alice', resolutionSource: 'server-rules' },
+      { ...detail, requestId: 'click-1', action: 'ship-unrest-adjustment', actorUid: 'u1', resolutionSource: 'facilitator' },
+      { ...detail, requestId: 'repair-2', action: 'blacksmith-repair', actorUid: 'left-the-game', resolutionSource: 'server-rules' },
+    ] as never);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const receipts = await screen.findByRole('region', { name: 'Automatic procedure receipts' });
+  await waitFor(() => expect(within(receipts).getByRole('article', { name: /repair-1/ }))
+    .toHaveTextContent('actor Alice (Dione Engineer)'));
+  expect(within(receipts).getByRole('article', { name: /click-1/ })).toHaveTextContent('actor facilitator // Bridge laptop');
+  expect(within(receipts).getByRole('article', { name: /repair-2/ })).toHaveTextContent('actor another crew member');
+  expect(receipts).not.toHaveTextContent(/player-alice|left-the-game|actor u1/);
+});
+
 it('shows the latest Wolf clue only in the facilitator console', async () => {
   useSessionStore.getState().setGmInstance(local);
   vi.mocked(subscribeGmWolfClueDisclosure).mockImplementation((_sessionId, onDisclosure) => {
@@ -779,7 +879,7 @@ it('shows the latest Wolf clue only in the facilitator console', async () => {
       roll: 6,
       total: 16,
       clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     });
     return vi.fn();
   });
@@ -790,7 +890,7 @@ it('shows the latest Wolf clue only in the facilitator console', async () => {
   expect(disclosure).toHaveTextContent('Cycle 3');
   expect(disclosure).toHaveTextContent('Supply sabotage');
   expect(disclosure).toHaveTextContent('Suspicion 8 + 2 = 10; d6 6; total 16.');
-  expect(disclosure).toHaveTextContent('Point out the wolf activity, and give a hint.');
+  expect(disclosure).toHaveTextContent('Tell someone a Wolf was behind this, and add a hint about who.');
 });
 
 it('shows the complete Wolf action receipt only in the facilitator console', async () => {
@@ -826,7 +926,7 @@ it('shows the complete Wolf action receipt only in the facilitator console', asy
       roll: 6,
       total: 16,
       clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
       createdAt: '2026-09-20T20:00:00.000Z',
     });
     return vi.fn();
@@ -861,7 +961,7 @@ it('shows a private Wolf handler message and its suspicion receipt to the facili
       idempotencyKey: 'wolf-intel-1', auditId: 'wolf-intelligence-wolf-intel-1',
       message: 'Relay quiet.', oldSuspicion: 8, suspicionIncrement: 3, newSuspicion: 11,
       roll: 1, total: 12, clueTier: 'wolf-activity',
-      facilitatorInstruction: 'Point out the wolf activity to someone.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this.',
       createdAt: '2026-09-20T21:00:00.000Z',
     });
     return vi.fn();
@@ -888,7 +988,7 @@ it('shows homing-beacon pressure as eligible only after the next cycle starts', 
       groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
       arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
       newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     });
     return vi.fn();
   });
@@ -918,7 +1018,7 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
       actorUid: 'u2', actorRoleId: 'dione-engineer',
       oldSuspicion: 8, increment: 2, newSuspicion: 10,
       roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      disclosure: 'Point out the wolf activity, and give a hint.',
+      disclosure: 'Tell someone a Wolf was behind this, and add a hint about who.',
       auditId: 'wolf-supply-sabotage-wolf-supply-1',
       createdAt: '2026-09-20T20:00:00.000Z',
     }]);
@@ -930,8 +1030,32 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
   expect(history).toHaveTextContent('Cycle 3 // Alice // Dione Engineer');
   expect(history).toHaveTextContent('8 + 2 = 10; d6 6; total 16; Wolf activity with hint.');
-  expect(history).toHaveTextContent('Point out the wolf activity, and give a hint.');
+  expect(history).toHaveTextContent('Tell someone a Wolf was behind this, and add a hint about who.');
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
+});
+
+// #645 round 3: the history line uses " // ", so a printed role that carries it reads with a comma.
+it('names a base small-ship Capybara Captain in the Wolf suspicion history without repeating the separator', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  vi.mocked(subscribeGmWolfSuspicionHistory).mockImplementation((_sessionId, onHistory) => {
+    onHistory([{
+      type: 'wolf-suspicion-history', status: 'committed',
+      action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+      sessionId: 's1', requestId: 'wolf-supply-2', cycle: 4,
+      actorUid: 'u2', actorRoleId: 'capybara-small-captain',
+      oldSuspicion: 8, increment: 2, newSuspicion: 10,
+      roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+      disclosure: 'Facilitator disclosure.',
+      auditId: 'wolf-supply-sabotage-wolf-supply-2',
+      createdAt: '2026-09-20T20:00:00.000Z',
+    }]);
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
+  expect(history).toHaveTextContent(/^Wolf suspicion \/\/ private historyCycle 4 \/\/ .+ \/\/ Capybara Captain, base small ship8 \+ 2/);
 });
 
 it('renders and saves facilitator notes and hydrates the hidden Wolf assignment', async () => {
@@ -1920,6 +2044,29 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   );
 });
 
+// #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
+it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+    activeRoleIds: ['admiral'], expansion: 'base', capybaraEnabled: true,
+    smallShipStates: {
+      'capybara-small': {
+        id: 'capybara-small', hostShipId: 'aegis', dockingRevision: 1,
+        population: 2_000, unrest: 0, cycle: { step: 0, revision: 0, results: {}, charges: [] },
+      },
+    },
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const capybaraVessel = replacementRoleFor('capybara-small-captain')!.vesselName;
+  expect(within(panel).getByRole('option', { name: `Capybara Captain, base small ship // ${capybaraVessel}` }))
+    .toBeInTheDocument();
+});
+
 it('renders charged base Capybara production controls in the live GM console', async () => {
   useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
@@ -2558,6 +2705,28 @@ it('shows pursuit holding on a facilitator ship tracker while its whole group is
     .getByRole('region', { name: 'Pursuit tracker' });
   expect(aegis).toHaveTextContent('WOLF PURSUIT TRACK // Holding');
   expect(dione).toHaveTextContent('WOLF PURSUIT TRACK // 2 cycles');
+});
+
+// #645 (0.5.99 round 2): the facilitator reads each ship's pursuit track by the part it belongs to.
+it('names each facilitator ship tracker by its part of the fleet', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const activeSession = useSessionStore.getState().session;
+  if (activeSession) useSessionStore.getState().setSession({
+    ...activeSession,
+    currentTurn: 4,
+    pursuitGroups: { 'fleet-1': 6, 'fleet-2': 6 },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-2', capybara: 'fleet-2',
+      shepherd: 'fleet-2', quellon: 'fleet-2', 'refinery-124': 'fleet-2' },
+  });
+  renderConsole();
+
+  const fleet = await screen.findByRole('region', { name: /fleet resource controls/i });
+  const tracker = (name: string) => within(within(fleet).getByRole('group', { name: `${name} resource controls` }))
+    .getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker('AEGIS')).toHaveTextContent('PURSUIT // PART WITH AEGIS');
+  expect(tracker('Dione')).toHaveTextContent('PURSUIT // PART WITH DIONE');
+  expect(tracker('AEGIS')).not.toHaveTextContent(/GROUP-LOCAL/);
 });
 
 it('keeps resource stores read-only until enabled and resets after leaving', async () => {
@@ -5906,6 +6075,30 @@ it('flags maintenance cycles that remain incomplete for five minutes', async () 
   vi.useRealTimers();
 });
 
+// #617 round 3: overdue maintenance is measured on the same floor. This device reads 4 minutes
+// after the cycle began, but the session root was last written at 6 minutes.
+it('flags overdue maintenance from the server-time floor when this device clock runs behind', async () => {
+  vi.setSystemTime('2026-01-01T00:04:00.000Z');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    updatedAt: '2026-01-01T00:06:00.000Z',
+    maintenanceCycles: {
+      aegis: {
+        step: 3, revision: 3, results: {}, charges: [], refuelled: [],
+        startedAt: '2026-01-01T00:00:00.000Z',
+      },
+    },
+  });
+
+  renderConsole();
+
+  const alert = await screen.findByRole('alert', { name: /overdue maintenance/i });
+  expect(alert).toHaveTextContent(/aegis.*incomplete for 6 minutes/i);
+  vi.useRealTimers();
+});
+
 it('shows damage draws in the GM log obscured until hover or keyboard focus', async () => {
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
@@ -6708,7 +6901,7 @@ it('names the homing beacon\'s target part by its ships, not its group id', asyn
       groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
       arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
       newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     });
     return vi.fn();
   });

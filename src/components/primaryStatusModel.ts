@@ -1,4 +1,5 @@
 import { findConsoleRole } from '@/data/roles';
+import { inlineRoleName } from '@/lib/inlineRoleName';
 import { findShip, findVessel } from '@/data/ships';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { replacementRoleFor } from '@/data/replacementRoles';
@@ -117,7 +118,7 @@ function locationLabel(context: PrimaryStatusContext): string {
   if (parts[0] === 'replacement' && parts[1]) {
     const replacement = replacementRoleFor(parts[1]);
     return replacement
-      ? `${replacement.vesselName} // ${replacement.name}`
+      ? `${replacement.vesselName} // ${inlineRoleName(replacement.name)}`
       : 'REPLACEMENT WORKSPACE // ROLE NOT RECOGNIZED';
   }
 
@@ -145,7 +146,7 @@ function authorityLabel(context: PrimaryStatusContext): string {
         : activeRole
           ? `PLAYER // ${activeRole.name}`
           : replacement
-            ? `PLAYER // ${replacement.name}`
+            ? `PLAYER // ${inlineRoleName(replacement.name)}`
             : assignedRole
               ? `PLAYER // ${assignedRole.name}`
               : player ? 'PLAYER' : null;
@@ -177,7 +178,7 @@ function authorityLabel(context: PrimaryStatusContext): string {
   const replacement = player.replacementRoleId
     ? replacementRoleFor(player.replacementRoleId)
     : undefined;
-  if (replacement) return `PLAYER // ${replacement.name} // REASSIGNED`;
+  if (replacement) return `PLAYER // ${inlineRoleName(replacement.name)} // REASSIGNED`;
 
   const assignedRole = findConsoleRole(player.assignedRoleId ?? undefined);
   if (assignedRole) return `PLAYER // ${assignedRole.name} // COMMAND POST NOT CLAIMED`;

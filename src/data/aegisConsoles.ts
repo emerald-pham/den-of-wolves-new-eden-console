@@ -52,7 +52,7 @@ export const AEGIS_FIGHTER_WING_CAPACITY = {
 export const AEGIS_FIGHTER_WING_COMBAT: FighterWingCombat = {
   mediumRange: 'Each fighter may shift one hostile ship’s targeting number by +1 or −1, with 1 and 6 wrapping, or roll one die and deal 1 damage on 5+.',
   shortRange: 'Roll up to one die per fighter. Deal 1 damage on 3+.',
-  lossRule: 'One fighter is destroyed for each roll of 1 or 2.',
+  lossRule: 'At Short Range, every 1 or 2 rolled destroys one fighter.',
 };
 
 const ADMIRAL_SYSTEMS: readonly AegisShipSystem[] = [
@@ -85,16 +85,16 @@ const ADMIRAL_SYSTEMS: readonly AegisShipSystem[] = [
     name: 'Reactor',
     station: 'Maintenance // 5',
     timing: 5,
-    baseline: 'Charge up to 5 consoles for this cycle.',
-    upgraded: 'Charge 6 consoles.',
-    damaged: 'Charge 2 consoles.',
+    baseline: 'Charges as many as 5 consoles for this cycle.',
+    upgraded: 'Charges as many as 6 consoles.',
+    damaged: 'Charges as many as 2 consoles.',
   },
   {
     id: 'shuttle-bay-zeta',
     name: 'Shuttle Bay Zeta',
     station: 'Maintenance // 6',
     timing: 6,
-    baseline: 'Spend 1 strytium fuel to refuel one docked shuttle.',
+    baseline: '1 strytium fuel gets one docked shuttle fuelled.',
     damaged: 'Cannot refuel a shuttle.',
   },
   {
@@ -102,7 +102,7 @@ const ADMIRAL_SYSTEMS: readonly AegisShipSystem[] = [
     name: 'Shuttle Bay Omega',
     station: 'Maintenance // 7',
     timing: 7,
-    baseline: 'Spend 1 strytium fuel to refuel one docked shuttle.',
+    baseline: '1 strytium fuel gets one docked shuttle fuelled.',
     damaged: 'Cannot refuel a shuttle.',
   },
   {
@@ -187,7 +187,7 @@ const AEGIS_FIGHTER_BAY_SYSTEMS_SOURCE: Readonly<Record<string, AegisShipSystem>
     station: 'Combat // launch eligibility',
     timing: 'combat',
     baseline: 'A charged, undamaged bay permits this fighter wing to launch during a Wolf Attack.',
-    damaged: 'Cannot launch fighters.',
+    damaged: 'Cannot launch fighters from this bay.',
   },
   'fighter-bay-bravo': {
     id: 'fighter-bay-bravo',
@@ -195,7 +195,7 @@ const AEGIS_FIGHTER_BAY_SYSTEMS_SOURCE: Readonly<Record<string, AegisShipSystem>
     station: 'Combat // launch eligibility',
     timing: 'combat',
     baseline: 'A charged, undamaged bay permits this fighter wing to launch during a Wolf Attack.',
-    damaged: 'Cannot launch fighters.',
+    damaged: 'Cannot launch fighters from this bay.',
   },
 };
 

@@ -41,7 +41,7 @@ function jumpTo(revision: number) {
   });
 }
 async function elapse(ms: number) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
-const shipsShown = () => screen.queryByRole('list', { name: 'Current group ships' });
+const shipsShown = () => screen.queryByRole('list', { name: 'Ship coordinates' });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -63,7 +63,7 @@ it('shows the committed positions after a jump and never the pre-jump plot as cu
   await elapse(0);
   // While the new sample is on its way the old plot is not presented as current.
   expect(shipsShown()).toBeNull();
-  expect(screen.getByText('Current group positions are unavailable until a fresh server sample arrives.')).toBeVisible();
+  expect(screen.getByText('Ship positions are unavailable until a fresh server sample arrives.')).toBeVisible();
   await act(async () => finish(plot(2, '1413')));
   expect(within(shipsShown()!).getByText(/1413/)).toBeVisible();
   expect(within(shipsShown()!).queryByText(/0000/)).toBeNull();

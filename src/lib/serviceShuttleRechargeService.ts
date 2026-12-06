@@ -98,7 +98,7 @@ function hasCurrentCoordination(session: GameSession, expectedCycle: number): bo
   const phase = turnPhaseState(session.turnPhase);
   return session.phase === 'active' && Number.isSafeInteger(cycle) &&
     cycle === expectedCycle && phase !== undefined && phase.turn === cycle &&
-    phase.airspace.state === 'lifted' && phase.timerPause === undefined;
+    phase.airspace.state === 'lifted';
 }
 
 export function hasCurrentServiceShuttleRechargeAuthority(

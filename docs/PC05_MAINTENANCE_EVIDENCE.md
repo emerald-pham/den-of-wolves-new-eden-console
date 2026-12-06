@@ -36,7 +36,7 @@ authorized gameplay evidence.
   interpretation, not a fabricated value. The private source index should
   add this original component and checksum at reconciliation.
 - P136/P137: `REFERENCE_ONLY_CORE_RULES.md`, Unrest and mutiny, says unrest 8+
-  makes the ship unusable until a new captain is installed. The facilitator
+  puts the ship out of action until a replacement captain takes over. The facilitator
   chooses a 1–3 reduction based on confidence (2 is the printed default); the
   prior captain may exchange roles or receive another role. The reduction
   must therefore be an explicit authorized resolution coupled to captain

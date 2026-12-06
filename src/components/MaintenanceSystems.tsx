@@ -12,6 +12,7 @@ import { EXECUTIVE_SYSTEMS } from '@/data/roleProcedures';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import type { DamageDraw } from '@/types/game';
 import { phaseForSession } from '@/lib/turnPhase';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import type { ShipConsoleProjection } from '@/lib/shipStateProjection';
 import { isSupportedShipPopulation, shipRationSchedule } from '@/data/shipPopulation';
@@ -118,8 +119,17 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
     phaseForSession(session)?.airspace.state !== 'restricted';
   const maintenanceRollbackHelpId = `${shipId}-maintenance-rollback-phase-help`;
   // #645 round 2: no maintenance step runs on a ship in another part, and the server refuses one from there.
+  // #617 round 4: a player's maintenance closes with the Team deadline on the server clock (#679),
+  // including during a Coordination Wolf attack, when the airspace stays restricted. Facilitator
+  // corrections keep their timing.
+  const teamTimeEnded = usePhaseWindowClosed(session?.turnPhase, 'restricted',
+    Boolean(session) && me?.role !== 'gm' && !awaitingMaintenanceStart);
   const blocked = Boolean(visited) || !access.writable || pending || !session || !me || connection !== 'live' ||
-    awaitingMaintenanceStart;
+    awaitingMaintenanceStart || teamTimeEnded;
+  // #617 round 5 (review C-N5): the closed-window notice describes each step control it closes.
+  const teamTimeNoticeId = `${id}-team-time-ended`;
+  const describedBy = (...ids: readonly (string | undefined)[]): string | undefined =>
+    [...ids, teamTimeEnded && !visited ? teamTimeNoticeId : undefined].filter(Boolean).join(' ') || undefined;
   const disabled = (at: number) => blocked || step !== at ||
     (at === 0 && cycle?.turn === currentTurn) || (damage?.destroyed === true && at !== 7) ||
     (shipId === 'aegis' && at === 7 && cycle?.results['7'] !== undefined);
@@ -225,7 +235,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
         </dl>
       </aside>
       </OperationsReference>
-      <button className="cic-action-button" disabled={disabled(0)}
+      <button className="cic-action-button" aria-describedby={describedBy()} disabled={disabled(0)}
         style={confirmBegin ? { color: 'var(--cic-danger)', borderColor: 'var(--cic-danger)' } : undefined}
         onBlur={() => setConfirmBegin(false)}
         onKeyDown={event => { if (event.key === 'Escape') setConfirmBegin(false); }}
@@ -236,6 +246,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
         }}>{confirmBegin ? 'ARE YOU SURE?' : `Begin Maintenance Cycle: Cycle ${currentTurn}`}</button>
       {visited && <p role="status">Maintenance unavailable {awayFromConsoleShip(visited, name)}</p>}
       {awaitingMaintenanceStart && <p role="status">Maintenance begins on Cycle 1</p>}
+      {teamTimeEnded && !visited && <p id={teamTimeNoticeId} role="note">{phaseWindowClosedNotice('restricted', 'Maintenance is')}</p>}
       {cycle?.results['0'] && <p role="status">{cycle.results['0']}</p>}
       {error && <p role="alert">{error}</p>}
       <ol aria-label={`${name} maintenance sequence`}>
@@ -244,7 +255,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
           const baysForStep = systems.filter(system => system.timing === step);
           return <li key={step} aria-current={cycle?.step === step ? 'step' : undefined}>
             <div className="maintenance-systems__step"><span>{step}</span><strong>{label}</strong></div>
-            {step === 1 && <button className="cic-action-button" disabled={disabled(1)} onClick={() => void execute('storage')}>Check storage</button>}
+            {step === 1 && <button className="cic-action-button" aria-describedby={describedBy()} disabled={disabled(1)} onClick={() => void execute('storage')}>Check storage</button>}
             {step === 2 && <><p>Select food and water rations separately. Add both bonuses to the roll in step 3.</p>{rations}
               {populationOffTrack && <p role="alert">Rations locked // survivor count is off the printed track.</p>}
               <fieldset disabled={disabled(2) || populationOffTrack} className="maintenance-controls"><legend>Choose rations</legend>
@@ -256,19 +267,20 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                     </option>)}
                   </select>
                 </label>)}
-                <button className="cic-action-button" onClick={() => void execute('rations', { foodLevel, waterLevel })}>Proceed with rations</button>
+                <button className="cic-action-button" aria-describedby={describedBy()} onClick={() => void execute('rations', { foodLevel, waterLevel })}>Proceed with rations</button>
               </fieldset>
             </>}
             {step === 3 && <p>Roll 2d6 plus both ration bonuses. Under 12 adds 2 unrest; otherwise under 20 adds 1 unrest.</p>}
             {step === 3 && <p id={`${id}-unrest-help`}>Run the check here: the console rolls, applies and records the outcome. Do not roll or calculate the result manually.</p>}
-            {step === 3 && <button aria-describedby={`${id}-unrest-help`} className="cic-action-button" disabled={disabled(3)} onClick={() => void execute('unrest')}>Run unrest check</button>}
+            {step === 3 && <button aria-describedby={describedBy(`${id}-unrest-help`)} className="cic-action-button" disabled={disabled(3)} onClick={() => void execute('unrest')}>Run unrest check</button>}
             {step === 4 && <p>Roll 1d6. Below current unrest causes a riot: draw and apply 1 damage card.</p>}
             {step === 4 && <p id={`${id}-riot-help`}>Run the check here: the console rolls, applies and records any riot damage. Do not roll or draw a damage card manually.</p>}
-            {step === 4 && <button aria-describedby={`${id}-riot-help`} className="cic-action-button" disabled={disabled(4)} onClick={() => void execute('riot')}>Run riot check</button>}
+            {step === 4 && <button aria-describedby={describedBy(`${id}-riot-help`)} className="cic-action-button" disabled={disabled(4)} onClick={() => void execute('riot')}>Run riot check</button>}
             {step === 4 && cycle?.unrestRolls && <VipHostMaintenanceRerollControl
               shipId={shipId} shipLabel={name} cycle={currentTurn} maintenanceCycle={cycle}
-              canUseGrant={!visited && access.writable && connection === 'live'}
+              canUseGrant={!visited && access.writable && connection === 'live' && !teamTimeEnded}
               away={visited ? awayFromConsoleShip(visited, name) : undefined}
+              closedNotice={teamTimeEnded ? phaseWindowClosedNotice('restricted', 'The VIP Host reroll is') : undefined}
               {...(access.roleId ? { consoleRoleId: access.roleId } : {})} />}
             {step === 5 && <p>Charge consoles with the reactor, then resolve the consoles marked 5 when charged.</p>}
             <div className="aegis-system-grid">{systems.filter(system => system.timing === step).map(system => <Fragment key={system.id}>
@@ -298,7 +310,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                   }
                 }}>
                   <button ref={reactorButton} className="cic-action-button" disabled={reactorDisabled}
-                    aria-describedby={confirmReactor ? reactorSummaryId : undefined}
+                    aria-describedby={describedBy(confirmReactor ? reactorSummaryId : undefined)}
                     style={confirmReactor ? { color: 'var(--cic-danger)', borderColor: 'var(--cic-danger)' } : undefined}
                     onClick={() => {
                       if (reactorDisabled || busy.current) return;
@@ -356,11 +368,11 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                     }))} />
                   {!visited && <>{' '}of {Math.min(resources?.ore ?? 0, upgrades.includes(system.id) ? 15 : 10)} available</>}
                 </label>}
-                <button className="cic-action-button" disabled={productionDisabled(system.id)}
+                <button className="cic-action-button" aria-describedby={describedBy()} disabled={productionDisabled(system.id)}
                   onClick={() => void execute('production', productionChoices(system.id))}>
                   Run {system.name}
                 </button>{' '}
-                <button className="cic-action-button" disabled={productionDisabled(system.id, 'skip')}
+                <button className="cic-action-button" aria-describedby={describedBy()} disabled={productionDisabled(system.id, 'skip')}
                   onClick={() => void execute('production', productionChoices(system.id, 'skip'))}>
                   Skip {system.name}
                 </button>
@@ -389,7 +401,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                 </p>}</Fragment>;
               })}
               {!docked.length && !visited && <p>No shuttles docked.</p>}
-              <button className="cic-action-button" onClick={() => void execute('bays', { refuels })}>Proceed with refuelling</button>
+              <button className="cic-action-button" aria-describedby={describedBy()} onClick={() => void execute('bays', { refuels })}>Proceed with refuelling</button>
             </fieldset>}
             {cycle?.results[String(step)] && <p role="status">{cycle.results[String(step)]}</p>}
             {step === 4 && maintenanceDamageDraw && <p role="status">
@@ -400,7 +412,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
           </li>;
         })}
       </ol>
-      <button className="cic-action-button" disabled={endDisabled} onClick={() => void execute('end')}>End maintenance cycle</button>
+      <button className="cic-action-button" aria-describedby={describedBy()} disabled={endDisabled} onClick={() => void execute('end')}>End maintenance cycle</button>
       {cycle?.results['7'] && <p role="status">{cycle.results['7']}</p>}
       {me?.role === 'gm' && <div className="maintenance-controls" aria-label="GM damage controls">
         <span id={maintenanceRollbackHelpId} className="turn-start-announcement__sr">

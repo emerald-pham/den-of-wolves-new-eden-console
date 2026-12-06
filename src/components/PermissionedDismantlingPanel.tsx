@@ -13,7 +13,10 @@ import {
   type PermissionedDismantlingInbox,
   type ScrapDismantlingInbox,
 } from '@/lib/permissionedDismantlingService';
-import { vesselName } from '@/lib/personName';
+import { shipSystemName, vesselName } from '@/lib/personName';
+import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { useSessionStore } from '@/store/useSessionStore';
 import './PermissionedDismantlingPanel.css';
 
 type CraftId = DismantlingProposalCommand['craftId'];
@@ -189,6 +192,17 @@ function ProposerPanel(props: ProposerProps) {
   const consoleName = (consoleId: string) =>
     props.targetSystems.find((system) => system.id === consoleId)?.name ?? 'the requested console';
   const scrapReward = copy.reward?.resource === 'scrap';
+  // #679: Macaw dismantles only in a live Coordination window, as the server decides it: a hold
+  // with time left keeps it open; a spent hold, a passed deadline or an unreadable clock closes it.
+  const applyTimed = props.craftId === 'macaw';
+  const session = useSessionStore((state) => state.session);
+  const turnPhase = session?.turnPhase;
+  const deadlinePassed = usePhaseWindowClosed(turnPhase, 'open', applyTimed);
+  const cycle = session?.currentTurn;
+  const applyWindowOpen = !applyTimed || (!deadlinePassed && typeof cycle === 'number' &&
+    Number.isSafeInteger(cycle) && cycle >= 1 && turnPhase?.turn === cycle &&
+    liftedCoordinationOpen(turnPhase, sessionServerNow()));
+  const applyClosedNotice = applyWindowOpen ? null : phaseWindowClosedNotice('open', 'Macaw dismantling is');
 
   async function submitProposal(): Promise<void> {
     if (disabled) return;
@@ -229,7 +243,7 @@ function ProposerPanel(props: ProposerProps) {
   }
 
   async function applyConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'consented' || !props.canAct || busy) return;
+    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || busy) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -242,8 +256,8 @@ function ProposerPanel(props: ProposerProps) {
       const result = outcome.reply;
       setReplyStatus('applied');
       setFeedback(scrapReward
-        ? `Applied // ${result.targetConsoleId} damaged // ${result.scrapGain} Scrap // Capybara now has ${result.scrapAfter}.`
-        : `Applied // ${result.targetConsoleId} damaged // ${result.materialGain} materials // target now has ${result.materialsAfter}.`);
+        ? `Applied // ${consoleName(result.targetConsoleId)} damaged // ${result.scrapGain} Scrap // Capybara now has ${result.scrapAfter}.`
+        : `Applied // ${consoleName(result.targetConsoleId)} damaged // ${result.materialGain} materials // target now has ${result.materialsAfter}.`);
     } catch (error) {
       setFeedback(errorMessage(error));
     } finally {
@@ -302,7 +316,8 @@ function ProposerPanel(props: ProposerProps) {
           ) : null}
           {inbox?.status === 'consented' && (
             <button className="cic-action-button" type="button" onClick={() => void applyConsent()}
-              disabled={!props.canAct || busy}>
+              aria-describedby={applyClosedNotice ? `${id}-apply-window` : undefined}
+              disabled={!props.canAct || !applyWindowOpen || busy}>
               {busy ? 'Applying approved dismantling…' : 'Apply consented dismantling'}
             </button>
           )}
@@ -318,6 +333,11 @@ function ProposerPanel(props: ProposerProps) {
         {inbox?.status === 'consented' && <p className="permissioned-dismantling__status" role="status">
           Consent received from the target ship // apply this exact request to finish it.
         </p>}
+        {inbox?.status === 'consented' && applyClosedNotice && (
+          <p className="permissioned-dismantling__guidance" id={`${id}-apply-window`} role="status">
+            {applyClosedNotice}
+          </p>
+        )}
         {inbox?.status === 'revoked' && <p className="permissioned-dismantling__status" role="alert">
           The target player revoked consent. The damage and resource stores are unchanged.
         </p>}
@@ -325,7 +345,7 @@ function ProposerPanel(props: ProposerProps) {
           The target player declined this request. The damage and resource stores are unchanged.
         </p>}
         {inbox?.status === 'applied' && <p className="permissioned-dismantling__status" role="status">
-          Applied // {inbox.targetConsoleId} damaged // {inboxRewardSummary(inbox)}.
+          Applied // {consoleName(inbox.targetConsoleId)} damaged // {inboxRewardSummary(inbox)}.
         </p>}
       </>}
       {feedback && <p className="permissioned-dismantling__feedback" role={replyStatus === 'stale' ? 'alert' : 'status'}>{feedback}</p>}
@@ -360,6 +380,8 @@ function TargetPanel(props: TargetProps) {
   const ownRequest = Boolean(inbox && props.currentPlayerUid && inbox.proposerUid === props.currentPlayerUid);
   const copy = inbox ? dismantlingCopy(inbox.craftId) : undefined;
   const holderLabel = copy?.reward?.resource === 'scrap' ? copy.holderLabel : 'craft holder';
+  // #645: the target player reads the craft and their own ship's console by printed names, never ids.
+  const consoleName = (consoleId: string) => shipSystemName(props.targetShipId, consoleId);
 
   async function grantConsent(): Promise<void> {
     if (!inbox || inbox.status !== 'pending' || !canAct || busy) return;
@@ -417,7 +439,7 @@ function TargetPanel(props: TargetProps) {
       <h3>Permissioned dismantling request</h3>
       <p className="permissioned-dismantling__connection" role="status">{connectionMessage(connection)}</p>
       {inbox?.status === 'pending' && <p className="permissioned-dismantling__request">
-        {inbox.craftId} // {inbox.targetConsoleId} // +{copy?.gainLabel} // target revision {inbox.targetRevision}
+        {vesselName(inbox.craftId)} // {consoleName(inbox.targetConsoleId)} // +{copy?.gainLabel} // target revision {inbox.targetRevision}
       </p>}
       {inbox?.status === 'pending' && ownRequest ? (
         <p className="permissioned-dismantling__status" role="status">
@@ -450,7 +472,7 @@ function TargetPanel(props: TargetProps) {
         Request declined // the craft holder must submit a new request.
       </p>}
       {inbox?.status === 'applied' && <p className="permissioned-dismantling__status" role="status">
-        Applied // {inbox.targetConsoleId} damaged // {isScrapDismantlingInbox(inbox)
+        Applied // {consoleName(inbox.targetConsoleId)} damaged // {isScrapDismantlingInbox(inbox)
           ? `${inbox.scrapGain} Scrap added to the Capybara (balance ${inbox.scrapAfter ?? 'pending'})`
           : `${inbox.materialGain} materials added to the ship`}.
       </p>}

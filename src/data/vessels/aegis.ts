@@ -10,7 +10,7 @@ export default defineShip({
   nation: 'Interstellar Council Service Navy',
   nationShort: 'ICN',
   origin: 'earth',
-  description: 'The main protector of the survivor fleet, carrying weapon batteries, fighter squadrons, and marines.',
+  description: 'The fleet’s chief guardian, armed with weapon batteries, fighter squadrons, and marines.',
   flag: icn,
   color: 'var(--cic-faction-icn)',
 

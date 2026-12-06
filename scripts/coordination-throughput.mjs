@@ -1221,6 +1221,7 @@ export async function withValidationLease(filePath, request, operation, {
   const deadline = Date.now() + timeoutMs;
   let nextPollMs = Math.max(1, pollMs);
   try {
+    // eslint-disable-next-line no-constant-condition -- a polling loop whose exits decide the outcome; kept as written
     while (true) {
       if (signal?.aborted) throw new Error(`Validation lease ${ticket.id} was interrupted.`);
       const state = cloneQueueState(await readJsonState(filePath, emptyValidationQueueState()));

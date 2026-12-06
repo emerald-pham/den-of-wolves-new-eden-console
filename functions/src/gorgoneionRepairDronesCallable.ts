@@ -14,7 +14,7 @@ import {
   type GorgoneionRepairDronesState,
 } from './gorgoneionRepairDrones';
 import { serviceRechargeDamageState, serviceRechargeResourceState } from './serviceShuttleRecharge';
-import { turnPhaseState } from './turnZero';
+import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
 import { isResourceShipId } from './resources';
 import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
@@ -242,10 +242,10 @@ export const repairGorgoneionWithDrones = onCall<{
           }
           currentCycle = session.get('currentTurn');
           const phase = turnPhaseState(session.get('turnPhase'));
-          const openAirspaceEndsAt = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
+          // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
           if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
               !phase || phase.turn !== currentCycle || phase.airspace.state !== 'lifted' ||
-              phase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+              phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
             throw new HttpsError('failed-precondition', 'Repair Drones are available only during the current live Coordination cycle.');
           }
           const activeVesselIds = activeVessels(session);
@@ -268,7 +268,7 @@ export const repairGorgoneionWithDrones = onCall<{
           if (isSmallShipInMutiny(smallShipState)) {
             throw new HttpsError(
               'failed-precondition',
-              'Gorgoneion is in mutiny and cannot be used until a new captain is installed.',
+              'Gorgoneion is in mutiny and stays out of use until the facilitator installs a new captain.',
             );
           }
           const host = smallShipState.hostShipId;

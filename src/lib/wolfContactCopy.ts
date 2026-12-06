@@ -44,6 +44,18 @@ export function wolfShipLabel(wolfShipId: string): string {
   return wolfShipForId(wolfShipId)?.label ?? wolfShipId.replaceAll('-', ' ');
 }
 
+/**
+ * #645: a Wolf ship in the facilitator's records by the contact number the attack results use
+ * and its card name ("Wolf contact 4 // Wolf Destroyer"), never its combat instance id
+ * ("3:wolf-destroyer", roster index then card id). An id of another form reads by its card alone.
+ */
+export function wolfInstanceLabel(instanceId: string, wolfShipId?: string): string {
+  const match = /^(0|[1-9]\d*):(wolf-[a-z-]+)$/.exec(instanceId);
+  const ship = [match?.[2], wolfShipId].find((id) => id !== undefined && wolfShipForId(id) !== undefined);
+  const label = ship ? wolfShipLabel(ship) : 'Wolf ship';
+  return match ? `${contactLabel(`contact-${Number(match[1]) + 1}`)} // ${label}` : label;
+}
+
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -61,7 +73,7 @@ export function weaponProfileText(action: WolfRangeActionOption): string | null 
     const spread = reachable > 1
       ? `, each hit on a different target, up to ${plural(reachable, 'target', 'targets')}`
       : ', on 1 target';
-    return `Roll ${plural(count, 'die', 'dice')}: ${damagePerHit} damage per ${successAt}+${spread}.`;
+    return `Roll ${plural(count, 'die', 'dice')}; each roll of ${successAt}+ deals ${damagePerHit} damage${spread}.`;
   }
   if (typeof action.fixedDamage === 'number' && typeof action.maxTargets === 'number') {
     return `No dice: ${action.fixedDamage} damage to ${plural(action.maxTargets, 'target', 'targets')}.`;

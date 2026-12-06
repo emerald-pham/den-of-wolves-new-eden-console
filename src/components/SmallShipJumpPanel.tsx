@@ -43,6 +43,8 @@ export interface SmallShipJumpPanelProps {
   readonly onCharge: () => void;
   readonly onRetryCharge: () => void;
   readonly onJump: () => void;
+  /** #617 rounds 4 and 5: why a new jump is closed (the Coordination window ended, or the clock is held). */
+  readonly jumpClosedNotice?: string | undefined;
   readonly onRetryJump: () => void;
   readonly onRefresh: () => void;
 }
@@ -68,6 +70,7 @@ export default function SmallShipJumpPanel({
   onCharge,
   onRetryCharge,
   onJump,
+  jumpClosedNotice,
   onRetryJump,
   onRefresh,
 }: SmallShipJumpPanelProps) {
@@ -82,7 +85,7 @@ export default function SmallShipJumpPanel({
     Number.isSafeInteger(projection.cycleRevision) && charges.length < 2 && !charges.includes('jump-drive');
   const canJump = projection?.viewer === 'captain' && projection.phase === 'coordination' &&
     projection.hostShipId !== null && projection.currentCoordinate !== null && projection.charged === true &&
-    destination !== undefined && hasHostFuel && Number.isSafeInteger(projection.cycleRevision);
+    destination !== undefined && hasHostFuel && Number.isSafeInteger(projection.cycleRevision) && !jumpClosedNotice;
 
   return (
     <section className="console-workspace extra-ship-workspace__procedure small-ship-jump-panel" aria-label={accessibleName}>
@@ -143,7 +146,8 @@ export default function SmallShipJumpPanel({
             <p>The craft is independent at its recorded arrival coordinate. Ask the facilitator to dock it with a co-located active host before its next jump.</p>
           )}
           {destination && !hasHostFuel && <p role="alert">The current host fuel ledger cannot fund this route.</p>}
-          <button type="button" className="console-workspace__button" disabled={!canJump || busy || pendingJump} aria-describedby={`${id}-jump-help`} onClick={onJump}>
+          {jumpClosedNotice && <p id={`${id}-window-closed`} role="note">{jumpClosedNotice}</p>}
+          <button type="button" className="console-workspace__button" disabled={!canJump || busy || pendingJump} aria-describedby={`${id}-jump-help${jumpClosedNotice ? ` ${id}-window-closed` : ''}`} onClick={onJump}>
             Execute jump
           </button>
           {pendingJump && (

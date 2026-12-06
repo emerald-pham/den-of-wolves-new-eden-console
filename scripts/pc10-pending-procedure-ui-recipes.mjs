@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { renderedParagraphStartsWith } from './pc10-source-population-alert-consumer.mjs';
 import { observeUiReceipt } from './pc10-browser-ui-receipt.mjs';
 import { CORE_CRAFT_PROCEDURES, GM_RULING_COUNTER_PROCEDURES,
-  createGmSourceAlertWitness, gmSourceAlertWitnessMatches,
+  gmSourceAlertWitnessMatches,
   resolveCurrentPrintedOwnerActor } from './pc10-pending-procedure-ui-proof.mjs';
 import { sameActionReceipt } from './pc10-specialist-gameplay.mjs';
 import { observeLifecycleActor, inspectLifecycleObserverMount, recordLifecycleAffordance } from './pc10-member-gm-lifecycle-ui-proof.mjs';

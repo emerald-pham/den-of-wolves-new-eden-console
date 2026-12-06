@@ -8,8 +8,8 @@ code at `91075c425`, the base of `integration/fleet-split-20261202` and the 0.5.
 candidate. No code changed.
 
 **Rules reading.** This is a paraphrase from the `den-of-wolves-new-eden` skill (Facilitator's
-Guide, other adjudications: split fleet and scout taxis). After a split, each part keeps its
-own pursuit score, and players may not communicate between the parts. A scout shuttle may
+Guide, other adjudications: split fleet and scout taxis). After a split, every part tracks
+pursuit separately, and players in different parts may not communicate with each other. A scout shuttle may
 spend one scouting attempt on a round trip that ferries up to two players, or up to two
 strytium fuel, between the parts. Resources move between tables only by shuttle cargo
 transfer, and a shuttle docks wherever its holder stands. The rules say nothing about most
@@ -279,8 +279,8 @@ authority, projection or rules need a failing test first and an independent risk
 
 - **Sources.** Facilitator's Guide v1.1, "Other adjudications" (split fleet) and the
   emergency jump procedure; Player's Guide v1.1, pursuit track. In paraphrase: after a
-  split each part keeps its own pursuit score and players may not communicate between
-  parts; pursuit reaching 10 ends the game in failure; an emergency jump may be offered
+  split every part tracks pursuit separately and players in different parts may not communicate
+  with each other; pursuit reaching 10 ends the game in failure; an emergency jump may be offered
   when it does, and is not required. The rules print no pause; the pause is the console's
   hold while the facilitator decides.
 - **Ambiguity.** The rules do not say whether one part reaching 10 ends the game for
