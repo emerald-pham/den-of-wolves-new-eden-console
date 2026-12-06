@@ -69,6 +69,27 @@
   color: var(--cic-amber);
 }
 
+/* Every single-line select is one control (ticket 617). WebKit sizes a native select itself and
+   replaces its min-height, so a select drew 20-35px tall in Safari. A select draws its own arrow
+   in its text colour instead, with the CIC's square corners, and keeps the 44px touch floor in
+   every engine; a panel's own taller min-height still applies. The arrow and its inset beat a
+   panel's background and padding shorthands, so a panel styles a select's colours and insets
+   without losing its arrow. */
+:where(select:not([multiple], [size]:not([size='1']))) {
+  min-height: 44px;
+  border-radius: var(--cic-radius);
+  appearance: none !important;
+  padding-right: 1.1em !important;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
+  background-position:
+    right 0.65em center,
+    right 0.35em center !important;
+  background-size: 0.3em 0.3em !important;
+  background-repeat: no-repeat !important;
+}
+
 .cic-text-button {
   color: var(--cic-cyan);
   background: none;

@@ -7315,16 +7315,6 @@ body {
   }
   .gm-console .presidential-election-workspace select {
     height: auto;
-    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
-    appearance: none;
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
-      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
-    background-position:
-      right calc(min(0.55rem, 8.8px) + 0.35em) center,
-      right min(0.55rem, 8.8px) center;
-    background-size: 0.35em 0.35em;
-    background-repeat: no-repeat;
     white-space: normal;
   }
 }
@@ -8518,17 +8508,7 @@ body {
     font-size: min(0.78rem, 5vw);
     height: auto;
     padding: min(0.55rem, 8.8px);
-    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
     white-space: normal;
-    appearance: none;
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
-      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
-    background-position:
-      right calc(min(0.55rem, 8.8px) + 0.35em) center,
-      right min(0.55rem, 8.8px) center;
-    background-size: 0.35em 0.35em;
-    background-repeat: no-repeat;
   }
 }
 
@@ -8879,17 +8859,7 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     min-width: 0;
     height: auto;
     padding: min(0.55rem, 8.8px);
-    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
     font-size: min(0.9rem, 5vw);
     white-space: normal;
-    appearance: none;
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
-      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
-    background-position:
-      right calc(min(0.55rem, 8.8px) + 0.35em) center,
-      right min(0.55rem, 8.8px) center;
-    background-size: 0.35em 0.35em;
-    background-repeat: no-repeat;
   }
 }
