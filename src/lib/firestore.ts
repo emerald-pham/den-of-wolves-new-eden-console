@@ -57,6 +57,7 @@ import type {
   PrivateLoyalty,
   ReplacementEligibilityProjection,
   RoleBrief,
+  RoleId,
   RoleOwnedCraftRecord,
   Seat,
   SessionSetup,
@@ -393,8 +394,24 @@ function wolfCultIntelligence(
     fortressCoordinate: raw.fortressCoordinate,
     suppliesCoordinate: raw.suppliesCoordinate,
     agentUid,
+    ...wolfCultAgentPerson(raw),
     codeWord: raw.codeWord,
     label: 'WOLF INTEL',
+  };
+}
+
+/**
+ * #645: the other Wolf agent as the server named them on the Cult card. A missing (older card),
+ * malformed or overlong name, or a role the app does not know, reads as null, never as the uid.
+ */
+function wolfCultAgentPerson(raw: Record<string, unknown>): {
+  agentDisplayName: string | null; agentRoleId: RoleId | null;
+} {
+  const name = typeof raw.agentDisplayName === 'string' ? raw.agentDisplayName.trim() : '';
+  const roleId = parseEntityId('role', raw.agentRoleId);
+  return {
+    agentDisplayName: name.length > 0 && name.length <= 40 ? name : null,
+    agentRoleId: roleId && (findConsoleRole(roleId) || replacementRoleFor(roleId)) ? roleId : null,
   };
 }
 

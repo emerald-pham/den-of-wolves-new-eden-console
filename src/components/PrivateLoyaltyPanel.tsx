@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
-import type { IntelligenceInvestigation, Player, PrivateLoyalty } from '@/types/game';
+import type { IntelligenceInvestigation, Player, PrivateLoyalty, WolfCultIntelligence } from '@/types/game';
+import { roleTitle } from '@/lib/personName';
 import FocusDialog from './FocusDialog';
 import { findConsoleRole } from '@/data/roles';
 import { androidProofAction } from '@/lib/androidProofService';
@@ -35,6 +36,17 @@ function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
     return findConsoleRole(loyalty.partnerRoleId)?.name ?? replacementRoleFor(loyalty.partnerRoleId)?.name;
   }
   return loyalty.kind === 'friend' ? undefined : loyalty.partnerUid;
+}
+
+/**
+ * #645: the other Wolf agent as the Cult card names them, by the name and role the server recorded
+ * at delivery, never by an account id. An older card that recorded neither asks for a re-send.
+ */
+function wolfCultAgentLabel(intelligence: WolfCultIntelligence): string {
+  const name = intelligence.agentDisplayName ?? null;
+  const role = roleTitle(intelligence.agentRoleId ?? null);
+  if (name && role) return `${name} (${role})`;
+  return name ?? role ?? 'ask a facilitator to send your Wolf intel again';
 }
 
 function isEndgameEvaluationPhase(phase: unknown): boolean {
@@ -405,7 +417,7 @@ export default function PrivateLoyaltyPanel() {
             <h3 id="wolf-cult-intelligence-title">Wolf Cult intelligence</h3>
             <p>Active Wolf fortress // {currentWolfCultIntelligence.fortressCoordinate}</p>
             <p>Abandoned supplies // {currentWolfCultIntelligence.suppliesCoordinate}</p>
-            <p>Other Wolf agent // {currentWolfCultIntelligence.agentUid}</p>
+            <p>Other Wolf agent // {wolfCultAgentLabel(currentWolfCultIntelligence)}</p>
             <p>Code word // {currentWolfCultIntelligence.codeWord}</p>
           </section>
         )}
@@ -436,7 +448,7 @@ export default function PrivateLoyaltyPanel() {
             <h3>Wolf Cult intelligence</h3>
             <p>Active Wolf fortress // {currentWolfCultIntelligence.fortressCoordinate}</p>
             <p>Abandoned supplies // {currentWolfCultIntelligence.suppliesCoordinate}</p>
-            <p>Other Wolf agent // {currentWolfCultIntelligence.agentUid}</p>
+            <p>Other Wolf agent // {wolfCultAgentLabel(currentWolfCultIntelligence)}</p>
             <p>Code word // {currentWolfCultIntelligence.codeWord}</p>
           </section>
         )}
