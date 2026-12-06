@@ -104,3 +104,11 @@ describe('role brief projection', () => {
       .not.toHaveProperty('voyage33Motivation');
   });
 });
+
+// #681 round 3: the Warrior brief names what away-mission salvage can add and the repair drones' cost and limit.
+it('tells the Warrior Captain about food or water from away-mission salvage and the drones\' six-material, two-console limits', () => {
+  const text = roleBriefFor('warrior-captain')!.text;
+  expect(text).toMatch(/away missions[^.]*food or water/);
+  expect(text).toMatch(/repair drones spend six materials to mend up to two consoles/);
+  expect(text).not.toMatch(/\bturns?\b/i);
+});
