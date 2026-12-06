@@ -20,8 +20,8 @@ it('provides the five numbered solo checks and explicit navigation without a liv
 it('uses group-local contacts and notes and immediately removes contacts for a cached sample',()=>{
  render(<PC07ReviewScene />);
  expect(screen.getByText('ICEBREAKER')).toBeVisible();expect(screen.queryByText('DIONE')).not.toBeInTheDocument();
- fireEvent.change(screen.getByRole('textbox',{name:'Note to your fleet group'}),{target:{value:'HOLD AT LOCAL FIX'}});
- fireEvent.click(screen.getByRole('button',{name:'Send group note'}));
+ fireEvent.change(screen.getByRole('textbox',{name:'Note to this fleet group'}),{target:{value:'HOLD AT LOCAL FIX'}});
+ fireEvent.click(screen.getByRole('button',{name:'Send note'}));
  expect(screen.getByRole('list',{name:'Current group announcements'})).toHaveTextContent('HOLD AT LOCAL FIX');
  fireEvent.click(screen.getByRole('button',{name:'View Fleet-2 sample'}));
  expect(screen.queryByText('ICEBREAKER')).not.toBeInTheDocument();expect(screen.getByText('DIONE')).toBeVisible();

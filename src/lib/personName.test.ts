@@ -1,0 +1,48 @@
+import { expect, it } from 'vitest';
+import { personName, roleTitle, vesselName } from './personName';
+import type { Seat } from '@/types/game';
+import { ALL_VESSEL_DEFINITIONS } from '@/data/ships';
+import { PRINTED_SHIP_NAMES } from '../../scripts/pc10-printed-ship-names.mjs';
+
+// #645 F2: people, roles and ships are named the way the table names them,
+// never by an account uid, a role id or a lower-case ship id.
+const seat = (roleId: string, holderUid: string | null): Seat => ({
+  id: roleId, sessionId: 's1', roleId, label: 'unused', factionId: null,
+  status: holderUid ? 'claimed' : 'open', holderUid, claimedAt: null,
+} as Seat);
+
+it('names a role by its ship and printed title', () => {
+  expect(roleTitle('dione-engineer')).toBe('Dione Engineer');
+  expect(roleTitle('admiral')).toBe('AEGIS Admiral');
+  expect(roleTitle('press-officer')).toBe('Press Officer');
+  expect(roleTitle('wolf-commander')).toBe('Wolf Commander');
+  expect(roleTitle('no-such-role')).toBeUndefined();
+});
+
+it('names a ship by its printed name', () => {
+  expect(vesselName('aegis')).toBe('AEGIS');
+  expect(vesselName('refinery-124')).toBe('Refinery 124');
+  expect(vesselName('no-such-ship')).toBe('a ship');
+});
+
+it('names a person by their display name and role where the reader has both', () => {
+  expect(personName('Xy7fUid', {
+    players: [{ uid: 'Xy7fUid', displayName: 'Alice', assignedRoleId: 'dione-engineer' }],
+  })).toBe('Alice (Dione Engineer)');
+});
+
+it('names a person by the seat they hold when the reader has no roster', () => {
+  expect(personName('Xy7fUid', { seats: [seat('admiral', 'other'), seat('dione-engineer', 'Xy7fUid')] }))
+    .toBe('Dione Engineer');
+});
+
+it('calls the reader "you", and never shows a uid the reader cannot name', () => {
+  expect(personName('me', { readerUid: 'me', seats: [seat('dione-engineer', 'me')] })).toBe('you');
+  expect(personName('Xy7fUid', { seats: [] })).toBe('another crew member');
+  expect(personName('Xy7fUid', { players: [{ uid: 'Xy7fUid', displayName: '' }] })).toBe('Player');
+});
+
+// The proof runners pin player copy with this table, so it must name every vessel as the product does.
+it('gives the proof runners the printed name the product shows for every vessel', () => {
+  expect(PRINTED_SHIP_NAMES).toEqual(Object.fromEntries(ALL_VESSEL_DEFINITIONS.map((vessel) => [vessel.id, vesselName(vessel.id)])));
+});

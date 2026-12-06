@@ -117,3 +117,21 @@ it('shows normalised copy instead of the server text when group notes cannot be 
   await expect(createCurrentFleetGroupActions(transport).read())
     .rejects.toThrow('This command is not available to the current station.');
 });
+
+// #645 F3: the note controls' own guard messages reach a member, so they never say "fleet group".
+it('asks a member to wait or refresh without saying fleet group', async () => {
+  context = { ...context, groupId: 'fleet-1', live: false };
+  const transport = vi.fn();
+  const waiting = createFleetGroupActions(() => context, transport, () => 'request-1');
+  await expect(waiting.read()).rejects.toThrow('Wait for the live server session and your current place in the fleet.');
+
+  context = { ...context, groupId: 'fleet-1', live: true };
+  let finish!: (value: unknown) => void;
+  const pending = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const moved = createFleetGroupActions(() => context, pending, () => 'request-2');
+  const read = moved.read();
+  context = { ...context, groupId: 'fleet-2' };
+  finish({ groupId: 'fleet-1', messages: [] });
+  await expect(read).rejects.toThrow('Your place in the fleet or your station changed. Refresh to continue.');
+  expect(transport).not.toHaveBeenCalled();
+});

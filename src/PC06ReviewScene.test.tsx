@@ -161,7 +161,7 @@ it('follows private mission cards through local assignment, results, rewards, an
   await user.click(screen.getByRole('button', { name: '4 Away mission' }));
 
   const mission = screen.getByRole('region', { name: 'Away mission sample path' });
-  expect(mission).toHaveTextContent(/The whole fleet.*system 6798/i);
+  expect(mission).toHaveTextContent(/system 6798.*The whole fleet/i);
   const hand = within(mission).getByRole('region', { name: 'Your private mission cards' });
   expect(within(hand).getByRole('article', { name: 'Private card A♥' })).toBeVisible();
   expect(within(mission).queryByText('K♠')).not.toBeInTheDocument();
@@ -185,8 +185,8 @@ it('follows private mission cards through local assignment, results, rewards, an
 it('uses the real group-note controls while keeping the local note out of the other sample group', async () => {
   render(<PC06ReviewScene />);
   fireEvent.click(screen.getByRole('button', { name: '3 Scouting' }));
-  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Fleet two stays here.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  fireEvent.change(screen.getByLabelText('Note to this fleet group'), { target: { value: 'Fleet two stays here.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
   expect(await screen.findByText('Fleet two stays here.')).toBeVisible();
   expect(within(screen.getByRole('region', { name: 'Fleet 1 sample view' })).queryByText('Fleet two stays here.')).toBeNull();
 });

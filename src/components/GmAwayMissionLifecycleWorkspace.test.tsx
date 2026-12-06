@@ -79,7 +79,7 @@ it('lets the facilitator deliver a mission whose only drop-off ship reached New 
   seedResolved({ aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } });
   render(<GmAwayMissionLifecycleWorkspace />);
   const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
-  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['ICEBREAKER']);
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['Icebreaker']);
   fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
   expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
 });
@@ -90,7 +90,7 @@ it('lets the facilitator deliver a resolved mission that froze no drop-off ship 
     lifecyclePublicState: { ...pointer!.lifecyclePublicState, legalDropOffShipIds: [] } } as never]);
   render(<GmAwayMissionLifecycleWorkspace />);
   const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
-  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['AEGIS', 'Icebreaker']);
   fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
   expect(mocks.deliver).toHaveBeenCalledWith('aegis');
 });
@@ -107,7 +107,7 @@ it('lists the mission\'s own fleet group first and chooses its ship by default, 
   render(<GmAwayMissionLifecycleWorkspace />);
   const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
   expect([...choices.querySelectorAll('option')].map((option) => option.textContent))
-    .toEqual(['ICEBREAKER', 'DIONE', 'QUELLON']);
+    .toEqual(['Icebreaker', 'Dione', 'Quellon']);
   fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
   expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
 });
@@ -124,7 +124,7 @@ it('offers the facilitator delivery the server allows once the leader\'s drop-of
     <GmAwayMissionLifecycleWorkspace />
   </CommandClientContext.Provider>);
   const choices = await screen.findByRole('combobox', { name: 'Ship in play for the rewards' });
-  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['AEGIS', 'Icebreaker']);
   expect(transport.calls).toEqual([{ callable: 'readFacilitatorDropOffShips',
     payload: { sessionId: 's1', missionId: 'mission-1', instanceId: 'bridge' } }]);
   fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));

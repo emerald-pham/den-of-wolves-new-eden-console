@@ -44,8 +44,8 @@ function seed(role = 'player') {
 it('renders own group notes and sends a bounded group note through the connected service', async () => {
   seed(); render(<FleetGroupWorkspace />);
   expect(await screen.findByText('Hold here.')).toBeVisible();
-  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
   expect(screen.queryByRole('button', { name: 'Confirm separated fleet groups' })).toBeNull();
 });
@@ -55,7 +55,7 @@ it('mounts the facilitator partition confirmation but hides notes when context g
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
   act(() => { useSessionStore.setState({ connection: 'offline' }); }); result.rerender(<FleetGroupWorkspace />);
   expect(screen.queryByText('Hold here.')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Send group note' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send note' })).toBeNull();
 });
 
 // #620: when parts rejoin at a printed mission system, the confirmation names each
@@ -164,8 +164,8 @@ it('keeps sharing and taxi controls compact, adjacent to their labels, and tappa
 it('keeps the panel, its draft and the focused note field through a resume of a live view, holding its commands until the reply', async () => {
   seed(); render(<FleetGroupWorkspace />);
   await screen.findByText('Hold here.');
-  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
-  const field = screen.getByLabelText('Note to your fleet group');
+  const panel = screen.getByRole('region', { name: 'Fleet communication' });
+  const field = screen.getByLabelText('Note to the whole fleet');
   fireEvent.change(field, { target: { value: 'Stay together.' } });
   field.focus();
   const reads = mocks.read.mock.calls.length;
@@ -174,15 +174,15 @@ it('keeps the panel, its draft and the focused note field through a resume of a 
     useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
   });
-  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
-  expect(screen.getByLabelText('Note to your fleet group')).toBe(field);
+  expect(screen.getByRole('region', { name: 'Fleet communication' })).toBe(panel);
+  expect(screen.getByLabelText('Note to the whole fleet')).toBe(field);
   expect(field).toHaveFocus();
   expect(field).toHaveValue('Stay together.');
   expect(screen.getByText('Hold here.')).toBeVisible();
-  const send = screen.getByRole('button', { name: 'Send group note' });
+  const send = screen.getByRole('button', { name: 'Send note' });
   expect(send).toHaveAttribute('aria-disabled', 'true');
   fireEvent.click(send);
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh group notes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh notes' }));
   expect(mocks.send).not.toHaveBeenCalled();
   expect(mocks.read.mock.calls.length).toBe(reads);
 
@@ -194,11 +194,11 @@ it('keeps the panel, its draft and the focused note field through a resume of a 
     useSessionStore.getState().setSessionSnapshotFreshness('server');
     useSessionStore.getState().setConnection('live');
   });
-  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(screen.getByRole('region', { name: 'Fleet communication' })).toBe(panel);
   expect(field).toHaveFocus();
-  expect(screen.getByRole('button', { name: 'Send group note' })).not.toHaveAttribute('aria-disabled');
+  expect(screen.getByRole('button', { name: 'Send note' })).not.toHaveAttribute('aria-disabled');
   expect(await screen.findByText('Jump at the bell.')).toBeVisible();
-  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBe(panel);
+  expect(screen.getByRole('region', { name: 'Fleet communication' })).toBe(panel);
   expect(field).toHaveFocus();
   expect(field).toHaveValue('Stay together.');
   expect(mocks.read.mock.calls.length).toBe(reads + 1);
@@ -211,10 +211,10 @@ it('takes the panel away when a resume of a live view fails and leaves the view 
     useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
   });
-  expect(screen.getByRole('region', { name: 'Fleet group communication' })).toBeVisible();
+  expect(screen.getByRole('region', { name: 'Fleet communication' })).toBeVisible();
 
   act(() => { useSessionStore.getState().setConnection('offline'); });
-  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Fleet communication' })).toBeNull();
   expect(screen.queryByText('Hold here.')).toBeNull();
 });
 
@@ -225,7 +225,7 @@ it('does not open a panel it never showed live, or for another group, while a re
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
   });
   const result = render(<FleetGroupWorkspace />);
-  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Fleet communication' })).toBeNull();
   expect(mocks.read).not.toHaveBeenCalled();
   result.unmount();
 
@@ -237,7 +237,7 @@ it('does not open a panel it never showed live, or for another group, while a re
     const me = useSessionStore.getState().me!;
     useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-3' });
   });
-  expect(screen.queryByRole('region', { name: 'Fleet group communication' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Fleet communication' })).toBeNull();
 });
 
 // #666 review S1: a note sent just before leaving the tab can have its reply land while the panel is held.
@@ -262,8 +262,8 @@ it('does not report a committed note as unsent when its reply lands while the pa
   mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
   seed(); render(<FleetGroupWorkspace />);
   await screen.findByText('Hold here.');
-  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
 
   holdForResume();
@@ -284,8 +284,8 @@ it('still shows a server refusal that arrives while the panel is held', async ()
   mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
   seed(); render(<FleetGroupWorkspace />);
   await screen.findByText('Hold here.');
-  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalled());
 
   holdForResume();
@@ -301,8 +301,8 @@ it('still shows a client guard error on a live panel', async () => {
     'The group action result is uncertain. Retry the exact action while this live context remains current.'));
   seed(); render(<FleetGroupWorkspace />);
   await screen.findByText('Hold here.');
-  fireEvent.change(screen.getByLabelText('Note to your fleet group'), { target: { value: 'Stay together.' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send group note' }));
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
 
   expect(await screen.findByText(
     'The group action result is uncertain. Retry the exact action while this live context remains current.')).toBeVisible();
@@ -409,7 +409,7 @@ function seedSplitFacilitator() {
 
 it('names the facilitator\'s fleet group by its ships, not its group id', async () => {
   seedSplitFacilitator(); render(<FleetGroupWorkspace />);
-  const panel = screen.getByRole('region', { name: 'Fleet group communication' });
+  const panel = screen.getByRole('region', { name: 'Fleet communication' });
   expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Fleet group // Part with Capybara and Quellon');
   expect(panel).not.toHaveTextContent(/fleet-\d/i);
 });

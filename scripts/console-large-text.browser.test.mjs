@@ -6379,9 +6379,14 @@ const RAW_ID_SPLIT = {aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1',
 const RAW_ID_FIRST = 'Part with AEGIS, Dione, Icebreaker and Capybara';
 const RAW_ID_SECOND = 'Part with Shepherd, Quellon and Refinery 124';
 const RAW_ID_VIEWPORTS = [[NARROW_PHONE, '32px'], [DESKTOP, '16px'], [{width: 844, height: 390}, '16px']];
-const rawIdGm = (scene, navigation = {}, states = scene.live.states) => ({...scene, name: `645-${scene.name}`,
+// The seats the mission's crew hold, which the facilitator reads, and a member reads in their own part.
+const missionSeat = (roleId, holderUid) => ({id: roleId, sessionId: 'console-text', roleId, label: roleId, factionId: null,
+  status: 'claimed', holderUid, claimedAt: STAMP});
+const RAW_ID_MISSION_SEATS = [missionSeat('quellon-captain', 'p-quellon'), missionSeat('shepherd-engineer', 'p-engineer')];
+const rawIdGm = (scene, navigation = {}, states = scene.live.states, seats) => ({...scene, name: `645-${scene.name}`,
   state: (() => { const state = structuredClone(scene.state);
-    Object.assign(state.session, {activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true}); return state; })(),
+    Object.assign(state.session, {activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true});
+    if (seats) state.seats = seats; return state; })(),
   live: {...scene.live, states, session: {...scene.live.session, shipFleetGroupIds: RAW_ID_SPLIT, ...navigation}}});
 // The partition notice as the workspace now writes it for this split (the shared fixture holds the old wording).
 const RAW_ID_PARTITION_NOTICE = 'Current ship positions confirmed. Colocated groups merge automatically and keep the highest '
@@ -6402,11 +6407,11 @@ const RAW_ID_GM_VIEWS = [
   region: 'section[aria-label="Pursuit emergency decision"]',
   expect: [['section[aria-label="Pursuit emergency decision"] > p:first-of-type',
     [`At-risk groups // ${RAW_ID_FIRST} // ${RAW_ID_SECOND}`]]]},
-  {scene: rawIdGm(GM_MISSIONS), region: '.away-mission-start-panel',
+  {scene: rawIdGm(GM_MISSIONS, {}, GM_MISSIONS.live.states, RAW_ID_MISSION_SEATS), region: '.away-mission-start-panel',
     expect: [['.away-mission-start-panel__opportunity > p:first-of-type', [`${RAW_ID_FIRST} // Chart A // 0412 // source cycle 3`]],
       ['.away-mission-start-panel__receipt h4', [`${RAW_ID_FIRST} // A 0219 // cycle 2`]],
-      ['.away-mission-lifecycle__header > div > p:first-of-type', [`${RAW_ID_FIRST} // mission leader p-quellon // system D`,
-        `${RAW_ID_FIRST} // mission leader p-quellon // system D`]]]},
+      ['.away-mission-lifecycle__header > div > p:first-of-type', [`${RAW_ID_FIRST} // Mission Leader // Quellon Captain`,
+        `${RAW_ID_FIRST} // Mission Leader // Quellon Captain`]]]},
   {scene: rawIdGm(GM_ENDGAME), region: '.endgame-debrief', expect: [['.endgame-debrief__group h4', [RAW_ID_FIRST]]]},
 ];
 
@@ -6414,7 +6419,8 @@ const RAW_ID_GM_VIEWS = [
 const RAW_ID_MEMBER = 'shepherd-engineer';
 const rawIdMemberState = (split) => { const state = preparedSession(RAW_ID_MEMBER);
   Object.assign(state.session, {activeRoleIds: LIVE_ROLES, activeVesselIds: RAW_ID_SHIPS, capybaraEnabled: true});
-  state.me.fleetGroupId = split ? 'fleet-2' : 'fleet-1'; return state; };
+  state.me.fleetGroupId = split ? 'fleet-2' : 'fleet-1';
+  state.seats = [missionSeat('quellon-captain', 'p-quellon'), missionSeat(RAW_ID_MEMBER, UID)]; return state; };
 const rawIdMemberSession = (split) => split ? {fleetPartitionRevision: 1, memberSessionScope: {groupId: 'fleet-2',
   vesselIds: ['shepherd', 'quellon', 'refinery-124'], craftIds: []}} : {};
 const rawIdMission = (groupId) => {
@@ -6430,15 +6436,15 @@ const RAW_ID_HAND = {sessionId: 'console-text', participantUid: UID, missionId: 
 const OWN_PART = 'Your part of the fleet: Shepherd, Quellon and Refinery 124';
 const RAW_ID_MEMBER_VIEWS = [
   {name: 'member-mission-split', split: true, mission: rawIdMission('fleet-2'),
-    region: '.away-mission-lifecycle__header', expect: `${OWN_PART} // mission leader p-quellon // system D`},
+    region: '.away-mission-lifecycle__header', expect: `${OWN_PART} // Mission Leader // Quellon Captain`},
   {name: 'member-mission-whole', split: false, mission: rawIdMission('fleet-1'),
-    region: '.away-mission-lifecycle__header', expect: 'The whole fleet // mission leader p-quellon // system D'},
+    region: '.away-mission-lifecycle__header', expect: 'The whole fleet // Mission Leader // Quellon Captain'},
   {name: 'member-card-split', split: true, pointer: rawIdPointer('fleet-2'),
-    region: '.away-mission-private-panel', expect: `${OWN_PART} // A // 0733 // cycle 3 // Mission Leader // p-quellon`},
+    region: '.away-mission-private-panel', expect: `${OWN_PART} // A // 0733 // cycle 3 // Mission Leader // Quellon Captain`},
   {name: 'member-card-other-part', split: true, pointer: rawIdPointer('fleet-1'),
-    region: '.away-mission-private-panel', expect: 'Another part of the fleet // A // 0733 // cycle 3 // Mission Leader // p-quellon'},
+    region: '.away-mission-private-panel', expect: 'Another part of the fleet // A // 0733 // cycle 3 // Mission Leader // Quellon Captain'},
   {name: 'member-card-whole', split: false, pointer: rawIdPointer('fleet-1'),
-    region: '.away-mission-private-panel', expect: 'The whole fleet // A // 0733 // cycle 3 // Mission Leader // p-quellon'},
+    region: '.away-mission-private-panel', expect: 'The whole fleet // A // 0733 // cycle 3 // Mission Leader // Quellon Captain'},
 ];
 // The other part's ships, which a split member must never read.
 const OTHER_PART_SHIPS = /\b(AEGIS|Dione|Icebreaker|Capybara)\b/i;
@@ -6552,6 +6558,90 @@ for (const engineName of ['chromium', 'webkit']) {
             await page.screenshot({path: `${EVIDENCE}/645-${engineName}-${view.name}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
           }, {rootFontSize, engine: engineFor(engineName)});
         }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #645 F2 and F3 (0.5.98): no raw internal value reaches the reader. On the facilitator's mission
+// panels (start, receipt, live and resolved lifecycle) nobody reads an account uid, a mission id, a
+// source transition id or a lower-case ship id, in text, aria-label, title or a choice; people read
+// by display name and role or the seat they hold, ships by their printed names. A member's fleet
+// note controls name their part or the whole fleet and never say "fleet group".
+const RAW_VALUE_GM = rawIdGm(GM_MISSIONS, {}, GM_MISSIONS.live.states, RAW_ID_MISSION_SEATS);
+const RAW_VALUE_MEMBER = {name: '645-member-fleet-notes', route: '/console', state: liveSession('admiral'), ready: '.app-header'};
+const RAW_VALUE_PATTERNS = [
+  ['an account uid', /\b(?:p-(?:quellon|engineer|admiral|xo|dione|scientist)|console-text-player)\b/],
+  ['a mission id', /\bmission-\d/],
+  ['a source transition id', /\bjump-(?:entry|[a-z]+-\d)/],
+  ['a lower-case ship id', /(?:^|[^\w-])(?:aegis|dione|shepherd|quellon|icebreaker|capybara|refinery-124|boa|black-sheep)(?![\w-])/],
+];
+
+async function rawValueReadings(page, region) {
+  return page.locator(region).evaluateAll((panels) => panels.flatMap((panel) => [
+    ...panel.innerText.split('\n').map((line) => ['text', line.trim()]),
+    ...[panel, ...panel.querySelectorAll('[aria-label], [title]')].flatMap((element) => ['aria-label', 'title']
+      .map((name) => [name, element.getAttribute(name)]).filter(([, value]) => value)),
+    ...[...panel.querySelectorAll('option')].map((option) => ['option', option.textContent.trim()]),
+  ]).filter(([, value]) => value));
+}
+
+const rawValueLeaks = (readings) => readings.flatMap(([where, value]) => RAW_VALUE_PATTERNS
+  .filter(([, pattern]) => pattern.test(value)).map(([kind]) => `${kind} in ${where} "${value.slice(0, 140)}"`));
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's mission panels name people, missions and ships and never show a raw uid, mission id, transition id or ship id (#645)`,
+    async () => {
+      const problems = [];
+      const region = '.away-mission-start-panel, .away-mission-lifecycle-workspace';
+      for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(RAW_VALUE_GM, viewport, async (page) => {
+          await applyLiveState(page, RAW_VALUE_GM.live);
+          await page.locator('.away-mission-lifecycle__header').nth(1).waitFor({state: 'visible', timeout: 15_000});
+          await page.locator('.away-mission-start-panel__receipt h4').first().waitFor({state: 'visible', timeout: 10_000});
+          const readings = await rawValueReadings(page, region);
+          problems.push(...rawValueLeaks(readings).map((leak) => `${at}: ${leak}`));
+          const headings = await rawIdTexts(page, '.away-mission-lifecycle__header h2');
+          if (JSON.stringify(headings) !== JSON.stringify(['Away mission // system D', 'Away mission // system D'])) {
+            problems.push(`${at}: the lifecycle headings read ${JSON.stringify(headings)}`);
+          }
+          if (!readings.some(([, value]) => value.includes('Quellon Captain'))) problems.push(`${at}: no mission names the Quellon Captain`);
+          problems.push(...(await rawIdLayoutProblems(page, '.away-mission-lifecycle-workspace',
+            '.away-mission-lifecycle__header h2, .away-mission-lifecycle__header p')).map((problem) => `${at}: ${problem}`));
+          await page.locator('.away-mission-lifecycle__header').first().evaluate((node) => node.scrollIntoView({block: 'center'}));
+          await page.screenshot({path: `${EVIDENCE}/645-raw-values-${engineName}-gm-missions-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+  engineTest(engineName, `in ${engineName}, a member's fleet note controls name their part or the whole fleet and never say fleet group (#645)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of RAW_ID_VIEWPORTS) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(RAW_VALUE_MEMBER, viewport, async (page) => {
+          await applyLiveState(page, {});
+          const note = page.locator('.fleet-group-workspace textarea').first();
+          await note.waitFor({state: 'visible', timeout: 15_000});
+          const panel = page.locator('section.fleet-group-workspace', {has: page.locator('textarea')}).last();
+          const readings = await panel.evaluate((element) => [['text', element.innerText],
+            ...[element, ...element.querySelectorAll('[aria-label], [title]')].flatMap((node) => ['aria-label', 'title']
+              .map((name) => [name, node.getAttribute(name)]).filter(([, value]) => value))]);
+          for (const [where, value] of readings) {
+            if (/fleet group/i.test(value)) problems.push(`${at}: the member reads "${value.replace(/\s+/g, ' ').slice(0, 140)}" in ${where}`);
+          }
+          const label = ((await note.evaluate((field) => field.closest('label')?.textContent ?? '')) || '').replace(/\s+/g, ' ').trim();
+          if (!/^Note to (?:the whole fleet|your part of the fleet|the fleet)$/.test(label)) problems.push(`${at}: the note field reads "${label}"`);
+          for (const name of ['Send note', 'Refresh notes']) {
+            if (await panel.getByRole('button', {name, exact: true}).count() !== 1) problems.push(`${at}: no "${name}" button`);
+          }
+          problems.push(...(await rawIdLayoutProblems(page, '.fleet-group-workspace', '.fleet-group-workspace label, .fleet-group-workspace button'))
+            .map((problem) => `${at}: ${problem}`));
+          await note.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/645-raw-values-${engineName}-member-fleet-notes-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+        }, {rootFontSize, engine: engineFor(engineName)});
       }
       assert.deepEqual(problems, [], problems.join('\n'));
     });

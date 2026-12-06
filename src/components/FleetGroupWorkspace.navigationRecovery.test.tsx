@@ -99,7 +99,7 @@ it('samples again within a small budget when the revision does not move, then st
 
   // The visible refresh route samples the plot again.
   mocks.readNavigation.mockResolvedValueOnce(plot(2, '1413'));
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh group notes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh notes' }));
   await elapse(0);
   expect(within(shipsShown()!).getByText(/1413/)).toBeVisible();
 });

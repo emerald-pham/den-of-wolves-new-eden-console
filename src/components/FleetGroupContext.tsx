@@ -35,7 +35,7 @@ export default function FleetGroupContext({
   return <section
     className="fleet-group-context cic-frame"
     role="region"
-    aria-label="Current fleet group and location"
+    aria-label="Current fleet and location"
     data-fleet-group-id={groupId}
   >
     <header>
@@ -46,7 +46,8 @@ export default function FleetGroupContext({
       <div><dt>Current location</dt><dd>{currentCoordinate}</dd></div>
       <div><dt>Ships in this group</dt><dd>{roster}</dd></div>
       <div><dt>Wolf pursuit</dt><dd>{pursuit}</dd></div>
-      <div><dt>Ordinary communications</dt><dd>This fleet group only</dd></div>
+      {/* #645 F3: member copy names the reader's part or the whole fleet, never a fleet group. */}
+      <div><dt>Ordinary communications</dt><dd>{partShipIds ? 'Your part of the fleet only' : 'The whole fleet'}</dd></div>
       <div><dt>Map knowledge</dt><dd>Current group and entitled ship only</dd></div>
     </dl>
   </section>;
