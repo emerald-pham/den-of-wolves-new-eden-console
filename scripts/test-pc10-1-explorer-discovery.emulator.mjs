@@ -205,7 +205,10 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     const session = db.doc(`sessions/${id}`);
     const inventory = { ore: 0, fuel: 8, food: 8, water: 8, materials: 0, securityTeams: 2 };
     const seed = db.batch();
-    seed.set(session, { phase: 'active', currentTurn: 1, turnPhase: { state: 'lifted' },
+    // #679: a whole phase clock, as the server stores it; an ordinary player jump reads its deadline.
+    seed.set(session, { phase: 'active', currentTurn: 1, turnPhase: { turn: 1,
+      teamPhaseEndsAt: '2099-01-01T00:05:00.000Z', openAirspaceEndsAt: '2099-01-01T00:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
       chartId: 'A', chartSelectionLocked: true, fleetPartitionRevision: 1, dioneEnabled: true,
       activeVesselIds: ['aegis', 'dione', 'quellon'],
       activeRoleIds: ['admiral', 'dione-captain', 'quellon-explorer'],
