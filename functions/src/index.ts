@@ -23142,10 +23142,11 @@ export const jumpShip = onCall<{
           } else {
             const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
             requireActionPhase(session, 'jump', actorScope);
-            // #679: an ordinary player jump closes with the Coordination deadline. The
-            // facilitator's jump and the failure-based emergency jump keep their
-            // behaviour (assumption 679-A1); the pursuit emergency is the branch above.
-            if (actorScope === 'player' && !change.emergency) {
+            // #679: a player's jump closes with the Coordination deadline, including the
+            // failure-based emergency jump, which needs no offer (assumption 679-A1). The
+            // facilitator's jump keeps its timing; the offered pursuit emergency is the
+            // branch above.
+            if (actorScope === 'player') {
               requireBeforeCoordinationDeadline(session, 'jump', now.getTime());
             }
           }
