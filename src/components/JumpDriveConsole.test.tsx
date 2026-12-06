@@ -818,7 +818,8 @@ it('closes a player\'s failure-based emergency jump with the Coordination window
   await lockAndPower(user);
   const emergency = screen.getByRole('button', { name: /emergency jump to 1000/i });
   expect(emergency).toBeDisabled();
-  expect(emergency).toHaveAccessibleDescription(new RegExp(CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
+  // #617 round 7: the emergency jump gives its own closed reason, not the general jump notice.
+  expect(emergency).toHaveAccessibleDescription(new RegExp(EMERGENCY_CLOSED_NOTICE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
 });
 
 it('keeps the exact retry of an uncertain failure-based emergency jump open after the window closes (#617 C-S3)', async () => {
