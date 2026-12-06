@@ -4207,9 +4207,10 @@ body {
 .jump-failure-panel__failure span,
 .jump-failure-panel__destination span { color: var(--cic-muted); font-size: 0.62rem; }
 .jump-failure-panel__destination { flex: 0 1 10rem; }
+/* Ticket 617: only the buttons keep this min-height; the selects take the shared 44px select rule. */
+.jump-failure-panel button { min-height: 2.25rem; }
 .jump-failure-panel button,
 .jump-failure-panel select {
-  min-height: 2.25rem;
   padding: 0.45rem 0.65rem;
   border: 1px solid color-mix(in srgb, var(--cic-cyan) 54%, transparent);
   background: var(--cic-panel);

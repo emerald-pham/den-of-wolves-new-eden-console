@@ -916,15 +916,36 @@ export function recoverCandidateAttempt() { return undefined; }
 export async function selectCandidateEdition() { return { status: 'committed', edition: 'home', revision: 1 }; }
 export class CandidateReadMovedError extends Error {}
 `;
+// #617 round 7: the facilitator's failed-jump list, in the client's own shape: one unprinted
+// destination (both selects shown) and one fuel shortage, so the adjudication selects can be measured.
+const JUMP_FAILURE_SERVICE_STUB = `
+export async function listUnresolvedJumpFailures() {
+  return { stale: false, failures: [
+    { requestId: 'jf-1', shipId: 'icebreaker', origin: '0408', destination: '9999', failureStatus: 'wrong-destination',
+      failureRevision: 1, currentTurn: 4, fuelAtFailure: 6 },
+    { requestId: 'jf-2', shipId: 'refinery-124', origin: '0408', destination: '6798', failureStatus: 'fuel-shortage',
+      failureRevision: 1, currentTurn: 4, fuelAtFailure: 2, requiredFuel: 5 },
+  ] };
+}
+export async function adjudicateFailedJump() { return { status: 'stale' }; }
+export function createFailedJumpAdjudicationAttempt(failure, destination, consequence) {
+  return { requestId: failure.requestId, destination, consequence };
+}
+export function isFailedJumpOutcomeUncertain() { return false; }
+`;
 const PANELS_PAGE = '/__large-text-panels.html';
 const panelsHarness = {
   name: 'large-text-panels-harness',
   enforce: 'pre',
   resolveId(source, importer) {
+    if (importer && /JumpFailureAdjudicationPanel\.tsx$/.test(importer) && /lib\/sessionService(\.ts)?$/.test(source)) {
+      return '\0large-text-jump-failure-service';
+    }
     return importer && /CandidatePreparationPanel\.tsx$/.test(importer) && /lib\/candidateService(\.ts)?$/.test(source)
       ? '\0large-text-candidate-service' : null;
   },
   load(id) {
+    if (id === '\0large-text-jump-failure-service') return JUMP_FAILURE_SERVICE_STUB;
     return id === '\0large-text-candidate-service' ? CANDIDATE_SERVICE_STUB : null;
   },
   configureServer(server) {
@@ -7665,10 +7686,20 @@ for (const engineName of ['chromium', 'webkit']) {
 // is at least 44 px tall, in Chromium and WebKit, on a 320 px phone at default and 200% text, at
 // 1440x900 and in 844x390 landscape. Each named target must show at least one select.
 const SELECT_SWEEP_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '16px']];
+// Round 7 adds the president workspace (office and Dione console) and, from prepared views, the Dione's
+// Maliades range choices and the facilitator's failed-jump adjudication, whose own lower min-height
+// (2.6rem, 2.25rem) stood under the floor; those two also show their whole chosen text.
 const selectSweepTargets = () => [...PAGES.filter((target) => target.ready.includes('select')), SMALL_SHIP_GM, GM_ELECTION,
-  GM_WOLF_PREPARATION, GM_CONSOLE, GM_AWAY];
+  GM_WOLF_PREPARATION, GM_CONSOLE, GM_AWAY, ...PRESIDENT_PAGES];
 const SELECT_SWEEP_HARNESS = [['battle-sheet', '#aegis-cnc-title'],
-  ['boa-support', (page) => page.getByRole('combobox', {name: 'Boa target', exact: true})]];
+  ['boa-support', (page) => page.getByRole('combobox', {name: 'Boa target', exact: true})],
+  ['maliades-range', (page) => page.getByRole('combobox', {name: 'Maliades Medium attack target', exact: true}),
+    {chosen: '.dione-maliades-range'}],
+  ['jump-failure', (page) => page.getByRole('button', {name: 'Check failed jumps', exact: true}), {chosen: '.jump-failure-panel',
+    prepare: async (page) => {
+      await page.getByRole('button', {name: 'Check failed jumps', exact: true}).click();
+      await page.getByRole('combobox', {name: 'Failed-jump consequence for ICEBREAKER', exact: true}).waitFor({state: 'visible', timeout: 10_000});
+    }}]];
 
 const shortSelects = (page) => page.evaluate(() => {
   const found = [];
@@ -7702,11 +7733,13 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
           }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
         }
       }
-      for (const [scene, ready] of SELECT_SWEEP_HARNESS) {
+      for (const [scene, ready, {chosen, prepare} = {}] of SELECT_SWEEP_HARNESS) {
         for (const [viewport, rootFontSize] of SELECT_SWEEP_CASES) {
           const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
           await withHarnessPanel(scene, viewport, ready, async (page) => {
+            if (prepare) await prepare(page);
             record(scene, at, await shortSelects(page));
+            if (chosen) problems.push(...(await measureChosenText(page, chosen)).map((problem) => `${scene} ${at}: ${problem}`));
           }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
         }
       }
