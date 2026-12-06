@@ -22,6 +22,7 @@ import {
   jumpVoyage33Movement,
 } from '@/lib/voyage33MovementService';
 import { phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 import Voyage33MovementPanel, {
   type Voyage33JumpLength,
   type Voyage33MovementConnection,
@@ -488,6 +489,7 @@ export default function Voyage33MovementWorkspace() {
               outcome={outcome}
               onDock={(hostShipId) => { void handleDock(hostShipId); }}
               onJump={(destination) => { void handleJump(destination); }}
+              fleetPause={fleetPauseNotice(session)}
             />
           )}
           {uncertainAction && (

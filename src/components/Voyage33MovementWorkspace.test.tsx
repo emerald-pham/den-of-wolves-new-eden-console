@@ -9,6 +9,7 @@ import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@
 import { advanceVoyage33Maintenance, emptyVoyage33MaintenanceState } from '../../functions/src/voyage33Maintenance';
 import { VOYAGE_33_ID } from '../../functions/src/voyageAdmission';
 import Voyage33MovementWorkspace from './Voyage33MovementWorkspace';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 /**
  * The in-memory server's answer to each runVoyage33Maintenance command (#523).
@@ -1178,5 +1179,95 @@ describe('Voyage 33-0 movement workspace', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/waiting for a current live server snapshot/i);
     expect(screen.queryByRole('button', { name: /dock with|jump to/i })).not.toBeInTheDocument();
     expect(transport.calls).toEqual([]);
+  });
+});
+
+// #679 round 14 (review R13-S1): the server refuses a new Voyage 33-0 jump while a pursuit
+// emergency holds the fleet, after the host-authority check and the exact replay. So every jump
+// closes with the server's line as its description, and the exact retry of a jump whose outcome
+// is unknown stays open, because the server replays it.
+describe('Voyage 33-0 movement workspace during a pursuit emergency (#679)', () => {
+  it('closes every jump with the fleet pause reason while a pursuit emergency holds the fleet', () => {
+    const session = sessionFixture('voyage-workspace-paused', {
+      turnPhase: phase('coordination'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+      ...pursuitEmergencyPause(1),
+    });
+    installGm(session);
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const jumps = within(workspace).getAllByRole('button', { name: /^Jump to/i });
+    expect(jumps.length).toBeGreaterThan(0);
+    for (const jump of jumps) {
+      expect(jump).toBeDisabled();
+      expect(jump).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    }
+    expect(within(workspace).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+    fireEvent.click(jumps[0]!);
+    expect(transport.calls).toEqual([]);
+  });
+
+  it('gives the fleet pause line, not the Coordination reason, when the window opens during Team Phase', () => {
+    const session = sessionFixture('voyage-workspace-paused-team', {
+      turnPhase: phase('team'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+      ...pursuitEmergencyPause(1),
+    });
+    installGm(session);
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const jumps = within(workspace).getAllByRole('button', { name: /^Jump to/i });
+    expect(jumps.length).toBeGreaterThan(0);
+    for (const jump of jumps) {
+      expect(jump).toBeDisabled();
+      expect(jump).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    }
+    expect(within(workspace).queryByText('Movement is available during Coordination Phase.')).not.toBeInTheDocument();
+  });
+
+  it('keeps host docking open during Team Phase while a pursuit emergency holds the fleet', async () => {
+    // dockVoyage33 has no pause check (an owner question in 679-A7), so the console keeps the dock open.
+    const session = sessionFixture('voyage-workspace-paused-dock', {
+      voyage33Maintenance: maintenanceState(),
+      ...pursuitEmergencyPause(1),
+    });
+    installGm(session);
+    transport.handle((_callable, payload) => dockReceipt(payload));
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    const dock = within(workspace).getByRole('button', { name: /dock with.*aegis/i });
+    expect(dock).toBeEnabled();
+    fireEvent.click(dock);
+    expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 0 and docking revision 1/i)).toBeInTheDocument();
+    expect(transport.calls.map((call) => call.callable)).toEqual(['dockVoyage33']);
+  });
+
+  it('keeps the exact retry of an uncertain jump open while a pursuit emergency holds the fleet', async () => {
+    const session = sessionFixture('voyage-workspace-paused-retry', {
+      turnPhase: phase('coordination'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+    });
+    installGm(session);
+    transport.handle(() => { throw lostResponse(); });
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    fireEvent.click(within(workspace).getByRole('button', { name: /Jump to Known nearby site/i }));
+    const retry = await within(workspace).findByRole('button', { name: 'Retry exact jump // 5143' });
+    act(() => {
+      const current = useSessionStore.getState().session!;
+      useSessionStore.getState().setSession({ ...current, ...pursuitEmergencyPause(1) });
+    });
+    expect(retry).toBeEnabled();
+    transport.handle((_callable, payload) => jumpReceipt(payload));
+    fireEvent.click(retry);
+    expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 6/i)).toBeInTheDocument();
+    expect(transport.calls.map((call) => call.payload.requestId)).toEqual(['voyage-request-1', 'voyage-request-1']);
   });
 });

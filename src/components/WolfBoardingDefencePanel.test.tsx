@@ -84,3 +84,57 @@ it('counts from the server reference when this device clock runs behind it', () 
     expect(container.querySelector('time')!.closest('p')).toHaveTextContent(/\/\/ under a minute left$/);
   } finally { vi.useRealTimers(); }
 });
+
+// #596 (596-A4..A6): the Security Teams of a craft docked at the boarded ship can defend it. The crew reads
+// where each team is, chooses how many from each holder, and reads that a team lost comes off its own holder.
+it('#596 offers the docked craft teams beside the ship\'s own, saying where each comes from', async () => {
+  const user = userEvent.setup();
+  const onChoose = vi.fn();
+  render(<WolfBoardingDefencePanelView onChoose={onChoose} view={{ ...pending, availableSecurityTeams: 4,
+    dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] }} />);
+
+  expect(screen.getByText(/7 Security Teams can defend this ship: 4 aboard the AEGIS and 3 aboard the F\.S\. Philia, docked here\./i))
+    .toBeInTheDocument();
+  expect(screen.getByText(/each team defends for its own holder: survivors return to it, and a team lost is lost from it/i))
+    .toBeInTheDocument();
+  const ship = screen.getByRole('combobox', { name: /security teams committed from the aegis/i });
+  const philia = screen.getByRole('combobox', { name: /security teams committed from the f\.s\. philia, docked here/i });
+  expect(ship.querySelectorAll('option[value]:not([value=""])')).toHaveLength(5);
+  expect(philia.querySelectorAll('option[value]:not([value=""])')).toHaveLength(4);
+
+  const commit = screen.getByRole('button', { name: /commit defence/i });
+  expect(commit).toBeDisabled();
+  expect(commit).toHaveAccessibleDescription(/choose a number of teams from each holder/i);
+  await user.selectOptions(ship, '2');
+  expect(commit).toBeDisabled();
+  await user.selectOptions(philia, '1');
+  expect(commit).toBeEnabled();
+  await user.click(commit);
+  expect(onChoose).toHaveBeenCalledWith(2, { philia: 1 });
+});
+
+it('#596 says why Commit defence waits before any number is chosen', () => {
+  render(<WolfBoardingDefencePanelView view={pending} onChoose={vi.fn()} />);
+
+  expect(screen.getByRole('button', { name: /commit defence/i }))
+    .toHaveAccessibleDescription(/choose a number of teams/i);
+});
+
+// #596 round 2 (596-A8): teams kept aboard a docked craft stay out of the fight, the Militia Leader's front line
+// included, and the crew reads that before choosing.
+it('#596 says teams kept aboard a docked craft stay out of the fight, and where front-line losses fall', () => {
+  render(<WolfBoardingDefencePanelView onChoose={vi.fn()} view={{ ...pending, availableSecurityTeams: 4,
+    dockedCraftSecurityTeams: [{ shuttleId: 'philia', securityTeams: 3 }] }} />);
+
+  expect(screen.getByText(/teams kept aboard a docked craft stay out of the fight\. losses at the rosal militia leader’s front line fall on the aegis’s own teams first, then on the craft teams committed\./i))
+    .toBeInTheDocument();
+});
+
+// #596 round 2 (review N1): only the ship's own teams are offered while the craft records cannot be read.
+it('#596 tells the crew why no docked craft teams are offered while the craft records cannot be read', () => {
+  render(<WolfBoardingDefencePanelView onChoose={vi.fn()} view={{ ...pending, availableSecurityTeams: 4,
+    craftSecurityTeamsUnavailable: true }} />);
+
+  expect(screen.getByText(/the craft records cannot be read right now, so only the aegis’s own security teams are offered\./i))
+    .toBeInTheDocument();
+});

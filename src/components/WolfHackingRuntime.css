@@ -109,3 +109,21 @@
     margin-block: 0.25rem;
   }
 }
+
+/* While the queue is still being checked there is nothing to act on. The
+   status is still announced (the alert region is a polite live region), but
+   it takes no room on the screen, so it never covers the console beneath it,
+   such as the facilitator's DRADIS effects on a phone with 200% text. Pending
+   alerts and the error notice keep their place (ticket 681). */
+.wolf-hacking-alert.wolf-hacking-alert--checking {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  border: 0;
+  box-shadow: none;
+  white-space: nowrap;
+}

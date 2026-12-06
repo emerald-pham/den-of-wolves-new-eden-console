@@ -94,7 +94,10 @@ import { createBoaChoiceStore } from './boaChoiceStore';
 import { createAwayMissionLifecycleCallables } from './awayMissionLifecycleCallable';
 import { deriveAwayMissionParticipantCraftSnapshots } from './awayMissionCraftSnapshot';
 import { createPermissionedDismantlingCallables } from './permissionedDismantlingCallable';
-import { createBoardingSecurityTeamCallable } from './boardingSecurityTeamCallable';
+import { boardingSecurityTeamAuthorityForSession, createBoardingSecurityTeamCallable } from './boardingSecurityTeamCallable';
+import {
+  BOARDING_SUPPORT_CRAFT_NAMES, boardingDieHolders, boardingHolderLines, boardingTeamLossesByHolder,
+} from './boardingDefenceHolders';
 import { createVoyage33MovementCallables } from './voyage33MovementCallable';
 import {
   followVoyage33HostMovement,
@@ -30332,6 +30335,18 @@ function recordWolfAttackHold(
   });
 }
 
+/** #596 review M2: the message of a boarding hold whose stored choices do not read as one defence. */
+const WOLF_BOARDING_CHOICES_UNREADABLE =
+  'The committed boarding choices cannot be read as one defence, so boarding cannot continue.';
+/** #596 review M2: the facilitator's remedy for a boarding hold on a record. */
+const WOLF_BOARDING_RECORD_REMEDY = 'Correct the record named above, then use Re-check attack. If it cannot be ' +
+  'corrected, settle this boarding at the table from the boarding dice.';
+
+/** A boarding hold's error, with a plain message when the refusal carried none. */
+function wolfBoardingHoldError(error: unknown): Error {
+  return error instanceof Error && error.message ? error : new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
+}
+
 /** #624: the visible hold, cause and remedy for a boarding read that failed on a record. */
 function recordBoardingRecordHold(tx: Transaction, sessionId: string, state: DocumentSnapshot, error: unknown): void {
   const custodyCraftId = isRecord(error) && typeof error.custodyCraftId === 'string' ? error.custodyCraftId : undefined;
@@ -30554,10 +30569,20 @@ async function reconcileWolfAttackBoardingSteps(
       // committed as a crew commit would be: out of the ship's inventory, into the locked defence.
       const defaultRequestId = `wolf-boarding-defence-crew-lapsed-${stage.target}-${currentTurn}`;
       const committedAt = new Date().toISOString();
+      // #596 (596-A7): every eligible team defends, so the teams of craft docked at the ship do too. The
+      // manifest is read here, before this run's first write.
+      const offeredCraft = wolfBoardingDockedCraftTeams(session, await tx.get(wolfBoardingManifestRef(sessionId)),
+        stage.target);
+      const craftTeams = Object.fromEntries(offeredCraft.map((craft) => [craft.shuttleId, craft.securityTeams]));
+      const defendingTeams = availableSecurityTeams + offeredCraft.reduce((total, craft) => total + craft.securityTeams, 0);
+      const holderSplit = offeredCraft.length > 0 ? { shipSecurityTeams: availableSecurityTeams,
+        shipAvailableBefore: availableSecurityTeams, craftSecurityTeams: craftTeams, craftAvailableBefore: craftTeams } : {};
       deferred.lapseResults.push(wolfBoardingLapseResult({ kind: 'defence', targetShipId: stage.target,
-        securityTeams: availableSecurityTeams }, boardingSnapshot.battleSheetOperator, committedAt));
+        securityTeams: defendingTeams }, boardingSnapshot.battleSheetOperator, committedAt));
       tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
-        [`shipResources.${stage.target}.securityTeams`]: 0, updatedAt: FieldValue.serverTimestamp() }));
+        [`shipResources.${stage.target}.securityTeams`]: 0,
+        ...Object.fromEntries(offeredCraft.map((craft) => [`shuttleCargo.${craft.shuttleId}.securityTeams`, 0])),
+        updatedAt: FieldValue.serverTimestamp() }));
       tx.update(stateRef, {
         revision: nextRevision,
         boardingDefenceChoices: {
@@ -30565,8 +30590,8 @@ async function reconcileWolfAttackBoardingSteps(
           [stage.target]: {
             type: 'wolf-boarding-defence-choice', status: 'defaulted', reason: 'crew-lapsed',
             targetShipId: stage.target, turn: currentTurn, revision: nextRevision, actorUid: 'server',
-            actorRoleId: 'server', requestId: defaultRequestId, securityTeams: availableSecurityTeams,
-            availableBefore: availableSecurityTeams, committedAt, lapsedUids: [...lapsedCrew],
+            actorRoleId: 'server', requestId: defaultRequestId, securityTeams: defendingTeams,
+            availableBefore: defendingTeams, ...holderSplit, committedAt, lapsedUids: [...lapsedCrew],
           },
         },
         updatedAt: FieldValue.serverTimestamp(),
@@ -30574,7 +30599,7 @@ async function reconcileWolfAttackBoardingSteps(
       tx.set(db.doc(`${stateRef.path}/audit/${defaultRequestId}`), {
         type: 'wolf-boarding-defence-defaulted', turn: currentTurn, revision: nextRevision,
         actorUid: 'server', requestId: defaultRequestId, targetShipId: stage.target, reason: 'crew-lapsed',
-        securityTeams: availableSecurityTeams, availableBefore: availableSecurityTeams, availableAfter: 0,
+        securityTeams: defendingTeams, availableBefore: defendingTeams, availableAfter: 0, ...holderSplit,
         lapsedUids: [...lapsedCrew], deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
       });
       return;
@@ -30606,16 +30631,21 @@ async function reconcileWolfAttackBoardingSteps(
   const commanderTarget = isRecord(commanderChoice) && typeof commanderChoice.targetShipId === 'string'
     ? commanderChoice.targetShipId as WolfFleetTargetId : null;
   if (stage.kind === 'lock-rolls') {
-    const choicesToLock = wolfBoardingResolutionChoices(
-      session, state, inputs, supportCraft, protocol.attackedTargets,
-      protocol.militiaUidByTarget, commanderTarget, false,
-    );
-    if (!choicesToLock) return;
     let locked: readonly WolfBoardingDefence[];
     try {
+      const choicesToLock = wolfBoardingResolutionChoices(
+        session, state, inputs, supportCraft, protocol.attackedTargets,
+        protocol.militiaUidByTarget, commanderTarget, false,
+      );
+      if (!choicesToLock) throw new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
       locked = lockWolfBoardingDefenceRolls(roster, choicesToLock,
         (upperBound) => randomInt(0, upperBound));
-    } catch { return; }
+    } catch (error) {
+      // #596 review M2: a boarding that cannot lock its dice shows the facilitator why.
+      recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
+        remedy: WOLF_BOARDING_RECORD_REMEDY });
+      return;
+    }
     const nextRevision = currentRevision + 1;
     tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
       revision: nextRevision, boardingLockedDefence: locked,
@@ -30632,17 +30662,24 @@ async function reconcileWolfAttackBoardingSteps(
   // A held draw keeps the boarding defence it was made with (b2fix5 R2), so a
   // custody remedy (a new support-craft holder) never changes it.
   const heldBoardingDefence = heldWolfBoardingDefence(state);
-  const boardingDefence = heldBoardingDefence ?? wolfBoardingResolutionChoices(
-    session, state, inputs, supportCraft, protocol.attackedTargets,
-    protocol.militiaUidByTarget, commanderTarget, true,
-  );
-  if (!boardingDefence) return;
+  let boardingDefence: readonly WolfBoardingDefence[];
   let boardingResolution: ReturnType<typeof resolveWolfBoarding>;
   try {
+    const choices = heldBoardingDefence ?? wolfBoardingResolutionChoices(
+      session, state, inputs, supportCraft, protocol.attackedTargets,
+      protocol.militiaUidByTarget, commanderTarget, true,
+    );
+    if (!choices) throw new Error(WOLF_BOARDING_CHOICES_UNREADABLE);
+    boardingDefence = choices;
     boardingResolution = resolveWolfBoarding(roster, boardingDefence, () => {
       throw new Error('A boarding result requested a random draw outside its committed dice receipts.');
     });
-  } catch { return; }
+  } catch (error) {
+    // #596 review M2: a boarding that cannot be resolved from its locked dice shows the facilitator why.
+    recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
+      remedy: WOLF_BOARDING_RECORD_REMEDY });
+    return;
+  }
   if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
       boardingResolution.every(({ survivingBoardingParties }) => survivingBoardingParties === 0) &&
       state.get('boardingCommanderRulingRequiredTarget') === undefined) {
@@ -30800,6 +30837,18 @@ async function reconcileWolfAttackBoardingSteps(
   const currentUnrestByShip = shipUnrest(session.get('shipUnrest'));
   const currentResources = session.get('shipResources');
   const boardingByTarget = new Map(receipt.boarding.map((entry) => [entry.target, entry]));
+  const nextCraftTeams: Record<string, number> = {};
+  const boardingTeamHolders: Record<string, { dice: string[]; losses: Record<string, number> }> = {};
+  const holderLines: Array<Readonly<{ target: string; holder: string; lost: number; effect: string }>> = [];
+  // #596 review M1 and M2: a boarding whose losses cannot be taken from the current ledgers shows the
+  // facilitator why, keeping the damage already drawn, instead of returning silently.
+  const drawnReceipt = receipt;
+  const holdLedgers = (error: unknown, remedy: string) => recordWolfAttackHold(tx, sessionId, state, {
+    step: 'boarding', error, remedy,
+    ...(heldFinalization ? {} : {
+      keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt: drawnReceipt } },
+    }),
+  });
   for (const target of targetRing) {
     const boardChoice = choices[target];
     if (isRecord(boardChoice)) {
@@ -30808,9 +30857,63 @@ async function reconcileWolfAttackBoardingSteps(
       const available = inventory?.securityTeams;
       const boarding = boardingByTarget.get(target);
       const casualties = boarding?.securityCasualties ?? 0;
-      if (!Number.isSafeInteger(available) || (available as number) < 0 ||
-          (available as number) + (boardChoice.securityTeams as number) < casualties) return;
-      nextResources[target] = (available as number) + (boardChoice.securityTeams as number) - casualties;
+      const shipName = wolfBoardingShipName(target);
+      if (!Number.isSafeInteger(available) || (available as number) < 0) {
+        holdLedgers(new Error(`The current ${shipName} Security Teams record cannot be read, so boarding cannot ` +
+          'finish.'), WOLF_BOARDING_RECORD_REMEDY);
+        return;
+      }
+      // The teams this defence can lose: the ship's own, whether committed or kept aboard, and the committed
+      // craft teams (596-A8). Only a ship ledger lowered after the commit can leave fewer than the receipt's losses.
+      const split = wolfBoardingHolderSplit(boardChoice);
+      if (split === null) {
+        holdLedgers(new Error(`The ${shipName} boarding defence record does not add up, so boarding cannot finish.`),
+          WOLF_BOARDING_RECORD_REMEDY);
+        return;
+      }
+      const shipShortfall = casualties - (available as number) - (boardChoice.securityTeams as number);
+      if (shipShortfall > 0) {
+        holdLedgers(new Error(`The boarding costs the ${shipName} ${casualties} Security Teams, but only ` +
+          `${(available as number) + (boardChoice.securityTeams as number)} remain to lose, because its own teams ` +
+          'were lowered after the crew committed its defence.'),
+        `Add at least ${shipShortfall} Security Team${shipShortfall === 1 ? '' : 's'} back to the ${shipName} with ` +
+          'the facilitator resource controls, then use Re-check attack. The dice already drawn are kept.');
+        return;
+      }
+      if (split === undefined) {
+        nextResources[target] = (available as number) + (boardChoice.securityTeams as number) - casualties;
+        continue;
+      }
+      // #596 (596-A6, 596-A8): each holder gets its survivors back and loses its own; a craft's kept-back teams
+      // are never at risk.
+      let losses: Readonly<Record<string, number>>;
+      const craftLedgers: Record<string, number> = {};
+      try {
+        const craftIds = Object.keys(split.craftSecurityTeams).sort();
+        for (const shuttleId of craftIds) craftLedgers[shuttleId] = wolfBoardingCraftSecurityTeams(session, shuttleId);
+        losses = boardingTeamLossesByHolder({
+          holders: [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: available as number },
+            ...craftIds.map((shuttleId) => ({ holder: shuttleId, committed: split.craftSecurityTeams[shuttleId]!,
+              heldBack: 0 }))],
+          rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0, securityCasualties: casualties,
+        });
+      } catch (error) {
+        holdLedgers(wolfBoardingHoldError(error), WOLF_BOARDING_RECORD_REMEDY);
+        return;
+      }
+      nextResources[target] = (available as number) + split.shipSecurityTeams - losses.ship!;
+      for (const [shuttleId, committed] of Object.entries(split.craftSecurityTeams)) {
+        nextCraftTeams[shuttleId] = craftLedgers[shuttleId]! + committed - losses[shuttleId]!;
+      }
+      // #596 round 2 (review S4a): with craft teams in the defence, the table reads each holder's dice and losses.
+      if (Object.keys(split.craftSecurityTeams).length > 0) {
+        const holders = [{ holder: 'ship', committed: split.shipSecurityTeams, heldBack: available as number },
+          ...Object.keys(split.craftSecurityTeams).sort().map((shuttleId) => ({ holder: shuttleId,
+            committed: split.craftSecurityTeams[shuttleId]!, heldBack: 0 }))];
+        const dice = { holders, rolls: boarding?.rolls ?? [], frontLineDice: boarding?.frontLineDice ?? 0 };
+        boardingTeamHolders[target] = { dice: [...boardingDieHolders(dice)], losses: { ...losses } };
+        holderLines.push(...boardingHolderLines({ ...dice, shipId: target, losses }).map((line) => ({ target, ...line })));
+      }
     }
   }
   for (const result of receipt.fleetDamage) {
@@ -30966,6 +31069,17 @@ async function reconcileWolfAttackBoardingSteps(
       }, serverTime: committedAt,
     });
   }
+  for (const line of holderLines) {
+    memberResults.push({
+      status: 'committed', range: 'boarding', sourceId: `boarding-holder-${line.holder === 'ship' ? line.target : line.holder}`,
+      targetId: line.target, bearing: null,
+      contactReference: line.holder === 'front-line' ? 'Rosal Militia Leader'
+        : `${line.holder === 'ship' ? wolfBoardingShipName(line.target)
+          : BOARDING_SUPPORT_CRAFT_NAMES[line.holder] ?? line.holder} Security Teams`,
+      effect: line.effect, outcome: line.holder === 'front-line' ? {} : { securityCasualties: line.lost },
+      serverTime: committedAt,
+    });
+  }
   for (const result of receipt.fleetDamage) {
     const beforePopulation = isRecord(survivors)
       ? populationForShip(result.target, survivors as Record<string, number>) ?? result.population : result.population;
@@ -31015,6 +31129,7 @@ async function reconcileWolfAttackBoardingSteps(
     finalizationRevision: nextRevision, postFinalizationRevision: 0,
     airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
     calculationReceipt: receipt, memberResults, resolvedAt: committedAt,
+    ...(Object.keys(boardingTeamHolders).length > 0 ? { boardingTeamHolders } : {}),
     finalizationRequestId: `wolf-final-${attackId}`,
     updatedAt: FieldValue.serverTimestamp(),
   };
@@ -31119,6 +31234,9 @@ async function reconcileWolfAttackBoardingSteps(
   }
   for (const [target, securityTeams] of Object.entries(nextResources)) {
     sessionPatch[`shipResources.${target}.securityTeams`] = securityTeams;
+  }
+  for (const [shuttleId, securityTeams] of Object.entries(nextCraftTeams)) {
+    sessionPatch[`shuttleCargo.${shuttleId}.securityTeams`] = securityTeams;
   }
   if (shuttleTransitions.length > 0) {
     sessionPatch.shuttleDockings = shuttleDockings;
@@ -31243,6 +31361,7 @@ async function reconcileWolfAttackBoardingSteps(
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-finalized-${turn}`), {
     type: 'wolf-attack-finalization', turn, revision: nextRevision, actorUid: 'server',
     attackId, requestId: `wolf-final-${attackId}`, receipt,
+    ...(Object.keys(boardingTeamHolders).length > 0 ? { boardingTeamHolders } : {}),
     attackNumber,
     survivingWolfShips: receipt.survivingWolfShips,
     ...(pStationSequence ? { pStationSequence } : {}),
@@ -36867,6 +36986,10 @@ type WolfBoardingDefenceChoiceView = Readonly<{
   availableSecurityTeams: number;
   choiceStatus: 'pending' | 'committed';
   chosenSecurityTeams?: number;
+  /** #596: craft docked at this ship that carry Security Teams, each beside the ship's own; absent when none. */
+  dockedCraftSecurityTeams?: readonly Readonly<{ shuttleId: string; securityTeams: number }>[];
+  /** #596 review N1: the craft records cannot be read, so only the ship's own teams are offered; absent otherwise. */
+  craftSecurityTeamsUnavailable?: true;
   deadlineAt: string;
 }>;
 
@@ -36880,6 +37003,8 @@ type WolfBoardingDefenceChoiceResult = Readonly<{
   revision: number;
   targetShipId: WolfFleetTargetId;
   securityTeams: number;
+  /** #596: teams committed from each docked craft; absent when the crew took none. */
+  craftSecurityTeams?: Readonly<Record<string, number>>;
   currentStep: 'boarding';
 }>;
 
@@ -37051,9 +37176,11 @@ function wolfBoardingResolutionChoices(
         (choice.securityTeams as number) < 0) return undefined;
     const selectedTeams = choice.securityTeams as number;
     const storedAvailable = choice.availableBefore;
-    if (!Number.isSafeInteger(storedAvailable) || (storedAvailable as number) < selectedTeams ||
-        wolfBoardingSecurityTeams(session, target) + selectedTeams !== storedAvailable) return undefined;
-    const availableSecurityTeams = storedAvailable as number;
+    if (!Number.isSafeInteger(storedAvailable) || (storedAvailable as number) < selectedTeams) return undefined;
+    requireWolfBoardingChoiceLedgers(session, target, choice);
+    // #596 (596-A8): the Militia Leader's count, which also caps the teams this defence can lose.
+    const availableSecurityTeams = wolfBoardingMilitiaTeams(choice);
+    if (availableSecurityTeams === undefined || availableSecurityTeams < selectedTeams) return undefined;
     const militiaChoice = militia[target];
     const lockedChoice = locked.find((entry) => entry.target === target);
     let militiaDoubleTeams = false;
@@ -37377,6 +37504,147 @@ function wolfBoardingSecurityTeams(session: DocumentSnapshot, targetShipId: stri
   return teams as number;
 }
 
+/** The starting craft manifest the security-team authority reads (#596). */
+function wolfBoardingManifestRef(sessionId: string): DocumentReference {
+  return db.doc(`sessions/${sessionId}/craftOwnership/manifest`);
+}
+
+/** The Security Teams aboard one craft, from its cargo ledger; absent cargo holds none. */
+function wolfBoardingCraftSecurityTeams(session: DocumentSnapshot, shuttleId: string): number {
+  const cargo = session.get('shuttleCargo');
+  if (cargo !== undefined && !isRecord(cargo)) {
+    throw commandError('failed-precondition', 'The shuttle Security Teams inventory is unavailable.', 'conflict');
+  }
+  const inventory = isRecord(cargo) ? cargo[shuttleId] : undefined;
+  if (inventory !== undefined && !isRecord(inventory)) {
+    throw commandError('failed-precondition', 'The shuttle Security Teams inventory is unavailable.', 'conflict');
+  }
+  const teams = isRecord(inventory) ? inventory.securityTeams ?? 0 : 0;
+  if (!Number.isSafeInteger(teams) || (teams as number) < 0) {
+    throw commandError('failed-precondition', 'The shuttle Security Teams inventory is unavailable.', 'conflict');
+  }
+  return teams as number;
+}
+
+type WolfBoardingCraftTeams = readonly Readonly<{ shuttleId: string; securityTeams: number }>[];
+
+/**
+ * #596 (596-A4): the craft docked at the boarded ship that carry Security Teams, by craft id, read through
+ * the facilitator's own security-team authority so the crew's offer is the facilitator's count. A record that
+ * authority cannot read offers no craft teams (596-A7): the ship defends with its own, as before.
+ */
+function wolfBoardingDockedCraftTeams(
+  session: DocumentSnapshot,
+  manifest: DocumentSnapshot,
+  targetShipId: string,
+): WolfBoardingCraftTeams {
+  return wolfBoardingDockedCraftOffer(session, manifest, targetShipId).craft;
+}
+
+/**
+ * The docked craft offer, and whether the craft records could not be read while the raw ledgers show a craft
+ * docked at the ship carrying teams (#596 review N1), so the crew can be told why none is offered.
+ */
+function wolfBoardingDockedCraftOffer(
+  session: DocumentSnapshot,
+  manifest: DocumentSnapshot,
+  targetShipId: string,
+): Readonly<{ craft: WolfBoardingCraftTeams; unreadable: boolean }> {
+  const data = manifest.exists ? manifest.data() : undefined;
+  let authority: ReturnType<typeof boardingSecurityTeamAuthorityForSession> | undefined;
+  try {
+    if (isRecord(data)) authority = boardingSecurityTeamAuthorityForSession(session, data);
+  } catch {
+    authority = undefined;
+  }
+  if (!authority) return { craft: [], unreadable: wolfBoardingRawDockedCraftMayCarryTeams(session, targetShipId) };
+  const read = authority;
+  return { unreadable: false, craft: Object.keys(read.shuttleHostShipIds).sort()
+    .filter((shuttleId) => read.shuttleHostShipIds[shuttleId] === targetShipId &&
+      (read.shuttleSecurityTeams[shuttleId] ?? 0) > 0)
+    .map((shuttleId) => ({ shuttleId, securityTeams: read.shuttleSecurityTeams[shuttleId]! })) };
+}
+
+/** By the raw docking and cargo ledgers alone, a craft docked at the ship may carry Security Teams. */
+function wolfBoardingRawDockedCraftMayCarryTeams(session: DocumentSnapshot, targetShipId: string): boolean {
+  const cargo = session.get('shuttleCargo');
+  if (cargo === undefined) return false;
+  if (!isRecord(cargo)) return true;
+  const dockings = session.get('shuttleDockings');
+  const docked = Array.isArray(dockings) ? new Set(dockings.flatMap((docking) =>
+    isRecord(docking) && docking.shipId === targetShipId ? [docking.shuttleId] : [])) : undefined;
+  return Object.entries(cargo).some(([shuttleId, inventory]) => (docked === undefined || docked.has(shuttleId)) &&
+    (!isRecord(inventory) || inventory.securityTeams !== undefined && inventory.securityTeams !== 0));
+}
+
+/** A committed defence's split between the ship's own teams and each docked craft (#596). */
+type WolfBoardingHolderSplit = Readonly<{
+  shipSecurityTeams: number;
+  shipAvailableBefore: number;
+  craftSecurityTeams: Readonly<Record<string, number>>;
+  craftAvailableBefore: Readonly<Record<string, number>>;
+}>;
+
+/**
+ * The holder split of a stored defence choice: `undefined` for a choice with only the ship's own teams
+ * (every choice before #596), `null` for a malformed split.
+ */
+function wolfBoardingHolderSplit(choice: Record<string, unknown>): WolfBoardingHolderSplit | null | undefined {
+  if (choice.shipAvailableBefore === undefined && choice.shipSecurityTeams === undefined &&
+      choice.craftSecurityTeams === undefined && choice.craftAvailableBefore === undefined) return undefined;
+  const whole = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  const counts = (value: unknown): value is Record<string, number> => isRecord(value) &&
+    Object.values(value).every(whole);
+  const { shipSecurityTeams, shipAvailableBefore, craftSecurityTeams, craftAvailableBefore } = choice;
+  if (!whole(shipSecurityTeams) || !whole(shipAvailableBefore) || shipSecurityTeams > shipAvailableBefore ||
+      !counts(craftSecurityTeams) || !counts(craftAvailableBefore) ||
+      Object.entries(craftSecurityTeams).some(([shuttleId, teams]) =>
+        !whole(craftAvailableBefore[shuttleId]) || teams < 1 || teams > craftAvailableBefore[shuttleId]!)) return null;
+  const sum = (values: Record<string, number>) => Object.values(values).reduce((total, teams) => total + teams, 0);
+  if (choice.securityTeams !== shipSecurityTeams + sum(craftSecurityTeams) ||
+      choice.availableBefore !== shipAvailableBefore + sum(craftAvailableBefore)) return null;
+  return { shipSecurityTeams, shipAvailableBefore, craftSecurityTeams, craftAvailableBefore };
+}
+
+/**
+ * #596 review M2: the ledgers a committed defence returns its survivors to still read as whole numbers. The
+ * committed teams left their ledgers at the commit, so a ledger may change during the attack (a storage step, a
+ * supply sabotage, a facilitator's adjustment) without touching them; a craft that committed nothing is not
+ * read. Throws with the record that cannot be read.
+ */
+function requireWolfBoardingChoiceLedgers(
+  session: DocumentSnapshot,
+  target: string,
+  choice: Record<string, unknown>,
+): void {
+  const split = wolfBoardingHolderSplit(choice);
+  if (split === null) {
+    throw new Error(`The ${wolfBoardingShipName(target)} boarding defence record does not add up, so boarding ` +
+      'cannot continue.');
+  }
+  wolfBoardingSecurityTeams(session, target);
+  if (split) for (const shuttleId of Object.keys(split.craftSecurityTeams)) wolfBoardingCraftSecurityTeams(session, shuttleId);
+}
+
+/**
+ * #596 (596-A8): the Security Teams the Rosal Militia Leader's dice count: the boarded ship's own teams, as
+ * before #596, and the docked craft teams the crew committed. Teams kept aboard a docked craft stay out of the
+ * fight, so they neither decide whether the ship's teams are outnumbered nor face a front-line die. Undefined
+ * for a record that does not add up.
+ */
+function wolfBoardingMilitiaTeams(choice: Record<string, unknown>): number | undefined {
+  const split = wolfBoardingHolderSplit(choice);
+  if (split === null) return undefined;
+  if (split === undefined) {
+    return Number.isSafeInteger(choice.availableBefore) ? choice.availableBefore as number : undefined;
+  }
+  return split.shipAvailableBefore + Object.values(split.craftSecurityTeams).reduce((total, teams) => total + teams, 0);
+}
+
+function wolfBoardingShipName(shipId: string): string {
+  return (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
+}
+
 function requireWolfBoardingPlayerBerth(
   player: DocumentSnapshot,
   uid: string,
@@ -37400,8 +37668,11 @@ function isWolfBoardingDefenceChoiceResult(value: unknown): value is WolfBoardin
   if (!isRecord(value)) return false;
   const allowed = new Set([
     'status', 'type', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'targetShipId', 'securityTeams', 'currentStep',
+    'craftSecurityTeams',
   ]);
   return Object.keys(value).every((key) => allowed.has(key)) && value.status === 'committed' &&
+    (value.craftSecurityTeams === undefined || isRecord(value.craftSecurityTeams) &&
+      Object.values(value.craftSecurityTeams).every((teams) => Number.isSafeInteger(teams) && (teams as number) > 0)) &&
     value.type === 'wolf-boarding-defence-choice' && typeof value.sessionId === 'string' &&
     isCanonicalRequestId(value.requestId) && typeof value.attackId === 'string' && value.attackId.length > 0 &&
     Number.isSafeInteger(value.turn) &&
@@ -37425,8 +37696,9 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
   const playersRef = db.collection(`sessions/${sessionId}/players`);
   const groupsRef = db.collection(`sessions/${sessionId}/fleetGroups`);
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, state, players, groups] = await Promise.all([
+    const [session, player, state, players, groups, manifest] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef),
+      tx.get(wolfBoardingManifestRef(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
@@ -37465,12 +37737,18 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
       choiceStatus = 'committed';
       chosenSecurityTeams = existing.securityTeams as number;
     }
+    // #596: an open choice offers each docked craft's teams beside the ship's own.
+    const offer = existing === undefined
+      ? wolfBoardingDockedCraftOffer(session, manifest, berth.targetShipId) : { craft: [], unreadable: false };
+    const dockedCraftSecurityTeams = offer.craft;
     const view: WolfBoardingDefenceChoiceView = {
       type: 'wolf-boarding-defence-choice-view', sessionId, turn: inputs.turn, revision: inputs.revision,
       targetShipId: berth.targetShipId, boardingParties,
       availableSecurityTeams: isRecord(existing) && Number.isSafeInteger(existing.availableBefore)
         ? existing.availableBefore as number : wolfBoardingSecurityTeams(session, berth.targetShipId),
       choiceStatus, ...(chosenSecurityTeams === undefined ? {} : { chosenSecurityTeams }),
+      ...(dockedCraftSecurityTeams.length > 0 ? { dockedCraftSecurityTeams } : {}),
+      ...(offer.unreadable ? { craftSecurityTeamsUnavailable: true as const } : {}),
       deadlineAt: inputs.deadlineAt,
     };
     return view;
@@ -37480,16 +37758,27 @@ export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(asyn
 /** Reserve the target ship crew's explicit 0..available Security Teams choice. */
 export const commitWolfBoardingDefenceChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
-  targetShipId?: unknown; securityTeams?: unknown;
+  targetShipId?: unknown; securityTeams?: unknown; craftSecurityTeams?: unknown;
 }>(async (request) => {
   const uid = commandCallerUid(request.auth);
   const raw = request.data;
-  const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'targetShipId', 'securityTeams']);
+  const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'targetShipId', 'securityTeams',
+    'craftSecurityTeams']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
       !(EXPANDED_WOLF_TARGET_RING as readonly unknown[]).includes(raw.targetShipId) ||
       !Number.isSafeInteger(raw.securityTeams) || (raw.securityTeams as number) < 0) {
     throw new HttpsError('invalid-argument', 'A target ship and non-negative Security Teams choice are required.');
   }
+  // #596: teams from each craft docked at the ship, by craft id; a zero takes nothing from that craft.
+  const rawCraft = raw.craftSecurityTeams ?? {};
+  if (!isRecord(rawCraft) || Object.keys(rawCraft).length > 16 ||
+      Object.entries(rawCraft).some(([shuttleId, teams]) => !/^[a-z0-9-]{1,64}$/.test(shuttleId) ||
+        !Number.isSafeInteger(teams) || (teams as number) < 0)) {
+    throw new HttpsError('invalid-argument', 'Each docked craft needs a whole, non-negative number of Security Teams.');
+  }
+  const craftSecurityTeams: Record<string, number> = Object.fromEntries(Object.keys(rawCraft).sort()
+    .filter((shuttleId) => (rawCraft[shuttleId] as number) > 0).map((shuttleId) => [shuttleId, rawCraft[shuttleId] as number]));
+  const craftChosen = Object.keys(craftSecurityTeams).length > 0;
   const sessionId = requireSessionRequest(raw).sessionId;
   const requestId = isCanonicalRequestId(raw.requestId) ? raw.requestId : null;
   if (!requestId || !Number.isSafeInteger(raw.expectedTurn) || !Number.isSafeInteger(raw.expectedRevision)) {
@@ -37506,12 +37795,16 @@ export const commitWolfBoardingDefenceChoice = onCall<{
   const fingerprint: CommandFingerprint = {
     action: 'commit-wolf-boarding-defence-choice', sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: raw.expectedRevision as number,
-    payload: { expectedTurn: raw.expectedTurn as number, targetShipId, securityTeams },
+    payload: { expectedTurn: raw.expectedTurn as number, targetShipId, securityTeams,
+      // Sorted "craft:teams" pairs, so a replay must name the same teams from the same craft.
+      ...(craftChosen ? { craftSecurityTeams: Object.entries(craftSecurityTeams)
+        .map(([shuttleId, teams]) => `${shuttleId}:${teams}`) } : {}) },
   };
   const committedAt = new Date().toISOString();
   return db.runTransaction(async (tx: Transaction): Promise<WolfBoardingDefenceChoiceResult> => {
-    const [session, player, state, players, groups] = await Promise.all([
+    const [session, player, state, players, groups, manifest] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef),
+      tx.get(wolfBoardingManifestRef(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // #628: the AEGIS reroll belongs to whoever operates the Battle Sheet now.
@@ -37575,14 +37868,40 @@ export const commitWolfBoardingDefenceChoice = onCall<{
         if (securityTeams > availableSecurityTeams) {
           throw commandError('failed-precondition', 'The chosen Security Teams exceed the current ship inventory.', 'conflict');
         }
+        // #596 (596-A4): only craft docked at this ship, in the facilitator's count, can add teams.
+        const offer = wolfBoardingDockedCraftOffer(session, manifest, targetShipId);
+        const offeredCraft = offer.craft;
+        if (offer.unreadable && Object.keys(craftSecurityTeams).length > 0) {
+          throw commandError('failed-precondition', 'The craft records cannot be read right now, so only this ' +
+            'ship\'s own Security Teams can defend it.', 'conflict');
+        }
+        for (const [shuttleId, teams] of Object.entries(craftSecurityTeams)) {
+          const offered = offeredCraft.find((craft) => craft.shuttleId === shuttleId);
+          if (!offered) {
+            throw commandError('failed-precondition',
+              'That craft is not docked at your ship, so its Security Teams cannot defend it.', 'conflict');
+          }
+          if (teams > offered.securityTeams) {
+            throw commandError('failed-precondition', 'The chosen Security Teams exceed what that craft carries.', 'conflict');
+          }
+        }
+        const craftTotal = Object.values(craftSecurityTeams).reduce((total, teams) => total + teams, 0);
+        const craftAvailable = offeredCraft.reduce((total, craft) => total + craft.securityTeams, 0);
+        const holderSplit = offeredCraft.length > 0 ? {
+          shipSecurityTeams: securityTeams, shipAvailableBefore: availableSecurityTeams, craftSecurityTeams,
+          craftAvailableBefore: Object.fromEntries(offeredCraft.map((craft) => [craft.shuttleId, craft.securityTeams])),
+        } : {};
         const nextRevision = inputs.revision + 1;
         const result: WolfBoardingDefenceChoiceResult = {
           status: 'committed', type: 'wolf-boarding-defence-choice', sessionId, requestId,
           attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
-          targetShipId, securityTeams, currentStep: 'boarding',
+          targetShipId, securityTeams, ...(craftChosen ? { craftSecurityTeams } : {}), currentStep: 'boarding',
         };
         writes.update(sessionRef, withVesselStateRevisions(session, {
           [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
+          ...Object.fromEntries(Object.entries(craftSecurityTeams).map(([shuttleId, teams]) => [
+            `shuttleCargo.${shuttleId}.securityTeams`, offeredCraft.find((craft) => craft.shuttleId === shuttleId)!
+              .securityTeams - teams])),
           updatedAt: FieldValue.serverTimestamp() }));
         writes.update(stateRef, {
           revision: nextRevision,
@@ -37591,16 +37910,18 @@ export const commitWolfBoardingDefenceChoice = onCall<{
             [targetShipId]: {
               type: 'wolf-boarding-defence-choice', turn: inputs.turn, revision: nextRevision,
               actorUid: uid, actorRoleId: player.get('activeConsoleRoleId') ?? player.get('assignedRoleId') ?? null,
-              requestId, securityTeams, availableBefore: availableSecurityTeams, committedAt,
+              requestId, securityTeams: securityTeams + craftTotal,
+              availableBefore: availableSecurityTeams + craftAvailable, ...holderSplit, committedAt,
             },
           },
           updatedAt: FieldValue.serverTimestamp(),
         });
         writes.set(auditRef, {
           type: 'wolf-boarding-defence-choice', targetShipId, turn: inputs.turn, revision: nextRevision,
-          actorUid: uid, requestId, securityTeams, availableBefore: availableSecurityTeams,
-          availableAfter: availableSecurityTeams - securityTeams, deadlineAt: inputs.deadlineAt,
-          createdAt: FieldValue.serverTimestamp(),
+          actorUid: uid, requestId, securityTeams: securityTeams + craftTotal,
+          availableBefore: availableSecurityTeams + craftAvailable,
+          availableAfter: availableSecurityTeams + craftAvailable - securityTeams - craftTotal, ...holderSplit,
+          deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
         });
         return { kind: 'commit', reply: result, writes: writes.writes };
       },
@@ -37775,8 +38096,8 @@ export const getWolfBoardingSpecialChoice = onCall<{
       if (!isRecord(defense) || !Number.isSafeInteger(defense.securityTeams)) {
         return noChoice('automatic-progress-pending');
       }
-      const availableSecurityTeams = isRecord(defense) && Number.isSafeInteger(defense.availableBefore)
-        ? defense.availableBefore as number : wolfBoardingSecurityTeams(session, stage.target);
+      // #596 (596-A8): the ship's own teams and the docked craft teams the crew committed.
+      const availableSecurityTeams = wolfBoardingMilitiaTeams(defense) ?? wolfBoardingSecurityTeams(session, stage.target);
       const boardingParties = snapshot.protocol.attackedTargets.find(({ target }) => target === stage.target)!.boardingParties;
       return { type: 'wolf-boarding-special-choice-view', sessionId, turn: snapshot.inputs.turn,
         revision: snapshot.inputs.revision, choice: { kind: 'militia', targetShipId: stage.target as WolfFleetTargetId,
@@ -38087,8 +38408,9 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             throw new HttpsError('permission-denied', 'The Militia Leader must be at the attacked ship.');
           }
           const defense = snapshot.inputs.choices[stage.target];
-          const available = isRecord(defense) && Number.isSafeInteger(defense.availableBefore)
-            ? defense.availableBefore as number : wolfBoardingSecurityTeams(session, stage.target);
+          // #596 (596-A8): the same count the Militia view offers.
+          const available = (isRecord(defense) ? wolfBoardingMilitiaTeams(defense) : undefined) ??
+            wolfBoardingSecurityTeams(session, stage.target);
           const parties = snapshot.protocol.attackedTargets.find(({ target }) => target === stage.target)!.boardingParties;
           if (choice.militiaDoubleTeams === true && parties <= available) {
             throw commandError('failed-precondition', 'Double dice are available only while parties outnumber Security Teams.', 'conflict');

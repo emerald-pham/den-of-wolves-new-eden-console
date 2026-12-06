@@ -360,3 +360,25 @@ it('keeps the exact retry of an uncertain Medical Aid choice open while a pursui
   await waitFor(() => expect(transport.calls).toHaveLength(2));
   expect(transport.calls[1]).toEqual(transport.calls[0]);
 });
+
+// #679 round 14 (review R13-N3): only an unknown outcome keeps the choice open during the pause.
+// After a confirmed refusal the server would refuse it again, so it closes with the pause line.
+it('closes Medical Aid after a confirmed refusal while a pursuit emergency holds the fleet (#679)', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/failed-precondition' });
+  });
+  renderPanel('doctor');
+  act(() => publish?.(member));
+  const panel = screen.getByRole('region', { name: 'Doctor Medical Aid' });
+  fireEvent.click(within(panel).getByRole('checkbox', { name: /AEGIS/ }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Record Medical Aid' }));
+  await within(panel).findByRole('alert');
+  await waitFor(() => expect(within(panel).getByRole('button', { name: 'Record Medical Aid' })).toBeEnabled());
+
+  pauseFleet();
+  const record = within(panel).getByRole('button', { name: 'Record Medical Aid' });
+  expect(record).toBeDisabled();
+  expect(record).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  fireEvent.click(record);
+  expect(transport.calls).toHaveLength(1);
+});

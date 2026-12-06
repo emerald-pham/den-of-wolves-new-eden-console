@@ -443,3 +443,16 @@ describe('Wolf attack time left (#617)', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+// #596 round 2 (review S4a): every player reads which holder each boarding die and each lost team belongs to.
+it('#596 reads a boarding holder line as written, never its source id', () => {
+  const effect = 'F.S. Philia, docked at the AEGIS: 2 Security Teams defended, dice 1, 6; 1 lost';
+  render(<WolfAttackStatusView view={{ ...view, status: 'resolved', currentStep: 'resolved', range: null,
+    results: [{ range: 'boarding', sourceId: 'boarding-holder-philia', targetId: 'aegis', bearing: null,
+      contactReference: 'F.S. Philia Security Teams', effect, outcome: { securityCasualties: 1 },
+      serverTime: '2026-10-04T09:58:00.000Z' }] }} />);
+  const results = screen.getByRole('list', { name: 'Committed attack results' });
+  expect(results).toHaveTextContent(effect);
+  expect(results).not.toHaveTextContent('boarding-holder-philia');
+  expect(results).not.toHaveTextContent('Committed effect recorded');
+});
