@@ -1053,6 +1053,22 @@ it('still refuses a stored pointer whose tasks or task wording are not a valid r
     (store) => seedEarlierReleaseLabels(store, ''),
     (store) => seedEarlierReleaseLabels(store, 7),
     (store) => seedEarlierReleaseLabels(store, 'x'.repeat(501)),
+    (store) => seedEarlierReleaseLabels(store, '   '),
+    (store) => {
+      const pointer = store.records.get(paths().bobPointer)!;
+      const state = pointer.lifecyclePublicState as { opportunities: Fields[] };
+      store.records.set(paths().bobPointer, { ...pointer, lifecyclePublicState: {
+        ...state, opportunities: state.opportunities.map((opportunity, index) =>
+          index === 0 ? { ...opportunity, difficulty: 30 } : opportunity),
+      } });
+    },
+    (store) => {
+      const pointer = store.records.get(paths().bobPointer)!;
+      const state = pointer.lifecyclePublicState as { opportunities: Fields[] };
+      store.records.set(paths().bobPointer, { ...pointer, lifecyclePublicState: {
+        ...state, opportunities: [...state.opportunities, { id: 'A-9', label: 'An extra task.' }],
+      } });
+    },
     (store) => {
       const pointer = store.records.get(paths().bobPointer)!;
       const state = pointer.lifecyclePublicState as { opportunities: Fields[] };
