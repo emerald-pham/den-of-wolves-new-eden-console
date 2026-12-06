@@ -226,3 +226,10 @@ it('names the destroyed ship by its printed name', () => {
   renderRoute();
   expect(screen.getByText('Destroyed ship').nextElementSibling).toHaveTextContent(/^Refinery 124$/);
 });
+
+// #645 round 3 (found by the rendered check): the escape screen names the reader's role by its ship and
+// printed title, never its role id.
+it('names the reader\'s retained role by its ship and printed title', () => {
+  renderRoute();
+  expect(screen.getByText('Identity').nextElementSibling).toHaveTextContent(/^AEGIS Admiral$/);
+});
