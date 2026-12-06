@@ -27,7 +27,7 @@ export default defineShuttle({
     {
       name: 'Away missions',
       phase: 'Away mission',
-      effect: 'May join away missions. Add +3 to exploration and +1 to mining checks when contributing.',
+      effect: 'Can join away missions and gives exploration checks +3 and mining checks +1 when it contributes.',
     },
   ],
 });
