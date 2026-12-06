@@ -53,7 +53,7 @@ it('follows one group-bound mission and its automated GM log receipt', async () 
   const mission = screen.getByRole('region', { name: 'New-location mission start' });
   expect(mission).toHaveTextContent('Part of the fleet');
   expect(mission).toHaveTextContent('6798');
-  expect(mission).toHaveTextContent(/newly reached L location from starlight/i);
+  expect(mission).toHaveTextContent('Newly reached L location from I.C.S.S. Starlight.');
   await user.click(within(mission).getByRole('checkbox', { name: /Dione Engineer/i }));
   await user.click(within(mission).getByRole('checkbox', { name: /AEGIS Wing Commander/i }));
   await user.selectOptions(within(mission).getByLabelText(/mission leader/i), 'dione-engineer-player');
@@ -71,7 +71,7 @@ it('follows one group-bound mission and its automated GM log receipt', async () 
   for (const label of ['Source', 'Inputs', 'Available carriers', 'Modifiers', 'Outcome', 'State delta', 'Revision state', 'Replay state', 'Recovery']) {
     expect(log).toHaveTextContent(label);
   }
-  expect(log).toHaveTextContent('starlight');
+  expect(log).toHaveTextContent('I.C.S.S. Starlight');
 });
 
 it('keeps split locations, pursuit, communications, and taxi state separate', async () => {

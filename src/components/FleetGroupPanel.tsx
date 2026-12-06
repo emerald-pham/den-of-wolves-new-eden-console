@@ -79,8 +79,11 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
     set(items.includes(value) ? items.filter(item => item !== value) : [...items, value]);
 
   const hold = held ? { 'aria-disabled': true } as const : {};
+  // #645 F3: member copy names the part or the whole fleet (lexicon); only the facilitator reads "fleet group".
+  const noteAudience = partShipIds === undefined ? 'this fleet group'
+    : partShipIds === null ? 'the whole fleet' : partShipIds.length > 0 ? 'your part of the fleet' : 'the fleet';
   const command = (action: () => void) => held ? undefined : action;
-  return <section className="fleet-group-workspace" aria-label="Fleet group communication" aria-busy={held || undefined}>
+  return <section className="fleet-group-workspace" aria-label="Fleet communication" aria-busy={held || undefined}>
     <h2>{partShipIds === undefined ? `Fleet group // ${groupName}` : fleetPartHeading(partShipIds ?? undefined)}</h2>
     <p>Notes and announcements here stay with {partShipIds === undefined ? 'this fleet group'
       : partShipIds ? 'your part of the fleet' : 'the fleet'}. The cycle and phase clock is shared across the session.</p>
@@ -99,10 +102,10 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
     </section>
     <ul aria-label="Current group announcements">{notes.map(note => <li key={note.id}><p>{note.text}</p>
       <small>{note.actorUid === actorUid ? 'You' : 'Group participant'} // {new Date(note.sentAt).toLocaleTimeString()}</small></li>)}</ul>
-    <label>Note to your fleet group<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
+    <label>Note to {noteAudience}<textarea maxLength={240} value={draft} onChange={event => onDraft(event.target.value)} disabled={busy} /></label>
     <div className="fleet-group-workspace__actions">
-      <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send group note</button>
-      <button type="button" disabled={busy} {...hold} onClick={command(onRefresh)}>Refresh group notes</button>
+      <button type="button" disabled={busy || !draft.trim()} {...hold} onClick={command(onSend)}>Send note</button>
+      <button type="button" disabled={busy} {...hold} onClick={command(onRefresh)}>Refresh notes</button>
       {onConfirm && <button type="button" disabled={busy} {...hold} onClick={command(onConfirm)}>Confirm separated fleet groups</button>}
     </div>
     {canShare && onShare && <section className="fleet-group-workspace__tool" aria-label="Share scanned system">

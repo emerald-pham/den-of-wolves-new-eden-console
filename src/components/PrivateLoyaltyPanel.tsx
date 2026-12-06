@@ -15,21 +15,10 @@ import {
   subscribeIntelligenceInvestigation,
 } from '@/lib/firestore';
 import { intelligenceInvestigationAction } from '@/lib/intelligenceInvestigationService';
-
-const LOYALTY_LABELS: Readonly<Record<string, string>> = {
-  'fleet-loyalist': 'Fleet Loyalist',
-  'wolf-agent': 'Wolf Agent',
-  'universal-arbour': 'Universal Arbour',
-  'wolf-cult': 'Wolf Cult',
-  friend: 'Friend',
-  'intelligence-agent': 'Intelligence Agent',
-  arbour: 'Arbour',
-  cult: 'Cult',
-  android: 'Android',
-};
+import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
 
 function loyaltyLabel(loyalty: PrivateLoyalty): string {
-  return LOYALTY_LABELS[loyalty.kind] ?? loyalty.kind.replace(/[-_]/g, ' ');
+  return loyaltyKindLabel(loyalty.kind);
 }
 
 function isCurrentAndroidCard(

@@ -306,7 +306,7 @@ it('lets the Explorer join a mission from the chooser and keeps the committed re
   render(<ExplorerRoutes initial="/console" />);
 
   await user.click(screen.getByRole('link', { name: 'Open private brief' }));
-  const mission = await screen.findByRole('region', { name: 'Away mission // mission-1' });
+  const mission = await screen.findByRole('region', { name: 'Away mission // system D' });
   await user.selectOptions(within(mission).getByLabelText('Opportunity for A♥'), 'D-1');
   missionFeed.assign.mockImplementation(async () => {
     act(() => missionFeed.publish(missionReady(
@@ -320,7 +320,7 @@ it('lets the Explorer join a mission from the chooser and keeps the committed re
   });
   await user.click(within(mission).getByRole('button', { name: 'Submit mission assignments' }));
   expect(missionFeed.assign).toHaveBeenCalledWith([{ cardId: 'A♥', opportunityId: 'D-1' }]);
-  const settled = await screen.findByRole('region', { name: 'Away mission // mission-1' });
+  const settled = await screen.findByRole('region', { name: 'Away mission // system D' });
   await waitFor(() => expect(settled).toHaveTextContent(/success \/\/ total 13/i));
   expect(settled).toHaveTextContent(/reward \/\/ food 2/i);
 
@@ -332,7 +332,7 @@ it('lets the Explorer join a mission from the chooser and keeps the committed re
   // The private brief is refreshed from the server on resume, never restored from storage.
   act(() => useSessionStore.getState().setRoleBrief(explorerBrief));
   await user.click(screen.getByRole('link', { name: 'Open private brief' }));
-  const restored = await screen.findByRole('region', { name: 'Away mission // mission-1' });
+  const restored = await screen.findByRole('region', { name: 'Away mission // system D' });
   expect(restored).toHaveTextContent(/success \/\/ total 13/i);
   expect(missionFeed.assign).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole('link', { name: /return to station catalog/i }));

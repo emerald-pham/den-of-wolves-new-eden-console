@@ -55,7 +55,7 @@ it('shows normalised copy instead of the server text when a mission assignment i
   render(<CommandClientContext.Provider value={createCommandClient(transport)}>
     <AwayMissionLifecycleWorkspace sessionId="s1" actorUid="bob" actorRoleId="shepherd-scientist" />
   </CommandClientContext.Provider>);
-  const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+  const panel = screen.getByRole('region', { name: 'Away mission // system D' });
 
   await user.selectOptions(within(panel).getByLabelText('Opportunity for A♥'), 'D-1');
   await user.click(within(panel).getByRole('button', { name: 'Submit mission assignments' }));
@@ -79,7 +79,7 @@ it('shows the client copy, not the panel fallback, when the mission state change
   render(<CommandClientContext.Provider value={createCommandClient(transport)}>
     <AwayMissionLifecycleWorkspace sessionId="s1" actorUid="bob" actorRoleId="shepherd-scientist" />
   </CommandClientContext.Provider>);
-  const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+  const panel = screen.getByRole('region', { name: 'Away mission // system D' });
 
   await user.selectOptions(within(panel).getByLabelText('Opportunity for A♥'), 'D-1');
   await user.click(within(panel).getByRole('button', { name: 'Submit mission assignments' }));
