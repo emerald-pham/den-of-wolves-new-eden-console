@@ -4441,3 +4441,45 @@ it('closes a Blacksmith repair with the fleet pause reason while a pursuit emerg
   await user.click(submit);
   expect(blacksmithRepairCalls()).toEqual([]);
 });
+
+// #679 round 11: the server already refuses a new shuttle cargo transfer while a pursuit emergency
+// holds the fleet; the console now closes it with the server's line, and an exact retry of an
+// uncertain request stays open, as the server replays it.
+it('closes a new shuttle cargo transfer with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  for (const name of ['Load shuttle', 'Unload shuttle']) {
+    const button = within(cargo).getByRole('button', { name });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  }
+  expect(within(cargo).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain cargo transfer while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry exact cargo request' });
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});

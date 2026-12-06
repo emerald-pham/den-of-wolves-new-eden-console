@@ -569,10 +569,59 @@ it('closes consent to a Macaw request with the fleet pause reason while a pursui
   expect(screen.getByRole('button', { name: 'Decline request' })).toBeEnabled();
 });
 
-it('leaves engineering dismantling open while a pursuit emergency holds the fleet, as the server does (#679)', () => {
+// #679 round 11: the server now pauses engineering dismantling for a pursuit emergency too (it had
+// no pause check in round 10, when this row said it stayed open), so consent closes with the
+// server's line and declining stays open, as for the Macaw.
+it('closes consent to an engineering request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
   pauseFleetForPursuitEmergency();
   render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="dione" currentPlayerUid="target" />);
 
-  expect(screen.getByRole('button', { name: 'Grant permission' })).toBeEnabled();
-  expect(screen.queryByText(FLEET_PAUSE_AWAITING)).not.toBeInTheDocument();
+  const grant = screen.getByRole('button', { name: 'Grant permission' });
+  expect(grant).toBeDisabled();
+  expect(grant).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(grant);
+  expect(sent('consentToPermissionedDismantling')).toEqual([]);
+  expect(screen.getByRole('button', { name: 'Decline request' })).toBeEnabled();
+});
+
+it('closes a new engineering request with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  expect(within(panel).getByRole('combobox')).toBeDisabled();
+  const request = within(panel).getByRole('button', { name: 'Request target-player permission' });
+  expect(request).toBeDisabled();
+  expect(request).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(request);
+  expect(sent('proposePermissionedDismantling')).toEqual([]);
+});
+
+it('closes an engineering apply with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...pendingInbox, status: 'consented', consentId: 'consent-1' });
+    return vi.fn();
+  });
+  pauseFleetForPursuitEmergency();
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
 });
