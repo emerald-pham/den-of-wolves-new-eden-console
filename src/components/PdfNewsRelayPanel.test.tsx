@@ -1,12 +1,14 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { readSessionDraft, writeSessionDraft } from '@/lib/sessionDraftStorage';
 import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import PdfNewsRelayPanel from './PdfNewsRelayPanel';
+import FleetGroupPanel from './FleetGroupPanel';
+import { renderedCurrentGroupMessageMatches } from '../../scripts/pc10-specialist-gameplay.mjs';
 
 let transport: InMemoryCommandTransport;
 
@@ -189,4 +191,29 @@ it('names the relay audience as the whole fleet, or the Colonel’s part while t
   expect(screen.getByRole('textbox', { name: 'News for your part of the fleet' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Relay to your part of the fleet' })).toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/fleet group/i);
+});
+
+// #645 (0.5.99): the composed runner reads the committed relay as the console renders it today: the
+// relay notice, then the Colonel's own note once in the fleet notes. Its old matcher waited for a
+// retired "fleet group" notice and a message list the relay panel no longer has.
+it('lets the composed runner recognise a committed relay and the Colonel\'s own fleet note', async () => {
+  const user = userEvent.setup();
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <PdfNewsRelayPanel enabled />
+    <FleetGroupPanel groupId="fleet-2" actorUid="colonel" draft="" busy={false} notice="" partShipIds={null}
+      notes={[{ id: 'relay-1', actorUid: 'colonel', text: 'Outer marker clear.', sentAt: '2026-11-05T01:00:00.000Z' }]}
+      onDraft={() => undefined} onSend={() => undefined} onRefresh={() => undefined} />
+  </CommandClientContext.Provider>);
+  await user.type(screen.getByRole('textbox', { name: 'News for the whole fleet' }), 'Outer marker clear.');
+  await user.click(screen.getByRole('button', { name: 'Relay to the whole fleet' }));
+  await screen.findByText(/^Relayed to /);
+  // jsdom lays nothing out, so every rendered element reports one box, as a visible one does in the browser.
+  const boxes = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  try {
+    const nodes = [...document.body.querySelectorAll('*')];
+    expect(renderedCurrentGroupMessageMatches(nodes, 'Outer marker clear.')).toBe(true);
+    expect(renderedCurrentGroupMessageMatches(nodes, 'Some other note.')).toBe(false);
+  } finally {
+    boxes.mockRestore();
+  }
 });
