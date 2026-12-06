@@ -879,7 +879,7 @@ it('shows the latest Wolf clue only in the facilitator console', async () => {
       roll: 6,
       total: 16,
       clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     });
     return vi.fn();
   });
@@ -890,7 +890,7 @@ it('shows the latest Wolf clue only in the facilitator console', async () => {
   expect(disclosure).toHaveTextContent('Cycle 3');
   expect(disclosure).toHaveTextContent('Supply sabotage');
   expect(disclosure).toHaveTextContent('Suspicion 8 + 2 = 10; d6 6; total 16.');
-  expect(disclosure).toHaveTextContent('Point out the wolf activity, and give a hint.');
+  expect(disclosure).toHaveTextContent('Tell someone a Wolf was behind this, and add a hint about who.');
 });
 
 it('shows the complete Wolf action receipt only in the facilitator console', async () => {
@@ -926,7 +926,7 @@ it('shows the complete Wolf action receipt only in the facilitator console', asy
       roll: 6,
       total: 16,
       clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
       createdAt: '2026-09-20T20:00:00.000Z',
     });
     return vi.fn();
@@ -961,7 +961,7 @@ it('shows a private Wolf handler message and its suspicion receipt to the facili
       idempotencyKey: 'wolf-intel-1', auditId: 'wolf-intelligence-wolf-intel-1',
       message: 'Relay quiet.', oldSuspicion: 8, suspicionIncrement: 3, newSuspicion: 11,
       roll: 1, total: 12, clueTier: 'wolf-activity',
-      facilitatorInstruction: 'Point out the wolf activity to someone.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this.',
       createdAt: '2026-09-20T21:00:00.000Z',
     });
     return vi.fn();
@@ -988,7 +988,7 @@ it('shows homing-beacon pressure as eligible only after the next cycle starts', 
       groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
       arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
       newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     });
     return vi.fn();
   });
@@ -1018,7 +1018,7 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
       actorUid: 'u2', actorRoleId: 'dione-engineer',
       oldSuspicion: 8, increment: 2, newSuspicion: 10,
       roll: 6, total: 16, clueTier: 'wolf-activity-hint',
-      disclosure: 'Point out the wolf activity, and give a hint.',
+      disclosure: 'Tell someone a Wolf was behind this, and add a hint about who.',
       auditId: 'wolf-supply-sabotage-wolf-supply-1',
       createdAt: '2026-09-20T20:00:00.000Z',
     }]);
@@ -1030,7 +1030,7 @@ it('shows durable Wolf suspicion history in the facilitator console', async () =
   const history = await screen.findByRole('region', { name: 'Private Wolf suspicion history' });
   expect(history).toHaveTextContent('Cycle 3 // Alice // Dione Engineer');
   expect(history).toHaveTextContent('8 + 2 = 10; d6 6; total 16; Wolf activity with hint.');
-  expect(history).toHaveTextContent('Point out the wolf activity, and give a hint.');
+  expect(history).toHaveTextContent('Tell someone a Wolf was behind this, and add a hint about who.');
   expect(history).toHaveTextContent('wolf-supply-sabotage // wolf-supply-1 // wolf-supply-sabotage-wolf-supply-1 // 2026-09-20T20:00:00.000Z');
 });
 
@@ -6901,7 +6901,7 @@ it('names the homing beacon\'s target part by its ships, not its group id', asyn
       groupId: 'fleet-1', coordinate: '5143', dueCycle: 5,
       arrivalTiming: 'after-cycle-start', oldSuspicion: 11, suspicionIncrement: 5,
       newSuspicion: 16, roll: 1, total: 17, clueTier: 'wolf-activity-hint',
-      facilitatorInstruction: 'Point out the wolf activity, and give a hint.',
+      facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.',
     });
     return vi.fn();
   });

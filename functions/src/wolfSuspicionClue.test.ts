@@ -4,9 +4,9 @@ import { resolveWolfSuspicionClue } from './wolfSuspicionClue';
 describe('Wolf suspicion clue resolution', () => {
   it.each([
     [0, 5, 1, 6, 'none', 'Nothing.'],
-    [4, 2, 1, 7, 'natural-change', 'Point the change out to someone, framed as natural or accidental.'],
-    [8, 2, 2, 12, 'wolf-activity', 'Point out the wolf activity to someone.'],
-    [12, 2, 2, 16, 'wolf-activity-hint', 'Point out the wolf activity, and give a hint.'],
+    [4, 2, 1, 7, 'natural-change', 'Let someone notice the change, made to look accidental or natural.'],
+    [8, 2, 2, 12, 'wolf-activity', 'Tell someone a Wolf was behind this.'],
+    [12, 2, 2, 16, 'wolf-activity-hint', 'Tell someone a Wolf was behind this, and add a hint about who.'],
     [17, 2, 1, 20, 'strong-hint', 'Give someone a strong hint.'],
     [18, 5, 1, 24, 'traitor-name', "Give someone the traitor's name."],
   ] as const)(
