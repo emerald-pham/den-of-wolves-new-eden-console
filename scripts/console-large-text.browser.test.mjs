@@ -5495,6 +5495,65 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99, from the #681 slice C round 5 render): on the facilitator's fleet operations at
+// 320 px with 200% text, each optional small ship's Host ship select kept its 10rem minimum (320 px),
+// so it reached past its card's frame (seen on the Gorgoneion card in mutiny lock, AEGIS chosen).
+// Every small-ship card's select stays inside its card's frame on 320 and 390 px phones at 200%
+// text, the page does not scroll sideways, and wherever the card has room the select keeps its
+// 10rem width: at default text, on wide desktop and in short landscape.
+const SMALL_SHIP_GM = {name: 'gm-small-ships', route: '/gm', ready: '.small-ship-operations__card',
+  state: gmPreparedSession({activeVesselIds: ['aegis'], smallShipStates: {gorgoneion: {id: 'gorgoneion', hostShipId: 'aegis',
+    dockingRevision: 1, population: 1000, unrest: 8, cycle: {step: 0, revision: 0, results: {}, charges: []},
+    mutiny: {status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: STAMP}}}})};
+const SMALL_SHIP_CASES = [[NARROW_PHONE, '32px'], [PHONE, '32px'], [NARROW_PHONE, '16px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+
+const hostSelectProblems = (page, root) => page.evaluate((root) => {
+  const cards = [...document.querySelectorAll('.small-ship-operations__card')];
+  const problems = cards.some((card) => card.getAttribute('aria-label') === 'Gorgoneion small-ship operations')
+    ? [] : ['the Gorgoneion small-ship card is not shown'];
+  for (const card of cards) {
+    const select = card.querySelector(':scope > label > select');
+    const name = card.getAttribute('aria-label');
+    // A card the session does not offer (the base Capybara when it is off) has no select.
+    if (!select && card.textContent.includes('Unavailable //') && name !== 'Gorgoneion small-ship operations') continue;
+    if (!select) { problems.push(`${name}: no Host ship select`); continue; }
+    const style = getComputedStyle(card);
+    const frame = card.getBoundingClientRect();
+    const left = frame.left + parseFloat(style.borderLeftWidth);
+    const right = frame.right - parseFloat(style.borderRightWidth);
+    const box = select.getBoundingClientRect();
+    if (box.left < left - 0.5 || box.right > right + 0.5) {
+      problems.push(`${name}: the Host ship select spans ${Math.round(box.left)}-${Math.round(box.right)}px, past its card's frame (${Math.round(left)}-${Math.round(right)}px)`);
+    }
+    const room = right - left - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const expected = Math.min(10 * root, room);
+    if (box.width < expected - 0.5) {
+      problems.push(`${name}: the Host ship select is ${box.width.toFixed(1)}px wide, under ${expected.toFixed(1)}px (10rem, or the card's room)`);
+    }
+  }
+  return problems;
+}, root);
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, each facilitator small-ship card's Host ship select stays inside its card on 320 and 390 px phones with 200% text, and keeps its 10rem width where the card has room (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of SMALL_SHIP_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(SMALL_SHIP_GM, viewport, async (page) => {
+          const gorgoneion = page.locator('.small-ship-operations__card[aria-label="Gorgoneion small-ship operations"]');
+          await gorgoneion.scrollIntoViewIfNeeded();
+          await gorgoneion.screenshot({path: `${EVIDENCE}/gm-small-ship-gorgoneion-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...(await hostSelectProblems(page, Number.parseFloat(rootFontSize))).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.99, from the 0.5.98 typography review): the Wing Commander's Combat doctrine cards
 // are System rules, so their rules text reads at least 0.875rem in bone-white ink (docs/AESTHETICS.md,
 // System reference readability), never 0.6rem (9.6px at default text, 19.2px at 200%) in muted
