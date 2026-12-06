@@ -154,7 +154,7 @@ const ROLE_BRIEFS: Readonly<Record<string, Omit<RoleBriefContent, 'roleId'>>> = 
   'comms-officer': {
     roleName: 'Comms Officer',
     vesselName: 'AEGIS',
-    text: 'Scout one system within one jump of AEGIS each cycle. Keep the fleet up to date on the news and coordinate fleet secrets while protecting the privacy of every player\'s brief.',
+    text: 'Scout one system no more than one jump from AEGIS each cycle. Keep the fleet up to date on the news and coordinate fleet secrets while protecting the privacy of every player\'s brief.',
   },
   'vip-host': {
     roleName: 'VIP Host',
