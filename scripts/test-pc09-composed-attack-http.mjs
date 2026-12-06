@@ -77,6 +77,8 @@ function observeSessionNetwork(browserPage, actor) {
 observeSessionNetwork(page, 'eo');
 observeSessionNetwork(aceBrowser.page, 'ace');
 const setupResourceAllocations = [];
+// The aftermath branches this composed attack proves (the rest are proved by a separate scenario).
+const AFTERMATH_BRANCHES = ['warrior-salvage', 'press-publication', 'member-audience', 'fighter-build'];
 let attackTurn;
 let sessionStoreModuleUrl = '/src/store/useSessionStore.ts';
 let firestoreModuleUrl = '/src/lib/firestore.ts';
@@ -650,6 +652,14 @@ try {
       targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
       fleetDamage: (receipt?.fleetDamage ?? []).map(({ target, amount, state }) => ({ target, amount, destroyed: state?.destroyed ?? null })) });
   };
+  // #530 (review note A): whenever the aftermath builds fighters, the stored wing counts must be
+  // the launch counts less the locked Short Range losses before any slot is counted, so extra
+  // recorded losses fail here as surely as missing ones fail the fighter-slot miss below.
+  if (AFTERMATH_BRANCHES.includes('fighter-build')) {
+    assert.deepEqual(fighterCountDrift({ launched: launchSession.get('fighterWingCounts'), stored: finalSession.fighterWingCounts,
+      ranges: finalState.calculationReceipt.ranges }), [],
+    'Stored AEGIS fighter counts after the attack must equal launch counts less the locked Short Range losses.');
+  }
   assert.equal(finalState.currentStep, 'resolved');
   assert.equal(finalState.airspaceLocked, false);
   assert.equal(finalSession.turnPhase.airspace.state, 'lifted');
@@ -799,7 +809,7 @@ try {
       // Doctor and the two unique docked Scrap/repair opportunities are proved
       // by a separate finite ordinary scenario. This attack preserves its own
       // server-selected targets and outcomes instead of manufacturing them.
-      requiredBranches: ['warrior-salvage', 'press-publication', 'member-audience', 'fighter-build'] },
+      requiredBranches: AFTERMATH_BRANCHES },
     advanceNextTeam: async ({attackTurn: completedTurn}) => {
         await command(f.gm, 'advanceTurn', {instanceId: f.instanceId, requestId: randomUUID(),
           expectedTurn: completedTurn, overridePhaseTimer: true});
