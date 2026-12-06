@@ -10,6 +10,7 @@ import {
 } from './sessionMutationAuthority';
 import type { EndeavourResearchWorkspace } from './endeavourResearchService';
 import { useSessionStore } from '@/store/useSessionStore';
+import { sessionServerNow } from './useServerClock';
 
 export interface EndeavourFieldUpgradeTarget {
   readonly shipId: string;
@@ -202,7 +203,7 @@ function currentScientistAuthorityMatches(
     control.revision >= binding.expectedControlRevision && isCounter(currentCycle) &&
     currentCycle >= binding.expectedCycle && (!requireLiveCoordination ||
       (phase?.turn === currentCycle && phase.airspace?.state === 'lifted' &&
-        phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt));
+        phase.timerPause === undefined && Number.isFinite(endsAt) && sessionServerNow() < endsAt));
 }
 
 function hasLiveCoordinationWindow(session: GameSession, expectedCycle: number): boolean {
@@ -210,7 +211,7 @@ function hasLiveCoordinationWindow(session: GameSession, expectedCycle: number):
   const endsAt = Date.parse(phase?.openAirspaceEndsAt ?? '');
   return session.phase === 'active' && session.currentTurn === expectedCycle &&
     phase?.turn === expectedCycle && phase.airspace?.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt;
+    phase.timerPause === undefined && Number.isFinite(endsAt) && sessionServerNow() < endsAt;
 }
 
 function researchTrackId(systemId: string, workspace: EndeavourResearchWorkspace): string | null {

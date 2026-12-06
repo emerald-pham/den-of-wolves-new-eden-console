@@ -18,6 +18,7 @@ import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import type { ShuttleControlEntry } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import './EndeavourFieldUpgradePanel.css';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -73,7 +74,7 @@ function hasLiveCoordinationWindow(
   const endsAt = Date.parse(phase?.openAirspaceEndsAt ?? '');
   return Boolean(
     phase && phase.turn === cycle && phase.airspace?.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt,
+    phase.timerPause === undefined && Number.isFinite(endsAt) && sessionServerNow() < endsAt,
   );
 }
 

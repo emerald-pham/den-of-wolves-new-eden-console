@@ -16,6 +16,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 const ROLE_ID = 'warrior-captain';
 
@@ -36,7 +37,7 @@ function repairCommandAuthorityIsCurrent(
     current.connection === 'live' && current.sessionSnapshotFreshness === 'server' &&
     window.navigator.onLine && session.phase === 'active' && session.currentTurn === command.expectedCycle &&
     phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline &&
+    Number.isFinite(deadline) && sessionServerNow() < deadline &&
     ship?.hostShipId === command.expectedHostShipId &&
     ship.dockingRevision === command.expectedDockingRevision;
 }
@@ -94,7 +95,7 @@ export default function WarriorRepairDronesPanel() {
   const deadline = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
   const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 &&
     phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+    Number.isFinite(deadline) && sessionServerNow() < deadline;
   const maintenance = warrior?.cycle;
   const teamMaintenanceClosed = maintenance?.step === 0 &&
     typeof maintenance.completedAt === 'string' && maintenance.completedAt.length > 0;

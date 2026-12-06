@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSessionServerClock } from '@/lib/useServerClock';
 import {
   createWolfAmnestyOffer,
   getWolfAmnestyView,
@@ -230,7 +231,9 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
   const { view, setView, loading, error, setError, refresh } = usePrivateAmnestyView(captain);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still refuses a late answer.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const offer = view?.offer?.targetShipId === shipId ? view.offer : null;
   const expired = Boolean(offer && now > Date.parse(offer.responseDeadline));
 
@@ -253,7 +256,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
       setActionError(caughtErrorMessage(cause, 'Your amnesty response could not be recorded.'));
     } finally {
       setBusy(false);
-      setNow(Date.now());
+      setNow(serverNow());
     }
   }
 
@@ -286,7 +289,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
       </>}
       {(error || actionError) && <p role="alert">{actionError ?? error}</p>}
       <button className="cic-text-button" type="button" disabled={busy} onClick={() => {
-        setNow(Date.now()); setActionError(null); setError(null); refresh();
+        setNow(serverNow()); setActionError(null); setError(null); refresh();
       }}>Refresh amnesty offer</button>
     </section>
   );
@@ -301,7 +304,9 @@ export function GmWolfAmnestyPanel() {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still refuses a late answer.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const offer = view?.offer ?? null;
   const unansweredExpired = Boolean(offer && offer.status === 'offered' && now > Date.parse(offer.responseDeadline));
   const mayRule = Boolean(offer && (offer.status === 'accepted-pending-facilitator' || unansweredExpired));
@@ -324,7 +329,7 @@ export function GmWolfAmnestyPanel() {
       setActionError(caughtErrorMessage(cause, 'The facilitator consequence could not be saved.'));
     } finally {
       setBusy(false);
-      setNow(Date.now());
+      setNow(serverNow());
     }
   }
 
@@ -359,7 +364,7 @@ export function GmWolfAmnestyPanel() {
       </>}
       {(error || actionError) && <p role="alert">{actionError ?? error}</p>}
       <button className="cic-text-button" type="button" disabled={busy} onClick={() => {
-        setNow(Date.now()); setActionError(null); setError(null); refresh();
+        setNow(serverNow()); setActionError(null); setError(null); refresh();
       }}>Refresh amnesty record</button>
     </section>
   );

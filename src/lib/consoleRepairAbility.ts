@@ -8,6 +8,7 @@ import { SHUTTLECRAFT } from '@/data/shuttles';
 import type { ConsoleRepairAbility } from '@/data/vessels/templates';
 import type { GameSession, Player } from '@/types/game';
 import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
+import { sessionServerNow } from './useServerClock';
 
 /**
  * The shared client side of the printed engineering-shuttle console Repair
@@ -160,7 +161,7 @@ function hasLiveCoordination(session: GameSession): boolean {
   if (!phase || !Number.isSafeInteger(cycle) || (cycle as number) < 1) return false;
   const deadline = Date.parse(phase.openAirspaceEndsAt);
   return session.phase === 'active' && phase.turn === cycle && phase.airspace.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(deadline) && Date.now() < deadline;
+    phase.timerPause === undefined && Number.isFinite(deadline) && sessionServerNow() < deadline;
 }
 
 /** The current projection, role, group, holder, and dock must still authorize this craft's repair. */

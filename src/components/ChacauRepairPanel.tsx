@@ -17,6 +17,7 @@ import {
 } from '@/lib/sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -83,7 +84,7 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
   const repairWindowOpen = session.phase === 'active' && currentCycle >= 1 &&
     turnPhase !== undefined && turnPhase.turn === currentCycle &&
     turnPhase.airspace.state === 'lifted' && turnPhase.timerPause === undefined &&
-    Number.isFinite(repairDeadline) && Date.now() < repairDeadline;
+    Number.isFinite(repairDeadline) && sessionServerNow() < repairDeadline;
   const authorityBinding: ChacauRepairAuthorityBinding = {
     sessionId: session.id,
     uid: me.uid,
