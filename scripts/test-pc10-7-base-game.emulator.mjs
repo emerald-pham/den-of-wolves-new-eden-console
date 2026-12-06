@@ -788,7 +788,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         assert.ok((await look(roleId, 'dealt')).length > 0, `${roleId} holds a private hand.`);
         await send(roleId, 'requestExtraCards', { count: card.opportunityCount });
       }
-      // The Mission Leader distributes the mission's extra cards face down: one per player per opportunity.
+      // The Mission Leader hands out the mission's extra cards face down: one per player per opportunity.
       const distributed = [];
       for (const roleId of participants) {
         for (const { id } of card.opportunities) {
@@ -1472,7 +1472,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base' })) {
         evidence.checks.g15Mission = entry.mission = await runMission(cycle, '1413',
           { leader: 'wing-commander', participants: ['wing-commander', 'icebreaker-miner', 'quellon-explorer'] });
         stage('mission');
-        // The printed Turn 1 attack: 10 Wolf Fighter Wings and 5 Wolf Assault Transports.
+        // The printed first-cycle attack: 5 Wolf Assault Transports with 10 Wolf Fighter Wings.
         evidence.checks.g21Combat = entry.attack = await runAttack(cycle,
           [...Array(10).fill('wolf-fighter-wing'), ...Array(5).fill('wolf-assault-transport')], 'opening attack');
         stage('combat');

@@ -67,8 +67,8 @@ the game or kept the window), `b0ce3553e`.
 
 ## Finding 3: groups with no ship left in play (#607, second half)
 
-**Rules.** The `den-of-wolves-new-eden` skill says "If [pursuit] reaches 10
-the fleet is surrounded and the game ends in failure", and that a split fleet
+**Rules.** The `den-of-wolves-new-eden` skill says the game is lost once
+pursuit reaches 10, with the fleet surrounded, and that a split fleet
 keeps one score per part. It says nothing about a part with no ships. Destroyed
 ships' crews flee in escape pods.
 

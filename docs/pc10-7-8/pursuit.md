@@ -16,8 +16,8 @@ callables (`jumpCallable.test.ts`: `moveShipToLocation`, `jumpShip`,
 
 **Status: met** (pure, callable and emulator seams; no full-game rerun).
 
-**Rule.** Player's Guide v1.1, Pursuit Track: the track is a calculation
-updated after each jump and at the start of each turn, 2 points per turn
+**Rule.** Player's Guide v1.1, Pursuit Track: the track is recalculated
+after every jump and when each cycle begins, as twice the cycle number
 minus 1 per system the fleet is away from 0000 by the shortest route. The
 Facilitator's Guide (Split Fleet) gives each part of a split fleet its own
 score. Confirmed with the `den-of-wolves-new-eden` skill (core rules,
