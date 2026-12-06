@@ -372,7 +372,7 @@ export const ABANDONED_EXPLORER_OUTPOST_D: MissionCardDefinition = {
     },
     {
       id: 'D-3',
-      description: 'Download exploration data from the output computers.',
+      description: 'Recover exploration records from the outpost computers.',
       traits: ['science'],
       difficulty: 24,
       criticalThreshold: null,
@@ -422,7 +422,7 @@ export const ICSS_ATHENA_SURVIVORS_E: MissionCardDefinition = {
     },
     {
       id: 'E-3',
-      description: 'Download military intel from the Athena’s computer cores.',
+      description: 'Recover military intelligence held in the Athena’s computer cores.',
       traits: ['science'],
       difficulty: 24,
       criticalThreshold: null,
@@ -462,7 +462,7 @@ export const ABANDONED_REFUELLING_STATION_F: MissionCardDefinition = {
     },
     {
       id: 'F-2',
-      description: 'Extract raw ore from the refinery process.',
+      description: 'Recover raw ore left in the refinery machinery.',
       traits: ['salvage'],
       difficulty: 14,
       criticalThreshold: 25,
@@ -472,7 +472,7 @@ export const ABANDONED_REFUELLING_STATION_F: MissionCardDefinition = {
     },
     {
       id: 'F-3',
-      description: 'Identify spare parts to repair damage on Refinery 124.',
+      description: 'Find spare parts that can fix Refinery 124’s damage.',
       traits: ['science'],
       difficulty: 14,
       criticalThreshold: null,
@@ -508,7 +508,7 @@ export const LEVEL_5_SURVIVABLE_PLANET_G: MissionCardDefinition = {
   opportunities: [
     {
       id: 'G-1',
-      description: 'Forage the abundant food from the surface.',
+      description: 'Gather the plentiful food growing on the surface.',
       traits: ['searchAndRescue'],
       difficulty: 17,
       criticalThreshold: null,
@@ -518,7 +518,7 @@ export const LEVEL_5_SURVIVABLE_PLANET_G: MissionCardDefinition = {
     },
     {
       id: 'G-2',
-      description: 'Filter and store fresh water from the lakes.',
+      description: 'Collect and purify fresh lake water.',
       traits: ['engineering'],
       difficulty: 17,
       criticalThreshold: null,
@@ -528,7 +528,7 @@ export const LEVEL_5_SURVIVABLE_PLANET_G: MissionCardDefinition = {
     },
     {
       id: 'G-3',
-      description: 'Salvage from the abandoned colony’s buildings and systems.',
+      description: 'Strip useful parts from the deserted colony’s buildings and systems.',
       traits: ['salvage'],
       difficulty: 24,
       criticalThreshold: 30,
@@ -554,7 +554,7 @@ export const DERELICT_RESEARCH_VESSEL_H: MissionCardDefinition = {
   opportunities: [
     {
       id: 'H-1',
-      description: 'While old and derelict there are some salvageable materials here.',
+      description: 'The vessel is old and derelict, but some materials can still be salvaged.',
       traits: ['salvage'],
       difficulty: 17,
       criticalThreshold: null,
@@ -583,7 +583,7 @@ export const DERELICT_RESEARCH_VESSEL_H: MissionCardDefinition = {
     },
     {
       id: 'H-3',
-      description: 'Download and decrypt their research data cores.',
+      description: 'Copy and decrypt the vessel’s research cores.',
       traits: ['science'],
       difficulty: 28,
       criticalThreshold: null,
@@ -616,7 +616,7 @@ export const ION_NEBULA_I: MissionCardDefinition = {
   opportunities: [
     {
       id: 'I-1',
-      description: 'Construct lightning rods to dissipate the energy.',
+      description: 'Build lightning rods that bleed off the nebula’s energy.',
       traits: ['engineering'],
       difficulty: 17,
       criticalThreshold: null,
@@ -678,7 +678,7 @@ export const UNSTABLE_STAR_J: MissionCardDefinition = {
   opportunities: [
     {
       id: 'J-1',
-      description: 'Mine the rich Strytium Ore deposits from the system’s asteroids.',
+      description: 'Mine this system’s asteroids for their rich strytium-ore deposits.',
       traits: ['mining'],
       difficulty: 14,
       criticalThreshold: 25,
@@ -703,7 +703,7 @@ export const ABANDONED_WOLF_SUPPLY_OUTPOST_K: MissionCardDefinition = {
   opportunities: [
     {
       id: 'K-1',
-      description: 'It’s impossible to tell if danger lurks in the outpost, but there are plenty of supplies.',
+      description: 'Plenty of supplies remain here, though nobody can tell whether danger waits inside.',
       traits: ['searchAndRescue'],
       difficulty: null,
       difficultyRule: {
@@ -754,7 +754,7 @@ export const ACTIVE_WOLF_OUTPOST_L: MissionCardDefinition = {
   opportunities: [
     {
       id: 'L-1',
-      description: 'Salvage materials from the wreckage of the Wolf station.',
+      description: 'Salvage materials from the wrecked Wolf station.',
       traits: ['salvage'],
       difficulty: 15,
       criticalThreshold: 20,
@@ -814,7 +814,7 @@ export const ACTIVE_WOLF_FORTRESS_M: MissionCardDefinition = {
   opportunities: [
     {
       id: 'M-1',
-      description: 'Salvage materials from the wreckage of the Wolf station.',
+      description: 'Salvage materials from the wrecked Wolf station.',
       traits: ['salvage'],
       difficulty: 15,
       criticalThreshold: 20,
