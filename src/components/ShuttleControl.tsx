@@ -1239,7 +1239,7 @@ export default function ShuttleControl({ control }: Props) {
         This transfer may already have committed. Retry the exact request to retrieve its receipt before starting another transfer.
       </p>}
       {uncertainCargo && uncertainCargoAuthorityWaiting && <p role="status">
-        The exact cargo request is retained. Retry becomes available when the same live session, holder, role, fleet group, and dock are current.
+        The exact cargo request is retained. Retry becomes available when the same live session, holder, role, place in the fleet, and dock are current.
       </p>}
       {cargoRetryMatchesDraft && cargoRetryWaiting && <p role="status">
         Shuttle control changed. Waiting for the live shuttle control revision before retrying.
