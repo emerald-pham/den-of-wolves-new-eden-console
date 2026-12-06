@@ -22,7 +22,12 @@ export function roleTitle(roleId: string | null | undefined): string | undefined
     const ship = findVessel(role.shipId)?.name;
     return ship ? `${ship} ${role.name}` : role.name;
   }
-  return replacementRoleFor(roleId)?.name;
+  // A replacement role on a fleet ship reads with that ship ("Quellon Doctor"); an extra-ship
+  // captain's printed name already carries its ship ("Vulcan Captain").
+  const replacement = replacementRoleFor(roleId);
+  if (!replacement) return undefined;
+  const ship = replacement.kind === 'role' && replacement.vesselId ? findVessel(replacement.vesselId)?.name : undefined;
+  return ship ? `${ship} ${replacement.name}` : replacement.name;
 }
 
 type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
