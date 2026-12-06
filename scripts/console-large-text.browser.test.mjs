@@ -6935,3 +6935,55 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.5.99, #645 risk review N7): the Wolf Cult leader's intelligence card fixed its heading at
+// 18px and its code word at 16px, so with 200% text they read smaller than the card's other lines
+// (27.2px). With 200% text, on a 320 px phone and a desktop, the heading and the code word are at
+// least the size of the card's other lines and the heading keeps whole words; at default text they
+// keep 18px and 16px.
+const WOLF_CULT_CARD = {name: 'wolf-cult-card', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: 'main',
+  live: {privateLoyalty: {kind: 'wolf-cult', suspicion: 15}, store: [['wolfCultIntelligence', 'setWolfCultIntelligence', {
+    sessionId: 'console-text', recipientUid: UID, revision: 1, fortressCoordinate: '4454', suppliesCoordinate: '1964',
+    agentUid: 'p-engineer', agentDisplayName: 'Bea Okafor', agentRoleId: 'shepherd-engineer', codeWord: 'NIGHTFALL',
+    label: 'WOLF INTEL'}]]}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Wolf Cult card's heading and code word grow with 200% text to the card's line size and keep 18px and 16px at default text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [DESKTOP, '32px'], [NARROW_PHONE, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(WOLF_CULT_CARD, viewport, async (page) => {
+          await applyLiveState(page, WOLF_CULT_CARD.live);
+          const dialog = page.getByRole('dialog', {name: 'Private result'});
+          if (await dialog.isVisible()) {
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state: 'hidden', timeout: 5_000});
+          }
+          const card = page.locator('.role-brief__rules--wolf-cult-intelligence').first();
+          try { await card.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the Wolf Cult card is not shown`); return;
+          }
+          await card.scrollIntoViewIfNeeded();
+          await card.screenshot({path: `${EVIDENCE}/wolf-cult-card-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const sizes = await card.evaluate((element) => {
+            const size = (node) => Number.parseFloat(getComputedStyle(node).fontSize);
+            const code = [...element.querySelectorAll(':scope > p')].find((line) => line.textContent.startsWith('Code word //'));
+            return {heading: size(element.querySelector('h3')), line: size(element.querySelector('.role-brief__wolf-cult-agent')),
+              code: code ? size(code) : null};
+          });
+          if (sizes.code === null) { problems.push(`${at}: the card has no code word line`); return; }
+          if (rootFontSize === '32px') {
+            if (sizes.heading + 0.05 < sizes.line) problems.push(`${at}: the heading is ${sizes.heading}px, under the card's ${sizes.line}px lines`);
+            if (sizes.code + 0.05 < sizes.line) problems.push(`${at}: the code word is ${sizes.code}px, under the card's ${sizes.line}px lines`);
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h3', '.role-brief__rules--wolf-cult-intelligence'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          } else {
+            if (Math.abs(sizes.heading - 18) > 0.05) problems.push(`${at}: the heading is ${sizes.heading}px at default text, not 18px`);
+            if (Math.abs(sizes.code - 16) > 0.05) problems.push(`${at}: the code word is ${sizes.code}px at default text, not 16px`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
