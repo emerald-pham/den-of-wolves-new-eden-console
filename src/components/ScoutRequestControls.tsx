@@ -7,6 +7,7 @@ import {
 } from '@/lib/scoutRequestAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
 
@@ -172,6 +173,10 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
   const retry = retryAttempt?.authorityKey === authorityKey ? retryAttempt : null;
   const busy = busyAttempt?.authorityKey === authorityKey;
   const coordinateIsValid = /^\d{4}$/.test(targetCoordinate);
+  // #679 round 4: a new request closes with the Coordination deadline on the server clock, though
+  // the airspace stays lifted until the cycle advances. The exact retry keeps its timing.
+  const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', phaseAvailable);
+  const newRequestClosed = coordinationClosed && retry === null;
 
   useLayoutEffect(() => {
     if (previousAuthority.current.authorityKey === authorityKey &&
@@ -191,7 +196,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (busy || !authorityKey || !phaseAvailable || !hasLiveSnapshot) return;
+    if (busy || !authorityKey || !phaseAvailable || !hasLiveSnapshot || newRequestClosed) return;
     const attempt = retry ?? {
       entitlementId,
       targetCoordinate,
@@ -244,7 +249,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
   }
 
   const label = LABELS[entitlementId];
-  const canSubmit = phaseAvailable && hasLiveSnapshot && coordinateIsValid && !busy;
+  const canSubmit = phaseAvailable && hasLiveSnapshot && coordinateIsValid && !busy && !newRequestClosed;
   const retrying = retry !== null;
 
   return (
@@ -259,7 +264,12 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
           {procedureGuidance}
         </p>
       )}
-      {phaseAvailable && <p className="scout-request__phase">Coordination phase available.</p>}
+      {phaseAvailable && !coordinationClosed && <p className="scout-request__phase">Coordination phase available.</p>}
+      {newRequestClosed && (
+        <p className="scout-request__notice" id={`${id}-closed`} role="note">
+          {phaseWindowClosedNotice('open', 'Scouting requests are')}
+        </p>
+      )}
 
       {!phaseAvailable && (
         <p className="scout-request__notice">
@@ -292,7 +302,8 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
           />
         </label>
         <button className="cic-action-button scout-request__submit" type="submit"
-          disabled={!canSubmit} aria-describedby={`${id}-procedure ${id}-help`}>
+          disabled={!canSubmit}
+          aria-describedby={`${newRequestClosed ? `${id}-closed ` : ''}${id}-procedure ${id}-help`}>
           {busy ? 'Recording request…' : retrying ? 'Retry same request' : 'Record request'}
         </button>
         <p className="scout-request__help decision-guidance" id={`${id}-help`}>

@@ -1,15 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { SHIPS } from '@/data/ships';
 import { VULCAN_ADDITIONAL_LABOUR_CONSOLES, VULCAN_LABOUR_TARGETS } from '@/data/vulcanLabour';
 import { vulcanLabourAction } from '@/lib/vulcanLabourService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import { useSessionStore } from '@/store/useSessionStore';
 import { vesselName } from '@/lib/personName';
 
 /** Player-facing Vulcan action surface. The callable remains the authority. */
 export default function VulcanAdditionalLabourPanel() {
   const session = useSessionStore((state) => state.session);
+  const me = useSessionStore((state) => state.me);
   const commands = useCommandClient();
+  const closedNoticeId = useId();
   const [targetShipId, setTargetShipId] = useState('');
   const [targetConsoleId, setTargetConsoleId] = useState('');
   const [productionScrap, setProductionScrap] = useState(false);
@@ -17,6 +21,8 @@ export default function VulcanAdditionalLabourPanel() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
+  // The order whose outcome is unknown: resending it unchanged is its exact retry.
+  const [uncertainOrder, setUncertainOrder] = useState<string | null>(null);
 
   const sourceState = session?.smallShipStates?.vulcan;
   const sourceCharges = sourceState?.cycle.charges.filter((id) =>
@@ -41,6 +47,21 @@ export default function VulcanAdditionalLabourPanel() {
   const targetOre = session?.shipResources?.[effectiveTargetShipId]?.ore ?? 0;
   const invalidOreAmount = fuelRefinery && (!Number.isInteger(productionOreAmount) ||
     productionOreAmount < 1 || productionOreAmount > refineryMax || productionOreAmount > targetOre);
+  const order = sourceState ? {
+    sourceConsoleId: sourceCharges[0]!,
+    targetShipId: effectiveTargetShipId,
+    targetConsoleId: effectiveTargetConsoleId,
+    expectedRevision: sourceState.cycle.revision,
+    targetExpectedRevision: targetCycle?.revision ?? 0,
+    ...(effectiveTargetShipId === 'capybara' && effectiveTargetConsoleId === 'scrap-refinery' ? { productionScrap } : {}),
+    ...(fuelRefinery ? { productionOreAmount } : {}),
+  } : undefined;
+  // #679 round 4: a player's new order closes with the Coordination deadline on the server clock,
+  // though the airspace stays lifted until the cycle advances. The facilitator's order keeps its
+  // timing, and the exact retry of an order whose outcome is unknown stays open.
+  const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', Boolean(session) && me?.role !== 'gm');
+  const exactRetry = order !== undefined && uncertainOrder === JSON.stringify(order);
+  const newOrderClosed = coordinationClosed && !exactRetry;
 
   if (!session) return null;
 
@@ -51,25 +72,19 @@ export default function VulcanAdditionalLabourPanel() {
     setProductionOreAmount(1);
   };
   const submit = async () => {
-    if (!sourceState || !effectiveTargetShipId || !effectiveTargetConsoleId || pending) return;
+    if (!order || !effectiveTargetShipId || !effectiveTargetConsoleId || pending || newOrderClosed) return;
     setPending(true);
     setError('');
     setStatus('');
     try {
-      const outcome = await commands.send(vulcanLabourAction({
-        sourceConsoleId: sourceCharges[0]!,
-        targetShipId: effectiveTargetShipId,
-        targetConsoleId: effectiveTargetConsoleId,
-        expectedRevision: sourceState.cycle.revision,
-        targetExpectedRevision: targetCycle?.revision ?? 0,
-        ...(effectiveTargetShipId === 'capybara' && effectiveTargetConsoleId === 'scrap-refinery' ? { productionScrap } : {}),
-        ...(fuelRefinery ? { productionOreAmount } : {}),
-      }));
+      const outcome = await commands.send(vulcanLabourAction(order));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
+        setUncertainOrder(commandOutcomeUnknown(outcome.error) ? JSON.stringify(order) : null);
         setError(outcome.error.message);
         return;
       }
+      setUncertainOrder(null);
       setStatus(outcome.reply.message ?? 'Additional Labour committed.');
     } finally {
       setPending(false);
@@ -115,10 +130,13 @@ export default function VulcanAdditionalLabourPanel() {
               value={productionOreAmount} onChange={(event) => setProductionOreAmount(Number(event.target.value))} />
             {' '}of {Math.min(targetOre, refineryMax)} available
           </label>}
-          <button className="cic-action-button" type="button" disabled={!coordination || !effectiveTargetConsoleId || targetAlreadyCharged || damaged || invalidOreAmount || pending} onClick={() => void submit()}>
+          <button className="cic-action-button" type="button" disabled={!coordination || newOrderClosed || !effectiveTargetConsoleId || targetAlreadyCharged || damaged || invalidOreAmount || pending}
+            aria-describedby={coordination && newOrderClosed ? closedNoticeId : undefined} onClick={() => void submit()}>
             {pending ? 'Charging…' : `Use Additional Labour // ${sourceCharges.length} left`}
           </button>
           {!coordination && <p role="status">Additional Labour is available during Coordination Phase.</p>}
+          {coordination && newOrderClosed &&
+            <p id={closedNoticeId} role="note">{phaseWindowClosedNotice('open', 'Additional Labour is')}</p>}
           {targetAlreadyCharged && <p role="status">That console is already charged this cycle.</p>}
           {damaged && <p role="status">That console is damaged and cannot be charged.</p>}
           {status && <p role="status">{status}</p>}
