@@ -537,6 +537,20 @@ it('closes the Macaw apply control with its reason when the phase belongs to ano
   expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
 });
 
+it('keeps the closed Macaw apply note when a restricted phase belongs to another cycle (#679)', async () => {
+  const panel = renderConsentedMacaw({
+    ...liveCoordination, airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  });
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, currentTurn: 4,
+  } as GameSession));
+
+  const apply = await within(panel).findByRole('button', { name: /apply consented dismantling/i });
+  expect(apply).toBeDisabled();
+  expect(within(panel).getByText(MACAW_WINDOW_CLOSED)).toBeVisible();
+  expect(within(panel).queryByText(MACAW_WINDOW_AHEAD)).not.toBeInTheDocument();
+});
+
 // #679 round 10: while a pursuit emergency holds the fleet the server refuses a Macaw request, its
 // consent and its apply, so each control closes with the server's line beside it. Engineering
 // dismantling has no such check and stays open.
