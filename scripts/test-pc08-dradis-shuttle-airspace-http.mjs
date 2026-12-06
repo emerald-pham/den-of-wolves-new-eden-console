@@ -475,6 +475,89 @@ async function verifyFirstSweepEnlargementDuration() {
     cancellations: completed.cancellations, cancelledOrRestarted: false };
 }
 
+// #530 F2: AESTHETICS.md promises one DRADIS that morphs into the console corner,
+// not a crossfade. Before the console link is clicked, record the plot and its
+// stationary returns, so a remount on entry (a blink) fails below.
+async function recordPlotBeforeConsoleEntry() {
+  await playerPage.waitForFunction(() => [...document.querySelectorAll('.contact-plot__contact')]
+    .some(contact => contact.dataset.ambient !== 'true' && contact.dataset.moving !== 'true'));
+  const before = await playerPage.evaluate(() => {
+    const plot = document.querySelector('.contact-plot');
+    const contacts = [...plot.querySelectorAll('.contact-plot__contact')]
+      .filter(contact => contact.dataset.ambient !== 'true' && contact.dataset.moving !== 'true');
+    const acquired = contacts.filter(contact =>
+      contact.querySelector('.contact-plot__apparent')?.dataset.acquired === 'true');
+    const label = contact => contact.querySelector('.contact-plot__tag')?.textContent.trim() ?? '';
+    window.__pc08BeforeConsoleEntry = { plot, contacts, acquired };
+    return { routeHash: location.hash, plotCount: document.querySelectorAll('.contact-plot').length,
+      stationaryLabels: contacts.map(label), acquiredLabels: acquired.map(label) };
+  });
+  assert.equal(before.plotCount, 1, 'The stations page shows one DRADIS before the console opens.');
+  assert.ok(before.stationaryLabels.length > 0, 'The stations page DRADIS holds stationary returns before the console opens.');
+  return before;
+}
+
+async function verifyPlotStayedMounted(stage) {
+  const after = await playerPage.evaluate(() => {
+    const before = window.__pc08BeforeConsoleEntry;
+    const plot = document.querySelector('.contact-plot');
+    const label = contact => contact.querySelector('.contact-plot__tag')?.textContent.trim() ?? '';
+    return { routeHash: location.hash, samePlot: plot === before.plot, plotConnected: before.plot.isConnected,
+      plotCount: document.querySelectorAll('.contact-plot').length,
+      detached: before.contacts.filter(contact => !contact.isConnected || !plot?.contains(contact)).map(label),
+      lostAcquisition: before.acquired.filter(contact =>
+        contact.querySelector('.contact-plot__apparent')?.dataset.acquired !== 'true').map(label),
+      stationaryCount: before.contacts.length, acquiredCount: before.acquired.length };
+  });
+  assert.equal(after.routeHash, '#/ships/aegis/roles/wing-commander', `The ${stage} check reads the console route.`);
+  assert.equal(after.plotCount, 1, `The console shows one DRADIS (${stage}).`);
+  assert.equal(after.samePlot && after.plotConnected, true,
+    `The console keeps the stations page's DRADIS element mounted (${stage}).`);
+  assert.deepEqual(after.detached, [],
+    `Every stationary return from the stations page stays mounted in the console DRADIS (${stage}).`);
+  assert.deepEqual(after.lostAcquisition, [],
+    `A return acquired on the stations page stays acquired in the console (${stage}).`);
+  return after;
+}
+
+// #530 F1: record every sweep ping on a stationary return while the console
+// route is showing, so the corner instrument must keep detecting crossings.
+async function listenForConsoleSweepPings() {
+  await playerPage.evaluate(() => {
+    const route = '#/ships/aegis/roles/wing-commander';
+    const record = { route, enteredAt: null, pings: [] };
+    window.__pc08ConsoleSweep = record;
+    document.addEventListener('dradis-contact-scan', event => {
+      const contact = event.target instanceof Element ? event.target.closest('.contact-plot__contact') : null;
+      if (!contact || location.hash !== route) return;
+      if (contact.dataset.ambient === 'true' || contact.dataset.moving === 'true') return;
+      record.pings.push({ at: performance.now(), inPlot: Boolean(contact.closest('.contact-plot')),
+        label: contact.querySelector('.contact-plot__tag')?.textContent.trim() ?? '' });
+    });
+  });
+}
+
+// One turn of the slower sweep is 23.8 s, so a working corner instrument pings a
+// stationary return well within 24 s of the console opening.
+const CONSOLE_SWEEP_PING_WITHIN_MS = 24000;
+
+async function verifyConsoleSweepPing() {
+  await playerPage.waitForFunction(withinMs => {
+    const record = window.__pc08ConsoleSweep;
+    const deadline = record.enteredAt + withinMs;
+    return record.pings.some(ping => ping.inPlot && ping.at <= deadline) || performance.now() > deadline;
+  }, CONSOLE_SWEEP_PING_WITHIN_MS, { timeout: CONSOLE_SWEEP_PING_WITHIN_MS + 10000, polling: 100 });
+  const result = await playerPage.evaluate(withinMs => {
+    const record = window.__pc08ConsoleSweep;
+    const ping = record.pings.find(entry => entry.inPlot && entry.at <= record.enteredAt + withinMs);
+    return { withinMs, pingCount: record.pings.length,
+      firstPing: ping ? { afterEntryMs: Math.round(ping.at - record.enteredAt), label: ping.label } : null };
+  }, CONSOLE_SWEEP_PING_WITHIN_MS);
+  assert.ok(result.firstPing, 'The console corner DRADIS must ping a stationary return within ' +
+    `${CONSOLE_SWEEP_PING_WITHIN_MS} ms of opening: ` + JSON.stringify(result));
+  return result;
+}
+
 async function transferHome(shuttleId) {
   const ownerRoleId = standardShuttleOwner[shuttleId];
   const owner = actorForRole(ownerRoleId);
@@ -910,12 +993,16 @@ try {
     motionPreference.setMotionOverride('system');
     await document.fonts.ready;
   });
+  const plotBeforeConsoleEntry = await recordPlotBeforeConsoleEntry();
+  await listenForConsoleSweepPings();
   await playerPage.getByRole('link', {
     name: 'AEGIS // Wing Commander // HELD BY YOU', exact: true,
   }).click();
   await playerPage.locator('.ship-console__identity h1#ship-name').waitFor({ state: 'visible' });
   await playerPage.waitForFunction(() => window.location.hash === '#/ships/aegis/roles/wing-commander');
+  await playerPage.evaluate(() => { window.__pc08ConsoleSweep.enteredAt = performance.now(); });
   await playerPage.locator('.contact-plot').waitFor();
+  const plotAtConsoleEntry = await verifyPlotStayedMounted('at console entry');
   const roleSnapshotDeadline = Date.now() + 30000;
   let roleSnapshot;
   while (Date.now() < roleSnapshotDeadline) {
@@ -940,6 +1027,10 @@ try {
   await playerPage.waitForFunction(() =>
     document.querySelector('.contact-plot__origin')?.textContent.includes('DOCKED // STARLIGHT'));
   const firstSweepEnlargement = await verifyFirstSweepEnlargementDuration();
+  const consoleSweepPing = await verifyConsoleSweepPing();
+  const plotAfterConsoleSweep = await verifyPlotStayedMounted('after the console sweep ping');
+  checks.consoleCornerDradisPingsAStationaryReturnWithin24Seconds = true;
+  checks.consoleEntryKeepsTheSameMountedDradisAndItsReturns = true;
   const visualMatrix = [];
   for (const viewport of [[320, 844, 'narrow-phone'], [390, 844, 'phone'],
     [844, 390, 'short-landscape'], [1440, 900, 'desktop']]) {
@@ -1016,6 +1107,7 @@ try {
     normalGmAlertAcknowledgements: alertAcknowledgements,
     visualMatrix,
     firstSweepEnlargement,
+    consoleEntry: { plotBeforeConsoleEntry, plotAtConsoleEntry, consoleSweepPing, plotAfterConsoleSweep },
     actions,
     localNavigationContract: {
       dockedShuttles: 'LocalDradisNavigation.dockedShuttles: { shuttleId, fleetGroupId, hostShipId }[]',
