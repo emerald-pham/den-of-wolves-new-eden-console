@@ -2398,6 +2398,17 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
   });
 
+  it('holds the boarding when a committed craft\'s ledger no longer reads what the commit left', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'xo-1'));
+    patch(sessionPath, { shuttleCargo: { philia: { securityTeams: 3, food: 1 } } });
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    expect(fields(attackPath)).not.toHaveProperty('boardingLockedDefence');
+  });
+
   it('defends with the ship\'s and the docked craft\'s teams when the whole crew lost their fleet link', async () => {
     dockedCraftFixture();
     await skipCommanderAndRelocation();
