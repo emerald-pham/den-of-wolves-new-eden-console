@@ -181,6 +181,22 @@ describe('fleet system reference workspaces', () => {
     expect(screen.getByText(/ration schedule unavailable.*off the printed track/i)).toBeVisible();
   });
 
+  // #645 round 4: a printed role name that already carries its ship ("Capybara Captain") names the ship once.
+  it('names the Capybara console and its role procedures with the ship once', () => {
+    const ship = SHIPS.find(candidate => candidate.id === 'capybara')!;
+    const shipState: ShipConsoleProjection = {
+      shipId: 'capybara', galacticCoordinate: '0000', population: 20_000, unrest: 0,
+      navigationLogs: { capybara: [] }, upgrades: [], consoleLocked: false,
+    };
+    const recycler = ship.roles.find(role => role.id === 'capybara-recycler')!;
+    renderWorkspace(<FleetSystemsWorkspace ship={ship} role={recycler} fuel={3}
+      galacticCoordinate="0000" shipState={shipState} />);
+
+    expect(screen.getByRole('region', { name: 'Capybara Recycler console' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Capybara Recycler role procedures' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: /Capybara Capybara/ })).toBeNull();
+  });
+
   it('links each role to the real shuttlecraft assigned on its printed sheet', () => {
     const ship = SHIPS.find((candidate) => candidate.id === 'dione')!;
     const role = ship.roles.find((candidate) => candidate.id === 'dione-engineer')!;
