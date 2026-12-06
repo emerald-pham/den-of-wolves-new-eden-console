@@ -459,7 +459,7 @@ function blockerPattern(spec, view, reason) {
     'ambiguous-current-captain': /Captain assignment is ambiguous/,
     'gorgoneion-not-admitted': /Gorgoneion is not admitted/,
     'projector-not-ready': /Force Field Projector charge is unavailable/,
-    'captain-berth-unavailable': /Captain’s current host and fleet group cannot be verified/ })[reason];
+    'captain-berth-unavailable': /Captain’s current host and place in the fleet cannot be verified/ })[reason];
   return undefined;
 }
 

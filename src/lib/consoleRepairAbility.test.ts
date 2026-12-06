@@ -100,3 +100,11 @@ it('refuses a craft without a declared console-repair ability', () => {
 
   expect(() => consoleRepairAction('macaw', commandFor('dione'))).toThrow(/no console repair/i);
 });
+
+// #645 round 3: a member's refresh guidance names their place in the fleet, never a fleet group.
+it('asks for the repair craft holder, place in the fleet or dock without saying fleet group', () => {
+  seat('philia', 'dione-engineer', 'dione');
+  useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: null });
+  expect(() => consoleRepairAction('philia', commandFor('dione')))
+    .toThrow('The current Philia holder, place in the fleet, or dock is unavailable.');
+});

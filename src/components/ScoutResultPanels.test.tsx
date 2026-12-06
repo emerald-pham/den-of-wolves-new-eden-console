@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { GmScoutRevealPanel, ScoutResultPanel } from './ScoutResultPanels';
+import { GmScoutResolutionLog, GmScoutRevealPanel, ScoutResultPanel } from './ScoutResultPanels';
 
 const report = {
   requestId: 'scout-1', cycle: 4, entitlementId: 'endeavour' as const,
@@ -43,4 +43,15 @@ describe('scout result presentational panels', () => {
     expect(onReveal).toHaveBeenCalledWith('scout-1');
     expect(screen.queryByText('Deep Nebula')).not.toBeInTheDocument();
   });
+});
+
+// #645 round 3: the facilitator reads each scouting ship by its printed name, never its id.
+it('names the scouting ships by their printed names in the reveal queue and the result log', () => {
+  render(<GmScoutRevealPanel requests={[{ requestId: 'scout-1', cycle: 4,
+    entitlementId: 'endeavour', anchorShipId: 'refinery-124', targetCoordinate: '0408' }]} onReveal={vi.fn()} />);
+  expect(screen.getByText('Cycle 4 · Refinery 124')).toBeVisible();
+  render(<GmScoutResolutionLog entries={[{ requestId: 'scout-2', sourceId: 'endeavour', cycle: 4,
+    targetCoordinate: '0408', systemFact: result.systemFact, originShipId: 'voyage-33-0', receivingShipId: 'refinery-124',
+    resolutionMode: 'automatic', recordedAt: '2026-09-27T21:40:00.000Z' }] as never} />);
+  expect(screen.getByText('Cycle 4 · Voyage 33-0 → Refinery 124')).toBeVisible();
 });

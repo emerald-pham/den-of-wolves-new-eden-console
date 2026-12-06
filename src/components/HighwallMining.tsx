@@ -78,7 +78,7 @@ export default function HighwallMining({ control, docking, fuelled, away }: Prop
       : 'Highwall authority changed // Exact retry is unavailable until the current holder state is restored.'
     : staleRecovery
       ? !holderAuthority || currentDocking?.shipId !== staleRecovery.reply.hostShipId
-        ? 'Highwall authority changed // Refresh the current holder, fleet group, and dock before retrying.'
+        ? 'Highwall authority changed // Refresh the current holder, place in the fleet, and dock before retrying.'
         : !staleSnapshotCaughtUp
           ? 'Mining state changed // Waiting for the current server snapshot before retrying.'
           : !coordinationOpen
@@ -100,7 +100,7 @@ export default function HighwallMining({ control, docking, fuelled, away }: Prop
       resource, state?.revision ?? 0, currentControl!.revision, session.currentTurn!,
     );
     if (!attempt || !canRetryHighwallMiningExactly(attempt)) {
-      setStatus('The current Highwall holder, role, fleet group, or dock changed. Refresh before mining.');
+      setStatus('The current Highwall holder, role, place in the fleet, or dock changed. Refresh before mining.');
       return;
     }
     setBusy(true);

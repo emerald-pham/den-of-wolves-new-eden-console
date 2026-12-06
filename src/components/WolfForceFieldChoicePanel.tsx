@@ -21,7 +21,7 @@ function unavailableMessage(reason: Extract<WolfForceFieldChoiceReadResult, { ty
     case 'ambiguous-current-captain': return 'The current Captain assignment is ambiguous; the projector remains unavailable.';
     case 'gorgoneion-not-admitted': return 'Gorgoneion is not admitted as a valid active extra ship.';
     case 'projector-not-ready': return 'The current Force Field Projector charge is unavailable or the ship cannot use it.';
-    case 'captain-berth-unavailable': return 'The Captain’s current host and fleet group cannot be verified.';
+    case 'captain-berth-unavailable': return 'The Captain’s current host and place in the fleet cannot be verified.';
   }
 }
 
@@ -84,7 +84,7 @@ export function WolfForceFieldChoicePanelView({
       ) : (
         <>
           <p className="wolf-force-field__notice" role="status">
-            The choice is still pending. Choose one active ship in your current fleet group or explicitly pass before targeting rolls are exposed.
+            The choice is still pending. Choose one active ship travelling with you or explicitly pass before targeting rolls are exposed.
             A disconnect leaves this choice pending until the Captain reconnects.
           </p>
           <fieldset className="wolf-force-field__targets" disabled={busy}>

@@ -22,7 +22,12 @@ export function roleTitle(roleId: string | null | undefined): string | undefined
     const ship = findVessel(role.shipId)?.name;
     return ship ? `${ship} ${role.name}` : role.name;
   }
-  return replacementRoleFor(roleId)?.name;
+  // A replacement role on a fleet ship reads with that ship ("Quellon Doctor"); an extra-ship
+  // captain's printed name already carries its ship ("Vulcan Captain").
+  const replacement = replacementRoleFor(roleId);
+  if (!replacement) return undefined;
+  const ship = replacement.kind === 'role' && replacement.vesselId ? findVessel(replacement.vesselId)?.name : undefined;
+  return ship ? `${ship} ${replacement.name}` : replacement.name;
 }
 
 type NamedPlayer = Readonly<{ uid: string; displayName?: string | null; assignedRoleId?: string | null;
@@ -43,7 +48,7 @@ export function personName(
   if (readable.readerUid && uid === readable.readerUid) return 'you';
   const seat = readable.seats?.find((candidate) => candidate.holderUid === uid);
   const player = readable.players?.find((candidate) => candidate.uid === uid);
-  const role = roleTitle(player?.assignedRoleId ?? player?.replacementRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
+  const role = roleTitle(player?.replacementRoleId ?? player?.assignedRoleId ?? player?.seatId ?? seat?.roleId ?? seat?.id);
   if (player) {
     const name = normalizeDisplayName(player.displayName);
     return role ? `${name} (${role})` : name;

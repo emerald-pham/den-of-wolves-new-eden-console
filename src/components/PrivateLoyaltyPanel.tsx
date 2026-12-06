@@ -16,6 +16,8 @@ import {
 } from '@/lib/firestore';
 import { intelligenceInvestigationAction } from '@/lib/intelligenceInvestigationService';
 import { loyaltyKindLabel } from '@/lib/loyaltyLabel';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
+import { readerFleetAudience } from '@/lib/fleetPartName';
 
 function loyaltyLabel(loyalty: PrivateLoyalty): string {
   return loyaltyKindLabel(loyalty.kind);
@@ -34,7 +36,9 @@ function partnerLabel(loyalty: PrivateLoyalty): string | undefined {
   if (loyalty.kind === 'friend' && loyalty.partnerRoleId) {
     return findConsoleRole(loyalty.partnerRoleId)?.name ?? replacementRoleFor(loyalty.partnerRoleId)?.name;
   }
-  return loyalty.kind === 'friend' ? undefined : loyalty.partnerUid;
+  // #645: no non-Friend card names a partner today; if one ever carries a partner, it reads as
+  // neutral text, never the partner's account uid.
+  return loyalty.kind === 'friend' || !loyalty.partnerUid ? undefined : 'another crew member';
 }
 
 function isEndgameEvaluationPhase(phase: unknown): boolean {
@@ -48,6 +52,8 @@ export default function PrivateLoyaltyPanel() {
   const wolfCultIntelligence = useSessionStore((state) => state.wolfCultIntelligence);
   const setPrivateLoyalty = useSessionStore((state) => state.setPrivateLoyalty);
   const sessionId = useSessionStore((state) => state.session?.id);
+  // #645: the investigation's reach in member words, the whole fleet or the agent's part of it.
+  const fleetSplit = useSessionStore((state) => readerFleetPartShipIds(state.session) !== undefined);
   const sessionPhase = useSessionStore((state) => state.session?.phase);
   const currentCycle = useSessionStore((state) => state.session?.currentTurn);
   const endgameEvaluation = useSessionStore((state) =>
@@ -387,7 +393,7 @@ export default function PrivateLoyaltyPanel() {
             )}
             {wolfActionAvailable && investigationTargets.length === 0 && (
               <p className="private-loyalty-panel__proof-status" role="status">
-                No other connected players are available in this fleet group.
+                No other connected players are available in {readerFleetAudience(fleetSplit)}.
               </p>
             )}
             {currentInvestigation && (

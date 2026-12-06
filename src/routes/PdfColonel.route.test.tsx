@@ -392,9 +392,9 @@ it('relays P.D.F. news from the Colonel console with an explicit Press hand-off,
   const relay = await screen.findByRole('region', { name: 'P.D.F. Colonel news relay' });
   const handOff = within(relay).getByRole('checkbox', { name: 'Also hand to the Press' });
   expect(handOff).not.toBeChecked();
-  await user.type(within(relay).getByRole('textbox', { name: 'News for your current fleet group' }), 'Outer marker clear.');
+  await user.type(within(relay).getByRole('textbox', { name: 'News for the whole fleet' }), 'Outer marker clear.');
   await user.click(handOff);
-  await user.click(within(relay).getByRole('button', { name: 'Relay to current fleet group' }));
+  await user.click(within(relay).getByRole('button', { name: 'Relay to the whole fleet' }));
   expect(relayService.relay).toHaveBeenCalledWith('Outer marker clear.', true);
   expect(await within(relay).findByRole('status')).toHaveTextContent(/Handed to the Press; the Press decides/);
 

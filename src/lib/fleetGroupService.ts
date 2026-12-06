@@ -80,11 +80,15 @@ function sameAudience(left: FleetGroupContext, right: FleetGroupContext) {
   return left.sessionId === right.sessionId && left.actorUid === right.actorUid && left.groupId === right.groupId &&
     left.role === right.role && left.gmInstanceId === right.gmInstanceId;
 }
+// #645: the facilitator reads facilitator wording ("fleet group"); a member reads their place in the fleet.
+const waitMessage = (context: FleetGroupContext) => context.role === 'gm'
+  ? 'Wait for the live server session and the current fleet group.'
+  : 'Wait for the live server session and your current place in the fleet.';
 function requireContext(context: FleetGroupContext) {
   if (!context.sessionId || !context.actorUid ||
       (context.role !== 'gm' && !/^fleet-[1-9][0-9]*$/.test(context.groupId)) ||
       (context.role === 'gm' && !context.gmInstanceId) ||
-      !context.live || !context.fresh || !context.active) throw new ClientGuardError('Wait for the live server session and your current place in the fleet.');
+      !context.live || !context.fresh || !context.active) throw new ClientGuardError(waitMessage(context));
 }
 function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigationProjection {
   const point = (candidate: unknown): candidate is { x: number; y: number; z: number } => record(candidate) &&
@@ -185,7 +189,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
   const flights = new Map<Action, Promise<unknown>>();
   const current = () => { const value = getContext(); requireContext(value); return value; };
   const guard = (context: FleetGroupContext) => {
-    const next = current(); if (!sameAudience(context, next)) throw new ClientGuardError('Your place in the fleet or your station changed. Refresh to continue.');
+    const next = current(); if (!sameAudience(context, next)) throw new ClientGuardError(context.role === 'gm'
+      ? 'The fleet group or facilitator console changed. Refresh the current fleet group.'
+      : 'Your place in the fleet or your station changed. Refresh to continue.');
   };
   const invoke = async (action: Action, text?: string, extra?: Record<string, unknown>) => {
     const context = current();
@@ -199,7 +205,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
         (context.currentCycle ?? 0) < 1)) throw new ClientGuardError('Fresh cycle, navigation, and fleet membership authority is required for taxi transfer.');
     const previous = attempts.get(action);
     if (previous && (!sameAudience(previous.context, context) || previous.text !== text)) {
-      throw new ClientGuardError('An uncertain action is pending. Retry the exact action with the same actor and fleet group.');
+      throw new ClientGuardError(context.role === 'gm'
+        ? 'An uncertain action is pending. Retry the exact action from the same facilitator console and fleet group.'
+        : 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.');
     }
     if (flights.has(action)) return flights.get(action)!;
     const basePayload: Record<string, unknown> = action === 'sendFleetGroupMessage'
@@ -332,7 +340,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     readNavigation: async (viewerShipId?: string): Promise<FleetGroupNavigationProjection> => {
       const context = current();
       if ((context.role === 'gm') !== (viewerShipId !== undefined)) {
-        throw new ClientGuardError(context.role === 'gm' ? 'Choose a current ship for the facilitator plot.' : 'Players cannot choose another fleet group.');
+        throw new ClientGuardError(context.role === 'gm' ? 'Choose a current ship for the facilitator plot.' : 'Players cannot choose another part of the fleet.');
       }
       if (!Number.isSafeInteger(context.navigationRevision) || (context.navigationRevision ?? -1) < 0 ||
           !Number.isSafeInteger(context.fleetPartitionRevision) || (context.fleetPartitionRevision ?? -1) < 0) {
@@ -346,7 +354,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       guard(context);
       const projection = strictFleetGroupNavigationProjection(reply);
       if (context.role !== 'gm' && projection.groupId !== context.groupId) {
-        throw new ClientGuardError('The server returned a different fleet group. Refresh before using the plot.');
+        throw new ClientGuardError('The server returned another part of the fleet. Refresh before using the plot.');
       }
       return projection;
     },

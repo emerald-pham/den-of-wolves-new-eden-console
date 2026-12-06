@@ -191,7 +191,7 @@ it('rejects mismatched research snapshots, foreign targets, duplicate targets, a
   })).toThrow(/research pricing changed/i);
   expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'dione', systemId: 'reactor' }],
-  })).toThrow(/current fleet group/i);
+  })).toThrow('Choose target consoles from ships travelling with you.');
   expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [
       { shipId: 'shepherd', systemId: 'reactor' }, { shipId: 'shepherd', systemId: 'reactor' },
@@ -373,4 +373,11 @@ it('fails closed on malformed private purchase state and malformed callable repl
   await expect(purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
   })).resolves.toMatchObject({ kind: 'error', error: { code: 'unknown' } });
+});
+
+// #645 round 3: a member's guidance names the ships travelling with them, never a fleet group.
+it('asks for target consoles on ships travelling with the Scientist without saying fleet group', () => {
+  expect(() => prepareEndeavourFieldUpgrade({
+    workspace, purchaseState, targets: [{ shipId: 'dione', systemId: 'reactor' }],
+  })).toThrow('Choose target consoles from ships travelling with you.');
 });

@@ -19,6 +19,14 @@ export function fleetPartHeading(partShipIds: readonly string[] | undefined): st
     : `Your part of the fleet: ${fleetPartShipNames(partShipIds)}`;
 }
 
+/**
+ * #645: a member's audience in a sentence: "your part of the fleet" while the fleet is split,
+ * otherwise "the whole fleet". Member copy never says "fleet group" (lexicon).
+ */
+export function readerFleetAudience(split: boolean): string {
+  return split ? 'your part of the fleet' : 'the whole fleet';
+}
+
 /** Ships in the catalog's order, then any the catalog does not know, as given. */
 function inCatalogOrder(shipIds: readonly string[]): readonly string[] {
   return [...SHIPS.map((ship) => ship.id).filter((id) => shipIds.includes(id)),

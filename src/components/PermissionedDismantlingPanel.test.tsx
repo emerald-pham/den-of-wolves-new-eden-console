@@ -335,3 +335,20 @@ it('shows the client guard copy, not outage copy, when the craft is no longer do
   expect(await within(panel).findByText('The engineering craft must be docked at the exact target ship.')).toBeInTheDocument();
   expect(transport.calls).toEqual([]);
 });
+
+// #645 round 3: the proposer reads the target ship and console by their printed names, never their ids.
+it('names the target ship and console by their printed names while the request waits', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, handlers) => {
+    handlers.onInbox({ ...pendingInbox, proposalId: 'stable-request-id' });
+    return vi.fn();
+  });
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }, { id: 'storage', name: 'Storage' }]}
+    damagedSystemIds={['storage']} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.selectOptions(within(panel).getByLabelText('Undamaged target console'), 'reactor');
+  await user.click(within(panel).getByRole('button', { name: /request target-player permission/i }));
+  expect(await within(panel).findByText('Awaiting the Dione player’s approval for Reactor // target revision 9.')).toBeVisible();
+  expect(within(panel).getByText(/^Request sent at target revision 9; waiting for the Dione player\.$/)).toBeVisible();
+});
