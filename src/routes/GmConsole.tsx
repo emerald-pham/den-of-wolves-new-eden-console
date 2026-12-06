@@ -5153,7 +5153,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   onChange={(event) => setWolfConsoleActorUid(event.target.value)}
                 >
                   {wolfConsoleRecipients.map((entry) => (
-                    <option key={entry.uid} value={entry.uid}>{entry.uid} // {entry.kind}</option>
+                    <option key={entry.uid} value={entry.uid}>{playerName(entry.uid)} // {loyaltyKindLabel(entry.kind)}</option>
                   ))}
                 </select>
                 <label htmlFor="wolf-console-ship">Visited ship</label>
