@@ -10,6 +10,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import './WolfRangeSupportActionPanel.css';
 import { clockTime } from '@/lib/clockTime';
+import { DeadlineTimeLeft } from './DeadlineTimeLeft';
 
 type SupportRange = 'long-range' | 'medium-range' | 'short-range';
 
@@ -75,8 +76,11 @@ export function WolfRangeSupportActionPanelView({
   onPass,
   busy = false,
   message,
+  serverTime,
 }: Readonly<{
   view: WolfRangeSupportActionChoiceView;
+  /** #617: the member projection's server time, a floor for this device's clock. */
+  serverTime?: string | undefined;
   onUse: (targetContactId?: string) => void;
   onPass: () => void;
   busy?: boolean;
@@ -105,6 +109,7 @@ export function WolfRangeSupportActionPanelView({
       <p className="wolf-range-support__range">{rangeText(view.range)}</p>
       <p className="wolf-range-support__deadline">
         Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
+        <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={serverTime} />
       </p>
       {view.choiceStatus === 'used' ? (
         <p className="wolf-range-support__notice" role="status">
@@ -212,7 +217,7 @@ export default function WolfRangeSupportActionPanel({
     use ? `${sourceLabel(sourceId)} use committed; the server will resolve it with the range.`
       : `${sourceLabel(sourceId)} pass committed.`,
   );
-  return <WolfRangeSupportActionPanelView view={view} busy={busy}
+  return <WolfRangeSupportActionPanelView view={view} busy={busy} serverTime={memberView.serverTime}
     {...(displayMessage ? { message: displayMessage } : {})}
     onUse={(targetContactId) => choose(true, targetContactId)} onPass={() => choose(false)} />;
 }

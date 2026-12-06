@@ -181,6 +181,8 @@ import {
   replacementRoleAvailableForSession,
 } from '@/data/replacementRoles';
 import { clockTime } from '@/lib/clockTime';
+import { serverInstantFrom } from '@/lib/deadlineTimeLeft';
+import { DeadlineTimeLeft } from '@/components/DeadlineTimeLeft';
 import { WOLF_ATTACK_STEP_LABELS } from '@/lib/wolfAttackStepLabels';
 
 const ACTIVE_PLAYER_PRESENCE_LEASE_MS = 45_000;
@@ -3410,6 +3412,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 changeKey={wolfDeclarationAnnouncementKey}
                 message={wolfDeclarationAnnouncement}
               />
+              {/* #617: the time left sits outside the live announcement, so it is never re-announced as it ticks. */}
+              {wolfAttackState?.status === 'declared' && (
+                <p className="gm-console__hint">
+                  Attack deadline <time dateTime={wolfAttackState.deadlineAt}>{clockTime(wolfAttackState.deadlineAt)}</time>
+                  <DeadlineTimeLeft deadlineAt={wolfAttackState.deadlineAt} serverTime={serverInstantFrom(session?.updatedAt)} />
+                </p>
+              )}
               {/* #596 (596-A1, 596-A2, re-check R-N3): the facilitator reads what the AEGIS weapons did at each
                   committed range: fired (from the range decision), passed or unavailable (the server's result rows). */}
               {wolfAttackState && (() => {
@@ -3454,6 +3463,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <summary>Private attack receipt // facilitator only</summary>
                   <p className="gm-console__hint">
                     Current revision {wolfAttackState.revision} // {WOLF_ATTACK_STEP_LABELS[wolfAttackState.currentStep]} // deadline <time dateTime={wolfAttackState.deadlineAt}>{clockTime(wolfAttackState.deadlineAt)}</time>
+                    {wolfAttackState.status === 'declared' &&
+                      <DeadlineTimeLeft deadlineAt={wolfAttackState.deadlineAt} serverTime={serverInstantFrom(session?.updatedAt)} />}
                   </p>
                   <pre aria-label="Private Wolf attack calculation receipt">
                     {JSON.stringify({

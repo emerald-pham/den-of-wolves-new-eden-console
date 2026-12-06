@@ -6685,3 +6685,59 @@ it('names the deciding facilitator by their console name, not their uid (#645)',
   expect(panel).toHaveTextContent('Decision actor // facilitator // Bridge laptop');
   expect(panel.textContent).not.toMatch(/\bu1\b/);
 });
+
+// #617 attack-status follow-up 1: the facilitator reads how long is left before the attack
+// deadline, beside the declaration and in the private receipt, outside the live announcement.
+// The attack state has no server time, so the session root's server-written updatedAt is the
+// reference when this device clock runs behind it.
+it('shows the facilitator the time left before a declared attack deadline, counted down without a live announcement', async () => {
+  const now = Date.parse('2026-09-24T19:57:30.000Z');
+  vi.useFakeTimers({ now, toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    const deadlineAt = '2026-09-24T20:00:00.000Z';
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({
+      ...activeSession,
+      phase: 'active',
+      currentTurn: 1,
+      // The server last wrote the session at 19:58:10; this device still reads 19:57:30.
+      updatedAt: '2026-09-24T19:58:10.000Z',
+      turnPhase: {
+        turn: 1,
+        teamPhaseEndsAt: '2026-09-24T19:45:00.000Z',
+        openAirspaceEndsAt: deadlineAt,
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      },
+    } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState({
+        status: 'declared', turn: 1, revision: 6, preparationRevision: 2,
+        currentStep: 'long-range', deadlineAt, airspaceLocked: true,
+        parkedCraftIds: [], launchedCraftIds: [],
+      });
+      return vi.fn();
+    });
+    renderConsole();
+
+    const preparation = await screen.findByRole('region', { name: 'Private Wolf attack preparation' });
+    const line = await within(preparation).findByText(/^Attack deadline/);
+    expect(line).toHaveTextContent(/^Attack deadline .+ \/\/ 1 min left$/);
+    expect(line.closest('[aria-live]')).toBeNull();
+    expect(within(preparation).getByText(/^Current revision 6/)).toHaveTextContent(/\/\/ 1 min left$/);
+    // The live announcement keeps only the clock time, so it is not re-announced every tick.
+    expect(within(preparation).getByText(/^Declaration \/\/ committed/)).not.toHaveTextContent(/left/);
+
+    // 110 s were left by the server reference; 51 s later, 59 s are left.
+    act(() => { vi.advanceTimersByTime(51_000); });
+    expect(line).toHaveTextContent(/\/\/ under a minute left$/);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(line).toHaveTextContent(/\/\/ deadline reached, awaiting the server$/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
