@@ -30806,6 +30806,10 @@ async function reconcileWolfAttackBoardingSteps(
       ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
     return { death, eligibility, seat };
   }));
+  // #645 (645-WC-A1): a front-line death leaves the character awaiting a re-role, so a Cult card naming them as
+  // the other Wolf agent then names no role. Read only when someone dies, before the writes below.
+  const cultCardMove = deathAuthorities.length > 0 ? await readWolfCultCardRoleMove(tx, sessionId,
+    new Map(deathAuthorities.map(({ death }) => [death.actorUid, null]))) : null;
   const audienceAlert = (shipId: string) => ({
     shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
     targetGmInstanceIds, createdAt: committedAt,
@@ -31135,6 +31139,7 @@ async function reconcileWolfAttackBoardingSteps(
     });
   }
 
+  if (cultCardMove) tx.update(cultCardMove.ref, { agentRoleId: cultCardMove.agentRoleId });
   tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, sessionPatch));
   if (pStationRepeat?.status === 'repeat') {
     const windowRef = db.doc(`sessions/${sessionId}/wolfAttackWindow/current`);
