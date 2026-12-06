@@ -1628,7 +1628,7 @@ it('shows authoritative AEGIS damage and its drawn card without exposing a damag
   );
 
   expect(screen.getByRole('article', { name: 'Reactor system // damaged' }))
-    .toHaveTextContent(/condition.*damaged.*if upgraded \(by shepherd\).*charge 6 consoles.*if damaged.*charge 2 consoles/i);
+    .toHaveTextContent(/condition.*damaged.*if upgraded \(by shepherd\).*charges as many as 6 consoles.*if damaged.*charges as many as 2 consoles/i);
   expect(screen.getByRole('article', { name: 'Storage system // operational' }))
     .toHaveTextContent(/condition.*operational/i);
   expect(screen.queryByRole('button', { name: /damage/i })).not.toBeInTheDocument();
