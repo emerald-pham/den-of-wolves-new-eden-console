@@ -280,3 +280,63 @@ it('preserves the latest clue across a non-Wolf census rebuild and clears it whe
     path: 'sessions/s1/wolfActionReceipts/current',
   }));
 });
+
+// #645: the Wolf Cult leader's card names the other Wolf agent as a person, not by an internal id.
+it('names the other Wolf agent by display name and role on the Cult holder\'s card only', async () => {
+  put('sessions/s1/players/u3', {
+    uid: 'u3', role: 'player', connected: true, displayName: '  Bea  ', assignedRoleId: 'icebreaker-miner',
+  });
+
+  const reply = await deliverWolfCultIntelligence.run(request());
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/u2')).toMatchObject({
+    agentUid: 'u3', agentDisplayName: 'Bea', agentRoleId: 'icebreaker-miner',
+  });
+  // The facilitator reads the roster already; their projection and the reply stay as they were.
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/current')).not.toHaveProperty('agentDisplayName');
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/current')).not.toHaveProperty('agentRoleId');
+  expect(reply).not.toHaveProperty('agentDisplayName');
+  // Nothing about the Cult leader is written where the Wolf agent could read it.
+  expect([...mock.documents.keys()].filter((path) => path.startsWith('sessions/s1/wolfCultIntelligence/u3')))
+    .toEqual([]);
+});
+
+it('names a re-roled Wolf agent by the replacement role they now hold', async () => {
+  put('sessions/s1/players/u3', {
+    uid: 'u3', role: 'player', connected: true, displayName: 'Bea',
+    assignedRoleId: 'icebreaker-miner', replacementRoleId: 'doctor', replacementStatus: null,
+  });
+
+  await deliverWolfCultIntelligence.run(request());
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/u2')).toMatchObject({
+    agentDisplayName: 'Bea', agentRoleId: 'doctor',
+  });
+});
+
+it('writes no name rather than a malformed one, and never the uid in its place', async () => {
+  put('sessions/s1/players/u3', {
+    uid: 'u3', role: 'player', connected: true, displayName: 'x'.repeat(41), assignedRoleId: 'icebreaker-miner',
+  });
+
+  await deliverWolfCultIntelligence.run(request());
+
+  expect(mock.documents.get('sessions/s1/wolfCultIntelligence/u2')).toMatchObject({
+    agentDisplayName: null, agentRoleId: 'icebreaker-miner',
+  });
+});
+
+it('reads everything before it writes anything in the delivery transaction', async () => {
+  put('sessions/s1/players/u3', {
+    uid: 'u3', role: 'player', connected: true, displayName: 'Bea', assignedRoleId: 'icebreaker-miner',
+  });
+  mock.runTransaction.mockClear();
+
+  await deliverWolfCultIntelligence.run(request());
+
+  const lastRead = Math.max(...mock.get.mock.invocationCallOrder);
+  const firstWrite = Math.min(...mock.set.mock.invocationCallOrder, ...mock.delete.mock.invocationCallOrder,
+    ...mock.update.mock.invocationCallOrder);
+  expect(mock.runTransaction).toHaveBeenCalledTimes(1);
+  expect(lastRead).toBeLessThan(firstWrite);
+});
