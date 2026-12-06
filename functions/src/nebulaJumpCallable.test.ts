@@ -130,7 +130,11 @@ function provision(): void {
   put('sessions/s1', {
     phase: 'active', currentTurn: 4, chartId: 'A', chartSelectionLocked: true, configurationLocked: true,
     activeVesselIds: ['aegis', 'dione'], activeRoleIds: ['admiral', 'dione-captain'],
-    turnPhase: { turn: 4, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+    // A whole phase clock: #679 refuses an ordinary jump when the deadline cannot be read.
+    turnPhase: {
+      turn: 4, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
     shipResources: {
       aegis: { ore: 0, fuel: 10, food: 8, water: 6, materials: 1, securityTeams: 9 },
       dione: { ore: 0, fuel: 10, food: 8, water: 6, materials: 1, securityTeams: 9 },
