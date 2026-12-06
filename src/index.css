@@ -6519,6 +6519,14 @@ body {
   text-transform: uppercase;
 }
 
+/* Ticket 617: the Combat doctrine notice is a rule to read, so it reads as the doctrine
+   cards' rules do, in 0.875rem bone-white ink, inside its cyan notice rule. */
+.aegis-doctrine__notice {
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
 .console-workspace__status {
   display: flex;
   flex-wrap: wrap;
@@ -6649,10 +6657,11 @@ body {
   text-transform: uppercase;
 }
 
+/* Ticket 617: a craft card's values are System reference text, in 0.875rem bone-white ink. */
 .aegis-craft dd {
   margin: 0.5rem 0 0;
-  color: var(--cic-muted);
-  font-size: 0.6rem;
+  color: var(--cic-ink);
+  font-size: 0.875rem;
   line-height: 1.55;
 }
 
