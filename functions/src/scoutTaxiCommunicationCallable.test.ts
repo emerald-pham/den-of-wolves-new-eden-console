@@ -827,3 +827,32 @@ it('still sends a taxi passenger\'s share as the host ship they are berthed on (
   'passenger'))).resolves.toMatchObject({ status: 'committed', recipientShipIds: ['shepherd'] });
   expect(mock.documents.get('sessions/s1/fleetGroupShareAudits/share-passenger')).toMatchObject({ senderShipId: 'quellon' });
 });
+
+const pursuitPause = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: '2026-09-06T12:00:00.000Z' };
+const closedGame: ReadonlyArray<readonly [string, Fields]> = [
+  ['a pursuit emergency pause', { pursuitEmergencyWindow: pursuitPause }],
+  ['endgame evaluation', { phase: 'failure' }],
+];
+const shareData = { sessionId: 's1', requestId: 'share-1', expectedGroupId: 'fleet-2',
+  expectedNavigationRevision: 2, coordinate: '1413', recipientShipIds: ['shepherd'] };
+
+it.each(closedGame)('refuses a share naming another part of the fleet for the part during %s (#660)', async (_label, fields) => {
+  seedSplitNavigation();
+  Object.assign(mock.documents.get('sessions/s1')!, fields);
+  await expect(calls.shareKnownSystemDetails.run(request({ ...shareData, expectedGroupId: 'fleet-1' }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'The sending ship is no longer in that fleet group.',
+  });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
+it.each(closedGame)('replays an exact retry of a committed share during %s, and refuses a new one (#660)', async (_label, fields) => {
+  seedSplitNavigation();
+  const committed = await calls.shareKnownSystemDetails.run(request(shareData));
+  expect(committed).toMatchObject({ status: 'committed', requestId: 'share-1' });
+  Object.assign(mock.documents.get('sessions/s1')!, fields);
+  mock.writes.mockClear();
+  await expect(calls.shareKnownSystemDetails.run(request(shareData))).resolves.toEqual(committed);
+  await expect(calls.shareKnownSystemDetails.run(request({ ...shareData, requestId: 'share-2', expectedNavigationRevision: 3 })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
