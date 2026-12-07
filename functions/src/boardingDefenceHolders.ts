@@ -78,6 +78,37 @@ export const BOARDING_SUPPORT_CRAFT_NAMES: Readonly<Record<string, string>> = Ob
 
 const SHIP_NAMES: Readonly<Record<string, string>> = FLEET_SHIP_NAMES;
 
+/**
+ * #596 round 2 (review S2): the attack result lines of a boarding the facilitator settled at the table. One line per
+ * holder whose Security Teams the settlement changed, or whose count before the boarding cannot be read, then one
+ * for the Militia front line when its dice were risked. `lost` is null where the count before cannot be read.
+ */
+export function settledBoardingHolderLines(input: Readonly<{
+  shipId: string;
+  teams: readonly Readonly<{ holder: string; before: number | null; after: number }>[];
+  frontLineDice: number;
+  militiaLeaderKilled: boolean;
+}>): readonly Readonly<{ holder: string; lost: number | null; effect: string }>[] {
+  const shipName = SHIP_NAMES[input.shipId] ?? input.shipId;
+  const lines: Array<Readonly<{ holder: string; lost: number | null; effect: string }>> = [];
+  for (const { holder, before, after } of input.teams) {
+    if (before === after) continue;
+    const name = holder === 'ship' ? shipName
+      : `${BOARDING_SUPPORT_CRAFT_NAMES[holder] ?? holder}, docked at the ${shipName}`;
+    lines.push(before === null
+      ? { holder, lost: null, effect: `${name}: ${after} Security Team${after === 1 ? '' : 's'} after the boarding, ` +
+        'settled at the table' }
+      : { holder, lost: Math.max(0, before - after),
+        effect: `${name}: Security Teams ${before} before the boarding, ${after} after, settled at the table` });
+  }
+  if (input.frontLineDice > 0) {
+    lines.push({ holder: 'front-line', lost: 0, effect: `Rosal Militia Leader front line: ${input.frontLineDice} ` +
+      `${input.frontLineDice === 1 ? 'die' : 'dice'}, settled at the table; the Militia Leader ` +
+      `${input.militiaLeaderKilled ? 'died on the front line' : 'survived'}` });
+  }
+  return lines;
+}
+
 /** The rolled dice's teams per holder, one or two dice each; null when the dice do not match the teams. */
 function teamDice(holders: readonly BoardingTeamHolder[], rolls: readonly number[], frontLineDice: number) {
   const committedTotal = holders.reduce((sum, { committed }) => sum + committed, 0);

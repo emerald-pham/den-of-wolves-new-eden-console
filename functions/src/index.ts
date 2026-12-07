@@ -97,6 +97,7 @@ import { createPermissionedDismantlingCallables } from './permissionedDismantlin
 import { boardingSecurityTeamAuthorityForSession, createBoardingSecurityTeamCallable } from './boardingSecurityTeamCallable';
 import {
   BOARDING_SUPPORT_CRAFT_NAMES, boardingDieHolders, boardingHolderLines, boardingTeamLossesByHolder,
+  settledBoardingHolderLines,
 } from './boardingDefenceHolders';
 import { createVoyage33MovementCallables } from './voyage33MovementCallable';
 import {
@@ -8706,10 +8707,22 @@ function wolfBoardingSettlementDefence(state: DocumentSnapshot): readonly WolfBo
     if (!isRecord(target) || typeof target.targetShipId !== 'string' ||
         !Number.isSafeInteger(target.survivingBoardingParties) || (target.survivingBoardingParties as number) < 0 ||
         typeof target.militiaLeaderKilled !== 'boolean' || typeof target.commanderLed !== 'boolean') return undefined;
+    // #596 round 2 (review S2): each holder's settled Security Teams, for the receipt row and the attack results.
+    const count = (value: unknown): number | null =>
+      Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+    const holders: Record<string, unknown>[] = [{ ...target, holder: 'ship' },
+      ...(Array.isArray(target.craft) ? target.craft as unknown[] : [])
+        .map((entry) => isRecord(entry) ? { ...entry, holder: entry.shuttleId } : {})];
+    if (holders.some((holder) => typeof holder.holder !== 'string' || count(holder.securityTeamsAfter) === null)) {
+      return undefined;
+    }
     defence.push({ target: target.targetShipId as WolfFleetTargetId, securityTeams: 0,
       ...(target.commanderLed ? { commanderLed: true } : {}),
       settled: { survivingBoardingParties: target.survivingBoardingParties as number,
-        militiaLeaderKilled: target.militiaLeaderKilled } });
+        militiaLeaderKilled: target.militiaLeaderKilled, frontLineDice: count(target.frontLineDice),
+        securityTeams: holders.map((holder) => ({ holder: holder.holder as string,
+          committed: count(holder.securityTeamsCommitted), before: count(holder.securityTeamsAllReturned),
+          after: count(holder.securityTeamsAfter)! })) } });
   }
   return defence;
 }
@@ -8997,8 +9010,8 @@ export const settleWolfBoarding = onCall<{
                 `boarding with ${holder.min} to ${holder.max} Security Teams: a settlement creates no teams, and ` +
                 'only the Militia Leader\'s front-line dice reach teams kept aboard.');
             }
-            return { securityTeamsCommitted: holder.committed, securityTeamsMin: holder.min,
-              securityTeamsMax: holder.max, securityTeamsBounded: holder.bounded };
+            return { securityTeamsCommitted: holder.committed, securityTeamsAllReturned: holder.allReturned,
+              securityTeamsMin: holder.min, securityTeamsMax: holder.max, securityTeamsBounded: holder.bounded };
           };
           const shipBounds = bounds(holders[0]!, result.securityTeams);
           const craftBounds = new Map(holders.slice(1).map((holder) =>
@@ -9032,7 +9045,8 @@ export const settleWolfBoarding = onCall<{
             boarderCasualties: boardingParties - result.survivingBoardingParties,
             damage: result.survivingBoardingParties,
             securityTeamsBefore: wolfBoardingSettlementCount(inventory?.securityTeams), ...shipBounds,
-            securityTeamsAfter: result.securityTeams, militiaLeaderKilled: result.militiaLeaderKilled, craft,
+            securityTeamsAfter: result.securityTeams, militiaLeaderKilled: result.militiaLeaderKilled,
+            frontLineDice: wolfBoardingSettlementFrontLine(state, result.targetShipId), craft,
           };
         });
         // #596 (risk review S4b): a craft whose teams this boarding took, or that the settlement names, is told the
@@ -31333,7 +31347,7 @@ async function reconcileWolfAttackBoardingSteps(
   const nextCraftTeams: Record<string, number> = {};
   const craftNotices: Record<string, Readonly<{ shipId: string; committed: number; lost: number }>> = {};
   const boardingTeamHolders: Record<string, { dice: string[]; losses: Record<string, number> }> = {};
-  const holderLines: Array<Readonly<{ target: string; holder: string; lost: number; effect: string }>> = [];
+  const holderLines: Array<Readonly<{ target: string; holder: string; lost: number | null; effect: string }>> = [];
   // #596 review M1 and M2: a boarding whose losses cannot be taken from the current ledgers shows the
   // facilitator why, keeping the damage already drawn, instead of returning silently.
   const drawnReceipt = receipt;
@@ -31564,23 +31578,35 @@ async function reconcileWolfAttackBoardingSteps(
   // #596 (596-A3, review S3): a choice skipped in this same run is not on the state; its result is added here.
   const memberResults = [...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
     ...lapseResults(committedAt)];
+  const settledLossesRead = (boarding: (typeof receipt.boarding)[number]) => (boarding.settledSecurityTeams ?? [])
+    .every((entry) => entry.before !== null);
   for (const boarding of receipt.boarding) {
     memberResults.push({
       status: 'committed', range: 'boarding', sourceId: 'wolf-boarding', targetId: boarding.target,
       bearing: null, contactReference: `${boarding.target} boarding parties`,
-      // #596 (596-A9): a settled boarding names the table settlement and states no Security Team losses.
+      // #596 (596-A9, round 2 review S2): a settled boarding names the table settlement and its Security Team losses,
+      // where every holder's count before the boarding reads.
       effect: boarding.settledByFacilitator
         ? `${boarding.survivingBoardingParties} surviving parties deal damage; the facilitator settled this ` +
-          'boarding at the table'
+          `boarding at the table${settledLossesRead(boarding) ? `: ${boarding.securityCasualties === 0 ? 'no'
+            : boarding.securityCasualties} Security Team${boarding.securityCasualties === 1 ? '' : 's'} lost`
+            : ' and set each Security Team count the table reached'}`
         : `${boarding.survivingBoardingParties} surviving parties deal damage after defence`,
       outcome: boarding.settledByFacilitator ? {
         damage: boarding.damage, survivingBoardingParties: boarding.survivingBoardingParties,
+        ...(settledLossesRead(boarding) ? { securityCasualties: boarding.securityCasualties } : {}),
         boarderCasualties: boarding.boarderCasualties,
       } : {
         damage: boarding.damage, survivingBoardingParties: boarding.survivingBoardingParties,
         securityCasualties: boarding.securityCasualties, boarderCasualties: boarding.boarderCasualties,
       }, serverTime: committedAt,
     });
+  }
+  // #596 round 2 (review S2): a settled boarding tells the table what it did to each holder's Security Teams.
+  for (const boarding of settledBoarding ? receipt.boarding : []) {
+    holderLines.push(...settledBoardingHolderLines({ shipId: boarding.target, teams: boarding.settledSecurityTeams ?? [],
+      frontLineDice: boarding.frontLineDice, militiaLeaderKilled: boarding.militiaLeaderKilled })
+      .map((line) => ({ target: boarding.target, ...line })));
   }
   for (const line of holderLines) {
     memberResults.push({
@@ -31589,7 +31615,8 @@ async function reconcileWolfAttackBoardingSteps(
       contactReference: line.holder === 'front-line' ? 'Rosal Militia Leader'
         : `${line.holder === 'ship' ? wolfBoardingShipName(line.target)
           : BOARDING_SUPPORT_CRAFT_NAMES[line.holder] ?? line.holder} Security Teams`,
-      effect: line.effect, outcome: line.holder === 'front-line' ? {} : { securityCasualties: line.lost },
+      effect: line.effect, outcome: line.holder === 'front-line' || line.lost === null ? {}
+        : { securityCasualties: line.lost },
       serverTime: committedAt,
     });
   }
