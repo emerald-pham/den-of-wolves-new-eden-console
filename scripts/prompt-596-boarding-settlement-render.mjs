@@ -294,6 +294,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
           return { column: Math.round(column), field: Math.round(field) };
         }, HOLD);
         check(`settlementFieldsKeepHoldColumn-${engine}`, widths.field >= widths.column * 0.8, widths);
+        // Round 2: a holder's counts, bounds and change lines read in one case and size, whatever line they follow.
+        const holderType = await page.evaluate((hold) => [...new Set([...document.querySelectorAll(
+          `${hold} .gm-wolf-boarding-settlement__holder p`)].map((line) => {
+          const style = getComputedStyle(line);
+          return `${style.textTransform} ${style.fontSize} ${style.fontWeight}`;
+        }))], HOLD);
+        check(`holderLinesReadAlike-${engine}`, holderType.length === 1, holderType);
         await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
         await page.setViewportSize({ width: 1440, height: 900 });
         // Each holder starts at every committed team back aboard; the Dione, which nothing bounds, starts blank.
