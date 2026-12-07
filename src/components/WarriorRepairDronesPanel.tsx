@@ -16,6 +16,9 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 const ROLE_ID = 'warrior-captain';
 
@@ -29,14 +32,12 @@ function repairCommandAuthorityIsCurrent(
   const me = current.me;
   const ship = session?.smallShipStates?.warrior;
   const phase = phaseForSession(session);
-  const deadline = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
   return session?.id === checkpoint.sessionId && me?.sessionId === checkpoint.sessionId &&
     me?.uid === checkpoint.uid && me.role === 'player' && me.replacementRoleId === ROLE_ID &&
     me.replacementStatus == null && me.activeConsoleRoleId === null && me.seatId === null &&
     current.connection === 'live' && current.sessionSnapshotFreshness === 'server' &&
     window.navigator.onLine && session.phase === 'active' && session.currentTurn === command.expectedCycle &&
-    phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline &&
+    liftedCoordinationOpen(phase, sessionServerNow()) &&
     ship?.hostShipId === command.expectedHostShipId &&
     ship.dockingRevision === command.expectedDockingRevision;
 }
@@ -91,10 +92,11 @@ export default function WarriorRepairDronesPanel() {
     : [];
   const damageIdentity = JSON.stringify(eligibleSystemIds);
   const phase = phaseForSession(session);
-  const deadline = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
-  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 &&
-    phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+  // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+  // #679 round 11: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 && fleetPause === undefined &&
+    liftedCoordinationOpen(phase, sessionServerNow());
   const maintenance = warrior?.cycle;
   const teamMaintenanceClosed = maintenance?.step === 0 &&
     typeof maintenance.completedAt === 'string' && maintenance.completedAt.length > 0;
@@ -297,7 +299,7 @@ export default function WarriorRepairDronesPanel() {
       {!isCaptain && <p>The current Warrior Captain replacement role controls this repair.</p>}
       {!hostIsActive && <p>Warrior must be docked with a current active fleet host before repairing.</p>}
       {!maintenanceReady && <p>Finish current-cycle Warrior Team maintenance and charge Repair Drones before repairing.</p>}
-      {!coordinationOpen && <p>Repair Drones are available during the current Coordination cycle.</p>}
+      {!coordinationOpen && <p>{fleetPause ?? 'Repair Drones are available during the current Coordination cycle.'}</p>}
       {usedThisCycle && <p>Warrior Repair Drones have already been used this cycle.</p>}
       {hostDamage?.destroyed && <p>A destroyed host cannot receive Repair Drones.</p>}
       {hostIsActive && !hostDamage?.destroyed && eligibleSystemIds.length === 0 &&

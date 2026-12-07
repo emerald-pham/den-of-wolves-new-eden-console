@@ -81,7 +81,9 @@ describe('AEGIS role console reference', () => {
     expect(AEGIS_FIGHTER_WING_COMBAT.mediumRange).toMatch(/targeting number.*\+1 or −1.*1 and 6/i);
     expect(AEGIS_FIGHTER_WING_COMBAT.mediumRange).toMatch(/damage on 5\+/i);
     expect(AEGIS_FIGHTER_WING_COMBAT.shortRange).toMatch(/one die per fighter.*damage on 3\+/i);
-    expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/destroyed.*1 or 2/i);
+    expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/every 1 or 2 rolled destroys one fighter/i);
+    // #681: the loss applies only to Short Range rolls (fighterWingCombat.ts resolves it there alone).
+    expect(AEGIS_FIGHTER_WING_COMBAT.lossRule).toMatch(/^At Short Range, /);
   });
 
   it('keeps Starlight registration facts aligned across the shuttle and AEGIS catalogs', () => {
@@ -94,11 +96,11 @@ describe('AEGIS role console reference', () => {
     expect(starlight?.operations).toEqual([
       expect.objectContaining({
         name: 'Scouting', phase: 'Coordination',
-        effect: expect.stringMatching(/within 2 jumps.*fuelled.*second system/i),
+        effect: expect.stringMatching(/no more than 2 jumps from AEGIS.*fuelled.*second system/i),
       }),
       expect.objectContaining({
         name: 'Away missions', phase: 'Away mission',
-        effect: expect.stringMatching(/\+3.*exploration.*\+1.*salvage/i),
+        effect: expect.stringMatching(/exploration checks \+3 and salvage checks \+1/i),
       }),
     ]);
     expect(AEGIS_ROLE_CONSOLES['wing-commander'].craft[0]).toMatchObject({
@@ -120,15 +122,15 @@ describe('AEGIS role console reference', () => {
     expect(pallas?.operations).toEqual([
       expect.objectContaining({
         name: 'Cargo transfer', phase: 'Coordination',
-        effect: expect.stringMatching(/security teams.*to and from ships/i),
+        effect: expect.stringMatching(/security teams between the Pallas and its docked host ship/i),
       }),
       expect.objectContaining({
         name: 'Boarding defence', phase: 'Wolf attack',
-        effect: expect.stringMatching(/security teams.*defend.*reroll up to 3 boarding dice/i),
+        effect: expect.stringMatching(/defend with this craft’s security teams.*reroll up to 3 boarding dice/i),
       }),
       expect.objectContaining({
         name: 'Fuelled redeployment', phase: 'Wolf attack',
-        effect: expect.stringMatching(/fuelled.*chosen ship.*start of the Boarding Action step/i),
+        effect: expect.stringMatching(/fuelled.*chosen ship.*Boarding Action step begins/i),
       }),
     ]);
   });

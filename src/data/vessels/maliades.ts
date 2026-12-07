@@ -17,17 +17,17 @@ export default defineShuttle({
     {
       name: 'Damage capacity',
       phase: 'Team',
-      effect: 'Track up to 3 damage. At 3 damage the Maliades is destroyed. When fuelled in a Shuttle Bay during the Team phase, repair damage for 1 material per damage.',
+      effect: 'Track up to 3 damage. At 3 damage the Maliades is destroyed. If fuelled at a Shuttle Bay in the Team phase, repair damage at 1 material per point.',
     },
     {
       name: 'Medium range',
       phase: 'Wolf attack',
-      effect: 'Make 1 Wolf Ship add +1 or −1 to its target number (1s and 6s wrap around); and/or roll up to 1 die, doing 1 damage on a 4+ to different targets, but taking 1 damage for each roll of 1, 2, or 3.',
+      effect: 'Do either or both: roll at most 1 die, where a 4+ hits a ship other than the one you shift for 1 damage and a 1, 2 or 3 deals 1 damage to the Maliades; and move 1 Wolf Ship’s target number up or down by 1, wrapping between 1 and 6.',
     },
     {
       name: 'Short range',
       phase: 'Wolf attack',
-      effect: 'Roll up to 2 dice, 1 damage on a 2+ to different targets, but taking 1 damage for each roll of 1.',
+      effect: 'Roll up to 2 dice: each 2+ deals 1 damage to a different target, and each 1 rolled costs the Maliades 1 damage.',
     },
   ],
 });

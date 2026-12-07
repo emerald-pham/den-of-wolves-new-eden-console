@@ -3,6 +3,8 @@ import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseAllyRepairLedger } from './allyRepairLedger';
 import type { GameSession, Player } from '@/types/game';
+import { sessionServerNow } from './useServerClock';
+import { liftedCoordinationOpen } from './phaseWindow';
 
 const ALLY_UNION_ROLE_ID = 'joint-engineering-shepherd-icebreaker';
 const ALLY_HOST_IDS = new Set(['shepherd', 'icebreaker']);
@@ -82,12 +84,9 @@ function currentAllyDockings(session: GameSession): readonly { shuttleId: string
 function hasLiveCoordination(session: GameSession): boolean {
   const cycle = session.currentTurn;
   const phase = session.turnPhase;
-  const deadlineValue = phase?.openAirspaceEndsAt;
-  if (typeof deadlineValue !== 'string') return false;
-  const deadline = Date.parse(deadlineValue);
+  // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
   return session.phase === 'active' && Number.isSafeInteger(cycle) && (cycle as number) >= 1 &&
-    phase?.turn === cycle && phase?.airspace?.state === 'lifted' && phase?.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+    phase?.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 /** Recheck current session, holder, fleet group and dock after every async result. */

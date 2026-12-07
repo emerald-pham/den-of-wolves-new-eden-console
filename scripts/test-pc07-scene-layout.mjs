@@ -3,11 +3,12 @@ import {test} from 'node:test';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
+import { freeLoopbackPort } from './free-loopback-port.mjs';
 const directory=process.env.PC07_SCENE_EVIDENCE_DIR;
 assert.ok(directory,'An external evidence directory is required.');
 const labels=['1 Groups and DRADIS','2 Known systems','3 Taxi and rejoin','4 Attack lifecycle','5 Recovery'];
 test('PC07 prepared scene keeps all five checks usable and isolated in eight responsive/motion cases',async()=>{
- const server=await createServer({server:{host:'127.0.0.1',port:0},logLevel:'silent'});
+ const server=await createServer({server:{host:'127.0.0.1',port:await freeLoopbackPort()},logLevel:'silent'});
  let browser;const cases=[];
  try{
   await mkdir(directory,{recursive:true});await server.listen();
@@ -59,9 +60,9 @@ test('PC07 prepared scene keeps all five checks usable and isolated in eight res
       await assertPlotContained('restored compact');
       await page.getByRole('textbox',{name:'Note to this fleet group'}).fill('LOCAL GROUP NOTE');
       await page.getByRole('button',{name:'Send note',exact:true}).click();
-      assert.match(await page.getByRole('list',{name:'Current group announcements'}).textContent(),/LOCAL GROUP NOTE/);
+      assert.match(await page.getByRole('list',{name:'Fleet notes'}).textContent(),/LOCAL GROUP NOTE/);
       await page.getByRole('button',{name:'View Fleet-2 sample',exact:true}).click();
-      assert.doesNotMatch(await page.getByRole('list',{name:'Current group announcements'}).textContent(),/LOCAL GROUP NOTE/);
+      assert.doesNotMatch(await page.getByRole('list',{name:'Fleet notes'}).textContent(),/LOCAL GROUP NOTE/);
       await page.getByRole('button',{name:'Cached connection sample',exact:true}).click();
       assert.match(await page.locator('.ship-plot').textContent(),/UNAVAILABLE/);
       await page.getByRole('button',{name:'Current server sample',exact:true}).click();

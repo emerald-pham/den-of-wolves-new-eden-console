@@ -6,6 +6,8 @@ export interface GorgoneionRepairDronesViewProps {
   hostIsActive: boolean;
   maintenanceReady: boolean;
   coordinationOpen: boolean;
+  /** The server's pursuit emergency pause line, shown as the closed reason while the fleet is paused (#679). */
+  fleetPause?: string | undefined;
   usedThisCycle: boolean;
   hostDestroyed: boolean;
   repairHistoryValid: boolean;
@@ -25,7 +27,7 @@ export interface GorgoneionRepairDronesViewProps {
 /** Presentation only; the connected controller owns all command authority. */
 export default function GorgoneionRepairDronesView({
   hostName, hostDescription, materials, isCaptain, hostIsActive, maintenanceReady,
-  coordinationOpen, usedThisCycle, hostDestroyed, repairHistoryValid, eligibleSystems,
+  coordinationOpen, fleetPause, usedThisCycle, hostDestroyed, repairHistoryValid, eligibleSystems,
   systemId, selectedName, pending, submitDisabled, submitLabel, errorMessage,
   retryMessage, statusMessage, onChooseSystem, onSubmit,
 }: GorgoneionRepairDronesViewProps) {
@@ -40,7 +42,7 @@ export default function GorgoneionRepairDronesView({
       {!isCaptain && <p>The current Gorgoneion Captain replacement role controls this repair.</p>}
       {!hostIsActive && <p>Gorgoneion must be docked with a current active fleet host before repairing.</p>}
       {!maintenanceReady && <p>Finish current-cycle Gorgoneion Team maintenance and charge Repair Drones before repairing.</p>}
-      {!coordinationOpen && <p>Repair Drones are available during the current Coordination cycle.</p>}
+      {!coordinationOpen && <p>{fleetPause ?? 'Repair Drones are available during the current Coordination cycle.'}</p>}
       {usedThisCycle && <p>Gorgoneion Repair Drones have already been used this cycle.</p>}
       {hostDestroyed && <p>A destroyed host cannot receive Repair Drones.</p>}
       {hostIsActive && !hostDestroyed && eligibleSystems.length === 0 &&

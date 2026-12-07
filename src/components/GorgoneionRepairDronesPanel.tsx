@@ -1,6 +1,7 @@
 import GorgoneionRepairDronesView from './GorgoneionRepairDronesView';
 import { useEffect, useRef, useState } from 'react';
 import { findShip } from '@/data/ships';
+import { shipSystemName } from '@/lib/personName';
 import { damageSystemIdsForShip } from '@/lib/chacauRepairLedger';
 import { parseGorgoneionRepairDronesLedger } from '@/lib/gorgoneionRepairDronesLedger';
 import {
@@ -17,6 +18,9 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 const ROLE_ID = 'gorgoneion-captain';
 
@@ -30,14 +34,12 @@ function repairCommandAuthorityIsCurrent(
   const me = current.me;
   const ship = session?.smallShipStates?.gorgoneion;
   const phase = phaseForSession(session);
-  const deadline = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
   return session?.id === checkpoint.sessionId && me?.sessionId === checkpoint.sessionId &&
     me?.uid === checkpoint.uid && me.role === 'player' && me.replacementRoleId === ROLE_ID &&
     me.replacementStatus == null && me.activeConsoleRoleId === null && me.seatId === null &&
     current.connection === 'live' && current.sessionSnapshotFreshness === 'server' &&
     window.navigator.onLine && session.phase === 'active' && session.currentTurn === command.expectedCycle &&
-    phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline &&
+    liftedCoordinationOpen(phase, sessionServerNow()) &&
     ship?.hostShipId === command.expectedHostShipId &&
     ship.dockingRevision === command.expectedDockingRevision;
 }
@@ -89,10 +91,11 @@ export default function GorgoneionRepairDronesPanel() {
     : [];
   const damageIdentity = JSON.stringify(eligibleSystemIds);
   const phase = phaseForSession(session);
-  const deadline = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
-  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 &&
-    phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+  // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+  // #679 round 11: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 && fleetPause === undefined &&
+    liftedCoordinationOpen(phase, sessionServerNow());
   const maintenance = gorgoneion?.cycle;
   const teamMaintenanceClosed = maintenance?.step === 0 &&
     typeof maintenance.completedAt === 'string' && maintenance.completedAt.length > 0;
@@ -251,7 +254,7 @@ export default function GorgoneionRepairDronesPanel() {
         checkpoint,
         message: result.status === 'replayed'
           ? `This repair was already recorded // ${result.materialsRemaining} materials remain.`
-          : `Repaired ${result.systemId} on ${findShip(result.hostShipId)?.name ?? result.hostShipId} // ${result.materialsRemaining} materials remain.`,
+          : `Repaired ${shipSystemName(result.hostShipId, result.systemId)} on ${findShip(result.hostShipId)?.name ?? result.hostShipId} // ${result.materialsRemaining} materials remain.`,
       });
       setRetry(null);
       setSystemId('');
@@ -279,7 +282,7 @@ export default function GorgoneionRepairDronesPanel() {
     hostName={hostShip?.name}
     hostDescription={hostShip?.name ?? (hostShipId ? 'Host unavailable' : 'Awaiting facilitator docking')}
     materials={materials} isCaptain={isCaptain} hostIsActive={hostIsActive}
-    maintenanceReady={maintenanceReady} coordinationOpen={coordinationOpen}
+    maintenanceReady={maintenanceReady} coordinationOpen={coordinationOpen} fleetPause={fleetPause}
     usedThisCycle={usedThisCycle} hostDestroyed={hostDamage?.destroyed === true}
     repairHistoryValid={repairHistoryValid}
     eligibleSystems={eligibleSystemIds.map((id) => ({ id, name: hostShip?.systems?.find((system) => system.id === id)?.name ?? id }))}

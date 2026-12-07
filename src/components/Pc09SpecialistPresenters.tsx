@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import '../styles/pc09-specialist-presenters.css';
 
 export interface Pc09DetectorTarget {
@@ -18,6 +18,8 @@ export function WolfAgentDetectorPanel({
   targets,
   report,
   onTest,
+  fleetPause,
+  exactRetryTargetUid,
 }: {
   readonly cycle: number;
   readonly testsUsed: number;
@@ -25,12 +27,18 @@ export function WolfAgentDetectorPanel({
   /** This is the investigator's sanitized report, never the hidden truth. */
   readonly report: Pc09DetectorReport | null;
   readonly onTest: (targetUid: string) => Promise<unknown>;
+  /** #679 round 13: the server's line while a pursuit emergency holds the fleet; it closes a new test. */
+  readonly fleetPause?: string | undefined;
+  /** The player whose uncertain test the server replays exactly, which stays open during a pause. */
+  readonly exactRetryTargetUid?: string | undefined;
 }) {
+  const pauseId = useId();
   const [targetUid, setTargetUid] = useState(targets[0]?.uid ?? '');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const availableTests = Math.max(0, 3 - testsUsed);
   const selectedTarget = targets.find((target) => target.uid === targetUid);
+  const paused = fleetPause !== undefined && selectedTarget?.uid !== exactRetryTargetUid;
 
   useEffect(() => {
     if (!targets.some((target) => target.uid === targetUid)) setTargetUid(targets[0]?.uid ?? '');
@@ -38,7 +46,7 @@ export function WolfAgentDetectorPanel({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedTarget || availableTests === 0 || busy) return;
+    if (!selectedTarget || availableTests === 0 || busy || paused) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -66,10 +74,12 @@ export function WolfAgentDetectorPanel({
           {targets.length === 0 && <option value="">No eligible player</option>}
           {targets.map((target) => <option key={target.uid} value={target.uid}>{target.label}</option>)}
         </select>
-        <button className="cic-action-button" type="submit" disabled={!selectedTarget || availableTests === 0 || busy}>
+        <button className="cic-action-button" type="submit" disabled={!selectedTarget || availableTests === 0 || busy || paused}
+          aria-describedby={paused ? pauseId : undefined}>
           {busy ? 'Testing…' : 'Run detector test'}
         </button>
       </form>
+      {paused && <p id={pauseId} role="note" className="pc09-specialist-panel__copy">{fleetPause}</p>}
       {report && <p className="pc09-specialist-panel__result" role="status" aria-live="polite">
         {report.targetLabel} // Report: {report.reportedLoyalty === 'wolf' ? 'Wolf' : 'Loyal'} // Cycle {report.cycle}
       </p>}
@@ -99,6 +109,7 @@ export function VipHostMaintenanceRerollPanel({
   canUseGrant,
   onReroll,
   away,
+  closedNotice,
 }: {
   readonly cycle: number;
   readonly cycleStep: number;
@@ -109,6 +120,8 @@ export function VipHostMaintenanceRerollPanel({
   readonly onReroll: (dieIndex: 0 | 1) => Promise<unknown>;
   /** #645 round 3: where a taxi passenger stands; the server refuses the reroll from another part. */
   readonly away?: string | undefined;
+  /** #617 round 6: why a closed phase window stops the reroll, shown in place of the unrest-step hint. */
+  readonly closedNotice?: string | undefined;
 }) {
   const [dieIndex, setDieIndex] = useState<0 | 1>(0);
   const [busy, setBusy] = useState(false);
@@ -147,7 +160,7 @@ export function VipHostMaintenanceRerollPanel({
         {busy ? 'Rerolling…' : 'Reroll one maintenance die'}
       </button>
       {!ready && <p role="status">{away ? `Reroll unavailable ${away}`
-        : 'The reroll is available during this ship’s open unrest step.'}</p>}
+        : closedNotice ?? 'The reroll is available during this ship’s open unrest step.'}</p>}
     </div>}
     {message && <p role="alert" className="pc09-specialist-panel__message">{message}</p>}
   </section>;

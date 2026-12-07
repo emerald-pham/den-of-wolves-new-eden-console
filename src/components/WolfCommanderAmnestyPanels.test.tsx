@@ -126,6 +126,25 @@ it('lets only the target captain answer and leaves the accepted offer pending fo
   expect(screen.queryByText(/surrender completed|ship state changed/i)).not.toBeInTheDocument();
 });
 
+// #617 round 2 (617-A1 extension, 0.5.99): the response deadline is read from the session's
+// server-time floor. This device clock still reads a minute before the deadline, but the session's
+// server-written time is a minute past it; the server still refuses a late answer either way.
+it('shows the captain an expired offer once the server-time floor has passed its deadline, though this device clock runs behind', async () => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', currentTurn: 4, ownerUid: 'gm1',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: new Date(Date.now() + 120_000).toISOString() },
+    { uid: 'captain', sessionId: 's1', displayName: 'Dione captain', role: 'player', seatId: null,
+      assignedRoleId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
+      joinedAt: '2026-01-01T00:00:00.000Z' },
+  );
+  mocks.get.mockResolvedValue({ type: 'wolf-amnesty-view', sessionId: 's1',
+    offer: { ...currentOffer, responseDeadline: new Date(Date.now() + 60_000).toISOString() } });
+  render(<WolfAmnestyCaptainPanel shipId="dione" />);
+
+  expect(await screen.findByText(/response deadline passed without a recorded answer/i)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Accept offer' })).not.toBeInTheDocument();
+});
+
 it('requires facilitator text for an accepted offer and for an unanswered expired offer', async () => {
   setGm();
   mocks.get.mockResolvedValue({ type: 'wolf-amnesty-view', sessionId: 's1', offer: {
@@ -200,4 +219,27 @@ it.each([
   } finally {
     vi.useRealTimers();
   }
+});
+
+// #617 round 3 (#645 printed names): a small craft's captain reads their craft by its printed name,
+// never its id, both while the private offer loads and in the offer's target line.
+it.each([
+  ['gorgoneion', 'Gorgoneion'],
+  ['macaw', 'S.A.N.S. Macaw'],
+])('names the %s captain\'s craft by its printed name, never its id', async (craftId, printed) => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', currentTurn: 4,
+      ownerUid: 'gm1', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+    { uid: 'captain', sessionId: 's1', displayName: 'Craft captain', role: 'player', seatId: null,
+      assignedRoleId: null, replacementRoleId: `${craftId}-captain`, joinedAt: '2026-01-01T00:00:00.000Z' },
+  );
+  let answer: (view: unknown) => void = () => undefined;
+  mocks.get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  render(<WolfAmnestyCaptainPanel shipId={craftId} />);
+
+  expect(await screen.findByRole('status')).toHaveTextContent(`Checking for a private offer to ${printed}…`);
+  answer({ type: 'wolf-amnesty-view', sessionId: 's1', offer: { ...currentOffer, targetShipId: craftId } });
+  const target = (await screen.findByText('Target ship')).nextElementSibling;
+  expect(target).toHaveTextContent(printed);
+  expect(screen.queryByText(new RegExp(`\\b${craftId}\\b`))).not.toBeInTheDocument();
 });

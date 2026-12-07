@@ -195,3 +195,14 @@ describe('the coordination phase line after a lifted window', () => {
       .toBe('ACTIVE // COORDINATION PHASE // AIRSPACE OPEN');
   });
 });
+
+// #645 round 3: the header's own " // " separator never runs into a printed role name that carries it.
+it('names the base small-ship Capybara Captain without repeating the header separator', () => {
+  const captain = { role: 'player', replacementRoleId: 'capybara-small-captain', activeConsoleRoleId: null } as unknown as Player;
+  expect(primaryStatusModel(context({ player: captain })).authority)
+    .toBe('PLAYER // Capybara Captain, base small ship // REASSIGNED');
+  expect(primaryStatusModel(context({ player: captain, connection: 'offline', snapshotFreshness: 'cache' })).authority)
+    .toBe('PLAYER // Capybara Captain, base small ship // LAST REPORTED // VERIFY LIVE AUTHORITY');
+  expect(primaryStatusModel(context({ pathname: '/replacement/capybara-small-captain' })).location)
+    .toBe('S.A.N.S. Capybara // Capybara Captain, base small ship');
+});

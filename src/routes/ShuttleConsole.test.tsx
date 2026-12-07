@@ -12,6 +12,8 @@ import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -415,6 +417,36 @@ it('shows Macaw permissioned dismantling to the Capybara Captain holding it at i
   }));
 });
 
+// #645 round 4: the Macaw's return names its captain's console with the ship once.
+it('returns the Capybara Captain from the Macaw to "Capybara Captain console", naming the ship once', () => {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!,
+    phase: 'active',
+    activeRoleIds: ['capybara-captain', 'capybara-recycler', 'dione-captain'],
+    activeVesselIds: ['capybara', 'dione'],
+    shuttleDockings: [{ shuttleId: 'macaw', shipId: 'capybara', dockedAt: 'SESSION START' }],
+    shuttleControl: {
+      macaw: { shuttleId: 'macaw', ownerRoleId: 'capybara-captain',
+        ownerUid: 'u1', holderUid: 'u1', revision: 3 },
+    },
+    shipDamage: { capybara: { damagedSystemIds: [], destroyed: false } },
+  });
+  state.setMe({
+    ...state.me!, role: 'player', assignedRoleId: 'capybara-captain',
+    activeConsoleRoleId: 'capybara-captain', replacementStatus: null,
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+
+  render(<MemoryRouter initialEntries={['/shuttles/macaw']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  expect(screen.getByRole('link', { name: 'Back to Capybara Captain console' }))
+    .toHaveAttribute('href', '/ships/capybara/roles/capybara-captain');
+});
+
 it('keeps permissioned dismantling inactive for stale snapshots and out of GM consoles', () => {
   const state = useSessionStore.getState();
   state.setSession({
@@ -518,7 +550,7 @@ it('returns a Union engineer from Wobbly to the paired engineering console', asy
   expect(screen.getByRole('heading', { name: /u\.s\. wobbly/i })).toBeInTheDocument();
   expect(screen.getByText(/security teams, strytium ore, fuel, food, water, and materials/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Recharge' })).toBeInTheDocument();
-  expect(screen.getByText(/when fuelled, charge one console each coordination phase/i)).toBeInTheDocument();
+  expect(screen.getByText(/when fuelled, charge one console per coordination phase/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
   const back = screen.getByRole('link', { name: /back to joint engineering union/i });
   expect(back).toHaveAttribute('href', '/union/roles/joint-engineering-quellon-refinery');
@@ -556,7 +588,7 @@ it('opens Ally with its Shepherd / Icebreaker Union envelope and returns by keyb
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
   expect(screen.getByText(/repair up to 2 consoles.*4 materials each/i))
     .toBeInTheDocument();
-  expect(screen.queryByText(/damage a console.*permission.*gain 3 materials/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/permission.*damage consoles instead to gain 3 materials each/i)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
   expect(screen.queryByText(/fuelled.*repair or scrap/i)).not.toBeInTheDocument();
@@ -795,9 +827,9 @@ it('opens a printed shipboard shuttle for its owning role and returns by keyboar
   );
   expect(screen.getByRole('heading', { name: 'Scout system' })).toBeInTheDocument();
   expect(screen.getByText('Food and water only')).toBeInTheDocument();
-  expect(screen.getByText(/one system within 3 jumps of Quellon/i)).toBeInTheDocument();
+  expect(screen.getByText(/one system no more than 3 jumps from Quellon/i)).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*roll 2d6.*food.*water/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3 to exploration and \+1 to mining checks/i)).toBeInTheDocument();
+  expect(screen.getByText(/exploration checks \+3 and mining checks \+1/i)).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Press dispatch desk' })).not.toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Newspaper confetti dispenser' })).not.toBeInTheDocument();
   const back = screen.getByRole('link', { name: /back to quellon explorer console/i });
@@ -1536,7 +1568,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
   );
   expect(screen.getByText(/one system each cycle.*regardless of range/i)).toBeInTheDocument();
   expect(screen.getByText(/up to 2 consoles per cycle.*target ship.*material cost.*fuelled.*2 additional/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3 to science checks/i)).toBeInTheDocument();
+  expect(screen.getByText(/science checks \+3/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
   expect(await screen.findByRole('region', { name: 'Endeavour research controls' })).toBeVisible();
   expect(await screen.findByRole('region', { name: 'Endeavour field-upgrade purchase controls' })).toBeVisible();
@@ -1585,7 +1617,7 @@ it('opens Condor on the Quellon Engineer route with its recharge and cargo envel
   expect(screen.getByRole('heading', { name: 'Recharge' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*charge one console.*immediate maintenance effect resolves immediately/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
-  expect(screen.getByText(/docked ship.*security teams.*repel boarders/i)).toBeInTheDocument();
+  expect(screen.getByText(/host ship.*security teams.*boarding defence/i)).toBeInTheDocument();
 
   const back = screen.getByRole('link', { name: /back to quellon engineer console/i });
   back.focus();
@@ -1619,11 +1651,11 @@ it('opens Maliades on its Dione Engineer route and returns by keyboard', async (
     /docked.*dione/i,
   );
   expect(screen.getByRole('heading', { name: 'Damage capacity' })).toBeInTheDocument();
-  expect(screen.getByText(/up to 3 damage.*destroyed.*fuelled.*1 material per damage/i)).toBeInTheDocument();
+  expect(screen.getByText(/up to 3 damage.*destroyed.*fuelled.*1 material per point/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Medium range' })).toBeInTheDocument();
-  expect(screen.getByText(/1s and 6s wrap.*up to 1 die.*4\+/i)).toBeInTheDocument();
+  expect(screen.getByText(/at most 1 die.*4\+.*wrapping between 1 and 6/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Short range' })).toBeInTheDocument();
-  expect(screen.getByText(/up to 2 dice.*2\+.*different targets/i)).toBeInTheDocument();
+  expect(screen.getByText(/up to 2 dice.*2\+.*different target/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
   const back = screen.getByRole('link', { name: /back to dione engineer console/i });
   expect(back).toHaveClass('ship-console__back', 'cic-text-button');
@@ -1663,7 +1695,7 @@ it('opens Blacksmith on its Icebreaker Engineer route with its repair and cargo 
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i))
+  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead to gain 3 materials each/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
@@ -1734,7 +1766,7 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
       turnPhase: {
         ...liveSession.turnPhase!,
         timerPause: {
-          window: 'open', remainingMs: 60_000, pausedAt: '2099-09-21T12:01:00.000Z',
+          window: 'open', remainingMs: 0, pausedAt: '2099-09-21T12:01:00.000Z',
         },
       },
     });
@@ -2027,7 +2059,7 @@ it('opens Chacau on its Refinery 124 Engineer route with its repair and cargo en
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
   expect(screen.getByText(/repair up to 2 consoles.*4 materials each\./i))
     .toBeInTheDocument();
-  expect(screen.queryByText(/damage a console.*permission.*gain 3 materials/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/permission.*damage consoles instead to gain 3 materials each/i)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chacau console repair' })).toBeInTheDocument();
@@ -2070,8 +2102,8 @@ it('opens Starlight on its Wing Commander route with its routed operation envelo
     /docked.*aegis/i,
   );
   expect(screen.getByRole('heading', { name: 'Scouting' })).toBeInTheDocument();
-  expect(screen.getByText(/within 2 jumps.*fuelled.*second system/i)).toBeInTheDocument();
-  expect(screen.getByText(/\+3.*exploration.*\+1.*salvage/i)).toBeInTheDocument();
+  expect(screen.getByText(/no more than 2 jumps from AEGIS.*fuelled.*second system/i)).toBeInTheDocument();
+  expect(screen.getByText(/exploration checks \+3 and salvage checks \+1/i)).toBeInTheDocument();
   expect(screen.queryByText(/cargo transfer/i)).not.toBeInTheDocument();
 });
 
@@ -2143,7 +2175,7 @@ it('opens Philia on its Dione Engineer route with its repair and cargo envelope'
   expect(screen.getByText('Security teams, strytium ore, fuel, food, water, and materials'))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Repair' })).toBeInTheDocument();
-  expect(screen.getByText(/repair up to 2 consoles.*4 materials each.*damage a console.*permission.*gain 3 materials/i))
+  expect(screen.getByText(/repair up to 2 consoles at 4 materials each.*permission.*damage consoles instead to gain 3 materials each/i))
     .toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled repair' })).toBeInTheDocument();
   expect(screen.getByText(/fuelled.*repair consoles on a second ship/i)).toBeInTheDocument();
@@ -2183,9 +2215,9 @@ it('opens Pallas on its Executive Officer route with its security and boarding e
   expect(screen.getByText('Security teams only')).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Cargo transfer' })).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
-  expect(screen.getByText(/security teams.*defend.*reroll up to 3 boarding dice/i)).toBeInTheDocument();
+  expect(screen.getByText(/defend with this craft’s security teams.*reroll up to 3 boarding dice/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled redeployment' })).toBeInTheDocument();
-  expect(screen.getByText(/fuelled.*chosen ship.*start of the Boarding Action step/i)).toBeInTheDocument();
+  expect(screen.getByText(/fuelled.*chosen ship.*Boarding Action step begins/i)).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Press dispatch desk' })).not.toBeInTheDocument();
 });
 
@@ -2217,11 +2249,11 @@ it('opens Chepu on its PDF Colonel route with its security and boarding envelope
   expect(screen.getByText('Fuelled this cycle')).toBeInTheDocument();
   expect(screen.getByText('Security teams only')).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Cargo transfer' })).toBeInTheDocument();
-  expect(screen.getByText(/security teams.*to and from ships.*Chepu.*docked/i)).toBeInTheDocument();
+  expect(screen.getByText(/security teams between the Chepu and its docked host ship/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Boarding defence' })).toBeInTheDocument();
-  expect(screen.getByText(/docked ship.*security teams.*repel boarders/i)).toBeInTheDocument();
+  expect(screen.getByText(/host ship.*security teams.*boarding defence/i)).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Fuelled redeployment' })).toBeInTheDocument();
-  expect(screen.getByText(/fuelled.*chosen ship.*start of the Boarding Action step/i)).toBeInTheDocument();
+  expect(screen.getByText(/fuelled.*chosen ship.*Boarding Action step begins/i)).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Chepu operational procedures' }))
     .not.toHaveTextContent(/away mission|search\s*&\s*rescue|salvage/i);
 
@@ -2627,7 +2659,7 @@ it('lets a fuelled service-shuttle holder add one host charge during Coordinatio
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -2679,7 +2711,7 @@ it('shows normalised copy, not server text, when a service recharge is rejected'
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -2723,7 +2755,7 @@ it('preserves a service recharge selection and waits for current revisions befor
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2801,7 +2833,7 @@ it('retains the original request for exact replay after an uncertain result and 
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2847,7 +2879,7 @@ it('retains the original request for exact replay after an uncertain result and 
     ...current, currentTurn: 3,
     turnPhase: {
       turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'restricted', tickerActive: false, pressAccess: false },
     },
     maintenanceCycles: { 'refinery-124': {
@@ -2884,7 +2916,7 @@ it.each([
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2915,7 +2947,7 @@ it.each([
       ...current, currentTurn: 3,
       turnPhase: {
         turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
       },
       maintenanceCycles: { 'refinery-124': {
@@ -2947,7 +2979,7 @@ it('offers the exact recharge replay after an unclassified failure, whose outcom
     activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
@@ -2978,7 +3010,7 @@ it('offers the exact recharge replay after an unclassified failure, whose outcom
       ...current, currentTurn: 3,
       turnPhase: {
         turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
         airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
       },
       maintenanceCycles: { 'refinery-124': {
@@ -3022,7 +3054,7 @@ it.each([
     activeRoleIds: ['quellon-engineer'], activeVesselIds: ['quellon'],
     turnPhase: {
       turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
     shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
@@ -3207,6 +3239,52 @@ it('disables departure as soon as the airspace deadline passes without a session
 
     expect(destination).toBeDisabled();
     expect(departure).toBeDisabled();
+    expect(screen.getByText('Departure requests open when airspace is open.')).toBeVisible();
+    expect(sentShuttleCommands()).toEqual([]);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
+// #617 round 2 (617-A1 extension, 0.5.99): the departure gate reads the session's server-time
+// floor. This device clock reads 30 s before the window ends, but the session's server-written time
+// is already 10 s past it. The client sends nothing; the server would refuse a late departure anyway.
+it('keeps departure closed once the server-time floor has passed the airspace deadline, though this device clock runs behind', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-28T12:00:00.000Z'));
+  let unmount: () => void = () => undefined;
+  try {
+    const state = useSessionStore.getState();
+    state.setSession({
+      ...state.session!, phase: 'active', currentTurn: 2,
+      updatedAt: '2026-09-28T12:00:40.000Z',
+      activeRoleIds: ['wing-commander', 'icebreaker-miner'],
+      activeVesselIds: ['aegis', 'icebreaker'],
+      turnPhase: {
+        turn: 2,
+        teamPhaseEndsAt: '2026-09-28T11:59:00.000Z',
+        openAirspaceEndsAt: '2026-09-28T12:00:30.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      },
+      shuttleDockings: [
+        { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-09-28T11:00:00.000Z' },
+      ],
+      shuttleControl: { starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1',
+        holderUid: 'u1', revision: 4,
+      } },
+    });
+    state.setMe({ ...state.me!, assignedRoleId: 'wing-commander',
+      activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+    state.setConnection('live');
+    state.setSessionSnapshotFreshness('server');
+    ({ unmount } = render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+      <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+    </Routes></MemoryRouter>));
+
+    expect(screen.getByRole('combobox', { name: 'Destination ship' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Request departure' })).toBeDisabled();
     expect(screen.getByText('Departure requests open when airspace is open.')).toBeVisible();
     expect(sentShuttleCommands()).toEqual([]);
   } finally {
@@ -3570,6 +3648,40 @@ it('completes a reached transit automatically and exposes the server-confirmed d
   await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledWith({ sessionId: 's1',
     shuttleId: 'starlight', transitRequestId: 'transit-arrived', expectedControlRevision: 3 }));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle arrived at Icebreaker.');
+});
+
+// 0.5.99 (617-A1 extension): shuttle transit reads the same server-time floor as the attack
+// deadline. The session's server-written time already passed the arrival instant, so a device clock
+// ten minutes behind does not hold the arrival back; the server still decides whether it arrives.
+it('asks the server to complete arrival once the server-time floor passes it, though this device clock runs behind', async () => {
+  const deviceNow = Date.now();
+  const arrivesAt = new Date(deviceNow + 10 * 60_000).toISOString();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    updatedAt: new Date(deviceNow + 10 * 60_000 + 5_000).toISOString(),
+    activeRoleIds: ['wing-commander', 'icebreaker-miner'],
+    activeVesselIds: ['aegis', 'icebreaker'], shuttleDockings: [],
+    shuttleControl: {
+      starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1',
+        holderUid: 'u1', revision: 3,
+      },
+    },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  vi.mocked(subscribeShuttleDeparture).mockImplementation((_sessionId, _shuttleId, onDeparture) => {
+    onDeparture({ ...reachedTransit('u1'), departedAt: new Date(deviceNow + 9 * 60_000).toISOString(), arrivesAt });
+    return vi.fn();
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledWith({ sessionId: 's1',
+    shuttleId: 'starlight', transitRequestId: 'transit-arrived', expectedControlRevision: 3 }));
 });
 
 it.each(['success', 'error'] as const)(
@@ -3990,4 +4102,473 @@ it('keeps an uncertain cargo request until the holder, role, place in the fleet 
   act(() => useSessionStore.getState().setSessionSnapshotFreshness('cache'));
   expect(within(cargo).getByText('The exact cargo request is retained. Retry becomes available when the same live '
     + 'session, holder, role, place in the fleet, and dock are current.')).toBeVisible();
+});
+
+// #679 round 4: the server refuses a new docked cargo transfer and a new service recharge once
+// the Coordination deadline passes, though the airspace stays lifted until the cycle advances.
+// The console counts the deadline on the session's server-time floor, closes the new request and
+// says why beside it. The exact retry of an uncertain request keeps its timing, so the holder can
+// still learn what the server recorded.
+const CARGO_CLOSED = 'Coordination window closed // Cargo transfers are only available during Coordination Phase. Wait for the next cycle.';
+const RECHARGE_CLOSED = 'Coordination window closed // Service recharges are only available during Coordination Phase. Wait for the next cycle.';
+
+/** A lifted Coordination phase whose deadline the server-time floor has passed, or not. */
+function coordinationTiming(closed: boolean): { updatedAt: string; turnPhase: TurnPhase } {
+  const now = Date.now();
+  const turn = useSessionStore.getState().session!.currentTurn ?? 3;
+  // Closed: this device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  return {
+    updatedAt: new Date(closed ? now + 90_000 : now).toISOString(),
+    turnPhase: {
+      turn, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + (closed ? 30_000 : 600_000)).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+  };
+}
+
+function prepareHummingbirdCargo(closed: boolean): void {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 3, activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setSession({ ...useSessionStore.getState().session!, ...coordinationTiming(closed) });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+}
+
+function prepareCondorRecharge(closed: boolean): void {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
+    shuttleFuelled: { condor: true },
+    shuttleControl: { condor: {
+      shuttleId: 'condor', ownerRoleId: 'quellon-engineer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { quellon: {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['condor'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { quellon: { damagedSystemIds: [], destroyed: false } },
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    serviceShuttleRecharges: {},
+  });
+  state.setSession({ ...useSessionStore.getState().session!, ...coordinationTiming(closed) });
+  state.setMe({ ...state.me!, assignedRoleId: 'quellon-engineer',
+    activeConsoleRoleId: 'quellon-engineer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+}
+
+it('closes a new docked cargo transfer with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(true);
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  for (const name of ['Load shuttle', 'Unload shuttle']) {
+    const button = within(cargo).getByRole('button', { name });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(CARGO_CLOSED);
+  }
+  expect(within(cargo).getByText(CARGO_CLOSED)).toBeVisible();
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain cargo transfer after the Coordination deadline passes (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry exact cargo request' });
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...coordinationTiming(true),
+  }));
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});
+
+it('closes a new service recharge with the Coordination window on the server-time floor and says why (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(true);
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(RECHARGE_CLOSED);
+  expect(within(panel).getByText(RECHARGE_CLOSED)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain service recharge after the Coordination deadline passes (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands(() => { throw callableTimeout(); },
+    (payload) => rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.', 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  const retry = await within(panel).findByRole('button', { name: 'Retry exact recharge request' });
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...coordinationTiming(true),
+  }));
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});
+
+// #679 round 5 (review R4-S1): a stale cargo or recharge retry is a new request with a fresh id,
+// which the server refuses after the deadline, so the console closes it too.
+it('closes the stale cargo retry with current revision once the Coordination deadline passes (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands((payload) => staleCargoReply(payload, 4));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+  }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry cargo transfer with current revision' });
+  expect(retry).toBeEnabled();
+
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...coordinationTiming(true),
+  }));
+  expect(retry).toBeDisabled();
+  expect(retry).toHaveAccessibleDescription(CARGO_CLOSED);
+  await user.click(retry);
+  expect(sentShuttleCommands()).toHaveLength(1);
+});
+
+it('withdraws the stale recharge retry with current revisions once the Coordination deadline passes (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands((command) => ({
+    status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
+    shuttleId: 'condor', expectedHostShipId: 'quellon', hostShipId: 'quellon',
+    consoleId: command.consoleId,
+    expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
+    expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
+    expectedCycle: command.expectedCycle, currentCycle: 2,
+    productionScrap: command.productionScrap ?? null,
+    productionOreAmount: command.productionOreAmount ?? null,
+  }));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({
+    ...current,
+    shuttleControl: { condor: { ...current.shuttleControl!.condor!, revision: 5 } },
+    maintenanceCycles: { quellon: { ...current.maintenanceCycles!.quellon!, revision: 10 } },
+  }));
+  expect(await within(panel).findByRole('button', { name: 'Retry recharge with current revisions' })).toBeEnabled();
+
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, ...coordinationTiming(true),
+  }));
+  expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
+  expect(within(panel).getByText(RECHARGE_CLOSED)).toBeVisible();
+  expect(sentShuttleCommands()).toHaveLength(1);
+});
+
+// #679 round 7: the server takes a new service recharge and a new Blacksmith repair while a hold
+// keeps Coordination time left, even past the original deadline, and refuses them once the held
+// window has none. The console mirrors it: open during such a hold, closed with its reason after.
+function holdCoordination(remainingMs: number): void {
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({
+    ...current, turnPhase: heldCoordinationPhase(current.currentTurn ?? 1, remainingMs),
+  }));
+}
+
+it('sends a new service recharge while a hold keeps Coordination time left past the deadline (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  holdCoordination(300_000);
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).queryByText('Service recharge opens during Coordination Phase.')).not.toBeInTheDocument();
+  expect(within(panel).queryByText(RECHARGE_CLOSED)).not.toBeInTheDocument();
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeEnabled();
+  await user.click(recharge);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  expect(sentShuttleCommands()[0]).toMatchObject({
+    callable: 'rechargeHostConsoleFromShuttle', payload: { consoleId: 'hydroponics', expectedHostShipId: 'quellon' },
+  });
+});
+
+it('closes a new service recharge with its reason once the held Coordination window has no time left (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  holdCoordination(0);
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(RECHARGE_CLOSED);
+  expect(within(panel).getByText(RECHARGE_CLOSED)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('sends a Blacksmith repair while a hold keeps Coordination time left past the deadline (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  holdCoordination(300_000);
+  answerBlacksmithRepairs(blacksmithRepairReply());
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).queryByText('Blacksmith repairs open during Coordination Phase.')).not.toBeInTheDocument();
+  await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  expect(await screen.findByText(/repaired 1 console.*4 materials remain/i)).toHaveAttribute('role', 'status');
+});
+
+it('closes a Blacksmith repair with its reason once the held Coordination window has no time left (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  holdCoordination(0);
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).getByText('Blacksmith repairs open during Coordination Phase.')).toBeVisible();
+  expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(blacksmithRepairCalls()).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses a new service
+// recharge and a new Blacksmith repair, so the console closes each with the server's line beside it.
+function pauseFleetForPursuitEmergency(): void {
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({ ...current, ...pursuitEmergencyPause(current.currentTurn ?? 1) }));
+}
+
+it('closes a new service recharge with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  expect(within(panel).getByLabelText('Host console')).toBeDisabled();
+  const recharge = within(panel).getByRole('button', { name: 'Recharge console' });
+  expect(recharge).toBeDisabled();
+  expect(recharge).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(recharge);
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('closes a Blacksmith repair with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareBlacksmithRepairState();
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  expect(within(repair).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  await user.click(submit);
+  expect(blacksmithRepairCalls()).toEqual([]);
+});
+
+// #679 round 11: the server already refuses a new shuttle cargo transfer while a pursuit emergency
+// holds the fleet; the console now closes it with the server's line, and an exact retry of an
+// uncertain request stays open, as the server replays it.
+it('closes a new shuttle cargo transfer with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  pauseFleetForPursuitEmergency();
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  for (const name of ['Load shuttle', 'Unload shuttle']) {
+    const button = within(cargo).getByRole('button', { name });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  }
+  expect(within(cargo).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  expect(sentShuttleCommands()).toEqual([]);
+});
+
+it('still sends the exact retry of an uncertain cargo transfer while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry exact cargo request' });
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});
+
+// #679 round 13 (R1012-N2): the server replays an exact recharge request during a pursuit emergency
+// pause, so its retry stays open; this pins the round 11 behaviour.
+it('keeps the exact retry of an uncertain service recharge open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands(() => { throw callableTimeout(); },
+    (payload) => rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.', 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  const retry = await within(panel).findByRole('button', { name: 'Retry exact recharge request' });
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(2));
+  expect(sentShuttleCommands()[1]).toEqual(sentShuttleCommands()[0]);
+});
+
+// #679 round 13 (R1012-N2): a stale recharge retry is a new request with a fresh id, which the
+// server refuses during a pursuit emergency pause, so the console withdraws it and shows the line.
+it('withdraws the stale recharge retry with current revisions while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareCondorRecharge(false);
+  answerShuttleCommands((command) => ({
+    status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
+    shuttleId: 'condor', expectedHostShipId: 'quellon', hostShipId: 'quellon',
+    consoleId: command.consoleId,
+    expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
+    expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
+    expectedCycle: command.expectedCycle, currentCycle: 2,
+    productionScrap: command.productionScrap ?? null,
+    productionOreAmount: command.productionOreAmount ?? null,
+  }));
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  const current = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({
+    ...current,
+    shuttleControl: { condor: { ...current.shuttleControl!.condor!, revision: 5 } },
+    maintenanceCycles: { quellon: { ...current.maintenanceCycles!.quellon!, revision: 10 } },
+  }));
+  expect(await within(panel).findByRole('button', { name: 'Retry recharge with current revisions' })).toBeEnabled();
+
+  pauseFleetForPursuitEmergency();
+  expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  expect(sentShuttleCommands()).toHaveLength(1);
+});
+
+// #679 round 13 (R1012-N2): a stale cargo retry is a new request with a fresh id, which the server
+// refuses during a pursuit emergency pause, so the console closes it with the server's line.
+it('closes the stale cargo retry with current revision while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  prepareHummingbirdCargo(false);
+  answerShuttleCommands((payload) => staleCargoReply(payload, 4));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  await waitFor(() => expect(sentShuttleCommands()).toHaveLength(1));
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+  }));
+  const retry = await within(cargo).findByRole('button', { name: 'Retry cargo transfer with current revision' });
+  expect(retry).toBeEnabled();
+
+  pauseFleetForPursuitEmergency();
+  expect(retry).toBeDisabled();
+  expect(retry).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  await user.click(retry);
+  expect(sentShuttleCommands()).toHaveLength(1);
 });

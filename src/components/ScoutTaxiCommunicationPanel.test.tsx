@@ -161,3 +161,18 @@ it('describes the courier as reaching another part of the fleet and never says g
     .toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/\bgroup\b/i);
 });
+
+// #681 round 3: the help line states each courier's reach in the catalog's "no more than" form.
+it('states each courier reach as no more than its jump limit from the home ship', () => {
+  const quellon = render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
+  expect(screen.getByText(/^No more than three jumps from Quellon\./)).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/within \w+ jumps/i);
+  quellon.unmount();
+  const me = useSessionStore.getState().me!;
+  useSessionStore.getState().setIdentity(useSessionStore.getState().session!, { ...me, assignedRoleId: 'wing-commander',
+    seatId: 'wing-commander', activeConsoleRoleId: 'wing-commander' });
+  render(<ScoutTaxiCommunicationPanel shuttleId="starlight"
+    control={{ ...control, shuttleId: 'starlight', ownerRoleId: 'wing-commander' }} />);
+  expect(screen.getByText(/^No more than two jumps from AEGIS\./)).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/within \w+ jumps/i);
+});

@@ -22,12 +22,12 @@ export default defineShuttle({
     {
       name: 'Recharge',
       phase: 'Coordination',
-      effect: 'When fuelled, charge one console each coordination phase. A console with an immediate maintenance effect resolves immediately.',
+      effect: 'When fuelled, charge one console per coordination phase. A console with an immediate maintenance effect resolves immediately.',
     },
     {
       name: 'Boarding defence',
       phase: 'Wolf attack',
-      effect: 'The docked ship may use its security teams to help repel boarders.',
+      effect: 'The host ship can add this craft’s security teams to its boarding defence.',
     },
   ],
 });

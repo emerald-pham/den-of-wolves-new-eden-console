@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSessionServerClock } from '@/lib/useServerClock';
 import {
   createWolfAmnestyOffer,
   getWolfAmnestyView,
@@ -13,6 +14,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import './WolfCommanderAmnestyPanels.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { isOutdatedPrivateView } from '@/lib/clientGuardError';
+import { vesselName } from '@/lib/personName';
 
 const CONDITION_TEXT = 'Surrender by medium jump to 0101.';
 
@@ -77,7 +79,7 @@ function usePrivateAmnestyView(enabled: boolean, reReadOutdated = false) {
 function OfferDetails({ offer }: { readonly offer: WolfAmnestyOfferView }) {
   return (
     <dl className="wolf-amnesty__details">
-      <div><dt>Target ship</dt><dd>{shipName(offer.targetShipId)}</dd></div>
+      <div><dt>Target ship</dt><dd>{vesselName(offer.targetShipId)}</dd></div>
       <div><dt>Condition</dt><dd>{CONDITION_TEXT}</dd></div>
       <div><dt>Response due</dt><dd><time dateTime={offer.responseDeadline}>{formatDeadline(offer.responseDeadline)}</time></dd></div>
       <div><dt>Offer status</dt><dd>{statusLabel(offer)}</dd></div>
@@ -230,7 +232,9 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
   const { view, setView, loading, error, setError, refresh } = usePrivateAmnestyView(captain);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still refuses a late answer.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const offer = view?.offer?.targetShipId === shipId ? view.offer : null;
   const expired = Boolean(offer && now > Date.parse(offer.responseDeadline));
 
@@ -253,7 +257,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
       setActionError(caughtErrorMessage(cause, 'Your amnesty response could not be recorded.'));
     } finally {
       setBusy(false);
-      setNow(Date.now());
+      setNow(serverNow());
     }
   }
 
@@ -262,7 +266,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
       <header className="wolf-amnesty__header">
         <div><p className="eyebrow">Private ship authority</p><h2 id="wolf-amnesty-captain-title">Wolf amnesty offer</h2></div>
       </header>
-      {loading && <p role="status">Checking for a private offer to {shipName(shipId)}…</p>}
+      {loading && <p role="status">Checking for a private offer to {vesselName(shipId)}…</p>}
       {!loading && !offer && <p className="wolf-amnesty__status" role="status">No private offer is addressed to this ship.</p>}
       {offer && <>
         <p className="wolf-amnesty__copy">The Wolf Commander has made this explicit offer. Your answer records your response only; accepting does not decide the ship's fate.</p>
@@ -286,7 +290,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
       </>}
       {(error || actionError) && <p role="alert">{actionError ?? error}</p>}
       <button className="cic-text-button" type="button" disabled={busy} onClick={() => {
-        setNow(Date.now()); setActionError(null); setError(null); refresh();
+        setNow(serverNow()); setActionError(null); setError(null); refresh();
       }}>Refresh amnesty offer</button>
     </section>
   );
@@ -301,7 +305,9 @@ export function GmWolfAmnestyPanel() {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still refuses a late answer.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const offer = view?.offer ?? null;
   const unansweredExpired = Boolean(offer && offer.status === 'offered' && now > Date.parse(offer.responseDeadline));
   const mayRule = Boolean(offer && (offer.status === 'accepted-pending-facilitator' || unansweredExpired));
@@ -324,7 +330,7 @@ export function GmWolfAmnestyPanel() {
       setActionError(caughtErrorMessage(cause, 'The facilitator consequence could not be saved.'));
     } finally {
       setBusy(false);
-      setNow(Date.now());
+      setNow(serverNow());
     }
   }
 
@@ -359,7 +365,7 @@ export function GmWolfAmnestyPanel() {
       </>}
       {(error || actionError) && <p role="alert">{actionError ?? error}</p>}
       <button className="cic-text-button" type="button" disabled={busy} onClick={() => {
-        setNow(Date.now()); setActionError(null); setError(null); refresh();
+        setNow(serverNow()); setActionError(null); setError(null); refresh();
       }}>Refresh amnesty record</button>
     </section>
   );
@@ -369,9 +375,6 @@ function isUnresolved(offer: WolfAmnestyOfferView): boolean {
   return offer.status === 'offered' || offer.status === 'accepted-pending-facilitator';
 }
 
-function shipName(shipId: string): string {
-  return SHIPS.find((ship) => ship.id === shipId)?.name ?? shipId;
-}
 
 function formatDeadline(value: string): string {
   const timestamp = Date.parse(value);

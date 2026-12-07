@@ -40,9 +40,9 @@
   color: var(--cic-muted);
 }
 
+/* Ticket 617: no min-height here, so the shared 44px select rule applies. */
 .dione-maliades-range select {
   width: 100%;
-  min-height: 2.6rem;
   padding: 0.45rem 0.65rem;
   color: var(--cic-ink);
   background: var(--cic-void);

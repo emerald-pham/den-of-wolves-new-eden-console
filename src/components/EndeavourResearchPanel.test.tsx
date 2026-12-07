@@ -24,6 +24,7 @@ vi.mock('@/lib/firestore', async (importOriginal) => {
 
 import { wolfAgentDetectorTestAction } from '@/lib/wolfAgentDetectorService';
 import EndeavourResearchPanel from './EndeavourResearchPanel';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 // The in-memory server answers each callable the panels send through the command module.
 let transport: InMemoryCommandTransport;
@@ -304,6 +305,81 @@ it('offers the finished detector to the current Scientist and submits a selected
   await waitFor(() => expect(mocks.runDetector).toHaveBeenCalledWith({
     sessionId: 's1', requestId: 'request-1', expectedCycle: 3, expectedRevision: 2, targetUid: 'target',
   }));
+});
+
+// #679 round 13: the server now pauses the Wolf Agent Detector test for a pursuit emergency, so the
+// console closes the test with the server's line beside it and sends nothing.
+it('closes the detector test with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({
+    ...workspace,
+    tracks: [...workspace.tracks, {
+      trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 4,
+      totalBoxes: 4, currentMaterialCost: null, complete: true,
+    }],
+    progress: { ...workspace.progress, 'wolf-agent-detector': 4 },
+    scienceDevices: {
+      revision: 1, ecmBuilt: false, detectorBuilt: true, ecmUsed: false, shepherdMaterials: 20,
+      buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': 10 },
+    },
+  });
+  mocks.detectorState.mockImplementation((_sessionId, _uid, onState) => {
+    onState({ cycle: 3, revision: 2, testsUsed: 1 });
+    return vi.fn();
+  });
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(3) });
+
+  render(wrap(<EndeavourResearchPanel control={control} />));
+
+  const detector = await screen.findByRole('region', { name: 'Wolf Agent Detector' });
+  expect(within(detector).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  const test = within(detector).getByRole('button', { name: 'Run detector test' });
+  expect(test).toBeDisabled();
+  expect(test).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+  await user.click(test);
+  expect(mocks.runDetector).not.toHaveBeenCalled();
+});
+
+// #679 round 13: an uncertain detector test keeps its request id, and the server replays that exact
+// request during the pause, so the same test of the same player stays open.
+it('keeps the exact retry of an uncertain detector test open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({
+    ...workspace,
+    tracks: [...workspace.tracks, {
+      trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 4,
+      totalBoxes: 4, currentMaterialCost: null, complete: true,
+    }],
+    progress: { ...workspace.progress, 'wolf-agent-detector': 4 },
+    scienceDevices: {
+      revision: 1, ecmBuilt: false, detectorBuilt: true, ecmUsed: false, shepherdMaterials: 20,
+      buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': 10 },
+    },
+  });
+  mocks.detectorState.mockImplementation((_sessionId, _uid, onState) => {
+    onState({ cycle: 3, revision: 2, testsUsed: 1 });
+    return vi.fn();
+  });
+  const replay = mocks.runDetector.getMockImplementation()!;
+  mocks.runDetector.mockImplementationOnce(async () => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+  });
+
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const detector = await screen.findByRole('region', { name: 'Wolf Agent Detector' });
+  await user.selectOptions(within(detector).getByLabelText('Player to test'), 'target');
+  await user.click(within(detector).getByRole('button', { name: 'Run detector test' }));
+  await within(detector).findByRole('alert');
+
+  const session = useSessionStore.getState().session!;
+  act(() => useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(3) }));
+  mocks.runDetector.mockImplementation(async (payload: Payload) => ({ ...(await replay(payload)), status: 'replayed' }));
+  const test = within(detector).getByRole('button', { name: 'Run detector test' });
+  expect(test).toBeEnabled();
+  await user.click(test);
+  await waitFor(() => expect(mocks.runDetector).toHaveBeenCalledTimes(2));
+  expect(mocks.runDetector.mock.calls[1]?.[0]).toEqual(mocks.runDetector.mock.calls[0]?.[0]);
 });
 
 it('keeps detector testing unavailable until the Scientist has built it', async () => {
@@ -917,4 +993,99 @@ it('shows the science device fallback copy, not the engine text, when an unexpec
 
   expect(await within(devices).findByRole('alert')).toHaveTextContent('The science device purchase could not be confirmed.');
   expect(screen.queryByText(/randomUUID/)).not.toBeInTheDocument();
+});
+
+// #682: after a reload the store restores the session from cache but not the connection, so the
+// panel mounts while the session is not live and the command client refuses its read.
+const RESEARCH_WAITING = 'Waiting for the live session. Private research loads once the fleet link returns.';
+
+function goLive() {
+  act(() => {
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+  });
+}
+
+it('waits for the live session after a reload, then reads the workspace with no route change (#682)', async () => {
+  useSessionStore.getState().setConnection('offline');
+  useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+
+  expect(within(panel).getByText(RESEARCH_WAITING)).toBeVisible();
+  expect(within(panel).queryByRole('button', { name: 'Refresh private research' })).not.toBeInTheDocument();
+  expect(within(panel).queryByRole('alert')).not.toBeInTheDocument();
+  expect(mocks.read).not.toHaveBeenCalled();
+
+  goLive();
+
+  expect(await within(panel).findByRole('list', { name: 'Research progress' })).toHaveTextContent(
+    'Reactor: 1 of 5 boxes crossed',
+  );
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+  expect(within(panel).getByRole('button', { name: 'Refresh private research' })).toBeEnabled();
+  expect(within(panel).queryByText(RESEARCH_WAITING)).not.toBeInTheDocument();
+});
+
+it('closes Refresh while reconnecting and reads the workspace again once the session is live (#682)', async () => {
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+  await within(panel).findByRole('list', { name: 'Research progress' });
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting');
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+
+  expect(within(panel).getByText(RESEARCH_WAITING)).toBeVisible();
+  expect(within(panel).getByRole('button', { name: 'Refresh private research' })).toBeDisabled();
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+
+  goLive();
+
+  await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+  expect(within(panel).getByRole('button', { name: 'Refresh private research' })).toBeEnabled();
+  expect(within(panel).queryByText(RESEARCH_WAITING)).not.toBeInTheDocument();
+});
+
+it('offers Refresh after a refused read while live, before any workspace has loaded (#682)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockRejectedValueOnce(Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' }));
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+  await within(panel).findByRole('alert');
+  expect(within(panel).queryByRole('list', { name: 'Research progress' })).not.toBeInTheDocument();
+
+  await user.click(within(panel).getByRole('button', { name: 'Refresh private research' }));
+
+  expect(await within(panel).findByRole('list', { name: 'Research progress' })).toBeVisible();
+  expect(mocks.read).toHaveBeenCalledTimes(2);
+});
+
+it('closes both Advance choices while reconnecting and says why beside them, then reopens them once live (#682)', async () => {
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const panel = await screen.findByRole('region', { name: 'Endeavour research controls' });
+  await within(panel).findByRole('list', { name: 'Research progress' });
+  const standard = within(panel).getByRole('button', { name: 'Advance standard research' });
+  const ore = within(panel).getByRole('button', { name: 'Advance with 5 Shepherd ore' });
+  expect(standard).toBeEnabled();
+  expect(ore).toBeEnabled();
+
+  act(() => {
+    useSessionStore.getState().setConnection('connecting');
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+  });
+
+  for (const button of [standard, ore]) {
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(RESEARCH_WAITING);
+  }
+
+  goLive();
+
+  await waitFor(() => expect(standard).toBeEnabled());
+  expect(ore).toBeEnabled();
+  expect(standard).not.toHaveAccessibleDescription(RESEARCH_WAITING);
+  expect(mocks.advance).not.toHaveBeenCalled();
 });

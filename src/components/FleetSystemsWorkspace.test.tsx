@@ -71,8 +71,10 @@ describe('fleet system reference workspaces', () => {
     'gives $role.id complete command references without gameplay mutations', async ({ ship, role }) => {
       renderWorkspace(<FleetConsoleWorkspace ship={ship} role={role} fuel={7} galacticCoordinate="0102" />);
       expect(screen.queryByText('Scaffold ready')).not.toBeInTheDocument();
+      // #645: a role whose printed name already carries its ship ("Capybara Captain") names the ship once.
+      const shipRole = role.name.startsWith(`${ship.name} `) ? role.name : `${ship.name} ${role.name}`;
       const workspace = screen.getByRole('region', {
-        name: `${ship.name} ${role.name} console`,
+        name: `${shipRole} console`,
       });
       expect(workspace).toBeInTheDocument();
       expect(workspace).toHaveTextContent(`${ship.name} command console // ${role.name}`);
@@ -85,7 +87,7 @@ describe('fleet system reference workspaces', () => {
         /jump costs use the printed ship requirements.*charge and damage are shown in ship state/i,
       );
       expect(screen.getByRole('navigation', {
-        name: `${ship.name} ${role.name} console pages`,
+        name: `${shipRole} console pages`,
       })).toBeInTheDocument();
       if (role.id === 'admiral') {
         expect(screen.getByRole('heading', { name: 'Maintenance cycle' })).toBeVisible();
@@ -110,7 +112,7 @@ describe('fleet system reference workspaces', () => {
     const ship = SHIPS.find(s => s.id === 'capybara')!;
     renderWorkspace(<FleetConsoleWorkspace ship={ship} role={ship.roles[1]} fuel={3} galacticCoordinate="0101" />);
     expect(screen.getByRole('heading', { name: 'Scrap Refinery' })).toBeInTheDocument();
-    expect(screen.getByText(/1 scrap → 3 materials/)).toBeInTheDocument();
+    expect(screen.getByText(/convert 1 scrap into 3 materials/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /open boa shuttle console/i }))
       .toHaveAttribute('href', '/shuttles/boa');
     expect(screen.queryByRole('link', { name: /open macaw shuttle console/i })).not.toBeInTheDocument();
@@ -177,8 +179,24 @@ describe('fleet system reference workspaces', () => {
     renderWorkspace(<FleetSystemsWorkspace ship={ship} role={ship.roles[0]!} fuel={3}
       galacticCoordinate="0000" shipState={shipState} />);
 
-    expect(screen.getByRole('region', { name: 'Capybara Capybara Captain console' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Capybara Captain console' })).toBeVisible();
     expect(screen.getByText(/ration schedule unavailable.*off the printed track/i)).toBeVisible();
+  });
+
+  // #645 round 4: a printed role name that already carries its ship ("Capybara Captain") names the ship once.
+  it('names the Capybara console and its role procedures with the ship once', () => {
+    const ship = SHIPS.find(candidate => candidate.id === 'capybara')!;
+    const shipState: ShipConsoleProjection = {
+      shipId: 'capybara', galacticCoordinate: '0000', population: 20_000, unrest: 0,
+      navigationLogs: { capybara: [] }, upgrades: [], consoleLocked: false,
+    };
+    const recycler = ship.roles.find(role => role.id === 'capybara-recycler')!;
+    renderWorkspace(<FleetSystemsWorkspace ship={ship} role={recycler} fuel={3}
+      galacticCoordinate="0000" shipState={shipState} />);
+
+    expect(screen.getByRole('region', { name: 'Capybara Recycler console' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Capybara Recycler role procedures' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: /Capybara Capybara/ })).toBeNull();
   });
 
   it('links each role to the real shuttlecraft assigned on its printed sheet', () => {
@@ -250,7 +268,7 @@ describe('fleet system reference workspaces', () => {
     expect(wing).toHaveTextContent(/fighter cap.*up to 4 fighters.*PDF wing cap/i);
     expect(wing).toHaveTextContent(/away mission reference.*fuel-free participation.*\+2 search & rescue.*\+1 salvage.*server applies.*participant contributes/i);
     expect(wing).toHaveTextContent(/combat launch.*fighter bay.*charged and undamaged.*wolf attack/i);
-    expect(wing).toHaveTextContent(/target number.*±1.*damage on 5+.*one die per fighter.*damage on 3+.*destroyed.*1 or 2/i);
+    expect(wing).toHaveTextContent(/target number.*±1.*damage on 5+.*one die per fighter.*damage on 3+.*1 or 2 rolled destroys one fighter/i);
     expect(screen.getByRole('link', { name: /open chepu shuttle console/i }))
       .toHaveAttribute('href', '/shuttles/chepu');
   });
@@ -301,7 +319,7 @@ it.each(SHIPS.filter(ship => ship.maintenance))('keeps the complete $name mainte
   if (ship.id === 'capybara' || ship.id === 'icebreaker') {
     expect(jump.getByText('If Upgraded (By Shepherd)', { selector: 'dt' })).toBeVisible();
     expect(jump.getByText('If Damaged', { selector: 'dt' })).toBeVisible();
-    expect(jump.getByText('jumps fail on 1–3.', { selector: 'dd' })).toBeVisible();
+    expect(jump.getByText('a jump fails on a roll of 1–3.', { selector: 'dd' })).toBeVisible();
     expect(jump.getByText('Condition', { selector: 'dt' })).toBeVisible();
   }
 });

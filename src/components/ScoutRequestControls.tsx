@@ -7,6 +7,7 @@ import {
 } from '@/lib/scoutRequestAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
 
@@ -23,13 +24,13 @@ const LABELS: Readonly<Record<ScoutEntitlementId, string>> = {
 
 const PROCEDURE_GUIDANCE: Readonly<Record<ScoutEntitlementId, string>> = {
   starlight: [
-    'Choose a printed system within two jumps of AEGIS\'s current position on the printed chart.',
+    'Choose a printed system no more than two jumps from AEGIS\'s current position on the printed chart.',
     'A second, distinct request in the same cycle requires Starlight to be fuelled in AEGIS\'s shuttle bay during that cycle.',
   ].join(' '),
   endeavour: 'Choose any printed system on the chart; Endeavour has unlimited range. One request per cycle.',
-  'comms-officer': "Choose a printed system within one jump of AEGIS's current position on the chart. One request per cycle.",
+  'comms-officer': "Choose a printed system no more than one jump from AEGIS's current position on the chart. One request per cycle.",
   hummingbird: [
-    'Choose a printed system within three jumps of Quellon\'s current position on the printed chart.',
+    'Choose a printed system no more than three jumps from Quellon\'s current position on the printed chart.',
     'Hummingbird allows one request per cycle.',
   ].join(' '),
 };
@@ -172,6 +173,10 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
   const retry = retryAttempt?.authorityKey === authorityKey ? retryAttempt : null;
   const busy = busyAttempt?.authorityKey === authorityKey;
   const coordinateIsValid = /^\d{4}$/.test(targetCoordinate);
+  // #679 round 4: a new request closes with the Coordination deadline on the server clock, though
+  // the airspace stays lifted until the cycle advances. The exact retry keeps its timing.
+  const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', phaseAvailable);
+  const newRequestClosed = coordinationClosed && retry === null;
 
   useLayoutEffect(() => {
     if (previousAuthority.current.authorityKey === authorityKey &&
@@ -191,7 +196,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (busy || !authorityKey || !phaseAvailable || !hasLiveSnapshot) return;
+    if (busy || !authorityKey || !phaseAvailable || !hasLiveSnapshot || newRequestClosed) return;
     const attempt = retry ?? {
       entitlementId,
       targetCoordinate,
@@ -244,7 +249,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
   }
 
   const label = LABELS[entitlementId];
-  const canSubmit = phaseAvailable && hasLiveSnapshot && coordinateIsValid && !busy;
+  const canSubmit = phaseAvailable && hasLiveSnapshot && coordinateIsValid && !busy && !newRequestClosed;
   const retrying = retry !== null;
 
   return (
@@ -259,7 +264,12 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
           {procedureGuidance}
         </p>
       )}
-      {phaseAvailable && <p className="scout-request__phase">Coordination phase available.</p>}
+      {phaseAvailable && !coordinationClosed && <p className="scout-request__phase">Coordination phase available.</p>}
+      {newRequestClosed && (
+        <p className="scout-request__notice" id={`${id}-closed`} role="note">
+          {phaseWindowClosedNotice('open', 'Scouting requests are')}
+        </p>
+      )}
 
       {!phaseAvailable && (
         <p className="scout-request__notice">
@@ -292,7 +302,8 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
           />
         </label>
         <button className="cic-action-button scout-request__submit" type="submit"
-          disabled={!canSubmit} aria-describedby={`${id}-procedure ${id}-help`}>
+          disabled={!canSubmit}
+          aria-describedby={`${newRequestClosed ? `${id}-closed ` : ''}${id}-procedure ${id}-help`}>
           {busy ? 'Recording request…' : retrying ? 'Retry same request' : 'Record request'}
         </button>
         <p className="scout-request__help decision-guidance" id={`${id}-help`}>

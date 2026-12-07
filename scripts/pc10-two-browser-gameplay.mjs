@@ -372,6 +372,7 @@ export function createTwoBrowserGameplay(context, { preAdmissionGmOnly = false }
     } finally {
       try { await navigation?.finish(selectionError); }
       catch (error) {
+        // eslint-disable-next-line no-unsafe-finally -- this rethrow decides the runner's pass or fail; kept as written
         if (!selectionError) throw error;
         rememberProofFailure(selectionError, { operation: 'member-navigation-evidence', error });
       }

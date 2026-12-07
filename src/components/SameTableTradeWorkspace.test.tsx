@@ -34,6 +34,7 @@ vi.mock('@/lib/firebase', () => ({ db: () => 'db', functions: () => 'functions' 
 vi.mock('@/lib/firestore', () => ({ db: () => 'db' }));
 
 import SameTableTradeWorkspace from './SameTableTradeWorkspace';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 const balances = {
   ore: 4, fuel: 2, food: 3, water: 1, materials: 5, securityTeams: 2,
@@ -250,4 +251,115 @@ it('shows the unavailable alert, not the checking copy, when the listener fails 
   expect(screen.getByRole('alert')).toHaveTextContent(/private counts are unavailable/i);
   expect(screen.queryByText(/checking your private held-token counts/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
+});
+
+// #679 round 13: the server now pauses a same-table offer and its acceptance for a pursuit
+// emergency. The console closes both with the server's line beside them; only the exact retry of
+// a request whose outcome is unknown stays open, because the server replays it.
+const pauseFleet = () => act(() => useSessionStore.getState().setSession({
+  ...useSessionStore.getState().session!, ...pursuitEmergencyPause(1),
+}));
+const unavailable = () => {
+  throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+};
+
+it('closes sending and accepting an offer with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  pauseFleet();
+  renderWorkspace();
+  act(() => publishLiveData());
+
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Recipient' }), 'bob');
+  await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '1');
+  const send = screen.getByRole('button', { name: 'Send exact offer' });
+  const accept = screen.getByRole('button', { name: 'Accept exact offer from Bob' });
+  for (const control of [send, accept]) {
+    expect(control).toBeDisabled();
+    expect(control).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    await user.click(control);
+  }
+  expect(transport.calls).toEqual([]);
+});
+
+it('keeps the exact retry of an uncertain offer open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(unavailable);
+  renderWorkspace();
+  act(() => {
+    emitInventory({ revision: 1, balances });
+    emitOffers({ incoming: [], outgoing: [] });
+  });
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Recipient' }), 'bob');
+  await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '1');
+  await user.click(screen.getByRole('button', { name: 'Send exact offer' }));
+  await screen.findByRole('alert');
+
+  pauseFleet();
+  transport.handle((_callable, payload) => ({ ...createdReply(payload), status: 'replayed' }));
+  await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '1');
+  const send = screen.getByRole('button', { name: 'Send exact offer' });
+  expect(send).toBeEnabled();
+  await user.click(send);
+  await waitFor(() => expect(sentCommands('createSameTableTradeOffer')).toHaveLength(2));
+  const [first, second] = sentCommands('createSameTableTradeOffer');
+  expect(second).toEqual(first);
+});
+
+it('refuses a different offer after an uncertain one with the fleet pause reason, sending nothing (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(unavailable);
+  renderWorkspace();
+  act(() => {
+    emitInventory({ revision: 1, balances });
+    emitOffers({ incoming: [], outgoing: [] });
+  });
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Recipient' }), 'bob');
+  await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '1');
+  await user.click(screen.getByRole('button', { name: 'Send exact offer' }));
+  await screen.findByRole('alert');
+
+  pauseFleet();
+  await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '2');
+  await user.click(screen.getByRole('button', { name: 'Send exact offer' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(FLEET_PAUSE_AWAITING);
+  expect(sentCommands('createSameTableTradeOffer')).toHaveLength(1);
+});
+
+it('keeps the exact retry of an uncertain acceptance open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(unavailable);
+  renderWorkspace();
+  act(() => publishLiveData());
+  await user.click(screen.getByRole('button', { name: 'Accept exact offer from Bob' }));
+  await screen.findByRole('alert');
+
+  pauseFleet();
+  transport.handle((_callable, payload) => ({ ...committedReply(payload), status: 'replayed' }));
+  const accept = screen.getByRole('button', { name: 'Accept exact offer from Bob' });
+  expect(accept).toBeEnabled();
+  await user.click(accept);
+  await waitFor(() => expect(sentCommands('acceptSameTableTradeOffer')).toHaveLength(2));
+  const [first, second] = sentCommands('acceptSameTableTradeOffer');
+  expect(second).toEqual(first);
+});
+
+// #679 round 14 (review R13-N3): only an unknown outcome keeps the acceptance open during the
+// pause. After a confirmed refusal the server would refuse it again, so it closes.
+it('closes an acceptance after a confirmed refusal while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/failed-precondition' });
+  });
+  renderWorkspace();
+  act(() => publishLiveData());
+  await user.click(screen.getByRole('button', { name: 'Accept exact offer from Bob' }));
+  await screen.findByRole('alert');
+
+  pauseFleet();
+  const accept = screen.getByRole('button', { name: 'Accept exact offer from Bob' });
+  expect(accept).toBeDisabled();
+  expect(accept).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  await user.click(accept);
+  expect(sentCommands('acceptSameTableTradeOffer')).toHaveLength(1);
 });

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { Timestamp } from 'firebase-admin/firestore';
 
@@ -78,7 +78,10 @@ function resetFixture(): void {
   put('sessions/s1', {
     phase: 'active', currentTurn: 2,
     activeRoleIds: [...roleIds], activeVesselIds: [...vesselIds],
-    turnPhase: { turn: 2, airspace: { state: 'lifted' } },
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2099-09-06T12:05:00.000Z', openAirspaceEndsAt: '2099-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
     shuttleDockings: [
       { shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'now' },
       { shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'now' },
@@ -501,4 +504,79 @@ it.each([
   });
   expect(mock.create).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #679 round 4: the stored airspace stays lifted after the Coordination deadline
+// until the facilitator advances the cycle, so the server clock closes a new scout
+// request. An exact replay of a request committed in time still replays.
+describe('requestScout closes a new request with the Coordination deadline (#679)', () => {
+  afterEach(() => vi.useRealTimers());
+  const scout = { sessionId: 's1', requestId: 'timed-scout', entitlementId: 'starlight', targetCoordinate: '5143' };
+
+  function clockAt(instant: string, timerPause?: Fields): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    mock.documents.get('sessions/s1')!.turnPhase = {
+      turn: 2, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      ...(timerPause ? { timerPause } : {}),
+    };
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses a request that arrives %s without any write', async (_label, instant) => {
+    clockAt(instant);
+    await expect(requestScout.run(request({ ...scout, requestId: 'late-scout' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+    });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another role\'s entitlement after the deadline, writing nothing', async () => {
+    clockAt('2026-09-06T12:25:00.000Z');
+    await expect(requestScout.run(request({ ...scout, requestId: 'late-foreign' }, 'explorer')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('commits a millisecond before the deadline with every read before the first write, and replays it exactly after the deadline', async () => {
+    clockAt('2026-09-06T12:19:59.999Z');
+    await expect(requestScout.run(request(scout))).resolves.toMatchObject({ status: 'requested' });
+    const firstWrite = Math.min(...mock.create.mock.invocationCallOrder, ...mock.set.mock.invocationCallOrder);
+    expect(Math.max(...mock.get.mock.invocationCallOrder)).toBeLessThan(firstWrite);
+
+    const writes = mock.create.mock.calls.length + mock.set.mock.calls.length;
+    vi.setSystemTime(new Date('2026-09-06T12:25:00.000Z'));
+    await expect(requestScout.run(request(scout))).resolves.toMatchObject({ status: 'replayed' });
+    expect(mock.create.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
+  });
+
+  it('keeps a request open while a hold freezes time left past the old deadline', async () => {
+    clockAt('2026-09-06T12:40:00.000Z', { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
+    await expect(requestScout.run(request({ ...scout, requestId: 'held-scout' }))).resolves.toMatchObject({ status: 'requested' });
+  });
+
+  // Review R4-N1: a lifted phase with no readable clock, the shape stored before #679, is closed.
+  it('refuses a request when the stored phase has no readable clock, writing nothing', async () => {
+    mock.documents.get('sessions/s1')!.turnPhase = { turn: 2, airspace: { state: 'lifted' } };
+    await expect(requestScout.run(request({ ...scout, requestId: 'clockless-scout' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+    });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});
+
+// #681 round 3: the shared ship-action guard names the facilitator, like every other mutiny refusal.
+it('tells the Explorer a mutinous home ship stays out of use until the facilitator installs a new captain', async () => {
+  mock.documents.get('sessions/s1')!.shipUnrest = { quellon: 8 };
+  await expect(requestScout.run(request({
+    sessionId: 's1', requestId: 'scout-mutiny-copy', entitlementId: 'hummingbird', targetCoordinate: '5143',
+  }, 'explorer'))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This ship is in mutiny and stays out of use until the facilitator installs a new captain.' });
+  expect(mock.documents.has('sessions/s1/scoutRequests/scout-mutiny-copy')).toBe(false);
 });

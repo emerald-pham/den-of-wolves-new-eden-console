@@ -112,7 +112,7 @@ const commonHydroponics = (resolver: ConsoleResolver): ConsoleBlueprint => ({
   phase: 'Team', step: 5, charge: reactorCharge,
   damage: printed('Cannot be charged or used when damaged.'),
   upgrade: printed('Upgraded output is two more food.'),
-  effect: 'Spend 1 water to generate 3 food. Upgraded: +2 food.', resolver,
+  effect: 'Convert 1 water into 3 food. Upgraded: +2 food.', resolver,
 });
 
 const commonWaterReclamation = (resolver: ConsoleResolver): ConsoleBlueprint => ({
@@ -155,13 +155,13 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   },
   'aegis:fighter-bay-alpha': {
     phase: 'Wolf attack', step: null, charge: reactorCharge,
-    damage: printed('Cannot launch fighters when damaged.'), upgrade: noUpgrade,
+    damage: printed('Cannot launch fighters from this bay when damaged.'), upgrade: noUpgrade,
     effect: 'A charged, undamaged bay permits this fighter wing to launch during a Wolf Attack.',
     resolver: unavailable('Fighter Bay launch remains unavailable until the attack resolver lands.', ['182']),
   },
   'aegis:fighter-bay-bravo': {
     phase: 'Wolf attack', step: null, charge: reactorCharge,
-    damage: printed('Cannot launch fighters when damaged.'), upgrade: noUpgrade,
+    damage: printed('Cannot launch fighters from this bay when damaged.'), upgrade: noUpgrade,
     effect: 'A charged, undamaged bay permits this fighter wing to launch during a Wolf Attack.',
     resolver: unavailable('Fighter Bay launch remains unavailable until the attack resolver lands.', ['182']),
   },
@@ -174,13 +174,13 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   'aegis:missile-launchers': {
     phase: 'Wolf attack', step: null, charge: reactorCharge, damage: printed('Unusable when damaged.'),
     upgrade: printed('+1 long-range damage and +1 medium-range die.'),
-    effect: 'Charged: long range deals 2 damage to one target; medium range rolls 4 dice, each 5+ deals 1 damage to a different target.',
+    effect: 'Charged: long range deals 2 damage to one target; medium range rolls 4 dice, each 5+ hitting a different target for 1 damage.',
     resolver: unavailable('Missile Launchers are unavailable until the AEGIS attack resolver lands.', ['182']),
   },
   'aegis:point-defence-lasers': {
     phase: 'Wolf attack', step: null, charge: reactorCharge, damage: printed('Unusable when damaged.'),
     upgrade: printed('Add one target.'),
-    effect: 'Charged: roll 2 dice at medium range, each 4+ deals 1 damage to a different target; short range rolls 2 dice, each 2+ deals 1 damage to a different target.',
+    effect: 'Charged: at medium range roll 2 dice, each 4+ hitting a different target for 1 damage; at short range roll 2 dice, each 2+ hitting a different target for 1 damage.',
     resolver: unavailable('Point Defence Lasers are unavailable until the AEGIS attack resolver lands.', ['182']),
   },
 
@@ -195,7 +195,7 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   },
   'dione:fighter-bay': {
     phase: 'Wolf attack', step: null, charge: reactorCharge, damage: printed('Cannot launch the Maliades when damaged.'), upgrade: noUpgrade,
-    effect: 'While charged, the Maliades can be launched during a Wolf Attack.',
+    effect: 'The Maliades may launch during a Wolf Attack while this bay is charged.',
     resolver: implemented('wolf-attack.maliades-launch'),
   },
   'dione:jump-drive': commonJumpDrive('2 / 4 / 8'),
@@ -207,12 +207,12 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   'icebreaker:water-reclamation': commonWaterReclamation(implemented('maintenance.production')),
   'icebreaker:mining-drone-control': {
     phase: 'Team', step: 5, charge: reactorCharge, damage: printed('Cannot be charged or used when damaged.'), upgrade: printed('Upgraded output is two more materials.'),
-    effect: 'Gain 3 material from mining drones. Upgraded: +2 materials.', resolver: implemented('maintenance.production'),
+    effect: 'Mining drones bring in 3 materials. Upgraded: +2 materials.', resolver: implemented('maintenance.production'),
   },
   'icebreaker:jump-drive': commonJumpDrive('3 / 6 / 12'),
   'icebreaker:ram-scoop': {
     phase: 'Coordination', step: 5, charge: reactorCharge, damage: printed('Cannot gather ore when damaged.'), upgrade: printed('Gain +5 ore after every jump.'),
-    effect: 'When you FTL jump, if charged, gain 10 / 15 / 20 ore after a short / medium / long jump.', resolver: unavailable('Ram Scoop is unavailable until the authoritative post-jump production resolver lands.', ['202']),
+    effect: 'If charged when this ship makes an FTL jump, collect 10 / 15 / 20 ore after a short / medium / long jump.', resolver: unavailable('Ram Scoop is unavailable until the authoritative post-jump production resolver lands.', ['202']),
   },
 
   'shepherd:storage': commonStorage(implemented('maintenance.storage')),
@@ -221,11 +221,11 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   'shepherd:water-reclamation': commonWaterReclamation(implemented('maintenance.production')),
   'shepherd:advanced-hydroponics': {
     phase: 'Team', step: 5, charge: reactorCharge, damage: printed('Cannot be charged or used when damaged.'), upgrade: printed('Upgraded output is 16 food.'),
-    effect: 'Spend 2 water to generate 12 food. Upgraded: +4 food.', resolver: implemented('maintenance.production'),
+    effect: 'Convert 2 water into 12 food. Upgraded: +4 food.', resolver: implemented('maintenance.production'),
   },
   'shepherd:advanced-hydroponics-ii': {
     phase: 'Team', step: 5, charge: reactorCharge, damage: printed('Cannot be charged or used when damaged.'), upgrade: printed('Upgraded output is 16 food.'),
-    effect: 'Spend 2 water to generate 12 food. Upgraded: +4 food.', resolver: implemented('maintenance.production'),
+    effect: 'Convert 2 water into 12 food. Upgraded: +4 food.', resolver: implemented('maintenance.production'),
   },
   'shepherd:jump-drive': commonJumpDrive('3 / 6 / 12'),
 
@@ -250,21 +250,21 @@ const BLUEPRINTS: Readonly<Record<string, ConsoleBlueprint>> = {
   'refinery-124:water-reclamation': commonWaterReclamation(implemented('maintenance.production')),
   'refinery-124:fuel-refinery': {
     phase: 'Team', step: 5, charge: reactorCharge, damage: printed('Cannot be charged or used when damaged.'), upgrade: printed('Refine up to 15 ore when upgraded.'),
-    effect: 'Spend up to 10 strytium ore; for each ore spent gain 1 strytium fuel.', resolver: implemented('maintenance.production'),
+    effect: 'Refine up to 10 strytium ore into strytium fuel, one for one.', resolver: implemented('maintenance.production'),
   },
   'refinery-124:fuel-refinery-ii': {
     phase: 'Team', step: 5, charge: reactorCharge, damage: printed('Cannot be charged or used when damaged.'), upgrade: printed('Refine up to 15 ore when upgraded.'),
-    effect: 'Spend up to 10 strytium ore; for each ore spent gain 1 strytium fuel.', resolver: implemented('maintenance.production'),
+    effect: 'Refine up to 10 strytium ore into strytium fuel, one for one.', resolver: implemented('maintenance.production'),
   },
   'refinery-124:fighter-bay': {
     phase: 'Wolf attack', step: null, charge: reactorCharge, damage: printed('Cannot be charged or used when damaged.'), upgrade: noUpgrade,
-    effect: 'While charged, a Fighter Wing can be launched during a Wolf Attack.', resolver: unavailable('Refinery Fighter Bay launch is unavailable until its role-gated combat resolver lands.', ['231']),
+    effect: 'A Fighter Wing may launch during a Wolf Attack while this bay is charged.', resolver: unavailable('Refinery Fighter Bay launch is unavailable until its role-gated combat resolver lands.', ['231']),
   },
   'refinery-124:jump-drive': commonJumpDrive('2 / 4 / 8'),
 
   'capybara:storage': {
     ...commonStorage(implemented('maintenance.storage')),
-    effect: "If damaged, discard half the ship's resources including those on docked shuttles; round losses down.",
+    effect: 'If damaged, the ship loses half of every resource it holds, docked shuttle cargo included; losses round down.',
   },
   'capybara:reactor': commonReactor(3, 0),
   'capybara:advanced-hydroponics': {
@@ -323,7 +323,7 @@ export const SUPPLEMENTAL_CONSOLE_METADATA: Readonly<Record<string, Supplemental
       phase: 'Wolf attack',
       maintenanceStep: 4,
       charge: printed('Requires one console charge from the small-ship Reactor.'),
-      effect: 'Before targeting, choose 1 ship. At the end of the Wolf attack, reduce the damage that ship takes by 2.',
+      effect: 'Before targeting, pick 1 ship; when the Wolf attack ends, that ship takes 2 less damage.',
       resolver: unavailable(
         'Ship selection is unavailable until the authoritative before-targeting resolver lands; selection cannot occur after targeting begins.',
         ['437'],

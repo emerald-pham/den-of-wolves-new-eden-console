@@ -509,3 +509,63 @@ describe('Gorgoneion mission-support callable', () => {
     expect(db.records.has(`sessions/${SESSION_ID}/commandReceipts/non-holder-first`)).toBe(false);
   });
 });
+
+// #679 round 13: arranging the mission deck is a crew action that does not resolve a pursuit
+// emergency, so the apply pauses with the fleet after the Captain check and the exact replay.
+// The projection only shows the Captain the deck top and stays open.
+describe('Gorgoneion mission support pauses with the fleet for a pursuit emergency (#679)', () => {
+  const AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+  const OFFERED = 'Gameplay is paused until pursuit drops below 10. ' +
+    'The facilitator offered an emergency jump; take it from a Jump Drive console.';
+  function openWindow(db: MemoryDatabase, status: 'awaiting-gm-decision' | 'offered'): void {
+    db.records.get(`sessions/${SESSION_ID}`)!.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 1, openedAt: '2026-09-30T16:59:00.000Z',
+    };
+  }
+
+  it.each([
+    ['while the facilitator decides', 'awaiting-gm-decision', AWAITING],
+    ['once an emergency jump is offered', 'offered', OFFERED],
+  ] as const)('refuses a new arrangement %s with the pause line, writing nothing', async (_label, status, line) => {
+    const db = seededDatabase();
+    const projection = await availableProjection(db);
+    const priorWrites = db.writesByTransaction.flat().length;
+    openWindow(db, status);
+
+    await expect(apply(db, CAPTAIN_UID, applyCommand(projection)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: line });
+    expect(db.writesByTransaction.flat()).toHaveLength(priorWrites);
+  });
+
+  it('still refuses a caller who is not the Captain while the fleet is paused, writing nothing', async () => {
+    const db = seededDatabase();
+    const projection = await availableProjection(db);
+    const priorWrites = db.writesByTransaction.flat().length;
+    openWindow(db, 'awaiting-gm-decision');
+
+    await expect(apply(db, 'outsider', { ...applyCommand(projection), actorUid: 'outsider' }))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(db.writesByTransaction.flat()).toHaveLength(priorWrites);
+  });
+
+  it('replays an arrangement committed before the pause opened exactly, writing nothing more', async () => {
+    const db = seededDatabase();
+    const command = applyCommand(await availableProjection(db));
+    await expect(apply(db, CAPTAIN_UID, command)).resolves.toMatchObject({ status: 'committed' });
+    const priorWrites = db.writesByTransaction.flat().length;
+    openWindow(db, 'awaiting-gm-decision');
+
+    await expect(apply(db, CAPTAIN_UID, command)).resolves.toMatchObject({ status: 'replayed' });
+    expect(db.writesByTransaction.flat()).toHaveLength(priorWrites);
+  });
+
+  it('takes the arrangement again once the window closes', async () => {
+    const db = seededDatabase();
+    const command = applyCommand(await availableProjection(db));
+    openWindow(db, 'offered');
+    await expect(apply(db, CAPTAIN_UID, command)).rejects.toMatchObject({ code: 'failed-precondition' });
+    delete db.records.get(`sessions/${SESSION_ID}`)!.pursuitEmergencyWindow;
+
+    await expect(apply(db, CAPTAIN_UID, command)).resolves.toMatchObject({ status: 'committed' });
+  });
+});

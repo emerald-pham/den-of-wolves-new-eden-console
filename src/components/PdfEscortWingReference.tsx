@@ -114,13 +114,13 @@ export default function PdfEscortWingReference({ state, writable = false }: {
   const awaitingStart = session?.phase === 'lobby' || session?.phase === 'casting' || session?.phase === 'briefing' ||
     (session?.phase === 'active' && session.currentTurn === 0);
   const launchAuthorityBlocker = !session ? null : launchAway ? `Launch unavailable ${launchAway}` : awaitingStart
-    ? 'Awaiting GM start // launch authority opens in Cycle 1.'
+    ? 'Awaiting the facilitator’s start // launch authority opens in Cycle 1.'
     : session.phase !== 'active'
       ? 'Game ended // Escort Wing launch unavailable.'
       : connection !== 'live' || freshness !== 'server'
         ? 'Reconnect // await live session state before checking launch authority.'
         : typeof session.currentTurn !== 'number' || !Number.isSafeInteger(session.currentTurn) || session.currentTurn < 1
-          ? 'Current cycle unavailable // await the GM’s live game state.'
+          ? 'Current cycle unavailable // await the facilitator’s live game state.'
           : !canReadLaunchAuthority
             ? 'Select the active P.D.F. Colonel console to check launch authority.'
             : null;

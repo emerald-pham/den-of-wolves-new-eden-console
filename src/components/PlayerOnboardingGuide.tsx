@@ -21,7 +21,7 @@ export function PlayerOnboardingGuide() {
         <h2>Core game loop</h2>
         <ol>
           <li><strong>Team Phase.</strong> Stay at your ship’s console and run its maintenance cycle.</li>
-          <li><strong>Coordination Phase.</strong> Move and communicate freely, operate shuttles, trigger jumps, run away missions, or respond to Wolf attacks.</li>
+          <li><strong>Coordination Phase.</strong> Move and talk freely: fly shuttles, start jumps, run away missions, or answer Wolf attacks.</li>
           <li><strong>Pursuit.</strong> Track the pursuit counter; pursuit reaches 10 and the fleet’s run fails.</li>
           <li><strong>Jump and docking.</strong> When ready, use the ship’s Jump card to announce the jump. During a Wolf attack, shuttles dock with the nearest ship; armed players go to the Battle Table.</li>
           <li><strong>Away missions.</strong> A new destination can open one mission. Assign one Mission Leader to coordinate its team.</li>

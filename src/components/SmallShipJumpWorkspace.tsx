@@ -12,6 +12,12 @@ import {
 } from '@/lib/smallShipJumpService';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { turnPhaseState } from '@/lib/turnPhase';
+import { fleetPauseNotice } from '@/lib/fleetPause';
+import { useSessionStore } from '@/store/useSessionStore';
+import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
+import { useCanReadLiveSession } from '@/lib/useCanReadLiveSession';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
 interface SmallShipJumpWorkspaceProps {
@@ -34,7 +40,25 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   const [resultMessage, setResultMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  // #682: a reload restores the session from cache, not live; the projection is read once it is live.
+  const canRead = useCanReadLiveSession();
   const [busy, setBusy] = useState(false);
+  // #617 rounds 4 and 5: a small-craft jump closes with the Coordination window on the server clock
+  // (#679), for every actor, though the airspace stays lifted until the cycle advances. The server
+  // also refuses it during any hold of the shared clock. A retry keeps its timing.
+  const turnPhase = useSessionStore((state) => state.session?.turnPhase);
+  const hasSession = useSessionStore((state) => state.session !== null);
+  const gated = hasSession && projection?.phase === 'coordination';
+  const windowClosed = usePhaseWindowClosed(turnPhase, 'open', gated);
+  const clockHeld = gated && turnPhaseState(turnPhase)?.timerPause !== undefined;
+  // #679 round 13: the server also refuses a new jump while a pursuit emergency holds the fleet. A
+  // small craft has no emergency jump of its own, so its jump waits with the rest of the crew.
+  const fleetPause = useSessionStore((state) => fleetPauseNotice(state.session));
+  const jumpClosedNotice = windowClosed
+    ? phaseWindowClosedNotice('open', 'Small-craft jumps are')
+    : clockHeld ? 'Coordination clock paused // Small-craft jumps wait until the facilitator resumes the clock.'
+      : fleetPause;
+  const coordinationClosed = jumpClosedNotice !== undefined;
 
   const load = useCallback(async () => {
     try {
@@ -45,6 +69,8 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   }, [commands, smallShipId]);
 
   const reload = useCallback(async () => {
+    // Not live: nothing is sent; the workspace says it is waiting and reads once it is live (#682).
+    if (!hasFreshSessionAuthority()) return;
     setLoading(true);
     setError('');
     try {
@@ -60,7 +86,12 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     }
   }, [load]);
 
+  // Reads on mount, and again each time the session is live after it was not (#682).
   useEffect(() => {
+    if (!canRead) {
+      setLoading(false);
+      return undefined;
+    }
     let active = true;
     setLoading(true);
     void load().then((outcome) => {
@@ -75,14 +106,14 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [load]);
+  }, [canRead, load]);
 
   const destination = useMemo(
     () => projection?.knownDestinations?.find((choice) => choice.coordinate === selectedDestination),
     [projection?.knownDestinations, selectedDestination],
   );
   const submitJump = useCallback(async (command?: SmallShipJumpCommand) => {
-    if (busy) return;
+    if (busy || (!command && coordinationClosed)) return;
     const next = command ?? (projection && destination && projection.currentCoordinate && projection.hostShipId
       ? {
         smallShipId,
@@ -142,7 +173,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     } finally {
       setBusy(false);
     }
-  }, [busy, commands, destination, projection, reload, smallShipId]);
+  }, [busy, commands, coordinationClosed, destination, projection, reload, smallShipId]);
 
   const submitCharge = useCallback(async (charge?: PendingCharge) => {
     if (busy || !projection || !Number.isSafeInteger(projection.cycleRevision)) return;
@@ -189,8 +220,10 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       onCharge={() => void submitCharge()}
       onRetryCharge={() => { if (pendingCharge) void submitCharge(pendingCharge); }}
       onJump={() => void submitJump()}
+      jumpClosedNotice={jumpClosedNotice}
       onRetryJump={() => { if (pendingJump) void submitJump(pendingJump); }}
       onRefresh={() => void reload()}
+      waitingForLive={!canRead}
     />
   );
 }

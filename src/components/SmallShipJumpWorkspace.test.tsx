@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { render as renderUi, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderUi, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -8,6 +8,7 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import SmallShipJumpWorkspace from './SmallShipJumpWorkspace';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 type Payload = Readonly<Record<string, unknown>>;
 let transport: InMemoryCommandTransport;
@@ -227,6 +228,72 @@ describe('Small Ship Jump Drive workspace', () => {
   });
 
   // A client guard's copy reaches the player word for word, so each one says what to do next.
+  // #617 round 4: a small-craft jump closes with the Coordination window on the server clock
+  // (#679), though the airspace stays lifted until the cycle advances. The console counts it on
+  // the session's server-time floor and says why beside the control.
+  it('closes the jump with the Coordination window on the server-time floor and says why (#617)', async () => {
+    const user = userEvent.setup();
+    const now = Date.now();
+    // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+    useSessionStore.getState().setSession({
+      ...session,
+      updatedAt: new Date(now + 90_000).toISOString(),
+      turnPhase: {
+        ...session.turnPhase!,
+        teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+        openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+      },
+    });
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Known destination' }), '5143');
+    expect(screen.getByRole('button', { name: 'Execute jump' })).toBeDisabled();
+    expect(screen.getByText('Coordination window closed // Small-craft jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+    expect(jumps()).toEqual([]);
+  });
+
+  // #617 round 5 (review C-S2): the exact retry of an uncertain jump keeps its timing after the
+  // window closes, so the Captain can still learn what the server recorded.
+  it('still sends the exact retry of an uncertain jump after the Coordination window closes (#617)', async () => {
+    const user = userEvent.setup();
+    jumpReply = () => {
+      throw Object.assign(new Error('connection result unavailable'), { code: 'functions/unavailable' });
+    };
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
+    await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
+    const retry = await within(workspace).findByRole('button', { name: 'Retry exact jump' });
+    const now = Date.now();
+    act(() => useSessionStore.getState().setSession({
+      ...session,
+      updatedAt: new Date(now + 90_000).toISOString(),
+      turnPhase: { ...session.turnPhase!, teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+        openAirspaceEndsAt: new Date(now + 30_000).toISOString() },
+    }));
+    jumpReply = (payload) => ({ status: 'replayed', sessionId: payload.sessionId, smallShipId: 'gorgoneion',
+      requestId: payload.requestId, destination: '5143', remainingHostFuel: 4 });
+    expect(retry).toBeEnabled();
+    await user.click(retry);
+    expect(jumps()).toHaveLength(2);
+  });
+
+  // #617 round 5 (review C-N4): the server refuses a small-craft jump during any hold of the shared
+  // clock, so the console closes it too and says why.
+  it('closes the jump while the shared clock is held and says why (#617)', async () => {
+    const user = userEvent.setup();
+    useSessionStore.getState().setSession({
+      ...session,
+      turnPhase: { ...session.turnPhase!, timerPause: {
+        window: 'open', remainingMs: 60_000, pausedAt: new Date(Date.now() - 1_000).toISOString(),
+      } },
+    } as GameSession);
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Known destination' }), '5143');
+    const execute = screen.getByRole('button', { name: 'Execute jump' });
+    expect(execute).toBeDisabled();
+    expect(execute).toHaveAccessibleDescription(/Coordination clock paused \/\/ Small-craft jumps wait until the facilitator resumes the clock\./);
+  });
+
   it('tells a player whose Captain replacement is still pending how to reach the Jump Drive (#540)', async () => {
     installCaptain({ replacementStatus: 'awaiting-re-role' });
     render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
@@ -266,5 +333,122 @@ describe('Small Ship Jump Drive workspace', () => {
       'The small-craft Jump Drive charge selection could not be read. Refresh the console, then charge again.',
     );
     expect(charges()).toEqual([]);
+  });
+});
+
+// #679 round 13: the server now pauses a small-craft jump for a pursuit emergency. A small craft has
+// no pursuit and no emergency jump of its own, so its jump is an ordinary crew action: the console
+// closes it with the server's line, and the exact retry of an uncertain jump stays open.
+describe('Small Ship Jump Drive workspace during a pursuit emergency (#679)', () => {
+  it('closes the jump with the fleet pause reason', async () => {
+    const user = userEvent.setup();
+    useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(4) });
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Known destination' }), '5143');
+    const execute = screen.getByRole('button', { name: 'Execute jump' });
+    expect(execute).toBeDisabled();
+    // The jump keeps its effect help; the pause line joins it.
+    expect(execute).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+    expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+    await user.click(execute);
+    expect(jumps()).toEqual([]);
+  });
+
+  it('keeps the exact retry of an uncertain jump open', async () => {
+    const user = userEvent.setup();
+    jumpReply = () => {
+      throw Object.assign(new Error('connection result unavailable'), { code: 'functions/unavailable' });
+    };
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
+    await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
+    const retry = await within(workspace).findByRole('button', { name: 'Retry exact jump' });
+    act(() => useSessionStore.getState().setSession({ ...session, ...pursuitEmergencyPause(4) }));
+    jumpReply = (payload) => ({ status: 'replayed', sessionId: payload.sessionId, smallShipId: 'gorgoneion',
+      requestId: payload.requestId, destination: '5143', remainingHostFuel: 4 });
+    expect(retry).toBeEnabled();
+    await user.click(retry);
+    expect(jumps()).toHaveLength(2);
+    expect(jumps()[1]?.requestId).toBe(jumps()[0]?.requestId);
+  });
+});
+
+// #682: after a reload the store restores the session from cache but not the connection, so the
+// workspace mounts while the session is not live and the command client refuses its read.
+const PROJECTION_WAITING = 'Waiting for the live session. The movement projection loads once the fleet link returns.';
+const workspaceReads = () => transport.calls.filter((call) => call.callable === 'getSmallShipJumpWorkspace');
+
+function goLive() {
+  act(() => {
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+  });
+}
+
+describe('Small Ship Jump Drive workspace across a reload or reconnect (#682)', () => {
+  it('waits for the live session after a reload, then reads the projection with no route change', async () => {
+    useSessionStore.getState().setConnection('offline');
+    useSessionStore.getState().setSessionSnapshotFreshness('cache');
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+
+    expect(within(workspace).getByText(PROJECTION_WAITING)).toBeVisible();
+    expect(within(workspace).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(workspace).queryByText('Loading current server movement projection…')).not.toBeInTheDocument();
+    expect(workspaceReads()).toHaveLength(0);
+
+    goLive();
+
+    expect(await within(workspace).findByRole('combobox', { name: 'Known destination' })).toBeVisible();
+    expect(workspaceReads()).toHaveLength(1);
+    expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeEnabled();
+    expect(within(workspace).queryByText(PROJECTION_WAITING)).not.toBeInTheDocument();
+  });
+
+  it('closes Refresh while reconnecting and reads the projection again once the session is live', async () => {
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await within(workspace).findByRole('combobox', { name: 'Known destination' });
+    expect(workspaceReads()).toHaveLength(1);
+
+    act(() => {
+      useSessionStore.getState().setConnection('connecting');
+      useSessionStore.getState().setSessionSnapshotFreshness('cache');
+    });
+
+    expect(within(workspace).getByText(PROJECTION_WAITING)).toBeVisible();
+    expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeDisabled();
+    expect(workspaceReads()).toHaveLength(1);
+
+    goLive();
+
+    await waitFor(() => expect(workspaceReads()).toHaveLength(2));
+    expect(within(workspace).getByRole('button', { name: 'Refresh movement projection' })).toBeEnabled();
+    expect(within(workspace).queryByText(PROJECTION_WAITING)).not.toBeInTheDocument();
+  });
+
+  it('offers Refresh after a refused read while live, before any projection has loaded', async () => {
+    const user = userEvent.setup();
+    let refused = false;
+    transport = createInMemoryCommandTransport((callable) => {
+      if (callable !== 'getSmallShipJumpWorkspace') throw new Error(`No reply for ${callable}`);
+      if (!refused) {
+        refused = true;
+        throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+      }
+      return workspaceProjection;
+    });
+    client = createCommandClient(transport);
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await within(workspace).findByRole('alert');
+    expect(within(workspace).queryByRole('combobox', { name: 'Known destination' })).not.toBeInTheDocument();
+
+    await user.click(within(workspace).getByRole('button', { name: 'Refresh movement projection' }));
+
+    expect(await within(workspace).findByRole('combobox', { name: 'Known destination' })).toBeVisible();
+    expect(workspaceReads()).toHaveLength(2);
+    expect(within(workspace).queryByRole('alert')).not.toBeInTheDocument();
   });
 });

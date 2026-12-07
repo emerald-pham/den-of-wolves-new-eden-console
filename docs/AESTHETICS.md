@@ -294,6 +294,15 @@ Shared utilities, all in src/styles/cic.css:
   an instrument. It uses an amber edge around cyan text, a transparent ground,
   and a 44px minimum target; use `.cic-text-button` for link-like navigation
   and low-emphasis controls instead.
+- Every single-line `select` (the shared rule at the top of `cic.css`) draws
+  its own two-stroke arrow in its text colour, with `appearance: none` and
+  square `--cic-radius` corners, and keeps a 44px minimum target. WebKit lays out a native select at its own
+  height and replaces the author `min-height` (20–35px in Safari), so no select
+  keeps the native appearance. A panel styles a select's colours, font and
+  insets as before; the arrow layers and its right inset win over a panel's
+  `background` and `padding` shorthands, and a panel's own taller `min-height`
+  still applies. Where a chosen value cannot fit one line, the panel adds
+  `height: auto` and `white-space: normal` so it wraps at spaces.
 
 The first-load motion-safety gate is a full-viewport CIC instrument rather than
 a welcome card. It keeps the underlying console reduced and inert until the
@@ -1166,8 +1175,16 @@ MAINTENANCE CYCLE) do the same with default-size padding, and its notes and
 system effects stop at 7.5vw. A short value beside a long label, such as the
 pursuit tracker's map depth (START SYSTEM), breaks only where a word cannot fit
 its line, so the label wraps first. Outside the console frame, the permissioned
-dismantling panel's gutter stops at its default-text size and its heading stops
-at 8.5vw, and a ship's capacity warning wraps under its value (an end-column
+dismantling panel's gutter stops at its default-text size, its heading stops
+at 8.5vw, its rules, notes and field label stop at 7.5vw and its actions take
+the maintenance action size, so Coordination and PERMISSION stay whole. The
+facilitator's Voyage 33-0 workspace does the same inside the console frame: its
+panel and tile insets drop to 8px and its notes stop at 6vw, so FACILITATOR and
+COORDINATION stay whole, and only text that can carry an id (readout values,
+server results) still wraps anywhere. In a role brief the captain's amnesty
+panel's inset stops at its default-text size and its lines at 7vw, so the brief
+never scrolls sideways, and the small-craft Jump Drive readings (CHARGED THIS
+CYCLE) wrap at their spaces at every size rather than end in an ellipsis; a ship's capacity warning wraps under its value (an end-column
 warning keeps to the right edge, so its touch area and tooltip stay on screen).
 The escape screen's gutters also stop at their default-text size and its title
 stops at 10vw, and in the AEGIS console the jump drive title, its coordinate
@@ -1198,7 +1215,7 @@ Inside `gm-console`, text that carries a player's name (Wolf choice actors,
 election candidates and voters, mission participants) stops at 4–4.8vw, where a
 17-letter surname such as FEATHERSTONEHAUGH still fits a line on a 320px phone,
 and a select whose chosen text cannot fit one line there (mutiny recovery,
-mission start) draws its own arrow and wraps at spaces, as the election selects
+mission start, a small ship's host) wraps at spaces, as the election selects
 do. A full-width uppercase action on a phone gives up inline padding before
 font size: the replacement panel's 1rem actions take 0.5rem padding at 720px
 and below, so ELIGIBILITY and REPLACEMENT stay whole on a 320px phone at both
@@ -1210,6 +1227,16 @@ The expanded DRADIS moves its orientation label below Close DRADIS under 20rem,
 which also covers a 320px phone at default text.
 In short landscape its orientation compass also stops at its default-text size,
 so it never covers the galactic coordinates above it.
+The facilitator's Fleet DRADIS dialog is an inline-size container. Its return
+names, ranges and centre ship stop at a share of the plot's short side, so the
+centre ship's docked craft stay inside the plot. Where the plot's column is
+under 18rem on a phone or a short landscape screen, which only enlarged text
+reaches, Close DRADIS, the DRADIS label and the galactic coordinates stack above
+the plot. The airspace clock and orientation compass stack below it. No reading
+lies over the globe or over another. On a phone the dialog scrolls as one and
+each perspective button takes the whole width it needs; in short landscape the
+plot's column scrolls beside the controls. The desktop layout keeps its overlay.
+The dialog's backdrop is opaque, so no console text shows through its plot.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column
 wherever its two columns' minimums, gap and padding no longer fit (the page is
@@ -1688,7 +1715,7 @@ for emergencies only: the first and second presses only advance a visible
 three-press sequence, while the third press asks the server to hold or resume
 the shared clock. The interlock is disabled without a live GM connection or
 active phase, and every connected console shows the held readout as
-`EMERGENCY TIMER PAUSED // GM RESUME REQUIRED` in both its DRADIS instrument
+`EMERGENCY TIMER PAUSED // FACILITATOR RESUME REQUIRED` in both its DRADIS instrument
 and the long-gap Airspace Control ticker. This is a server-owned hold, not a
 client countdown or an ordinary-play pause control.
 

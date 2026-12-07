@@ -22,10 +22,10 @@ it('uses group-local contacts and notes and immediately removes contacts for a c
  expect(screen.getByText('ICEBREAKER')).toBeVisible();expect(screen.queryByText('DIONE')).not.toBeInTheDocument();
  fireEvent.change(screen.getByRole('textbox',{name:'Note to this fleet group'}),{target:{value:'HOLD AT LOCAL FIX'}});
  fireEvent.click(screen.getByRole('button',{name:'Send note'}));
- expect(screen.getByRole('list',{name:'Current group announcements'})).toHaveTextContent('HOLD AT LOCAL FIX');
+ expect(screen.getByRole('list',{name:'Fleet notes'})).toHaveTextContent('HOLD AT LOCAL FIX');
  fireEvent.click(screen.getByRole('button',{name:'View Fleet-2 sample'}));
  expect(screen.queryByText('ICEBREAKER')).not.toBeInTheDocument();expect(screen.getByText('DIONE')).toBeVisible();
- expect(screen.getByRole('list',{name:'Current group announcements'})).not.toHaveTextContent('HOLD AT LOCAL FIX');
+ expect(screen.getByRole('list',{name:'Fleet notes'})).not.toHaveTextContent('HOLD AT LOCAL FIX');
  fireEvent.click(screen.getByRole('button',{name:'Cached connection sample'}));
  expect(screen.queryByText('DIONE')).not.toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'Current server sample'}));expect(screen.getByText('DIONE')).toBeVisible();

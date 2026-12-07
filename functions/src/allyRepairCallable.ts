@@ -14,7 +14,8 @@ import { fleetGroupRecord } from './fleetGroups';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { parseShuttleControl } from './shuttleControl';
 import { shuttleDockingsAreParked } from './craftOwnership';
-import { turnPhaseState } from './turnZero';
+import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { serviceRechargeDamageState, serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { isResourceShipId } from './resources';
 import { SHIP_DAMAGE_DECKS } from './shipDamage';
@@ -196,6 +197,8 @@ export const repairConsolesFromAlly = onCall<{
       if (session.get('phase') !== 'active') {
         throw new HttpsError('failed-precondition', 'Ally repair is available only during active gameplay.');
       }
+      // #679 round 11: a pursuit emergency pauses this as it pauses every crew action; a replay never reaches here.
+      requirePursuitEmergencyWindowAbsent(session);
       const currentCycle = session.get('currentTurn');
       const phase = turnPhaseState(session.get('turnPhase'));
       if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
@@ -205,9 +208,9 @@ export const repairConsolesFromAlly = onCall<{
       const authorization = decideActionAuthorization({
         action: 'transfer', actorScope: 'player', turnPhase: session.get('turnPhase'),
       });
-      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-      if (!authorization.allowed || phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
+      if (!authorization.allowed || phase.airspace.state !== 'lifted' ||
+          phaseWindowDeadlinePassed(phase, 'open', Date.now())) {
         throw new HttpsError('failed-precondition', 'Ally repair is available only during a live Coordination window.');
       }
 

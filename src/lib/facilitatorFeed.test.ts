@@ -162,7 +162,7 @@ function fillEverySlice(fake: ReturnType<typeof fakeListeners>, kind: CrisisKind
     sessionId: 's1', requestId: 'wolf-intel-1', cycle: 3, actorUid: 'p1', actorRoleId: 'dione-engineer',
     phase: 'active', revision: 1, idempotencyKey: 'wolf-intel-1', auditId: 'wolf-intelligence-wolf-intel-1',
     oldSuspicion: 8, suspicionIncrement: 3, newSuspicion: 11, roll: 1, total: 12, clueTier: 'wolf-activity',
-    facilitatorInstruction: 'Point out the wolf activity to someone.',
+    facilitatorInstruction: 'Tell someone a Wolf was behind this.',
   });
   channels.wolfSuspicionHistory.emit([{
     type: 'wolf-suspicion-history', status: 'committed', action: 'provide-intel', source: 'wolf-intelligence',
@@ -173,7 +173,7 @@ function fillEverySlice(fake: ReturnType<typeof fakeListeners>, kind: CrisisKind
   channels.wolfClueDisclosure.emit({
     revision: 1, actorUid: 'p1', action: 'provide-intel', cycle: 3, requestId: 'wolf-intel-1',
     oldSuspicion: 8, increment: 3, newSuspicion: 11, roll: 1, total: 12, clueTier: 'wolf-activity',
-    facilitatorInstruction: 'Point out the wolf activity to someone.',
+    facilitatorInstruction: 'Tell someone a Wolf was behind this.',
   });
   channels.wolfCultIntelligence.emit({
     sessionId: 's1', recipientUid: 'p1', revision: 1, fortressCoordinate: '5143', suppliesCoordinate: '5144',

@@ -7,6 +7,8 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import { acceptCallableSessionAuthority } from '@/lib/sessionSnapshotAuthority';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import BoaRecyclingPanel from './BoaRecyclingPanel';
@@ -321,4 +323,49 @@ it('offers no exact retry after the server clearly refuses the Boa recycling exc
   expect(await within(panel).findByRole('alert')).toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: /Retry exact recycling request/ })).not.toBeInTheDocument();
   expect(within(panel).queryByText(/Retry it safely with the same request id/)).not.toBeInTheDocument();
+});
+
+// #679 round 7: the server takes a Boa exchange while a hold keeps Coordination time left, even
+// past the original deadline, and refuses it once the held window has none. The panel mirrors it.
+it('sends a Boa exchange while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  answerInOrder((payload) => committed(payload, {
+    hostResourceRemaining: 1, scrapRemaining: 4, recyclingRevision: 1, exchangesThisCycle: 1,
+  }));
+  renderBoa();
+
+  const panel = screen.getByRole('region', { name: 'Boa recycling' });
+  expect(within(panel).queryByText('Boa recycling is available during a live Coordination Phase.')).not.toBeInTheDocument();
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 6 Water for 1 Scrap' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(await within(panel).findByRole('status')).toHaveTextContent('Recycled 6 Water from AEGIS // Boa carries 4 Scrap.');
+});
+
+it('closes a Boa exchange with its reason once the held Coordination window has no time left (#679)', () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 0) });
+  renderBoa();
+
+  const panel = screen.getByRole('region', { name: 'Boa recycling' });
+  expect(within(panel).getByText('Boa recycling is available during a live Coordination Phase.')).toBeVisible();
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
+  const submit = within(panel).getByRole('button', { name: 'Recycle 6 Water for 1 Scrap' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses this callable before
+// the Coordination window is read, so the console closes with the server's line beside it.
+it('closes a Boa exchange with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  renderBoa();
+
+  const panel = screen.getByRole('region', { name: 'Boa recycling' });
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
+  const submit = within(panel).getByRole('button', { name: 'Recycle 6 Water for 1 Scrap' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.calls).toEqual([]);
 });

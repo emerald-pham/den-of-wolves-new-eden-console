@@ -1,7 +1,7 @@
 {
   "name": "den-of-wolves-new-eden-console",
   "private": true,
-  "version": "0.5.98",
+  "version": "0.5.99",
   "type": "module",
   "description": "Den of Wolves: New Eden Unofficial Companion Console",
   "engines": {
@@ -53,6 +53,8 @@
     "test:render:p603": "node scripts/prompt-603-render.mjs",
     "test:render:p620:ally": "node scripts/prompt-620-render-ally.mjs",
     "test:render:p583": "node scripts/prompt-583-render.mjs",
+    "test:render:dismantling-words": "node scripts/test-dismantling-word-breaks.mjs",
+    "test:render:phone-scenes": "node scripts/test-phone-large-text-scenes.mjs",
     "test:render:pc02": "node --test scripts/test-pc02-contact-layout.mjs scripts/test-pc02-scene-layout.mjs",
     "test:render:gm-ship-access": "node --test scripts/test-gm-ship-access-layout.mjs",
     "test:render:pc05:dradis": "node scripts/test-dradis-label-visibility.mjs",

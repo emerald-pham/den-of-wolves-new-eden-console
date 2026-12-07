@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { dismantlingRewardFor, SHUTTLECRAFT, type ShuttleDismantlingReward } from '@/data/shuttles';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   permissionedDismantlingApplyAction,
@@ -13,7 +13,11 @@ import {
   type PermissionedDismantlingInbox,
   type ScrapDismantlingInbox,
 } from '@/lib/permissionedDismantlingService';
-import { vesselName } from '@/lib/personName';
+import { shipSystemName, vesselName } from '@/lib/personName';
+import { fleetPauseNotice } from '@/lib/fleetPause';
+import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { useSessionStore } from '@/store/useSessionStore';
 import './PermissionedDismantlingPanel.css';
 
 type CraftId = DismantlingProposalCommand['craftId'];
@@ -172,6 +176,10 @@ function ProposerPanel(props: ProposerProps) {
   const [command, setCommand] = useState<DismantlingProposalCommand | null>(() =>
     readStoredProposal(props.sessionId, props.currentPlayerUid, props.craftId));
   const [replyStatus, setReplyStatus] = useState<'idle' | 'pending' | 'stale' | 'submitted' | 'applied'>('idle');
+  // #679 round 13 (R1012-N1): whether the last request outcome is unknown. A request restored after
+  // a reload has no known outcome; a reply or a confirmed refusal settles it.
+  const [requestOutcomeUnknown, setRequestOutcomeUnknown] = useState(() =>
+    readStoredProposal(props.sessionId, props.currentPlayerUid, props.craftId) !== null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const commands = useCommandClient();
@@ -183,15 +191,42 @@ function ProposerPanel(props: ProposerProps) {
   const inbox = latestInbox?.proposalId === command?.proposalId ? latestInbox : null;
   const damaged = new Set(props.damagedSystemIds);
   const eligibleSystems = props.targetSystems.filter((system) => !damaged.has(system.id));
-  const disabled = !props.canAct || props.connection !== 'live' || !targetShipId || eligibleSystems.length === 0 || busy;
+  // #679 rounds 10-12: the server refuses a new request and its apply, for every craft, while a
+  // pursuit emergency holds the fleet, so both close with the server's line beside them. The exact
+  // retry of a request whose outcome is unknown stays open, as the server replays it before it checks
+  // the pause; after a reply or a confirmed refusal it closes (round 13).
+  const session = useSessionStore((state) => state.session);
+  const fleetPause = fleetPauseNotice(session);
+  const disabledBeforePause = !props.canAct || props.connection !== 'live' || !targetShipId ||
+    eligibleSystems.length === 0 || busy;
+  const disabled = disabledBeforePause || fleetPause !== undefined;
+  // Only a request whose last outcome is unknown keeps its exact retry open during the pause.
+  const requestDisabled = command && requestOutcomeUnknown ? disabledBeforePause : disabled;
   const copy = dismantlingCopy(props.craftId);
   // #645: the proposer reads the target console by its printed name, never its id.
   const consoleName = (consoleId: string) =>
     props.targetSystems.find((system) => system.id === consoleId)?.name ?? 'the requested console';
   const scrapReward = copy.reward?.resource === 'scrap';
+  // #679: Macaw dismantles only in a live Coordination window, as the server decides it: a hold
+  // with time left keeps it open; a spent hold, a passed deadline or an unreadable clock closes it.
+  const applyTimed = props.craftId === 'macaw';
+  const turnPhase = session?.turnPhase;
+  const deadlinePassed = usePhaseWindowClosed(turnPhase, 'open', applyTimed);
+  const cycle = session?.currentTurn;
+  const cycleCurrent = typeof cycle === 'number' && Number.isSafeInteger(cycle) && cycle >= 1 &&
+    turnPhase?.turn === cycle;
+  const applyWindowOpen = !applyTimed || (!deadlinePassed && cycleCurrent &&
+    liftedCoordinationOpen(turnPhase, sessionServerNow()));
+  // #679 R89-S1: in Team Phase, or while a Wolf attack keeps Coordination restricted, the window is
+  // still ahead in this cycle, and the consent carries the cycle, so the note says when it opens.
+  const applyWindowAhead = applyTimed && !applyWindowOpen && !deadlinePassed && cycleCurrent &&
+    turnPhase?.airspace.state === 'restricted';
+  const applyClosedNotice = applyWindowOpen ? null : applyWindowAhead
+    ? 'Macaw dismantling opens during Coordination Phase.'
+    : phaseWindowClosedNotice('open', 'Macaw dismantling is');
 
   async function submitProposal(): Promise<void> {
-    if (disabled) return;
+    if (requestDisabled) return;
     const selectedCommand = command ?? {
       proposalId: actionId(),
       craftId: props.craftId,
@@ -210,9 +245,11 @@ function ProposerPanel(props: ProposerProps) {
       const outcome = await commands.send(permissionedDismantlingProposeAction(selectedCommand));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
+        setRequestOutcomeUnknown(commandOutcomeUnknown(outcome.error));
         setFeedback(outcome.error.message);
         return;
       }
+      setRequestOutcomeUnknown(false);
       const result = outcome.reply;
       if (result.status === 'stale') {
         setReplyStatus('stale');
@@ -222,6 +259,8 @@ function ProposerPanel(props: ProposerProps) {
         setFeedback(`Request sent at target revision ${result.targetRevision}; waiting for the ${vesselName(selectedCommand.targetShipId)} player.`);
       }
     } catch (error) {
+      // The client refused to build the request, so nothing was sent.
+      setRequestOutcomeUnknown(false);
       setFeedback(errorMessage(error));
     } finally {
       setBusy(false);
@@ -229,7 +268,7 @@ function ProposerPanel(props: ProposerProps) {
   }
 
   async function applyConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'consented' || !props.canAct || busy) return;
+    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || fleetPause || busy) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -242,8 +281,8 @@ function ProposerPanel(props: ProposerProps) {
       const result = outcome.reply;
       setReplyStatus('applied');
       setFeedback(scrapReward
-        ? `Applied // ${result.targetConsoleId} damaged // ${result.scrapGain} Scrap // Capybara now has ${result.scrapAfter}.`
-        : `Applied // ${result.targetConsoleId} damaged // ${result.materialGain} materials // target now has ${result.materialsAfter}.`);
+        ? `Applied // ${consoleName(result.targetConsoleId)} damaged // ${result.scrapGain} Scrap // Capybara now has ${result.scrapAfter}.`
+        : `Applied // ${consoleName(result.targetConsoleId)} damaged // ${result.materialGain} materials // target now has ${result.materialsAfter}.`);
     } catch (error) {
       setFeedback(errorMessage(error));
     } finally {
@@ -293,16 +332,19 @@ function ProposerPanel(props: ProposerProps) {
           </select>
         </label>
         <p className="permissioned-dismantling__guidance" id={`${id}-proposal-help`}>The target-ship player acts next: they grant or decline permission. Sending a request does not damage the console or add {copy.resourceLabel}.</p>
+        {fleetPause && <p className="permissioned-dismantling__guidance" id={`${id}-fleet-pause`} role="status">{fleetPause}</p>}
         <div className="permissioned-dismantling__actions">
           {(!inbox || inbox.status === 'pending') ? (
-            <button className="cic-action-button" type="button" aria-describedby={`${id}-proposal-help`} onClick={() => void submitProposal()}
-              disabled={disabled || (!command && !targetConsoleId)}>
+            <button className="cic-action-button" type="button" aria-describedby={fleetPause ? `${id}-proposal-help ${id}-fleet-pause` : `${id}-proposal-help`}
+              onClick={() => void submitProposal()}
+              disabled={requestDisabled || (!command && !targetConsoleId)}>
               {busy ? 'Sending permission request…' : command ? 'Retry the same permission request' : 'Request target-player permission'}
             </button>
           ) : null}
           {inbox?.status === 'consented' && (
             <button className="cic-action-button" type="button" onClick={() => void applyConsent()}
-              disabled={!props.canAct || busy}>
+              aria-describedby={fleetPause ? `${id}-fleet-pause` : applyClosedNotice ? `${id}-apply-window` : undefined}
+              disabled={!props.canAct || !applyWindowOpen || fleetPause !== undefined || busy}>
               {busy ? 'Applying approved dismantling…' : 'Apply consented dismantling'}
             </button>
           )}
@@ -318,6 +360,11 @@ function ProposerPanel(props: ProposerProps) {
         {inbox?.status === 'consented' && <p className="permissioned-dismantling__status" role="status">
           Consent received from the target ship // apply this exact request to finish it.
         </p>}
+        {inbox?.status === 'consented' && applyClosedNotice && !fleetPause && (
+          <p className="permissioned-dismantling__guidance" id={`${id}-apply-window`} role="status">
+            {applyClosedNotice}
+          </p>
+        )}
         {inbox?.status === 'revoked' && <p className="permissioned-dismantling__status" role="alert">
           The target player revoked consent. The damage and resource stores are unchanged.
         </p>}
@@ -325,7 +372,7 @@ function ProposerPanel(props: ProposerProps) {
           The target player declined this request. The damage and resource stores are unchanged.
         </p>}
         {inbox?.status === 'applied' && <p className="permissioned-dismantling__status" role="status">
-          Applied // {inbox.targetConsoleId} damaged // {inboxRewardSummary(inbox)}.
+          Applied // {consoleName(inbox.targetConsoleId)} damaged // {inboxRewardSummary(inbox)}.
         </p>}
       </>}
       {feedback && <p className="permissioned-dismantling__feedback" role={replyStatus === 'stale' ? 'alert' : 'status'}>{feedback}</p>}
@@ -349,29 +396,47 @@ function TargetPanel(props: TargetProps) {
     props.sessionId, props.targetShipId, canAct && connection === 'live',
   );
   const [consentId, setConsentId] = useState<string | null>(null);
+  // #679 round 13 (R1012-N1): whether the last consent outcome is unknown.
+  const [consentOutcomeUnknown, setConsentOutcomeUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const commands = useCommandClient();
 
   useEffect(() => {
     setConsentId(null);
+    setConsentOutcomeUnknown(false);
     setFeedback(null);
   }, [inbox?.proposalId]);
   const ownRequest = Boolean(inbox && props.currentPlayerUid && inbox.proposerUid === props.currentPlayerUid);
   const copy = inbox ? dismantlingCopy(inbox.craftId) : undefined;
   const holderLabel = copy?.reward?.resource === 'scrap' ? copy.holderLabel : 'craft holder';
+  // #645: the target player reads the craft and their own ship's console by printed names, never ids.
+  const consoleName = (consoleId: string) => shipSystemName(props.targetShipId, consoleId);
+  // #679 rounds 10-12: the server refuses consent, for every craft, while a pursuit emergency holds
+  // the fleet, so Grant closes with the server's line; declining stays open, as the server allows it.
+  // The exact retry of a consent whose outcome is unknown stays open, as the server replays it
+  // before the pause; after a confirmed refusal it closes (round 13).
+  const session = useSessionStore((state) => state.session);
+  const consentPause = inbox ? fleetPauseNotice(session) : undefined;
+  const grantPaused = consentPause !== undefined && !(consentId && consentOutcomeUnknown);
 
   async function grantConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'pending' || !canAct || busy) return;
+    if (!inbox || inbox.status !== 'pending' || !canAct || grantPaused || busy) return;
     const stableConsentId = consentId ?? actionId();
     setConsentId(stableConsentId);
     setBusy(true);
     setFeedback(null);
     try {
       const outcome = await commands.send(permissionedDismantlingConsentAction({ inbox, consentId: stableConsentId }));
-      if (outcome.kind === 'error') setFeedback(outcome.error.message);
-      else if (outcome.kind === 'reply') setFeedback('Consent recorded // the original proposer may apply this exact request.');
+      if (outcome.kind === 'error') {
+        setConsentOutcomeUnknown(commandOutcomeUnknown(outcome.error));
+        setFeedback(outcome.error.message);
+      } else if (outcome.kind === 'reply') {
+        setConsentOutcomeUnknown(false);
+        setFeedback('Consent recorded // the original proposer may apply this exact request.');
+      }
     } catch (reason) {
+      setConsentOutcomeUnknown(false);
       setFeedback(errorMessage(reason));
     } finally {
       setBusy(false);
@@ -417,7 +482,7 @@ function TargetPanel(props: TargetProps) {
       <h3>Permissioned dismantling request</h3>
       <p className="permissioned-dismantling__connection" role="status">{connectionMessage(connection)}</p>
       {inbox?.status === 'pending' && <p className="permissioned-dismantling__request">
-        {inbox.craftId} // {inbox.targetConsoleId} // +{copy?.gainLabel} // target revision {inbox.targetRevision}
+        {vesselName(inbox.craftId)} // {consoleName(inbox.targetConsoleId)} // +{copy?.gainLabel} // target revision {inbox.targetRevision}
       </p>}
       {inbox?.status === 'pending' && ownRequest ? (
         <p className="permissioned-dismantling__status" role="status">
@@ -428,8 +493,11 @@ function TargetPanel(props: TargetProps) {
         <p>Only this target-ship player can approve or decline. The proposal applies only to the console and current state shown above.</p>
         <p className="permissioned-dismantling__guidance" id={`${id}-consent-help`}>Granting permission does not damage the console yet. The {holderLabel} acts next: applying permission damages the selected console and adds {copy?.destinationGainLabel}.</p>
         <p className="permissioned-dismantling__guidance" id={`${id}-decline-help`}>Declining ends this request. The craft holder must send a new proposal to ask again.</p>
-        <button className="cic-action-button" type="button" aria-describedby={`${id}-consent-help`} onClick={() => void grantConsent()}
-          disabled={!canAct || busy || Boolean(consentId && feedback?.startsWith('Consent recorded'))}>
+        {consentPause && <p className="permissioned-dismantling__guidance" id={`${id}-fleet-pause`} role="status">{consentPause}</p>}
+        <button className="cic-action-button" type="button" onClick={() => void grantConsent()}
+          aria-describedby={consentPause ? `${id}-consent-help ${id}-fleet-pause` : `${id}-consent-help`}
+          disabled={!canAct || busy || grantPaused ||
+            Boolean(consentId && feedback?.startsWith('Consent recorded'))}>
           {busy ? 'Recording consent…' : consentId ? 'Retry this consent decision' : 'Grant permission'}
         </button>
         <button className="cic-text-button" type="button" aria-describedby={`${id}-decline-help`} onClick={() => void declineRequest()}
@@ -450,7 +518,7 @@ function TargetPanel(props: TargetProps) {
         Request declined // the craft holder must submit a new request.
       </p>}
       {inbox?.status === 'applied' && <p className="permissioned-dismantling__status" role="status">
-        Applied // {inbox.targetConsoleId} damaged // {isScrapDismantlingInbox(inbox)
+        Applied // {consoleName(inbox.targetConsoleId)} damaged // {isScrapDismantlingInbox(inbox)
           ? `${inbox.scrapGain} Scrap added to the Capybara (balance ${inbox.scrapAfter ?? 'pending'})`
           : `${inbox.materialGain} materials added to the ship`}.
       </p>}

@@ -3,13 +3,14 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
+import {freeLoopbackPort} from './free-loopback-port.mjs';
 
 const directory = process.env.PC08_SCENE_EVIDENCE_DIR;
 assert.ok(directory, 'An external evidence directory is required.');
 const labels = ['1 DRADIS and shuttles', '2 Weapons', '3 Fleet fighters', '4 Boarding defence', '5 Results and recovery'];
 
 test('PC08 return control opens the real parent at phone and desktop sizes', async () => {
-  const server = await createServer({server: {host: '127.0.0.1', port: 0}, logLevel: 'silent'});
+  const server = await createServer({server: {host: '127.0.0.1', port: await freeLoopbackPort()}, logLevel: 'silent'});
   let browser;
   const cases = [];
   try {
@@ -59,7 +60,7 @@ test('PC08 return control opens the real parent at phone and desktop sizes', asy
 });
 
 test('PC08 real-presenter review is isolated and usable in eight viewport and motion cases', async () => {
-  const server = await createServer({server: {host: '127.0.0.1', port: 0}, logLevel: 'silent'});
+  const server = await createServer({server: {host: '127.0.0.1', port: await freeLoopbackPort()}, logLevel: 'silent'});
   let browser;
   const cases = [];
   try {
@@ -117,6 +118,15 @@ test('PC08 real-presenter review is isolated and usable in eight viewport and mo
                   const text = document.createRange(); text.selectNodeContents(tag);
                   const painted = text.getBoundingClientRect();
                   if (painted.width === 0 || painted.height === 0) return [];
+                  // In normal motion, a return the sweep has not yet picked up is
+                  // painted at opacity 0, and the label engine leaves its name out
+                  // of layout until pickup caps it. Skip only text the player cannot
+                  // see now: hidden, or with an effective opacity of exactly 0. A
+                  // faded return keeps a nonzero opacity and is still measured.
+                  if (getComputedStyle(tag).visibility !== 'visible') return [];
+                  let opacity = 1;
+                  for (let node = tag; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+                  if (opacity === 0) return [];
                   const frame = tag.closest('.contact-plot').getBoundingClientRect();
                   return painted.left < frame.left - 1 || painted.right > frame.right + 1 ||
                     painted.top < frame.top - 1 || painted.bottom > frame.bottom + 1
@@ -141,6 +151,13 @@ test('PC08 real-presenter review is isolated and usable in eight viewport and mo
               await page.getByRole('button', {name: 'Current server sample', exact: true}).click();
               await page.getByRole('button', {name: 'rejoined sample', exact: true}).click();
               await dockedTagsContained();
+              if (reducedMotion === 'no-preference' && width > 512) {
+                // In normal motion a return's docked tag shows only once the sweep picks the return up, so the
+                // calls above see none. Wait for one the player can see, then measure the picked-up tags too.
+                await page.waitForFunction(() => [...document.querySelectorAll('.contact-plot__apparent[data-acquired="true"] .contact-plot__docked-craft')]
+                  .some(tag => tag.getBoundingClientRect().width > 0), null, {timeout: 15_000});
+                await dockedTagsContained();
+              }
             } else if (index === 1) {
               await page.getByRole('button', {name: 'Enrich warheads // 5 ore', exact: true}).click();
               assert.match(await page.getByRole('status', {name: 'Prepared warhead balance'}).textContent(), /4 ore remaining/);

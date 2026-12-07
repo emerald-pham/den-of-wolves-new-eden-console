@@ -189,7 +189,9 @@ it('keeps navigation and maintenance available with a legacy engaged ICN lock', 
   const user = userEvent.setup();
   const session = useSessionStore.getState().session;
   if (!session) throw new Error('Expected session.');
-  useSessionStore.getState().setSession({ ...session, shipConsoleLocks: { aegis: true } });
+  // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+  useSessionStore.getState().setSession({ ...session, shipConsoleLocks: { aegis: true },
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } });
   useSessionStore.getState().setSessionSnapshotFreshness('server');
   renderShip();
 

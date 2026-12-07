@@ -18,6 +18,9 @@ import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import type { ShuttleControlEntry } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import './EndeavourFieldUpgradePanel.css';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -70,11 +73,7 @@ function hasLiveCoordinationWindow(
 ): boolean {
   if (!session || session.phase !== 'active' || session.currentTurn !== cycle) return false;
   const phase = session.turnPhase;
-  const endsAt = Date.parse(phase?.openAirspaceEndsAt ?? '');
-  return Boolean(
-    phase && phase.turn === cycle && phase.airspace?.state === 'lifted' &&
-    phase.timerPause === undefined && Number.isFinite(endsAt) && Date.now() < endsAt,
-  );
+  return Boolean(phase && phase.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow()));
 }
 
 const FALLBACK_ERROR = 'The field-upgrade purchase could not be confirmed. Refresh and try again.';
@@ -170,7 +169,10 @@ export default function EndeavourFieldUpgradePanel({
   const limit = session?.shuttleFuelled?.endeavour === true ? 4 : 2;
   const used = aligned ? activePurchaseState?.targetsUsedThisCycle ?? 0 : 0;
   const remaining = Math.max(0, limit - used);
-  const liveCoordinationWindow = Boolean(session && hasLiveCoordinationWindow(session, workspace.cycle));
+  // #679 round 10: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const liveCoordinationWindow = Boolean(session && fleetPause === undefined &&
+    hasLiveCoordinationWindow(session, workspace.cycle));
   const selectionScope = authorityScope ?? '';
   const selectedKeys = selection?.scope === selectionScope ? selection.keys : [];
   const selectedTargets = selectedKeys.flatMap((key) => {
@@ -392,7 +394,7 @@ export default function EndeavourFieldUpgradePanel({
         {!purchaseState && <p role="alert">Field-upgrade purchase state is not available. Refresh the Scientist workspace.</p>}
         {purchaseState && !aligned && <p role="alert">Research pricing changed. Refresh the Scientist workspace.</p>}
         {!liveCoordinationWindow && aligned &&
-          <p>Purchases are available during the live Coordination window.</p>}
+          <p>{fleetPause ?? 'Purchases are available during the live Coordination window.'}</p>}
         {remaining === 0 && aligned && <p>No Endeavour target-console purchases remain this cycle.</p>}
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert">{error}</p>}

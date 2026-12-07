@@ -12,6 +12,7 @@ import {
   type HummingbirdHarvestAuthority,
 } from '@/lib/hummingbirdHarvestAuthority';
 import { phaseForSession } from '@/lib/turnPhase';
+import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import type { NormalizedCommandError } from '@/lib/commandErrors';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
@@ -62,6 +63,10 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
   const sessionSnapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const commands = useCommandClient();
   const coordinationBlocked = phaseForSession(session)?.airspace.state !== 'lifted';
+  // #679 round 4: a new roll closes with the Coordination deadline on the server clock, though the
+  // airspace stays lifted until the cycle advances. The exact retry of an uncertain roll and the
+  // allocation of a pending roll keep their timing.
+  const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', !coordinationBlocked);
   const [harvest, setHarvest] = useState<HummingbirdHarvestState | null>(null);
   const harvestRef = useRef<HummingbirdHarvestState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -216,6 +221,7 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
   function roll(): Promise<void> {
     if (busy || unavailable) return Promise.resolve();
     const currentAttempt = retryAttemptRef.current;
+    if (coordinationClosed && currentAttempt?.kind !== 'roll') return Promise.resolve();
     const attempt = currentAttempt?.kind === 'roll'
       ? currentAttempt
       : {
@@ -273,6 +279,8 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
       busy,
       notice,
       error,
+      ...(coordinationClosed
+        ? { rollClosedNotice: phaseWindowClosedNotice('open', 'Hummingbird harvest rolls are') } : {}),
     }}
     onRoll={() => void roll()}
     onAllocate={foodDieIndex => void allocate(foodDieIndex)}

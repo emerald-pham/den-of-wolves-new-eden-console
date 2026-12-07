@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = 'a3eb96cb4fad0cba6e137182368b2400271202c262c72ab08334c2a18571762b';
+const SUPPORTED_CI_FINGERPRINT = 'c86fa633ddd831841b85a5ee4a1b6789864cd2387abd49f95d8f9b4ee4b2ada9';
 
 function fail(message) {
   throw new Error(message);
@@ -365,6 +365,8 @@ function buildCohort(profile, platform = process.platform) {
     step('Tooling script contracts', process.execPath, [
       '--test', 'scripts/release-rebump.test.mjs', 'scripts/actions-minutes.test.mjs', 'scripts/ticker-browser-geometry.test.mjs',
       'scripts/vite-cache-server.test.mjs',
+      'scripts/local-storage.test.mjs',
+      'scripts/ci-changed-paths.test.mjs',
     ]),
   ];
 
@@ -376,6 +378,7 @@ function buildCohort(profile, platform = process.platform) {
     steps.push(step('Install locked Functions dependencies', 'npm', ['ci', '--prefix', 'functions', '--prefer-offline', '--no-audit']));
   }
   if (profile.lint) steps.push(step('Lint', 'npm', ['run', 'lint']));
+  if (profile.lint) steps.push(step('Lint scripts', 'npm', ['run', 'lint:scripts']));
   if (profile.unit) steps.push(step('Unit tests', 'npm', ['run', 'test:unit']));
   if (profile.unit && !profile.typography) {
     steps.push(step('Install Playwright Chromium for proof-tool browser smoke', 'npx', chromiumInstallArgs(platform)));

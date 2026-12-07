@@ -138,14 +138,14 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
       )}
       {inMutiny && (
         <p className="small-ship-operations__status" role="status">
-          Mutiny lock // ordinary operations remain unavailable until the GM installs a new captain.
+          Mutiny lock // ordinary operations remain unavailable until the facilitator installs a new captain.
         </p>
       )}
       <label>Host ship
         <select aria-label={`${vessel.name} host ship`} value={selectedHost}
           disabled={currentHost !== null || pending || inMutiny}
           onChange={(event) => setHostShipId(event.target.value)}>
-          <option value="">Choose an active host</option>
+          <option value="">Choose host</option>
           {SHIPS.filter((ship) => activeHostShipIds.includes(ship.id)).map((ship) => <option key={ship.id} value={ship.id}>{ship.name}</option>)}
         </select>
       </label>

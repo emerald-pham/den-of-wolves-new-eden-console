@@ -1986,3 +1986,67 @@ notes (the #645 Wolf Cult re-send, the #672 record shapes, the #666 callable),
 the test history and the native rerun-or-waiver record are in the
 [0.5.98 execution record](RELEASE_0_5_98_EXECUTION_RECORD.md). Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
+
+### Release 0.5.99 candidate — 2026-12-06
+
+Version 0.5.99 is built as one integration branch
+(`integration/release-0599-20261205`) on the live 0.5.98 release. It ships:
+
+- Timed actions follow the cycle clock on the server: once the Coordination
+  window or the Team clock closes, the server refuses the actions it governs
+  before any write, an exact retry of an uncertain request still works, and
+  each console disables the closed control and says why; a pursuit emergency
+  pauses 119 of 164 callables (#679, with the #617 client gates).
+- Countdowns and airspace checks use the server's time, and a held deadline
+  shows the time left when the hold began (#617, assumption 617-A1,
+  provisional).
+- Docked craft Security Teams defend a boarded ship, and the attack results
+  say whose teams rolled and were lost (#596, assumptions 596-A4 to A8,
+  provisional).
+- Plain-language rewording of ship, shuttle and console effects, role briefs,
+  away-mission tasks and the facilitator's Wolf clue instructions, with the
+  same rules; missions under way keep working and earlier clue records still
+  show (#681).
+- Facilitator records name ships, consoles, people, procedure choices and
+  results in words (#645); player screens, the fleet ticker and server
+  messages say "facilitator" rather than "GM" (#681).
+- The Wolf Cult leader's card follows the agent's role through a replacement
+  role, a death or a mutiny; re-send only after a rename (#645, assumption
+  645-WC-A1, provisional).
+- The Endeavour research, small-craft Jump Drive and Deep Nebula consoles read
+  their state once the session is live again after a reload or reconnect
+  (#682).
+- Large text: loyalty and Wolf Cult cards, the facilitator's Wolf Cult form,
+  the doctrine and craft cards, every select at a 44 px touch target with a
+  drawn arrow, the dismantling panel, the Gorgoneion brief, the Jump Drive
+  readings, the facilitator's Voyage 33-0 controls, sabotage alert and receipt,
+  and the facilitator's Fleet DRADIS on phones and in short landscape (#617).
+- Not player-facing: tooling hygiene (the Lint scripts gate, the Deploy reuse
+  fixture, the PC07 and PC08 runner repairs and CI fingerprint `c86fa633…`;
+  #617, #530, #596) and the #645 split-fleet gate scene.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+The lanes' independent risk reviews (#679 through round 14, #645 Wolf Cult,
+#681 slices A, B and C, #596 through round 3) and the "not a weakening"
+reviews of the tooling, PC08 and large-text runners are recorded with their
+approved heads; later rounds were coordinator-checked. The pause census leaves
+six callables and the Wolf amnesty offer as #679 owner questions, and #596's
+front-line reading (596-A6, A8) is an owner decision. Local release
+validation passed the CI mirror (unit 5,407, Functions 7,461, rules 247,
+console large text 248 with "WebKit: 93 ran"), P637 on a v29 ceiling after
+v28 failed on the new timer chunks, the browser gates and the S9 native
+record. The S9 reruns were for dice outcomes, an unclean tree, and one
+intermittent PC10.3 station-loss miss that did not recur. Three render
+runners were waived as stale on `main`. The independent release security review
+(Opus max) is APPROVED WITH NOTES on `3528502644`, with no must-fix; its S1
+deploy and rollback item is carried in the record, and its re-check of the
+release delta holds on `e7a208ec2`. The independent release typography review
+(Opus xhigh) is APPROVED WITH NOTES on `e7a208ec2`, with no must-fix; its
+should-fix items go to 0.6.0. Deploy between games, reload every open console once
+Hosting lands, and roll forward rather than back: 0.5.98 Functions refuse
+records 0.5.99 writes. Per-lane heads, the deploy and rollback notes (#679,
+#681, #596 and the #645 Wolf Cult), the test history and the native
+rerun-or-waiver record are in the
+[0.5.99 execution record](RELEASE_0_5_99_EXECUTION_RECORD.md). Exact-commit
+CI, deployment and gameplay on the live site are not yet verified.

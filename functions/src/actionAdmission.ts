@@ -133,7 +133,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the intended recipient; sender must still be active at the offer\'s table and ' +
       'fleet group; the offer\'s stored trade-state revision is compared server-side with the ' +
       'current one (not a client field); escape state is not checked. In-play refusal: ' +
-      'requireTableOpen refuses an offer whose table ship is out of the fleet\'s play.',
+      'requireTableOpen refuses an offer whose table ship is out of the fleet\'s play.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     ownReceipt: 'Its retry key is a domain record, not a request id: the offer and its trade receipt at sameTableTradeReceipts/{offerId}, which stores no fingerprint or reply; the trade policy re-derives the reply. No command receipt, stored ' +
       'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
       'onto the module would add a commandReceipts document and change stored shapes (#481).',
@@ -336,7 +337,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Same sole Gorgoneion Captain check; the request actorUid must equal the caller, ' +
       'hostShipId and dealtCount 0 must match, and the inspected five card IDs must equal the ' +
       'current deck top.' +
-      ' While the fleet is split (#647), Gorgoneion mission support is refused, because the one mission deck serves every part.',
+      ' While the fleet is split (#647), Gorgoneion mission support is refused, because the one mission deck serves every part.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     handlerAuthorization: 'Before the receipt, as before: the caller must be the unique current ' +
       'Gorgoneion Captain replacement (no pending replacement, console, seat or escape).',
   },
@@ -346,13 +348,12 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedTargetRevision'],
     callSite: 'Only the original proposer who still holds the engineering-craft control docked at ' +
-      'the target; the consenting player must still be active on the target ship; Macaw adds the ' +
-      'Capybara Captain console, no pending replacement, fleet-group and pursuit-window checks and ' +
-      'a live Coordination window.',
-    openQuestion: 'Macaw dismantling refuses an open pursuit emergency window ' +
-      '(requirePursuitEmergencyWindowAbsent), while repairConsolesFromMacaw has no explicit pursuit ' +
-      'check (only the timerPause/live-window check). A target-revision mismatch returns a stale ' +
-      'reply rather than throwing.',
+      'the target; the consenting player must still be active on the target ship; no pursuit ' +
+      'emergency window (every craft, #679); Macaw adds the Capybara Captain console, no pending ' +
+      'replacement, fleet-group checks and a live Coordination window (a hold with time left keeps it open, #679).',
+    openQuestion: 'Every craft refuses an open pursuit emergency window ' +
+      '(requirePursuitEmergencyWindowAbsent; a non-Macaw apply since #679), as repairConsolesFromMacaw ' +
+      'does through requireActionPhase. A target-revision mismatch returns a stale reply rather than throwing.',
     ownReceipt: 'Its receipt at permissionedDismantlingReceipts/{requestId} is a typed domain record ' +
       '(type, ids, actorUid and a string requestFingerprint, no fingerprint object) that replays only while the ' +
       'consumed proposal, consent and inbox reward still match it; the module always stores a fingerprint object ' +
@@ -909,7 +910,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Sender and recipient must both be active players with no pending replacement, a ' +
       'current ship table and fleet group, at the same table and in the same fleet group; ' +
       'nonterminal session; escape state is not checked. In-play refusal: requireTableOpen refuses a ' +
-      'table whose ship is out of the fleet\'s play.',
+      'table whose ship is out of the fleet\'s play.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     openQuestion: 'Neither trade callable refuses an escaping player.',
     ownReceipt: 'Its retry key is a domain record, not a request id: the offer document at its offerId, replayed for the same sender, recipient and quantities. No command receipt, stored ' +
       'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
@@ -1533,7 +1535,8 @@ export const ACTION_ADMISSION = {
     ],
     callSite: 'Same small-ship Captain replacement authority as the workspace; the current host ' +
       'coordinate is compared with expectedOrigin like a revision.' +
-      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
+      ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     handlerAuthorization: 'Before the receipt, as before: the injected small-ship Captain authority (an active ' +
       'player; a pending replacement, then an escaping player, refused; a live GM instance or the craft\'s ' +
       'Captain replacement role), then only the entitled Captain, never a GM, may jump.',
@@ -1548,7 +1551,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedMovementRevision', 'expectedDockingRevision'],
     callSite: 'Same host-ship console authority as dock (role not checked on the non-GM path); ' +
       'Coordination phase; Voyage must still be docked with the selected host.' +
-      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
+      ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 14).',
     ownReceipt: 'Its domain receipt in voyage33MovementRequests answers every retry and must agree with its ' +
       'shared command marker: a domain receipt without its marker is refused, and the marker\'s stored ' +
       'reply must equal the domain reply. A stored stale reply also stages the movement header. The ' +
@@ -1745,9 +1749,10 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedTargetRevision'],
     callSite: 'Caller must hold the engineering craft\'s shuttle control with the craft docked at ' +
-      'the target ship in active phase; Macaw additionally requires the Capybara Captain console, ' +
-      'no pending replacement, a fleet group containing the target and Capybara, and no pursuit ' +
-      'emergency window; non-Macaw crafts do not refuse a pending replacement.',
+      'the target ship in active phase and no pursuit emergency window (#679; every craft is ' +
+      'checked after its exact replay); Macaw additionally requires the Capybara Captain console, ' +
+      'no pending replacement and a fleet group containing the target and Capybara; non-Macaw ' +
+      'crafts do not refuse a pending replacement.',
     openQuestion: 'expectedControlRevision is required but expectedTargetRevision is optional on ' +
       'propose (compared only when sent); a mismatch returns a stale reply without writing.',
     ownReceipt: 'Its retry key is a domain record, not a request id: the proposal document at its proposalId, replayed while still pending for the same exact request. No command receipt, stored ' +
@@ -2094,7 +2099,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must hold the active Joint Engineering Union role ' +
       '(replacementRoleId/assignedRoleId/activeConsoleRoleId resolves to it) and be the Ally ' +
       'shuttle-control holder, be in a fleet group containing the requested host ship, and act only ' +
-      'in a live, unpaused Coordination window; a pending replacement (replacementStatus) is not ' +
+      'in a live Coordination window (a hold with time left keeps it open, #679); a pending ' +
+      'replacement (replacementStatus) is not ' +
       'checked; no GM path.',
     handlerAuthorization: 'The active Joint Engineering Union role, no pending escape (refused as ' +
       'permission-denied), and a fleet group containing the requested host ship.',
@@ -2109,8 +2115,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
-      'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
-      'deadline); expectedCycle and expectedHostShipId also compared.' +
+      'the docked host, live Coordination window (airspace lifted and before the deadline, or held ' +
+      'with time left, #679); expectedCycle and expectedHostShipId also compared.' +
       ' While the fleet is split (#645), the Blacksmith\'s docked host must be in the holder\'s current part of the fleet.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Blacksmith\'s dock is outside that part.',
     actorAfterReceipt: 'On a split fleet, first the Blacksmith\'s docked host in the holder\'s part (#645, permission-denied); ' +
@@ -2153,8 +2159,8 @@ export const ACTION_ADMISSION = {
       ' While the fleet is split (#647), the Capybara console works only for a player in Capybara\'s current part of the fleet,' +
       ' and (#645) the Macaw\'s docked host must be in that player\'s part too.' +
       ' While a Wolf attack holds another part of a split fleet (#651), the repair runs where the Macaw\'s dock is outside that part.',
-    openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
-      'dismantling calls requirePursuitEmergencyWindowAbsent.',
+    openQuestion: 'Its pursuit emergency window check comes through requireActionPhase rather than ' +
+      'an explicit call, while permissioned dismantling calls requirePursuitEmergencyWindowAbsent.',
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   repairConsolesFromPhilia: {
@@ -2178,8 +2184,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
     callSite: 'Caller must be the current Gorgoneion Captain replacement role (replacementRoleId ' +
       '\'gorgoneion-captain\', no pending replacementStatus, no seat or active console); Gorgoneion ' +
-      'must be admitted, docked at the expected host and not in mutiny; live unpaused Coordination ' +
-      'window only; no GM path.' +
+      'must be admitted, docked at the expected host and not in mutiny; live Coordination window ' +
+      'only (a hold with time left keeps it open, #679); no GM path.' +
       ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Gorgoneion Captain replacement.',
@@ -2209,8 +2215,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
     callSite: 'Caller must be the current Warrior Captain replacement role (replacementRoleId ' +
       '\'warrior-captain\', no pending replacementStatus, no seat or active console); Warrior must be ' +
-      'admitted, docked at the expected host and not in mutiny; live unpaused Coordination window ' +
-      'only; no GM path.' +
+      'admitted, docked at the expected host and not in mutiny; live Coordination window only (a ' +
+      'hold with time left keeps it open, #679); no GM path.' +
       ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
       'Captain refusal (permission-denied), then anyone but the current Warrior Captain replacement.',
@@ -2368,7 +2374,8 @@ export const ACTION_ADMISSION = {
       'the current Warrior Captain replacement role (no seat or active console), collect-scrap ' +
       'needs the Macaw holder (capybara-captain, active console) or Boa Recycler ' +
       '(capybara-recycler) holding that shuttle control, in a fleet group with the target ship; ' +
-      'pending replacementStatus is refused on every path; no GM path.',
+      'pending replacementStatus is refused on every path; no GM path.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     openQuestion: 'The current-attack path checks only status \'resolved\' and attackId/turn, not ' +
       'airspaceLocked or the parking release condition that wolfAttackBlocksNormalMovement checks.',
     handlerAuthorization: 'Before the receipt, as before: the current Doctor or Warrior Captain ' +
@@ -2491,7 +2498,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the current Highwall shuttle holder (shuttleControl.highwall ' +
       'holderUid, owner icebreaker-miner) with Highwall docked to a ship in the caller\'s fleet ' +
       'group; host ship not in mutiny; needs lifted airspace in the live Coordination window; no GM ' +
-      'path.',
+      'path.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block mining during an attack because attack state keeps airspace restricted.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement, an escape ' +
@@ -2577,10 +2585,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must have assignedRoleId and activeConsoleRoleId \'shepherd-scientist\', no ' +
       'pending replacementStatus, hold Endeavour and be in the Shepherd fleet group; target must be ' +
       'another active player with a loyalty secret; live unpaused Team Phase only; no GM path.' +
-      ' While the fleet is split (#647), the tested player must be in the Scientist\'s current part of the fleet.',
-    openQuestion: 'No escape-state check and no pursuit emergency window check, unlike ' +
-      'advanceEndeavourResearchTrack, buildEndeavourScienceDevice and activateEndeavourEcmDevice, ' +
-      'which refuse an escaping Scientist.',
+      ' While the fleet is split (#647), the tested player must be in the Scientist\'s current part of the fleet.' +
+      ' Refused while a pursuit emergency window is open, after the actor check and the exact replay (#679 round 13).',
+    openQuestion: 'No escape-state check, unlike advanceEndeavourResearchTrack, ' +
+      'buildEndeavourScienceDevice and activateEndeavourEcmDevice, which refuse an escaping Scientist.',
     handlerAuthorization: 'Before the receipt, as before: no pending replacement, the Shepherd Scientist assignment ' +
       'and selected console, the Shepherd fleet state (failed-precondition) and fleet group, then the current ' +
       'cycle of active play (failed-precondition), so a retry in another cycle is refused too.',
@@ -2972,7 +2980,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the sole current base Capybara Captain replacement role holder ' +
       '(replacementRoleId \'capybara-small-captain\', no pending replacementStatus, no seat or active ' +
       'console); base-capybara vessel mode, small ship admitted, docked at the expected host and ' +
-      'not in mutiny; live unpaused Coordination window only; no GM path.' +
+      'not in mutiny; live Coordination window only (a hold with time left keeps it open, #679); ' +
+      'no GM path.' +
       ' While the fleet is split (#647), the Captain must be in the docked craft\'s current part of the fleet (a fail-closed reading: a craft belongs to its host\'s part).',
     handlerAuthorization: 'Before the receipt, as before: an escaping player, or anyone but the sole ' +
       'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',

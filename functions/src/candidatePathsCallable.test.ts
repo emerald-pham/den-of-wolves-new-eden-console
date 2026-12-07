@@ -183,7 +183,7 @@ describe('R1.2 ordinary Ring repair transaction', () => {
 
     const crew = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
     expect(ringPath(crew)).toMatchObject({ repaired: true, blockers: [], shuttleCommitted: true,
-      nextActor: 'Each ship chooses passage; the GM may choose opposite-side sabotage.' });
+      nextActor: 'Each ship chooses passage; the facilitator may choose opposite-side sabotage.' });
     expect((ringPath(crew)!.ships as Fields[]).find(ship => ship.shipId === 'aegis'))
       .toMatchObject({ canAct: true, fuelCost: 5, blocker: '' });
   });

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { render as renderUi, screen, within } from '@testing-library/react';
+import { act, render as renderUi, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -197,4 +197,48 @@ describe('Deep Nebula long-jump panel', () => {
     expect(help).toHaveTextContent('The facilitator keeps the fleet\u2019s bonus hidden until you jump, because a Wolf agent could lie about scanning.');
     expect(help).toHaveTextContent('Scout enough and every ship gets through.');
   });
+});
+
+// #617 round 4: an ordinary player's long jump closes with the Coordination window on the server
+// clock (#679), though the airspace stays lifted until the cycle advances. The console counts it
+// on the session's server-time floor and says why beside the control.
+it('closes the long jump with the Coordination window on the server-time floor and says why (#617)', async () => {
+  const now = Date.now();
+  // This device still reads 30 s of Coordination; the server last wrote the session 90 s ahead.
+  install(admiral, {
+    ...session,
+    updatedAt: new Date(now + 90_000).toISOString(),
+    turnPhase: {
+      ...session.turnPhase!,
+      teamPhaseEndsAt: new Date(now - 600_000).toISOString(),
+      openAirspaceEndsAt: new Date(now + 30_000).toISOString(),
+    },
+  } as GameSession);
+  render(<NebulaJumpPanel />);
+  const attempt = await screen.findByRole('button', { name: /attempt aegis long jump/i });
+  expect(attempt).toBeDisabled();
+  expect(screen.getByText('Coordination window closed // Long jumps are only available during Coordination Phase. Wait for the next cycle.')).toBeVisible();
+  // #617 round 5 (review C-N5): the notice describes the control it closes.
+  expect(attempt).toHaveAccessibleDescription('Coordination window closed // Long jumps are only available during Coordination Phase. Wait for the next cycle.');
+  expect(attempts()).toEqual([]);
+});
+
+// #682: an accepted resume makes the snapshot server-fresh before the connection is live again, so
+// the panel can open while the command client still refuses its read.
+it('waits for the live session when it opens while reconnecting, then reads the long-jump state (#682)', async () => {
+  useSessionStore.getState().setConnection('connecting');
+  render(<NebulaJumpPanel />);
+  const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+
+  expect(within(panel).getByText('Waiting for the live session. The long-jump state loads once the fleet link returns.'))
+    .toBeVisible();
+  expect(within(panel).queryByRole('alert')).not.toBeInTheDocument();
+  expect(transport.calls.filter((call) => call.callable === 'getNebulaJumpWorkspace')).toHaveLength(0);
+
+  act(() => { useSessionStore.getState().setConnection('live'); });
+
+  expect(await within(panel).findByRole('button', { name: 'Attempt AEGIS long jump // 6 fuel' })).toBeEnabled();
+  expect(transport.calls.filter((call) => call.callable === 'getNebulaJumpWorkspace')).toHaveLength(1);
+  expect(within(panel).queryByRole('alert')).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/Waiting for the live session/)).not.toBeInTheDocument();
 });

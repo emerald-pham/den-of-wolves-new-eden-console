@@ -7,6 +7,7 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import HighwallMining from './HighwallMining';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 type Payload = Readonly<Record<string, unknown>>;
 let transport: InMemoryCommandTransport;
@@ -221,4 +222,67 @@ it('asks the member to refresh their place in the fleet, never a fleet group, wh
   await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
   expect(screen.getByRole('status')).toHaveTextContent(
     'The current Highwall holder, role, place in the fleet, or dock changed. Refresh before mining.');
+});
+
+// #617 round 2 (617-A1 extension, 0.5.99): the Coordination window gate reads the session's
+// server-time floor. The session's server-written time is already past the window while this device
+// clock is not; the console offers no roll, and the server would refuse a late one anyway.
+it('offers no mining roll once the server-time floor has passed the Coordination window', () => {
+  updateSession({ updatedAt: '2099-09-22T12:15:05.000Z' });
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  expect(screen.getByRole('button', { name: /roll 3d6 strytium ore/i })).toBeDisabled();
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 13: the server now pauses Highwall mining for a pursuit emergency, so a new roll and
+// a fresh retry close with the server's line beside them. The exact retry of an uncertain request
+// stays open, as the server replays it.
+it('closes both Highwall rolls with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  updateSession(pursuitEmergencyPause(2));
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  for (const name of [/roll 1d6 materials/i, /roll 3d6 strytium ore/i]) {
+    const roll = screen.getByRole('button', { name });
+    expect(roll).toBeDisabled();
+    expect(roll).toHaveAccessibleDescription(FLEET_PAUSE_AWAITING);
+    await user.click(roll);
+  }
+  expect(transport.calls).toEqual([]);
+});
+
+it('closes the fresh Highwall retry while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(staleReply);
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
+  const retry = await screen.findByRole('button', { name: /retry selected highwall operation/i });
+
+  updateSession({
+    ...pursuitEmergencyPause(2),
+    shuttleControl: { highwall: { ...control, revision: 5 } },
+    highwallMining: { cycle: 2, revision: 3, operations: [operation] },
+  });
+  expect(retry).toBeDisabled();
+  expect(screen.getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  await user.click(retry);
+  expect(transport.calls).toHaveLength(1);
+});
+
+it('keeps the exact Highwall retry open while a pursuit emergency holds the fleet (#679)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+  });
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
+  const retry = await screen.findByRole('button', { name: /retry exact highwall request/i });
+  transport.handle(mined('replayed'));
+
+  updateSession(pursuitEmergencyPause(2));
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual(sent(0));
 });

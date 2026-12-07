@@ -4,10 +4,13 @@ import {
   turnPhaseReadout,
   type TurnPhaseReadout,
 } from '@/lib/turnPhase';
+import { useSessionServerClock } from '@/lib/useServerClock';
 import type { TurnPhase } from '@/types/game';
 
 function useTurnPhaseReadout(phase: TurnPhase | undefined): TurnPhaseReadout | undefined {
-  const [now, setNow] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still ends each window.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const identity = phase
     ? [
         phase.turn,
@@ -19,11 +22,11 @@ function useTurnPhaseReadout(phase: TurnPhase | undefined): TurnPhaseReadout | u
       ].join(':')
     : '';
   useEffect(() => {
-    setNow(Date.now());
+    setNow(serverNow());
     if (!phase) return undefined;
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    const timer = window.setInterval(() => setNow(serverNow()), 1_000);
     return () => window.clearInterval(timer);
-  }, [identity, phase]);
+  }, [identity, phase, serverNow]);
   return turnPhaseReadout(phase, now);
 }
 
@@ -43,7 +46,7 @@ export function DradisAirspaceTimer({ phase }: { readonly phase: TurnPhase | und
       data-tone={paused && !automatic ? 'red' : 'blue'}>
       <span>{label}{paused ? automatic ? ' // Session hold' : ' // Emergency hold' : ''}</span>
       <strong>{time}</strong>
-      {paused && <small>{automatic ? 'Resumes on reconnect' : 'GM resume required'}</small>}
+      {paused && <small>{automatic ? 'Resumes on reconnect' : 'Facilitator resume required'}</small>}
     </div>
   );
 }

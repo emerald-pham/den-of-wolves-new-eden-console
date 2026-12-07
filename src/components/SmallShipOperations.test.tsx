@@ -86,9 +86,9 @@ it('shows the Force Field before-targeting deadline without offering retroactive
     name: 'Force Field Projector system // live-below',
   });
   expect(forceField).toHaveTextContent('Wolf attack // not charged');
-  expect(forceField).toHaveTextContent('Before targeting, choose 1 ship');
-  expect(forceField).toHaveTextContent('end of the Wolf attack');
-  expect(forceField).toHaveTextContent('damage that ship takes by 2');
+  expect(forceField).toHaveTextContent('Before targeting, pick 1 ship');
+  expect(forceField).toHaveTextContent('when the Wolf attack ends');
+  expect(forceField).toHaveTextContent('that ship takes 2 less damage');
   expect(forceField).toHaveTextContent(/live control.*Captain workspace.*before-targeting.*current Captain and charge permit/i);
   expect(within(forceField).queryByRole('button')).not.toBeInTheDocument();
 });
@@ -321,4 +321,26 @@ it('shows safe fallback copy, never the raw text, for an unexpected engine error
   const alert = await within(gorgoneion).findByRole('alert');
   expect(alert).toHaveTextContent(commandErrorGuidance('unknown'));
   expect(alert).not.toHaveTextContent(/Cannot read properties/);
+});
+
+// #681 round 4: the mutiny lock names the facilitator, like every server mutiny refusal.
+it('tells the crew a mutinous craft waits for the facilitator to install a new captain', () => {
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({
+    ...session,
+    smallShipStates: {
+      ...session.smallShipStates,
+      gorgoneion: {
+        ...session.smallShipStates!.gorgoneion!,
+        unrest: 8,
+        mutiny: { status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: 'now' },
+      },
+    },
+  });
+
+  render(<SmallShipOperations />);
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  expect(within(gorgoneion).getByText(
+    'Mutiny lock // ordinary operations remain unavailable until the facilitator installs a new captain.')).toBeVisible();
+  expect(gorgoneion.textContent).not.toMatch(/\bGM\b/);
 });

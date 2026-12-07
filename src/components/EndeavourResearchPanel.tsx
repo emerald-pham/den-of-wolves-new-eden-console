@@ -1,7 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
-import { caughtErrorMessage, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
+import { useCanReadLiveSession } from '@/lib/useCanReadLiveSession';
+import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
+import { caughtErrorMessage, CommandFailure, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourResearchAttempt,
@@ -26,6 +28,8 @@ import './EndeavourResearchPanel.css';
 import EndeavourEcmDevicePanel from './EndeavourEcmDevicePanel';
 import EndeavourScienceDevicePanel from './EndeavourScienceDevicePanel';
 import { WolfAgentDetectorPanel } from './Pc09SpecialistPresenters';
+import { fleetPauseNotice } from '@/lib/fleetPause';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 const EndeavourFieldUpgradePanel = lazy(() => import('./EndeavourFieldUpgradePanel'));
 
@@ -60,7 +64,7 @@ function hasLiveTeamPhase(session: ReturnType<typeof useSessionStore.getState>['
   const deadline = Date.parse(phase?.teamPhaseEndsAt ?? '');
   return Boolean(
     phase && phase.turn === workspace.cycle && phase.airspace.state === 'restricted' &&
-    phase.timerPause === undefined && Number.isFinite(deadline) && Date.now() < deadline,
+    phase.timerPause === undefined && Number.isFinite(deadline) && sessionServerNow() < deadline,
   );
 }
 
@@ -72,6 +76,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
   const me = useSessionStore((state) => state.me);
   const connection = useSessionStore((state) => state.connection);
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  // #682: a reload restores the session from cache, not live; the workspace is read once it is live.
+  const canRead = useCanReadLiveSession();
   const [loadedWorkspace, setLoadedWorkspace] = useState<Readonly<{
     identityKey: string;
     value: EndeavourResearchWorkspace;
@@ -105,6 +111,10 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
   const [detectorReport, setDetectorReport] = useState<Readonly<{
     identityKey: string; value: WolfAgentDetectorReport | null;
   }> | null>(null);
+  // #679 round 13: the detector test whose outcome is unknown; the server replays it exactly.
+  const [detectorUnknown, setDetectorUnknown] = useState<Readonly<{
+    targetUid: string; revision: number;
+  }> | null>(null);
   const requestGeneration = useRef(0);
   const commands = useCommandClient();
   const sessionId = session?.id;
@@ -132,6 +142,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
 
   const reload = useCallback(async (): Promise<EndeavourResearchWorkspace | null> => {
     if (!entitled || !sessionId || !uid || !identityKey || !isCurrentScientistHolder(sessionId, uid)) return null;
+    // Not live: nothing is sent; the panel says it is waiting and reads once the session is live (#682).
+    if (!hasFreshSessionAuthority()) return null;
     const generation = ++requestGeneration.current;
     setLoading(true);
     try {
@@ -177,9 +189,13 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       setBusyAction(null);
       return;
     }
-    void reload();
     return () => { requestGeneration.current += 1; };
   }, [entitled, reload]);
+
+  // Reads on mount, and again each time the session is live after it was not (#682).
+  useEffect(() => {
+    if (entitled && canRead) void reload();
+  }, [canRead, entitled, reload]);
 
   useEffect(() => {
     if (!entitled || !sessionId || !uid || !identityKey) {
@@ -370,6 +386,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       staleBlocksNewChoice={staleBlocksNewChoice}
       notice={notice}
       error={error}
+      waitingForLive={!canRead}
       onSelectTrack={(trackId) => {
         setSelectedTrackId(trackId);
         setStaleRecovery(null);
@@ -421,9 +438,21 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
         reportedLoyalty: currentDetectorReport.reportedWolf ? 'wolf' : 'loyal',
         cycle: currentDetectorReport.cycle,
       } : null}
+      fleetPause={fleetPauseNotice(session)}
+      exactRetryTargetUid={detectorUnknown && detectorUnknown.revision === currentDetectorState.revision
+        ? detectorUnknown.targetUid : undefined}
       onTest={async (targetUid) => {
         // The presenter shows its own static copy for any failure, never the server text.
-        await expectReply(commands.send(wolfAgentDetectorTestAction(targetUid, currentDetectorState.revision)));
+        const revision = currentDetectorState.revision;
+        try {
+          await expectReply(commands.send(wolfAgentDetectorTestAction(targetUid, revision)));
+          setDetectorUnknown(null);
+        } catch (cause) {
+          // #679 round 13: only an unknown outcome keeps the exact request open during a pause.
+          setDetectorUnknown(cause instanceof CommandFailure && commandOutcomeUnknown(cause.error)
+            ? { targetUid, revision } : null);
+          throw cause;
+        }
       }}
     />}
     {workspace && <Suspense fallback={<p className="console-workspace__status" role="status">

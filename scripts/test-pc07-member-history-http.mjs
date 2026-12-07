@@ -38,11 +38,14 @@ try {
   ledgers.allyRepairs = { cycle: 1, revision: 2, hosts: [
     { shipId: 'shepherd', systemIds: ['reactor'] }, { shipId: 'icebreaker', systemIds: ['storage'] },
   ] };
+  // Every stored docking carries the time it docked; the member read drops a
+  // docking row without one, so these fixture rows record it too (#645).
+  const dockedAt = new Date().toISOString();
   const fixture = {
     ...ledgers, fleetPartitionRevision: 2,
     shuttleDockings: [
       ...original.shuttleDockings.filter(item => !['blacksmith', 'macaw', 'chacau', 'philia', 'ally', 'wobbly'].includes(item.shuttleId)),
-      ...['blacksmith', 'macaw', 'chacau', 'philia', 'ally', 'wobbly'].map(shuttleId => ({ shuttleId, shipId: 'shepherd' })),
+      ...['blacksmith', 'macaw', 'chacau', 'philia', 'ally', 'wobbly'].map(shuttleId => ({ shuttleId, shipId: 'shepherd', dockedAt })),
     ],
     smallShipStates: { ...original.smallShipStates,
       gorgoneion: { ...emptySmallShipState('gorgoneion', 'shepherd'), dockingRevision: 1 },

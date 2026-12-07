@@ -191,7 +191,7 @@ export default function WolfHackingRuntime() {
     <>
       {showGmView && visibleGmView && visibleGmView.status !== 'inactive' && (
         <aside
-          className="wolf-hacking-alert"
+          className={`wolf-hacking-alert${visibleGmView.status === 'loading' ? ' wolf-hacking-alert--checking' : ''}`}
           aria-label="Facilitator sabotage alerts"
           aria-live="polite"
           data-testid="wolf-hacking-alert"

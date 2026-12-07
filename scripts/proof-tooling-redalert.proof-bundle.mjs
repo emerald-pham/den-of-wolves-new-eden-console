@@ -36,7 +36,7 @@ export async function fleetAlertControlBundle() {
         builder.onLoad({ filter: /.*/, namespace: 'proof-port' }, args => ({
           loader: 'js',
           contents: args.path.endsWith('useSessionStore')
-            ? 'export const useSessionStore=select=>select(window.__proofState);'
+            ? 'export const useSessionStore=Object.assign(select=>select(window.__proofState),{getState:()=>window.__proofState??{},subscribe:()=>()=>{}});'
             : args.path.endsWith('consoleAccess')
               ? 'export const useConsoleAccess=()=>window.__proofAccess;'
               : args.path.endsWith('commandClientContext')

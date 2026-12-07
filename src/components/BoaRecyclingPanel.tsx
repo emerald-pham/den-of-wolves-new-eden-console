@@ -12,6 +12,9 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import type { BoaRecyclingRecipeId } from '../../functions/src/boaRecycling';
 import type { BoaRecyclingCallableStaleReply } from '../../functions/src/boaRecyclingCallable';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 interface Recipe {
   readonly id: BoaRecyclingRecipeId;
@@ -98,11 +101,11 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
   const hostResources = docking ? session.shipResources?.[docking.shipId] : undefined;
   const selectedRecipe = RECIPES.find((recipe) => recipe.id === recipeId) ?? RECIPES[0]!;
   const hostBalance = hostResources?.[selectedRecipe.resourceId];
-  const deadline = Date.parse(session.turnPhase?.openAirspaceEndsAt ?? '');
   const turnPhase = session.turnPhase;
-  const coordinationWindowOpen = session.phase === 'active' && currentCycle >= 1 &&
-    turnPhase?.turn === currentCycle && turnPhase.airspace.state === 'lifted' &&
-    turnPhase.timerPause === undefined && Number.isFinite(deadline) && Date.now() < deadline;
+  // #679 round 10: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const coordinationWindowOpen = session.phase === 'active' && currentCycle >= 1 && fleetPause === undefined &&
+    turnPhase?.turn === currentCycle && liftedCoordinationOpen(turnPhase, sessionServerNow());
   const isHolder = control.shuttleId === 'boa' && control.ownerRoleId === 'capybara-recycler' &&
     me.role === 'player' && me.uid === control.holderUid && me.assignedRoleId === 'capybara-recycler';
   const currentAuthorityBinding = {
@@ -217,7 +220,7 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
       : <p>Dock Boa to an active fleet ship before recycling.</p>}
     {!isHolder && <p>The current Capybara Recycler holding Boa controls recycling.</p>}
     {!fuelled && <p>Fuel Boa during the Team Phase before recycling.</p>}
-    {!coordinationWindowOpen && <p>Boa recycling is available during a live Coordination Phase.</p>}
+    {!coordinationWindowOpen && <p>{fleetPause ?? 'Boa recycling is available during a live Coordination Phase.'}</p>}
     {quotaRemaining === 0 && <p>Boa has completed its two exchanges for this cycle.</p>}
     {historyValid && hostBalance !== undefined && hostBalance < selectedRecipe.cost &&
       <p>The docked host needs {selectedRecipe.cost} {selectedRecipe.resourceId} for this recipe; it has {hostBalance}.</p>}

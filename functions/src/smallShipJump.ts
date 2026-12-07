@@ -10,7 +10,8 @@ import { jumpFuelCost, jumpLengthBetween, resolveJumpAttempt, type JumpLength } 
 import { isExtraShipStateMapValid } from './extraShipAdmission';
 import { isSmallShipInMutiny, parseSmallShipState, type SmallShipId, type SmallShipState } from './smallShip';
 import { shipDamage } from './shipDamage';
-import { turnPhaseState } from './turnZero';
+import { openAirspaceDeadlinePassed, turnPhaseState } from './turnZero';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { requireSignedInUid } from './actor';
@@ -240,7 +241,7 @@ function currentTurn(session: Pick<DocumentSnapshot, 'get'>): number {
   return value;
 }
 
-function coordinationTurn(session: DocumentSnapshot): number {
+function coordinationTurn(session: DocumentSnapshot, now: Date): number {
   requireActiveSession(session);
   const turn = currentTurn(session);
   const phase = turnPhaseState(session.get('turnPhase'));
@@ -250,7 +251,9 @@ function coordinationTurn(session: DocumentSnapshot): number {
   const decision = decideActionAuthorization({
     action: 'jump', actorScope: 'player', turnPhase: session.get('turnPhase'),
   });
-  if (!decision.allowed || phaseFromTurnPhase(session.get('turnPhase')) !== 'coordination') {
+  // #679: the stored airspace stays lifted after the deadline until the cycle advances.
+  if (!decision.allowed || phaseFromTurnPhase(session.get('turnPhase')) !== 'coordination' ||
+      openAirspaceDeadlinePassed(phase, now.getTime())) {
     return precondition('Small-craft jumps are only available during Coordination Phase.');
   }
   return turn;
@@ -281,7 +284,7 @@ function smallShipState(session: Pick<DocumentSnapshot, 'get'>, smallShipId: Sma
   };
   if (!isExtraShipStateMapValid(input)) return precondition('The small-craft admission projection is malformed.');
   if (state.dockingRevision < 1) return precondition('This small craft must be docked with an active host before use.');
-  if (isSmallShipInMutiny(state)) return precondition('A small craft in mutiny cannot jump.');
+  if (isSmallShipInMutiny(state)) return precondition('This small craft is in mutiny and stays out of use until the facilitator installs a new captain.');
   return state;
 }
 
@@ -554,7 +557,10 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
             },
             preconditions: () => {
               dependencies.requireSmallShipMode(session, parsed.smallShipId);
-              const turn = coordinationTurn(session);
+              // #679 round 13: a small-craft jump is an ordinary charged jump, not the offered
+              // emergency jump, so it pauses with the fleet; a replay skips this.
+              requirePursuitEmergencyWindowAbsent(session);
+              const turn = coordinationTurn(session, operationTime);
               const state = smallShipState(session, parsed.smallShipId);
               const hostShipId = requireActiveHost(session, state, parsed.hostShipId);
               // Only the Captain jumps, and only from the docked craft's part of a split fleet (#647).

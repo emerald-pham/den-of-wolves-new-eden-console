@@ -13,6 +13,7 @@ import {
   emulatorSlotForConfig,
   vitePortForSlot,
 } from './emulator-slots.js';
+import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { runWithReservation } from './run-emulator-command.mjs';
 
 const repositoryDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -126,7 +127,11 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         batch.set(sessionRef, {
           phase: 'active',
           currentTurn: 1,
-          turnPhase: { state: 'lifted' },
+          // #679: a whole phase clock, as the server stores it; an ordinary player jump reads its deadline.
+          // The Team Phase ended (through the shared fixture step) and Coordination is open for 20 minutes.
+          ...endedTeamPhaseClock({
+            turnPhase: { turn: 1, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+          }, { openAirspaceMs: 20 * 60_000 }),
           chartId: 'A',
           chartSelectionLocked: true,
           dioneEnabled: true,

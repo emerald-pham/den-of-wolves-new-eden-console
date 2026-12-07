@@ -200,3 +200,19 @@ it('lists the facilitator\'s missions awaiting discards by their systems, not th
   expect(panel).toHaveTextContent('Mission // system L // 1 participant');
   expect(panel.innerHTML).not.toMatch(/mission-arrival/);
 });
+
+// #645 round 3: the Mission Leader line uses " // ", so the printed role reads with a comma.
+it('names a base small-ship Capybara Captain Mission Leader without repeating the separator', () => {
+  const store = useSessionStore.getState();
+  store.setSession({ id: 's1', setupRevision: 1 } as never);
+  store.setMe({ uid: 'alice', sessionId: 's1', role: 'player' } as never);
+  store.setAwayMissionHandPointer({
+    sessionId: 's1', participantUid: 'alice', missionId: 'mission-1', handId: 'hand-1',
+    phase: 'awaiting-card-selection', revision: 0, discarded: false,
+    groupId: 'fleet-2', chart: 'B', coordinate: '3825', siteCode: 'O', sourceCycle: 3,
+    participantCount: 2, missionLeaderUid: 'bob', missionLeaderRoleId: 'capybara-small-captain',
+  });
+  render(<AwayMissionDiscardPanel />);
+  expect(screen.getByRole('region', { name: /private away mission cards/i }))
+    .toHaveTextContent('Mission Leader // Capybara Captain, base small ship');
+});

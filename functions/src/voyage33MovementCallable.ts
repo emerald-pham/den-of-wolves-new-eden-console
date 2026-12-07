@@ -4,11 +4,12 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { decideActionAuthorization, phaseFromTurnPhase } from './actionMetadata';
 import { resolveJumpAttempt, type JumpAttemptResult } from './jumpDrive';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { navigationState, navigationStateDocumentPath } from './navigationProjection';
 import { neighborsForCoordinate } from './starChartGraph';
 import { isResourceShipId, type ShipResourceInventory } from './resources';
 import { SHIP_DAMAGE_DECKS, type ShipDamageState } from './shipDamage';
-import { turnPhaseState } from './turnZero';
+import { openAirspaceDeadlinePassed, teamPhaseDeadlinePassed, turnPhaseState } from './turnZero';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import {
   dockVoyage33 as resolveVoyage33Dock,
@@ -267,6 +268,37 @@ function requireLiveSessionPhase(
     precondition(`Voyage 33-0 ${phase === 'team' ? 'docking' : 'jumps'} are only available during ${phase === 'team' ? 'Team' : 'Coordination'} Phase.`);
   }
   return currentTurn;
+}
+
+/**
+ * #679: the stored airspace stays lifted after the Coordination deadline until
+ * the facilitator advances the cycle, so a jump also closes by the server clock.
+ */
+function requireBeforeCoordinationDeadline(session: { get(field: string): unknown }, now: Date): void {
+  const phase = turnPhaseState(session.get('turnPhase'));
+  if (!phase || openAirspaceDeadlinePassed(phase, now.getTime())) {
+    precondition('Voyage 33-0 jumps are only available during Coordination Phase.');
+  }
+}
+
+/**
+ * #679: the stored airspace stays restricted after the Team deadline until
+ * something lifts it, so a dock also closes by the server clock. A dock while
+ * a Wolf attack blocks normal movement keeps its timing unchanged: whether the
+ * attack procedure needs it is an owner question. Read before any write.
+ */
+async function requireBeforeTeamDeadline(
+  dependencies: Voyage33MovementCallableDependencies,
+  tx: Transaction,
+  sessionId: string,
+  session: { get(field: string): unknown },
+  now: Date,
+): Promise<void> {
+  const phase = turnPhaseState(session.get('turnPhase'));
+  if (phase && !teamPhaseDeadlinePassed(phase, now.getTime())) return;
+  const attack = await tx.get(dependencies.db.doc(`sessions/${sessionId}/wolfAttackState/current`));
+  if (phase && attack.exists && wolfAttackBlocksNormalMovement(attack.data())) return;
+  precondition('Voyage 33-0 docking are only available during Team Phase.');
 }
 
 function requireActiveCoreRoster(value: unknown): readonly string[] {
@@ -626,6 +658,8 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
     const movementRef = movementDocument(dependencies, parsed.sessionId);
     const receiptRef = requestDocument(dependencies, parsed.sessionId, parsed.requestId);
     const sharedReceiptRef = commandReceiptDocument(dependencies, parsed.sessionId, parsed.requestId);
+    const operationTime = dependencies.now();
+    if (!Number.isFinite(operationTime.getTime())) precondition('The server clock is unavailable.');
     return dependencies.db.runTransaction(async (tx) => {
       const [session, prior, marker, movementSnapshot] = await Promise.all([
         tx.get(sessionRef), tx.get(receiptRef), tx.get(sharedReceiptRef), tx.get(movementRef),
@@ -640,6 +674,7 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
       await requireMovementActor(dependencies, tx, parsed.sessionId, uid, parsed.hostShipId, parsed.instanceId);
       requireAdmission(session, parsed.sessionId);
       requireLiveSessionPhase(session, 'team');
+      await requireBeforeTeamDeadline(dependencies, tx, parsed.sessionId, session, operationTime);
       const activeVesselIds = requireActiveCoreRoster(session.get('activeVesselIds'));
       requireHostShipId(parsed.hostShipId, activeVesselIds);
       const hostDamage = hostDamageFromSession(session, parsed.hostShipId);
@@ -747,7 +782,11 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
       // gates, as dockVoyage33 does, so a caller without it learns none of them.
       await requireMovementActor(dependencies, tx, parsed.sessionId, uid, hostShipId, parsed.instanceId);
       requireAdmission(session, parsed.sessionId);
+      // #679 round 14: the Voyage is never eligible for the pursuit emergency jump, so its jump
+      // is an ordinary crew jump and pauses with the fleet; an exact replay returned above.
+      requirePursuitEmergencyWindowAbsent(session);
       const currentTurn = requireLiveSessionPhase(session, 'coordination');
+      requireBeforeCoordinationDeadline(session, operationTime);
       const maintenance = maintenanceStateFromSession(session);
       const movementStorage = resolveMovementStorage(session, movementSnapshot);
       const movement = movementStorage.movementState;

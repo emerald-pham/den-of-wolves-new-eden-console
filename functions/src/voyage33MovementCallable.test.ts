@@ -496,3 +496,224 @@ it('advances the vessel action revision of the Voyage 33-0 host only when its ju
   await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
   expect(db.documents.get(sessionPath)?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
 });
+
+// #679: the airspace state stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so the server's own clock must close the jump.
+describe('jumpVoyage33 closes with the Coordination deadline on the server clock (#679)', () => {
+  const liftedUntil = (openAirspaceEndsAt: string) => ({
+    turnPhase: { ...phase('lifted'), teamPhaseEndsAt: '2026-09-30T14:40:00.000Z', openAirspaceEndsAt },
+  });
+
+  it.each([
+    ['exactly at the deadline', '2026-09-30T15:00:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-30T14:59:59.000Z'],
+  ])('refuses a jump that arrives %s without any write', async (_label, openAirspaceEndsAt) => {
+    const { db, callables } = seed(liftedUntil(openAirspaceEndsAt));
+    const before = structuredClone(db.documents.get(sessionPath));
+    await expect(callables.jumpVoyage33(request(jumpRequest))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Voyage 33-0 jumps are only available during Coordination Phase.',
+    });
+    expect(db.documents.get(sessionPath)).toEqual(before);
+    expect(db.documents.has(movementPath)).toBe(false);
+    expect(db.documents.has('sessions/s1/commandReceipts/jump-1')).toBe(false);
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('still refuses another actor first after the deadline', async () => {
+    const { db, callables } = seed(liftedUntil('2026-09-30T14:59:59.000Z'));
+    await expect(callables.jumpVoyage33(request(jumpRequest, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Active ship authority required.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('commits the same jump inside the server transaction one millisecond before the deadline', async () => {
+    const { db, callables, requireShipCounterAuthority } = seed(liftedUntil('2026-09-30T15:00:00.001Z'));
+    await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
+    expect(requireShipCounterAuthority).toHaveBeenCalledWith(
+      expect.objectContaining({ get: expect.any(Function), update: expect.any(Function) }),
+      's1', 'u1', 'aegis', undefined,
+    );
+    expect(db.documents.get(movementPath)).toMatchObject({ movementState: { coordinate: '5143', revision: 1 } });
+    expect(db.documents.get(sessionPath)).toMatchObject({ shipResources: { aegis: { fuel: 1 } } });
+  });
+});
+
+// #679: a Team action closes with the Team deadline on the server clock, not only
+// when the stored airspace lifts. Docking during a Wolf attack keeps today's timing,
+// an open owner question recorded in the lane handback.
+describe('dockVoyage33 closes with the Team deadline on the server clock (#679)', () => {
+  const restrictedUntil = (teamPhaseEndsAt: string) => ({
+    turnPhase: { ...phase('restricted'), teamPhaseEndsAt, openAirspaceEndsAt: '2026-09-30T15:30:00.000Z' },
+    voyage33Movement: undefined,
+    voyage33Maintenance: emptyVoyage33MaintenanceState(),
+  });
+  const wolfAttackPath = 'sessions/s1/wolfAttackState/current';
+
+  it.each([
+    ['exactly at the deadline', '2026-09-30T15:00:00.000Z'],
+    ['after the deadline, before the airspace lifts', '2026-09-30T14:59:59.000Z'],
+  ])('refuses a dock that arrives %s without any write', async (_label, teamPhaseEndsAt) => {
+    const { db, callables } = seed(restrictedUntil(teamPhaseEndsAt));
+    const before = structuredClone(db.documents.get(sessionPath));
+    await expect(callables.dockVoyage33(request(dockRequest))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Voyage 33-0 docking are only available during Team Phase.',
+    });
+    expect(db.documents.get(sessionPath)).toEqual(before);
+    expect(db.documents.has('sessions/s1/commandReceipts/dock-1')).toBe(false);
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('refuses a late dock once a Wolf attack has resolved and released movement', async () => {
+    const { db, callables } = seed(restrictedUntil('2026-09-30T14:40:00.000Z'));
+    db.documents.set(wolfAttackPath, {
+      status: 'resolved', airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
+    });
+    await expect(callables.dockVoyage33(request(dockRequest))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'Voyage 33-0 docking are only available during Team Phase.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('still refuses another actor first after the deadline', async () => {
+    const { db, callables } = seed(restrictedUntil('2026-09-30T14:59:59.000Z'));
+    await expect(callables.dockVoyage33(request(dockRequest, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Active ship authority required.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('commits the same dock inside the server transaction one millisecond before the deadline', async () => {
+    const { db, callables } = seed(restrictedUntil('2026-09-30T15:00:00.001Z'));
+    await expect(callables.dockVoyage33(request(dockRequest))).resolves.toMatchObject({
+      status: 'committed', maintenanceState: { hostShipId: 'aegis', dockingRevision: 1 },
+    });
+    expect(db.documents.get(sessionPath)).toMatchObject({
+      voyage33Maintenance: { hostShipId: 'aegis', dockingRevision: 1 },
+    });
+  });
+
+  it('leaves a dock during a Coordination Wolf attack, which stores the airspace restricted, as it is today', async () => {
+    const { db, callables } = seed(restrictedUntil('2026-09-30T14:40:00.000Z'));
+    db.documents.set(wolfAttackPath, { status: 'declared', airspaceLocked: true });
+    await expect(callables.dockVoyage33(request(dockRequest))).resolves.toMatchObject({
+      status: 'committed', maintenanceState: { hostShipId: 'aegis', dockingRevision: 1 },
+    });
+  });
+});
+
+// #679 round 14 (review R13-S1): a Voyage 33-0 jump is an ordinary charged crew jump. The
+// Voyage is never eligible for the pursuit emergency jump, so its jump pauses with the fleet
+// like a small craft's. The check comes after the host-authority check and the exact replay,
+// on the session the callable already holds, and before the first write (the stale reply's
+// receipt included).
+describe('jumpVoyage33 pauses with the fleet for a pursuit emergency (#679)', () => {
+  const AWAITING_LINE = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+  const OFFERED_LINE = 'Gameplay is paused until pursuit drops below 10. ' +
+    'The facilitator offered an emergency jump; take it from a Jump Drive console.';
+
+  function openWindow(db: MemoryFirestore, status: 'awaiting-gm-decision' | 'offered'): void {
+    db.documents.get(sessionPath)!.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status, cycle: 2, openedAt: '2026-09-30T14:59:00.000Z',
+    };
+  }
+
+  // Records the order of transaction reads and writes, so a test can show every read comes first.
+  function recordOrder(db: MemoryFirestore): string[] {
+    const order: string[] = [];
+    const run = db.runTransaction.bind(db);
+    db.runTransaction = (<T>(work: (tx: unknown) => Promise<T>) => run((tx) => {
+      const inner = tx as Record<'get' | 'set' | 'update' | 'delete', (...args: unknown[]) => unknown>;
+      return work({
+        get: (...args: unknown[]) => { order.push('get'); return inner.get(...args); },
+        set: (...args: unknown[]) => { order.push('write'); return inner.set(...args); },
+        update: (...args: unknown[]) => { order.push('write'); return inner.update(...args); },
+        delete: (...args: unknown[]) => { order.push('write'); return inner.delete(...args); },
+      });
+    })) as MemoryFirestore['runTransaction'];
+    return order;
+  }
+
+  it.each([
+    ['while the facilitator decides', 'awaiting-gm-decision', AWAITING_LINE],
+    ['once an emergency jump is offered', 'offered', OFFERED_LINE],
+  ] as const)('refuses a new jump %s with the pause line, writing nothing', async (_label, status, line) => {
+    const { db, callables } = seed();
+    openWindow(db, status);
+    const before = structuredClone(db.documents.get(sessionPath));
+    await expect(callables.jumpVoyage33(request(jumpRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', message: line,
+    });
+    expect(db.documents.get(sessionPath)).toEqual(before);
+    expect(db.documents.has(movementPath)).toBe(false);
+    expect(db.documents.has('sessions/s1/commandReceipts/jump-1')).toBe(false);
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('refuses a stale jump during the pause before its stale receipt is written', async () => {
+    const { db, callables } = seed();
+    openWindow(db, 'awaiting-gm-decision');
+    await expect(callables.jumpVoyage33(request({ ...jumpRequest, expectedMovementRevision: 7 })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: AWAITING_LINE });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('still gives the admission refusal first when the Voyage is off the roster during the pause', async () => {
+    const { db, callables } = seed({ admittedVesselIds: [] });
+    openWindow(db, 'awaiting-gm-decision');
+    await expect(callables.jumpVoyage33(request(jumpRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Voyage 33-0 admission is missing from the current session roster.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('gives the pause line, not the Coordination Phase refusal, when the window opens during Team Phase', async () => {
+    // A window opened at a cycle advance can overlap Team Phase; the pause comes before the phase
+    // and deadline checks, so the facilitator sees the same line the console shows.
+    const { db, callables } = seed({ turnPhase: phase('restricted') });
+    openWindow(db, 'awaiting-gm-decision');
+    await expect(callables.jumpVoyage33(request(jumpRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', message: AWAITING_LINE,
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('still refuses another actor first while the fleet is paused, writing nothing', async () => {
+    const { db, callables } = seed();
+    openWindow(db, 'awaiting-gm-decision');
+    await expect(callables.jumpVoyage33(request(jumpRequest, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Active ship authority required.',
+    });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it('replays a jump committed before the pause opened exactly, without a second fuel debit', async () => {
+    const { db, callables } = seed();
+    const first = await callables.jumpVoyage33(request(jumpRequest));
+    const written = db.writes.length;
+    openWindow(db, 'awaiting-gm-decision');
+    await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toEqual({ ...first, status: 'replayed' });
+    expect(db.writes).toHaveLength(written);
+    expect(db.documents.get(sessionPath)).toMatchObject({ shipResources: { aegis: { fuel: 1 } } });
+  });
+
+  it('jumps again once the window closes, inside the server transaction, reading before writing', async () => {
+    const { db, callables, requireShipCounterAuthority } = seed();
+    openWindow(db, 'offered');
+    await expect(callables.jumpVoyage33(request({ ...jumpRequest, requestId: 'while-paused' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    delete db.documents.get(sessionPath)!.pursuitEmergencyWindow;
+    const order = recordOrder(db);
+    await expect(callables.jumpVoyage33(request(jumpRequest))).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
+    expect(requireShipCounterAuthority).toHaveBeenLastCalledWith(
+      expect.objectContaining({ get: expect.any(Function), update: expect.any(Function) }),
+      's1', 'u1', 'aegis', undefined,
+    );
+    expect(order.lastIndexOf('get')).toBeLessThan(order.indexOf('write'));
+    expect(order).toContain('write');
+    expect(db.documents.get(movementPath)).toMatchObject({ movementState: { coordinate: '5143', revision: 1 } });
+  });
+});

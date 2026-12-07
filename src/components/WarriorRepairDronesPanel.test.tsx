@@ -5,6 +5,8 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { GameSession } from '@/types/game';
 
 import WarriorRepairDronesPanel from './WarriorRepairDronesPanel';
@@ -314,4 +316,66 @@ it('offers an exact retry with the same request id only while the outcome is unk
   expect(await within(panel).findByRole('button', { name: 'Repair selected consoles' })).toBeInTheDocument();
   expect(within(panel).queryByText(/original request id/i)).toBeNull();
   expect(within(panel).queryByText(/raw server detail/)).toBeNull();
+});
+
+// #679 round 9: the server takes Warrior Repair Drones while a hold keeps Coordination time left,
+// even past the original deadline, and refuses them once the held window has none. The panel mirrors it.
+it('sends Warrior Repair Drones while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  transport.handle((_callable, payload) => committedReply(payload));
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
+  expect(within(panel).queryByText('Repair Drones are available during the current Coordination cycle.'))
+    .not.toBeInTheDocument();
+  fireEvent.click(within(panel).getAllByRole('checkbox')[0]!);
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(await within(panel).findByText(/Repaired .* on Icebreaker \/\/ 3 materials remain/)).toBeInTheDocument();
+});
+
+it('offers the Warrior current-revision retry while a hold keeps Coordination time left (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('initial-warrior-id').mockReturnValueOnce('fresh-warrior-id') });
+  const pending = deferred();
+  transport.handle(() => pending.promise);
+  renderPanel();
+  const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
+  fireEvent.click(within(panel).getAllByRole('checkbox')[0]!);
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+
+  act(() => useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    warriorRepairDrones: { cycle: 2, revision: 2, hostShipId: 'icebreaker', systemIds: ['storage'] },
+  } as GameSession));
+  await act(async () => pending.resolve(staleReply(sent(0)!, 1, 1)));
+
+  expect(await within(panel).findByRole('button', { name: 'Retry repair with current revision' })).toBeEnabled();
+});
+
+it('closes Warrior Repair Drones with their reason once the held Coordination window has no time left (#679)', () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 0) });
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
+  expect(within(panel).getByText('Repair Drones are available during the current Coordination cycle.')).toBeVisible();
+  const repair = within(panel).getByRole('button', { name: 'Repair selected consoles' });
+  expect(repair).toBeDisabled();
+  fireEvent.click(repair);
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 11: the server now pauses Warrior Repair Drones for a pursuit emergency, as it pauses
+// every crew action, so the console closes with the server's line beside it.
+it('closes Warrior Repair Drones with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  renderPanel();
+
+  const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  const repair = within(panel).getByRole('button', { name: 'Repair selected consoles' });
+  expect(repair).toBeDisabled();
+  fireEvent.click(repair);
+  expect(transport.calls).toEqual([]);
 });

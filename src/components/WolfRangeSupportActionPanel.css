@@ -67,6 +67,13 @@
   font: 16px/1.4 var(--cic-mono);
 }
 
+/* Ticket 617: a closed select shows one line, so the Boa target wraps a long choice at spaces with
+   large text. Its arrow and 44px touch floor come from the shared select rule in cic.css. */
+.wolf-range-support__target select {
+  height: auto;
+  white-space: normal;
+}
+
 .wolf-range-support__buttons { display: flex; flex-wrap: wrap; gap: 0.55rem; }
 .wolf-range-support button { min-height: 44px; }
 .wolf-range-support button:disabled { color: var(--cic-muted); cursor: not-allowed; }

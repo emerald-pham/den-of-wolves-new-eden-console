@@ -41,3 +41,13 @@
 .small-ship-jump-panel summary { min-height: 44px; padding-block: 0.65rem; cursor: pointer; }
 .small-ship-jump-panel details p { color: var(--cic-cyan); overflow-wrap: anywhere; }
 .small-ship-jump-panel :focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
+
+/* Its readings (CHARGED THIS CYCLE, 3 // COORDINATION) are rule state, not disposable
+   telemetry, so they wrap at their spaces instead of being cut off with an ellipsis;
+   a reading that fits its box reads the same on one line (ticket 617). */
+.small-ship-jump-panel .console-workspace__telemetry dd {
+  overflow: visible;
+  overflow-wrap: break-word;
+  text-overflow: clip;
+  white-space: normal;
+}

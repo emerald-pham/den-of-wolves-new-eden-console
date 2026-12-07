@@ -26,6 +26,8 @@ const mock = vi.hoisted(() => ({
   connected: true,
   currentTurn: 1,
   phase: 'active',
+  // #679: a test may replace the stored phase clock; undefined keeps the default below.
+  turnPhase: undefined as Record<string, unknown> | undefined,
   gameOutcome: undefined as Record<string, unknown> | undefined,
   chartId: 'A',
   chartLocked: true,
@@ -249,6 +251,7 @@ beforeEach(() => {
   mock.connected = true;
   mock.currentTurn = 1;
   mock.phase = 'active';
+  mock.turnPhase = undefined;
   mock.gameOutcome = undefined;
   mock.chartId = 'A';
   mock.chartLocked = true;
@@ -482,7 +485,7 @@ beforeEach(() => {
           activeVesselIds: mock.activeVesselIds,
           currentTurn: mock.currentTurn,
           fleetPartitionRevision: mock.fleetPartitionRevision,
-          turnPhase: {
+          turnPhase: mock.turnPhase ?? {
             turn: mock.currentTurn,
             teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
             openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
@@ -2229,8 +2232,8 @@ it('applies a charged intact Icebreaker Ram Scoop to a successful emergency FTL 
   );
 });
 
-// b2fix4 finding 3: the emergency jump is once per game per ship, regardless
-// of fuel or charge; the once-per-cycle limit is the ordinary jump's. This test
+// b2fix4 finding 3: each ship may take the emergency jump a single time in the game,
+// with no fuel or drive charge needed; the once-per-cycle limit is the ordinary jump's. This test
 // pinned the earlier reading (refused after a same-cycle jump) and now pins the
 // rule: a ship that already jumped this cycle may take the offered emergency jump.
 it('lets a ship that already jumped this cycle take the offered pursuit-10 emergency jump', async () => {
@@ -3986,6 +3989,9 @@ describe('Quellon Explorer jump authority', () => {
   }
 
   it('lets the seated Quellon Explorer commit one Quellon jump and replays a retry without a second jump', async () => {
+    // #679: inside the fixture's Coordination window (deadline 12:20), as a player jump now reads it.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-06T12:10:07.000Z'));
     seatExplorer();
 
     const committed = await jumpShip.run(vesselRequest(explorerCommand));
@@ -5793,7 +5799,7 @@ describe('every ship of a caught part can take its own emergency jump in one off
   });
 
   // Review 9 S1, coordinator ruling (recorded assumption, literal rule, fail-closed): the rules card for
-  // the Level 5 Planet says "This jump does not reduce the Pursuit Track". A caught ship whose emergency
+  // the Level 5 Planet gives no Pursuit Track reduction for jumping there. A caught ship whose emergency
   // jump lands there stays at 10 for the window, whatever order the part's ships jump in, so the same
   // choices end the game in failure in either order (no ordinary jump is allowed while the window is open).
   describe('the Level 5 Planet keeps a caught ship at 10 in every jump order (review 9 S1)', () => {
@@ -5896,8 +5902,176 @@ it('gives the facilitator each caught ship\'s emergency destinations after a shi
   expect(gmView?.pursuitEmergencyDestinations?.dione).toHaveLength(21);
   expect(gmView?.pursuitEmergencyDestinations?.dione).toEqual(expect.arrayContaining([
     { coordinate: '5143', pursuitValue: 9 }, { coordinate: '1836', pursuitValue: 3 },
-    // Chart A's Level 5 Planet: the jump does not reduce the Pursuit Track, so the Dione stays at 10
+    // Chart A's Level 5 Planet: jumping there earns no Pursuit Track reduction, so the Dione stays at 10
     // (review 9 S1, literal rule), not the part's 9.
     { coordinate: '6964', pursuitValue: 10 },
   ]));
+});
+
+// #679: the stored airspace stays lifted after the Coordination deadline until the
+// facilitator advances the cycle, so an ordinary player jump also closes by the
+// server clock. The fixture's deadline is 2026-09-06T12:20:00.000Z.
+describe('jumpShip closes an ordinary player jump with the Coordination deadline (#679)', () => {
+  function aegisPlayer(consoleRoleId = 'admiral'): void {
+    mock.role = 'player';
+    mock.activeRoleIds = ['admiral', 'dione-captain'];
+    mock.activeConsoleRoleId = consoleRoleId;
+    mock.players = [{ id: 'u1', fields: {
+      role: 'player', connected: true, fleetGroupId: 'fleet-1', activeConsoleRoleId: consoleRoleId,
+    } }];
+  }
+
+  function at(instant: string): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses an ordinary jump that arrives %s before any roll or write', async (_label, instant) => {
+    aegisPlayer();
+    at(instant);
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-jump', destination: '5143' })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('refuses a blind jump that arrives after the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    mock.randomInt.mockReturnValue(0);
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-blind', blind: true })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another ship\'s crew first after the deadline (#660 order)', async () => {
+    aegisPlayer('dione-captain');
+    at('2026-09-06T12:25:00.000Z');
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-wrong-crew', destination: '5143' })))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('commits the same jump inside the server transaction a millisecond before the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:19:59.999Z');
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'last-moment-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped', shipId: 'aegis', destination: '5143' });
+    expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+      'shipJumpStates.aegis': expect.objectContaining({ lastJumpTurn: 1 }),
+    }));
+    const firstWrite = mock.transactionOperations.findIndex((operation) => operation.kind === 'write');
+    expect(firstWrite).toBeGreaterThan(0);
+    expect(mock.transactionOperations.slice(firstWrite).some((operation) => operation.kind === 'read')).toBe(false);
+  });
+
+  it('keeps an ordinary jump open while an emergency hold freezes time left past the old deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:40:00.000Z');
+    mock.turnPhase = {
+      turn: 1,
+      teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+      openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      timerPause: { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' },
+    };
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'held-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped' });
+  });
+
+  // Review S2 (M11): a stored phase whose clock cannot be read closes an ordinary
+  // player jump, while the facilitator can still move the ship.
+  it('refuses an ordinary player jump when the stored phase has no readable clock, and keeps the facilitator\'s', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:10:00.000Z');
+    mock.turnPhase = { turn: 1, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'clockless-jump', destination: '5143' })))
+      .rejects.toMatchObject({
+        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+
+    mock.role = 'gm';
+    mock.activeConsoleRoleId = undefined;
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'clockless-facilitator-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped', shipId: 'aegis' });
+  });
+
+  it('leaves the facilitator\'s jump unchanged after the deadline', async () => {
+    at('2026-09-06T12:25:00.000Z');
+    await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-facilitator-jump', destination: '5143' })))
+      .resolves.toMatchObject({ status: 'jumped', shipId: 'aegis' });
+  });
+
+  it('leaves the offered pursuit-10 emergency jump unchanged after the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'late-pursuit-emergency', destination: '5143', emergency: true,
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
+  });
+
+  // Review S3: the failure-based emergency jump needs no facilitator offer, and a
+  // player can set up the failure on purpose, so a player's closes with the window.
+  function currentFuelShortage(): void {
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'current-failure' } };
+    mock.jumpFailures = {
+      'current-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'current-failure', shipId: 'aegis', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 4,
+      },
+    };
+  }
+
+  it('refuses a player\'s failure-based emergency jump after the deadline before any roll or write', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:25:00.000Z');
+    currentFuelShortage();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'late-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('commits a player\'s failure-based emergency jump a millisecond before the deadline', async () => {
+    aegisPlayer();
+    at('2026-09-06T12:19:59.999Z');
+    currentFuelShortage();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'in-time-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
+  });
+
+  it('leaves the facilitator\'s failure-based emergency jump unchanged after the deadline', async () => {
+    at('2026-09-06T12:25:00.000Z');
+    currentFuelShortage();
+    await expect(jumpShip.run(vesselRequest({
+      ...data, requestId: 'late-facilitator-failure-emergency', destination: '5143', emergency: true,
+      failureRequestId: 'current-failure',
+    }))).resolves.toMatchObject({ status: 'jumped', emergency: true });
+  });
 });

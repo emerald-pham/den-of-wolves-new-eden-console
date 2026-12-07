@@ -172,7 +172,7 @@ function strictGroupNotes(value: unknown): readonly FleetGroupNote[] {
   if (!Array.isArray(value) || value.length > 20 ||
       value.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
         typeof note.text !== 'string' || !note.text.trim() || note.text.length > 240 || typeof note.sentAt !== 'string' ||
-        !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Current group notes are unavailable.');
+        !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Fleet notes are unavailable.');
   return value.map(note => {
     const entry = note as FleetGroupNote; return { id: entry.id, actorUid: entry.actorUid, text: entry.text, sentAt: entry.sentAt };
   });
@@ -278,7 +278,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       if (!/^\d{4}$/.test(coordinate) || (recipientShipIds !== 'all' &&
           (!recipientShipIds.length || new Set(recipientShipIds).size !== recipientShipIds.length ||
             recipientShipIds.some(id => typeof id !== 'string')))) {
-        throw new ClientGuardError('Choose a known system and one or more current group ships.');
+        throw new ClientGuardError('Choose a known system and one or more ships travelling with you.');
       }
       return await invoke('shareKnownSystemDetails', JSON.stringify({ coordinate, recipientShipIds }), { coordinate, recipientShipIds }) as FleetKnownSystemShareReply;
     },
@@ -304,7 +304,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       const context = current();
       const reply = await safeRead(transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId }));
       guard(context);
-      if (!record(reply) || reply.groupId !== context.groupId) throw new ClientGuardError('Current group notes are unavailable.');
+      if (!record(reply) || reply.groupId !== context.groupId) throw new ClientGuardError('Fleet notes are unavailable.');
       return { groupId: context.groupId, messages: strictGroupNotes(reply.messages) };
     },
     /** #620: a verified facilitator reads every current part's group notes, read-only. */
@@ -317,23 +317,23 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
         { sessionId: context.sessionId, instanceId: context.gmInstanceId }));
       guard(context);
       if (!record(reply) || !Array.isArray(reply.parts) || reply.parts.length > 16) {
-        throw new ClientGuardError('Current group notes are unavailable.');
+        throw new ClientGuardError('Fleet notes are unavailable.');
       }
       const parts = reply.parts.map(part => {
         if (!record(part) || typeof part.groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(part.groupId) ||
             !Array.isArray(part.shipIds) || part.shipIds.some(id => typeof id !== 'string')) {
-          throw new ClientGuardError('Current group notes are unavailable.');
+          throw new ClientGuardError('Fleet notes are unavailable.');
         }
         if (part.notesUnavailable === true) {
           if (!Array.isArray(part.messages) || part.messages.length !== 0) {
-            throw new ClientGuardError('Current group notes are unavailable.');
+            throw new ClientGuardError('Fleet notes are unavailable.');
           }
           return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: [], notesUnavailable: true as const };
         }
         return { groupId: part.groupId, shipIds: [...part.shipIds as string[]], messages: strictGroupNotes(part.messages) };
       });
       if (new Set(parts.map(part => part.groupId)).size !== parts.length) {
-        throw new ClientGuardError('Current group notes are unavailable.');
+        throw new ClientGuardError('Fleet notes are unavailable.');
       }
       return parts;
     },

@@ -18,17 +18,17 @@ export default defineShuttle({
     {
       name: 'Cargo transfer',
       phase: 'Coordination',
-      effect: 'Transfer security teams to and from ships where the Pallas is docked.',
+      effect: 'Move security teams between the Pallas and its docked host ship.',
     },
     {
       name: 'Boarding defence',
       phase: 'Wolf attack',
-      effect: 'The docked ship may use its security teams to defend and reroll up to 3 boarding dice.',
+      effect: 'The host ship can defend with this craft’s security teams and reroll up to 3 boarding dice.',
     },
     {
       name: 'Fuelled redeployment',
       phase: 'Wolf attack',
-      effect: 'When fuelled, move to a chosen ship at the start of the Boarding Action step.',
+      effect: 'When fuelled, relocate to a chosen ship as the Boarding Action step begins.',
     },
   ],
 });

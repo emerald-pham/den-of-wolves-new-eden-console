@@ -12,6 +12,9 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { parseMacawRepairLedger } from '@/lib/macawRepairLedger';
 import type { MacawRepairCallableStaleReply } from '../../functions/src/macawRepairCallable';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -91,12 +94,8 @@ function currentCapybaraScrap(session: GameSession): number | null {
 function hasLiveCoordination(session: GameSession): boolean {
   const cycle = session.currentTurn;
   const phase = session.turnPhase;
-  const deadlineValue = phase?.openAirspaceEndsAt;
-  if (typeof deadlineValue !== 'string') return false;
-  const deadline = Date.parse(deadlineValue);
   return session.phase === 'active' && Number.isSafeInteger(cycle) && (cycle as number) >= 1 &&
-    phase?.turn === cycle && phase?.airspace?.state === 'lifted' && phase?.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+    phase?.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 function hasCurrentMacawHolderAuthority(
@@ -183,7 +182,9 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
     ? damage.damagedSystemIds.filter((id) => !repairedOnHost.includes(id)) : [];
   const selectedTargetsCurrent = systemIds.length >= 1 && systemIds.every((id) => repairOptions.includes(id));
   const scrap = currentCapybaraScrap(session);
-  const repairWindowOpen = hasLiveCoordination(session);
+  // #679 round 10: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const repairWindowOpen = hasLiveCoordination(session) && fleetPause === undefined;
   const currentControl = session.shuttleControl?.macaw ?? control;
   const isHolder = control.shuttleId === 'macaw' &&
     control.ownerRoleId === 'capybara-captain' && me.role === 'player' &&
@@ -315,7 +316,7 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
       ? <p>Docked host // {hostName ?? docking.shipId} // Capybara Scrap // {scrap ?? 'Unavailable'} // repair slots remaining // {repairSlotsRemaining}</p>
       : <p>Dock Macaw before repairing consoles.</p>}
     {!isHolder && <p>The current Capybara Captain holding Macaw controls repairs.</p>}
-    {!repairWindowOpen && <p>Macaw repairs open during Coordination Phase.</p>}
+    {!repairWindowOpen && <p>{fleetPause ?? 'Macaw repairs open during Coordination Phase.'}</p>}
     {hostsUsedThisCycle === 1 && !hostAlreadyUsed && !fuelled && <p>Fuel Macaw before repairing a second ship this cycle.</p>}
     {hostsUsedThisCycle >= 2 && !hostAlreadyUsed && <p>Macaw may repair at most two ships this cycle.</p>}
     {damage?.destroyed && <p>A destroyed ship cannot receive Macaw repairs.</p>}

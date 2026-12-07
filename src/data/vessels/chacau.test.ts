@@ -15,8 +15,8 @@ it('keeps repair and fuelled second-ship behavior on the Chacau procedure', () =
     {
       name: 'Repair',
       phase: 'Coordination',
-      effect: 'Repair up to 2 consoles on one ship for 4 materials each, or damage a console with a ship player’s permission to gain 3 materials.',
-      surfaceEffect: 'Repair up to 2 consoles on one ship for 4 materials each.',
+      effect: 'On one ship, repair up to 2 consoles at 4 materials each, or, with a ship player’s permission, damage consoles instead to gain 3 materials each.',
+      surfaceEffect: 'On one ship, repair up to 2 consoles at 4 materials each.',
     },
     {
       name: 'Fuelled repair',

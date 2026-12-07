@@ -15,8 +15,11 @@ import {
   type SessionAuthorityCheckpoint,
 } from '@/lib/sessionMutationAuthority';
 import { phaseForSession } from '@/lib/turnPhase';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
+import { sessionServerNow } from '@/lib/useServerClock';
 
 const LABELS: Readonly<Record<(typeof BASE_CAPYBARA_CARGO_TYPES)[number], string>> = {
   securityTeams: 'Security Teams',
@@ -79,8 +82,7 @@ function currentStaleTargetMatches(
   const phase = phaseForSession(session);
   return smallShip?.hostShipId === reply.currentHostShipId &&
     smallShip.dockingRevision === reply.currentDockingRevision && damage?.destroyed === false &&
-    phase?.turn === reply.currentCycle && phase.airspace.state === 'lifted' &&
-    phase.timerPause === undefined && Date.now() < Date.parse(phase.openAirspaceEndsAt);
+    phase?.turn === reply.currentCycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 export default function BaseCapybaraCargoTransferPanel() {
@@ -134,9 +136,10 @@ export default function BaseCapybaraCargoTransferPanel() {
     : hostInventory?.[resourceId];
   const amount = amountText.trim() === '' ? Number.NaN : Number(amountText);
   const phase = phaseForSession(session);
-  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 &&
-    phase?.airspace.state === 'lifted' && phase.timerPause === undefined &&
-    Date.now() < Date.parse(phase.openAirspaceEndsAt);
+  // #679 round 11: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const coordinationOpen = session?.phase === 'active' && currentCycle >= 1 && fleetPause === undefined &&
+    liftedCoordinationOpen(phase, sessionServerNow());
   const isCaptain = isBaseCapybaraCaptain(me);
   const canSubmit = isCaptain && isBaseMode && cargo !== null && hostIsActive && hostCanTransfer && coordinationOpen &&
     Number.isSafeInteger(amount) && amount >= 1 &&
@@ -312,7 +315,7 @@ export default function BaseCapybaraCargoTransferPanel() {
       {!hostIsActive && <p>Capybara must be admitted and docked with a current active core host before transferring cargo.</p>}
       {hostIsActive && !hostCanTransfer &&
         <p>Cargo Transfer is unavailable because the current host damage status is unknown or the host is destroyed.</p>}
-      {!coordinationOpen && <p>Cargo Transfer is available during the current Coordination cycle.</p>}
+      {!coordinationOpen && <p>{fleetPause ?? 'Cargo Transfer is available during the current Coordination cycle.'}</p>}
       {cargo === null && <p>Cargo inventory is unavailable. Refresh the live session after facilitator docking.</p>}
       {cargo && (
         <dl className="base-capybara-cargo__inventory" aria-label="Cargo inventory">

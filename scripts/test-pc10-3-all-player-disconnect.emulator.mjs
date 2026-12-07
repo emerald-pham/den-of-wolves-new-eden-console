@@ -182,6 +182,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
       const disconnectedAt = Date.now();
       await f.stopHeartbeats();
       await explorer.partition();
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the reads throw if a member has no request log, so they stay as written
       const requestsAtDisconnect = { explorer: explorer.callableRequests.length, miner: miner.callableRequests.length };
       record('all-members-silent', { teamPhaseEndsAt, minerSilentForMs: disconnectedAt - minerSilentAt });
 

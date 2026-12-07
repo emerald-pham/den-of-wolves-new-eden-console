@@ -7,7 +7,7 @@ import { hasEndedRole } from '../../functions/src/endedRole';
 const preparationRequirements: Record<NewEdenCandidateCode, string> = {
   N: 'Repair needs 10 materials, an Engineering Shuttle, and five different Endeavour Research Lab upgrades or science devices with four crosses each. Passage needs 5 Strytium per ship.',
   O: 'Additional in-range scout missions improve each ship’s chance on a long jump. The exact scouting total and each ship’s result stay facilitator-private.',
-  P: 'Resolve the Station’s combat requirement, then provide at least 18 consoles’ worth of power from Reactor ships.',
+  P: 'Resolve the Station’s combat requirement, then bring power worth at least 18 consoles from Reactor ships.',
 };
 
 function acknowledgementKey(sessionId: string, uid: string, cycle: number): string {
@@ -29,7 +29,7 @@ function RingLeftBehindNotice({ sessionId, uid, cycle }: { readonly sessionId: s
     <section className="candidate-reveal-panel cic-frame" aria-label="Left behind at the Ancient Jump Ring">
       <p className="ship-resources__eyebrow">Left behind at the Ancient Jump Ring</p>
       <p>Your ship stayed behind when the Ring was sabotaged from the far side. Its New Eden actions are over,
-        and its result stays in the debrief. Ask the GM what your crew does next.</p>
+        and its result stays in the debrief. Ask the facilitator what your crew does next.</p>
       <Link className="cic-action-button" to="/roles">Return to Roles</Link>
       <button className="cic-action-button" type="button" onClick={acknowledge}>Acknowledge</button>
     </section>

@@ -23,7 +23,7 @@ it('tells a left-behind crew once, privately, what happened and what to do next,
 
   const notice = screen.getByRole('region', { name: 'Left behind at the Ancient Jump Ring' });
   expect(notice).toHaveTextContent(/your ship stayed behind/i);
-  expect(notice).toHaveTextContent(/GM/);
+  expect(notice).toHaveTextContent('Ask the facilitator what your crew does next.');
   expect(within(notice).getByRole('link', { name: 'Return to Roles' })).toHaveAttribute('href', '/roles');
   expect(screen.getAllByRole('region', { name: 'Left behind at the Ancient Jump Ring' })).toHaveLength(1);
 });

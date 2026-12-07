@@ -24,6 +24,7 @@ vi.mock('@/lib/gorgoneionMissionSupportService', async (importOriginal) => ({
 }));
 
 import GorgoneionMissionSupportWorkspace from './GorgoneionMissionSupportWorkspace';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 
 let transport: InMemoryCommandTransport;
 const render = (ui: ReactElement) => renderUi(
@@ -181,4 +182,89 @@ it('offers no exact retry when the client refuses to build the apply (C2)', asyn
     .toHaveTextContent('Only the current Gorgoneion Captain may inspect mission support.'));
   expect(within(panel).queryByText(/reuse its request receipt/i)).not.toBeInTheDocument();
   expect(callsTo('applyGorgoneionMissionSupport')).toEqual([]);
+});
+
+// #679 round 13: the server now pauses the mission-support apply for a pursuit emergency. The
+// projection stays readable, the apply closes with the server's line beside it, and the exact
+// retry of an uncertain apply (the unchanged partition, which reuses its request) stays open.
+const pauseFleet = () => act(() => useSessionStore.getState().setSession({
+  ...useSessionStore.getState().session!, ...pursuitEmergencyPause(1),
+}));
+
+it('closes the mission-support apply with the fleet pause reason while a pursuit emergency holds the fleet (#679)', async () => {
+  pauseFleet();
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  const apply = within(panel).getByRole('button', { name: 'Apply deck support' });
+  expect(apply).toBeDisabled();
+  // The apply keeps its effect help; the pause line joins it.
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(within(panel).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  fireEvent.click(apply);
+  expect(callsTo('applyGorgoneionMissionSupport')).toEqual([]);
+});
+
+it('keeps the exact retry of an uncertain mission-support apply open while a pursuit emergency holds the fleet (#679)', async () => {
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
+  await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent(/reuse its request receipt/i));
+
+  pauseFleet();
+  transport.handle((_callable, payload) => ({
+    status: 'replayed', sessionId: payload.sessionId, requestId: payload.requestId, cardCount: 5,
+  }));
+  const apply = within(panel).getByRole('button', { name: 'Apply deck support' });
+  expect(apply).toBeEnabled();
+  fireEvent.click(apply);
+  await waitFor(() => expect(callsTo('applyGorgoneionMissionSupport')).toHaveLength(2));
+  const [first, second] = callsTo('applyGorgoneionMissionSupport');
+  expect(second?.payload).toEqual(first?.payload);
+});
+
+// #679 round 14 (review R13-N3): only an unknown outcome keeps the apply open during the pause.
+// After a confirmed refusal the server would refuse the same partition again, so it closes.
+it('closes the same partition after a confirmed refusal while a pursuit emergency holds the fleet (#679)', async () => {
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/failed-precondition' });
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
+  await waitFor(() => expect(callsTo('applyGorgoneionMissionSupport')).toHaveLength(1));
+  await waitFor(() => expect(within(panel).getByRole('button', { name: 'Apply deck support' })).toBeEnabled());
+
+  pauseFleet();
+  const apply = within(panel).getByRole('button', { name: 'Apply deck support' });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  fireEvent.click(apply);
+  expect(callsTo('applyGorgoneionMissionSupport')).toHaveLength(1);
+});
+
+it('closes a changed partition after an uncertain apply while a pursuit emergency holds the fleet (#679)', async () => {
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
+  await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent(/reuse its request receipt/i));
+
+  pauseFleet();
+  // A different partition is a new request, which the server refuses while the fleet is paused.
+  fireEvent.click(within(within(panel).getByRole('group', { name: 'Card 2 — Ace of hearts' })).getByLabelText('Move to bottom'));
+  const apply = within(panel).getByRole('button', { name: 'Apply deck support' });
+  expect(apply).toBeDisabled();
+  // The apply keeps its effect help; the pause line joins it.
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  fireEvent.click(apply);
+  expect(callsTo('applyGorgoneionMissionSupport')).toHaveLength(1);
 });

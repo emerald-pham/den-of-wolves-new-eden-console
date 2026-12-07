@@ -18,6 +18,9 @@ import type { GameSession, PhiliaRepairLedger, Player, ShuttleControlEntry, Shut
 import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -104,13 +107,12 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
   const repairOptions = docking
     ? (damage?.damagedSystemIds ?? []).filter((id) => !repairedOnHost.includes(id)) : [];
   const materials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairDeadline = session.turnPhase?.openAirspaceEndsAt
-    ? Date.parse(session.turnPhase.openAirspaceEndsAt) : Number.NaN;
   const turnPhase = session.turnPhase;
-  const repairWindowOpen = session.phase === 'active' &&
+  // #679 round 10: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const repairWindowOpen = session.phase === 'active' && fleetPause === undefined &&
     (session.currentTurn ?? 0) >= 1 && turnPhase !== undefined && turnPhase.turn === session.currentTurn &&
-    turnPhase.airspace.state === 'lifted' && turnPhase.timerPause === undefined &&
-    Number.isFinite(repairDeadline) && Date.now() < repairDeadline;
+    liftedCoordinationOpen(turnPhase, sessionServerNow());
   const currentControl = session.shuttleControl?.philia;
   const currentDockedHost = currentPhiliaHost(session as GameSession);
   const hostMatchesProjection = Boolean(docking && currentDockedHost === docking.shipId);
@@ -278,7 +280,7 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
       ? <p>Docked host // {findShip(docking.shipId)?.name ?? docking.shipId} // materials // {materials} // repair slots remaining // {repairSlotsRemaining}</p>
       : <p>Dock Philia before repairing consoles.</p>}
     {!isHolder && <p>The current Dione Engineer holding Philia at its in-group dock controls repairs.</p>}
-    {!repairWindowOpen && <p>Philia repairs open during Coordination Phase.</p>}
+    {!repairWindowOpen && <p>{fleetPause ?? 'Philia repairs open during Coordination Phase.'}</p>}
     {hostsUsedThisCycle === 1 && !hostAlreadyUsed && !fuelled &&
       <p>Fuel Philia before repairing a second ship this cycle.</p>}
     {hostsUsedThisCycle >= 2 && !hostAlreadyUsed &&

@@ -6,6 +6,8 @@ import {
   isMacawRepairCallableStaleReply,
   type MacawRepairCallableStaleReply,
 } from '../../functions/src/macawRepairCallable';
+import { sessionServerNow } from './useServerClock';
+import { liftedCoordinationOpen } from './phaseWindow';
 
 /** One Macaw repair choice; the command module adds the session and request id. */
 export interface MacawRepairCommand {
@@ -64,12 +66,8 @@ function currentMacawDockings(session: GameSession): { readonly shipId: string }
 function hasLiveCoordination(session: GameSession): boolean {
   const cycle = session.currentTurn;
   const phase = session.turnPhase;
-  const deadlineValue = phase?.openAirspaceEndsAt;
-  if (typeof deadlineValue !== 'string') return false;
-  const deadline = Date.parse(deadlineValue);
   return session.phase === 'active' && Number.isSafeInteger(cycle) && (cycle as number) >= 1 &&
-    phase?.turn === cycle && phase?.airspace?.state === 'lifted' && phase?.timerPause === undefined &&
-    Number.isFinite(deadline) && Date.now() < deadline;
+    phase?.turn === cycle && liftedCoordinationOpen(phase, sessionServerNow());
 }
 
 function currentAuthorityMatches(attempt: MacawAttemptAuthority, requireCoordination: boolean): boolean {

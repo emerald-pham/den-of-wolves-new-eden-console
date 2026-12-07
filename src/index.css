@@ -2338,8 +2338,10 @@ body {
   font: 0.8rem var(--cic-mono);
 }
 
+/* Ticket 617: the select keeps its 10rem minimum only while its card has the room, so with
+   200% text on a phone it stops at the card's edge instead of reaching past the frame. */
 .small-ship-operations__card select {
-  min-width: 10rem;
+  min-width: min(10rem, 100%);
   min-height: 44px;
   max-width: 100%;
   border: 1px solid var(--cic-rule);
@@ -4205,9 +4207,10 @@ body {
 .jump-failure-panel__failure span,
 .jump-failure-panel__destination span { color: var(--cic-muted); font-size: 0.62rem; }
 .jump-failure-panel__destination { flex: 0 1 10rem; }
+/* Ticket 617: only the buttons keep this min-height; the selects take the shared 44px select rule. */
+.jump-failure-panel button { min-height: 2.25rem; }
 .jump-failure-panel button,
 .jump-failure-panel select {
-  min-height: 2.25rem;
   padding: 0.45rem 0.65rem;
   border: 1px solid color-mix(in srgb, var(--cic-cyan) 54%, transparent);
   background: var(--cic-panel);
@@ -4918,6 +4921,8 @@ body {
 .gm-configuration-effects dd { margin: 0; color: var(--cic-cyan); overflow-wrap: anywhere; }
 .private-loyalty-panel {
   display: grid;
+  /* Ticket 617: one column the panel's width, never its widest child's (0.5.98 typography review S2). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.35rem;
   width: min(100% - 2rem, 42rem);
   margin: 0.75rem auto;
@@ -4965,6 +4970,7 @@ body {
 
 .private-loyalty-panel__wolf-action {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
   min-width: 0;
   padding-top: 0.8rem;
@@ -4996,6 +5002,19 @@ body {
 }
 
 .private-loyalty-panel__wolf-action .cic-action-button { min-height: 44px; }
+
+/* Ticket 617: with enlarged text on a phone, the private card's side gutters, padding and action
+   button insets stop at their default-text size, and its headings stop where their longest word
+   (INTELLIGENCE) still fits, so the card stays on a 320px phone. Default text is unchanged. */
+@media (max-width: 42rem) {
+  .private-loyalty-panel {
+    width: min(100% - min(2rem, 32px), 42rem);
+    padding: min(0.8rem, 12.8px);
+  }
+  .private-loyalty-panel h2 { font-size: min(1rem, 6.5vw); }
+  .private-loyalty-panel__wolf-action h3 { font-size: min(1.17rem, 8.5vw); }
+  .private-loyalty-panel .cic-action-button { padding-inline: min(1rem, 16px); }
+}
 .gm-start-receipt {
   display: grid;
   gap: 0.55rem;
@@ -6501,6 +6520,14 @@ body {
   text-transform: uppercase;
 }
 
+/* Ticket 617: the Combat doctrine notice is a rule to read, so it reads as the doctrine
+   cards' rules do, in 0.875rem bone-white ink, inside its cyan notice rule. */
+.aegis-doctrine__notice {
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
 .console-workspace__status {
   display: flex;
   flex-wrap: wrap;
@@ -6631,11 +6658,11 @@ body {
   text-transform: uppercase;
 }
 
-.aegis-doctrine > p,
+/* Ticket 617: a craft card's values are System reference text, in 0.875rem bone-white ink. */
 .aegis-craft dd {
   margin: 0.5rem 0 0;
-  color: var(--cic-muted);
-  font-size: 0.6rem;
+  color: var(--cic-ink);
+  font-size: 0.875rem;
   line-height: 1.55;
 }
 
@@ -6646,7 +6673,18 @@ body {
   line-height: 1.55;
 }
 
+/* Ticket 617: the Combat doctrine cards' rules are System rules, so they read as the ship
+   systems' rules above do, in 0.875rem bone-white ink. */
+.aegis-doctrine > p {
+  margin: 0.5rem 0 0;
+  color: var(--cic-ink);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
 .aegis-system dt { font-size: 0.75rem; }
+/* Ticket 617: a craft card's labels are amber System reference labels, at the 0.75rem floor. */
+.aegis-craft dt { font-size: 0.75rem; }
 .aegis-system dd { font-size: 0.875rem; line-height: 1.55; overflow-wrap: anywhere; }
 
 .aegis-system dl,
@@ -7278,16 +7316,6 @@ body {
   }
   .gm-console .presidential-election-workspace select {
     height: auto;
-    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
-    appearance: none;
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
-      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
-    background-position:
-      right calc(min(0.55rem, 8.8px) + 0.35em) center,
-      right min(0.55rem, 8.8px) center;
-    background-size: 0.35em 0.35em;
-    background-repeat: no-repeat;
     white-space: normal;
   }
 }
@@ -7518,7 +7546,8 @@ body {
   position: fixed;
   inset: 0;
   z-index: 79;
-  background: color-mix(in srgb, var(--cic-void) 97%, transparent);
+  /* Opaque, so no console text reads faintly through the dialog's transparent plot (Ticket 617). */
+  background: var(--cic-void);
   overscroll-behavior: contain;
   touch-action: none;
 }
@@ -7579,7 +7608,8 @@ body {
 @media (max-width: 60rem) {
   .gm-dradis-modal {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(16rem, min(58dvh, 38rem)) auto;
+    /* The plot's own height sets its row, so a plot that stacks its readouts (below) can grow. */
+    grid-template-rows: max-content auto;
     align-content: start;
     overflow-x: hidden;
     overflow-y: auto;
@@ -7606,6 +7636,11 @@ body {
   .gm-dradis-modal__plot {
     height: auto;
     min-height: 0;
+    /* Where the plot's readouts stack (below), the plot column scrolls, as the controls beside it do;
+       otherwise the plot fills the column exactly and nothing scrolls. */
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .gm-dradis-modal .gm-dradis__controls {
@@ -7647,6 +7682,71 @@ body {
 
 .ship-plot:has(.contact-plot__red-alert):has(.turn-phase-timer) .ship-plot__compass {
   bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 6.35rem);
+}
+
+/* Ticket 617: the facilitator's Fleet DRADIS dialog. Its names stop growing where they still fit
+   the plot (cq units of the plot, a size container, or across its width when it stacks), so the
+   centre ship's docked craft stay inside it and each return's name stays whole. At default text
+   every plot the dialog draws is wide enough that the rem size applies, as before. */
+.gm-dradis-modal { container: gm-dradis-modal / inline-size; }
+.gm-dradis-modal .contact-plot__tag { font-size: min(clamp(0.45rem, 1.4vw, 0.55rem), 3.4cqmin); }
+.gm-dradis-modal .contact-plot__range { font-size: min(0.46rem, 2.85cqmin); }
+.gm-dradis-modal .contact-plot__origin { font-size: min(0.56rem, 3.6cqmin); }
+/* Where the plot's column is under 18rem on a phone or a short landscape screen, which only
+   enlarged text reaches (a 320px phone's dialog is 18.5rem at default text), Close DRADIS, the DRADIS
+   label and the galactic coordinates stack above a plot a little taller than wide, and the airspace
+   clock and orientation compass below it, so none of them lies over the globe or over another. On a
+   phone the dialog scrolls as one and the perspective buttons take one column, so ICEBREAKER stays
+   whole; in short landscape the plot's column scrolls beside the controls. The desktop layout keeps
+   its overlay. */
+.gm-dradis-modal__plot { container: gm-dradis-plot / inline-size; }
+@container gm-dradis-modal (width < 18rem) {
+  /* The plot and the perspective controls keep their whole content and the dialog scrolls, rather
+     than squeezing the controls into a scroller of their own. */
+  .gm-dradis-modal__plot { height: auto; min-height: 0; }
+  .gm-dradis-modal .gm-dradis__controls { min-height: auto; overflow: visible; }
+  .gm-dradis-modal .gm-dradis__ships { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
+}
+@media (max-width: 60rem), (max-height: 42rem) {
+  @container gm-dradis-plot (width < 18rem) {
+    .gm-dradis-modal .ship-plot--gm[data-aboard='true'][data-expanded='true'] {
+      container-type: inline-size;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-content: start;
+      gap: min(0.5rem, 8px);
+      height: auto;
+    }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > :is(.contact-plot, .ship-plot__close, .dradis-label,
+      .ship-plot__withheld-status, .ship-plot__galactic-coordinate, .ship-plot__attack-readout, .turn-phase-timer,
+      .ship-plot__compass) {
+      position: relative;
+      inset: auto;
+      margin: 0;
+    }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__close { order: 1; justify-self: end; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > :is(.dradis-label, .ship-plot__withheld-status) { order: 2; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__galactic-coordinate { order: 3; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__attack-readout { order: 4; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__attack-readout:empty { display: none; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .contact-plot {
+      order: 5;
+      width: 100%;
+      height: auto;
+      /* A little taller than wide: the centre ship's docked craft hang below the centre. */
+      aspect-ratio: 10 / 11;
+    }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .turn-phase-timer { order: 6; justify-self: start; }
+    .gm-dradis-modal .ship-plot[data-expanded='true'] > .ship-plot__compass { order: 7; justify-self: start; }
+    /* The centre ship's name and docked craft keep their default-text indent, so they stay clear of
+       the centre marker without running past the plot's right edge. Only here: on a wider plot the
+       enlarged indent keeps them clear of the orientation compass. */
+    .gm-dradis-modal .contact-plot__origin {
+      max-width: calc(var(--plot-size) / 2 - min(0.8rem, 12.8px));
+      text-indent: min(0.8rem, 12.8px);
+    }
+    .gm-dradis-modal .contact-plot__origin > .contact-plot__docked-craft { padding-left: min(0.8rem, 12.8px); }
+  }
 }
 
 /* Motion safety ------------------------------------------------------- */
@@ -8042,21 +8142,44 @@ body {
   font: 0.875rem/1.4 var(--cic-mono);
 }
 
+/* Ticket 617: the heading and the code word grow with the text size (18px and 16px at default
+   text). On a phone the heading stops where INTELLIGENCE still fits, at or above the eyebrow's size. */
 .role-brief__rules--wolf-cult-intelligence h3 {
-  font-size: 18px;
+  font-size: 1.125rem;
   line-height: 1.3;
 }
 
 .role-brief__rules--wolf-cult-intelligence > p:last-child {
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 42rem) {
+  .role-brief__rules--wolf-cult-intelligence h3 { font-size: min(1.125rem, 9vw); }
 }
 
 /* Ticket 645 review S2: the other Wolf agent's self-chosen name may have no spaces. `anywhere` (not
    `break-word`) also lowers the line's minimum width, which the card's grid sizes itself by. */
 .role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent {
   overflow-wrap: anywhere;
+}
+
+/* Ticket 617 (0.5.98 typography review S1): on a phone the line stops where a 17-letter surname such
+   as FEATHERSTONEHAUGH still fits, as names do on the facilitator console. Default text keeps 0.85rem. */
+@media (max-width: 42rem) {
+  .role-brief__rules--wolf-cult-intelligence > .role-brief__wolf-cult-agent { font-size: min(0.85rem, 5.5vw); }
+}
+
+/* Ticket 617: the form's "Cult leader //" and status lines read at the delivered facts' size,
+   not the roster-note size (0.66rem); a long name wraps. With enlarged text on a phone they stop
+   where the delivered facts do (6vw). */
+.gm-wolf-cult-intelligence__form > .gm-player-roster__note {
+  font: 0.875rem/1.45 var(--cic-mono);
+  overflow-wrap: anywhere;
+}
+@container gm-console (width < 15rem) {
+  .gm-console .gm-wolf-cult-intelligence__form > .gm-player-roster__note { font-size: min(0.875rem, 6vw); }
 }
 
 .gm-arbour-vision .gm-player-roster__hint,
@@ -8134,6 +8257,7 @@ body {
 }
 
 .gm-wolf-action-receipt__grid > div {
+  container-type: inline-size;
   min-width: 0;
   padding-top: 0.5rem;
   border-top: 1px solid var(--cic-rule);
@@ -8146,10 +8270,18 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* A label word never splits. Its size stops where the longest label word
+   (11 letters, IDEMPOTENCY and CONSEQUENCE) still fits its cell at the widest
+   monospace advance plus the letter spacing (0.64em + 0.08em per letter).
+   Only a narrow cell with large text reaches that cap; default text, wide
+   desktop and short landscape keep 1rem. Values (ids, timestamps) may still
+   break anywhere (ticket 681). */
 .gm-wolf-action-receipt__grid dt {
   color: var(--cic-muted);
+  font-size: min(1rem, 100cqi / (11 * 0.72));
   text-transform: uppercase;
   letter-spacing: 0.08em;
+  overflow-wrap: normal;
 }
 
 .gm-wolf-action-receipt__grid dd {
@@ -8390,17 +8522,7 @@ body {
     font-size: min(0.78rem, 5vw);
     height: auto;
     padding: min(0.55rem, 8.8px);
-    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
     white-space: normal;
-    appearance: none;
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
-      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
-    background-position:
-      right calc(min(0.55rem, 8.8px) + 0.35em) center,
-      right min(0.55rem, 8.8px) center;
-    background-size: 0.35em 0.35em;
-    background-repeat: no-repeat;
   }
 }
 
@@ -8724,28 +8846,34 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
      "replacement" still fit a line. */
   .gm-console .gm-casting-board { padding-inline: 8px; }
   .gm-console .gm-casting-board__header h3 { font-size: min(0.9rem, 5.2vw); }
+  /* The Voyage 33-0 workspace (ticket 617): its panels' and readout tiles' insets drop to
+     8px, and its headings, labels and notes stop where FACILITATOR, COORDINATION,
+     POPULATION and destination. still fit a line. */
+  .gm-console :is(.voyage33-movement, .voyage33-maintenance, .voyage33-maintenance__readouts p,
+    .voyage33-maintenance__notice, .voyage33-maintenance__feedback, .voyage33-maintenance__result,
+    .voyage33-maintenance__receipt) { padding-inline: 8px; }
+  .gm-console .voyage33-movement__header h3,
+  .gm-console .voyage33-maintenance__header h3 { font-size: min(1.17em, 6vw); }
+  .gm-console :is(.voyage33-movement__eyebrow, .voyage33-movement__label, .voyage33-movement__connection,
+    .voyage33-movement__action h4, .voyage33-maintenance__eyebrow, .voyage33-maintenance__step,
+    .voyage33-maintenance__readouts span) { font-size: min(0.68rem, 4.6vw); }
+  .gm-console :is(.voyage33-movement__identity, .voyage33-movement__note, .voyage33-movement__guidance,
+    .voyage33-movement__outcome, .voyage33-movement__readout strong) { font-size: min(0.78rem, 6vw); }
+  .gm-console .voyage33-maintenance__readouts strong { font-size: min(0.85rem, 6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-player-roster__hint, .gm-player-roster__note, .gm-casting-board__header > span) { font-size: min(0.875rem, 4.6vw); }
   .gm-console .gm-casting-board--replacement :is(.gm-casting-board__assign select, .gm-casting-board__action) { padding-inline: 8px; font-size: min(1rem, 5vw); }
   /* A closed native select shows one line, so these selects draw their own arrow and wrap
-     their chosen text at spaces, as the election selects do on phones (ticket 650). */
-  .gm-console :is(.gm-mutiny-recovery, .away-mission-start-panel) select {
+     their chosen text at spaces, as the election selects do on phones (ticket 650). A small
+     ship's Host ship select joins them, taking its card's full width (Ticket 617). */
+  .gm-console :is(.gm-mutiny-recovery, .away-mission-start-panel) select,
+  .gm-console .small-ship-operations__card > label > select {
     box-sizing: border-box;
     width: 100%;
     max-width: 100%;
     min-width: 0;
     height: auto;
     padding: min(0.55rem, 8.8px);
-    padding-right: calc(min(0.55rem, 8.8px) + 1.1em);
     font-size: min(0.9rem, 5vw);
     white-space: normal;
-    appearance: none;
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--cic-cyan) 50%),
-      linear-gradient(135deg, var(--cic-cyan) 50%, transparent 50%);
-    background-position:
-      right calc(min(0.55rem, 8.8px) + 0.35em) center,
-      right min(0.55rem, 8.8px) center;
-    background-size: 0.35em 0.35em;
-    background-repeat: no-repeat;
   }
 }

@@ -34,6 +34,11 @@ export interface Voyage33MovementPanelProps {
     | { readonly status: 'pending' | 'stale' | 'denied' | 'committed'; readonly message: string };
   readonly onDock: (hostShipId: string) => void;
   readonly onJump: (destination: string) => void;
+  /**
+   * #679 round 14: the server's pause line while a pursuit emergency holds the fleet. A new jump
+   * is refused then, so it closes with this line as its guidance; an exact retry is not here.
+   */
+  readonly fleetPause?: string | undefined;
 }
 
 const HOST_FUEL_COST: Readonly<Record<Voyage33JumpLength, number>> = {
@@ -70,6 +75,7 @@ function disabledReason(action: 'dock' | 'jump', props: Voyage33MovementPanelPro
   if (props.connection !== 'live') return 'The facilitator connection is not live.';
   if (props.outcome.status === 'pending') return 'A Voyage 33-0 action is still pending.';
   if (action === 'dock' && props.phase !== 'team') return 'Host docking is available during Team Phase.';
+  if (action === 'jump' && props.fleetPause !== undefined) return props.fleetPause;
   if (action === 'jump' && props.phase !== 'coordination') return 'Movement is available during Coordination Phase.';
   if (action === 'dock' && props.host) return 'Voyage 33-0 already has an assigned host.';
   if (action === 'jump' && !props.host) return 'Voyage 33-0 must dock with a host before it can move.';
@@ -104,6 +110,7 @@ export default function Voyage33MovementPanel({
   outcome,
   onDock,
   onJump,
+  fleetPause,
 }: Voyage33MovementPanelProps) {
   const props = {
     admitted,
@@ -116,6 +123,7 @@ export default function Voyage33MovementPanel({
     outcome,
     onDock,
     onJump,
+    fleetPause,
   };
   const dockDisabledReason = disabledReason('dock', props);
   const jumpDisabledReason = disabledReason('jump', props);

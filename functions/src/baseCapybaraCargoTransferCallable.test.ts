@@ -76,6 +76,8 @@ vi.mock('firebase-functions/v2/https', () => ({
 }));
 
 import { transferBaseCapybaraCargo } from './baseCapybaraCargoTransferCallable';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 const command = {
   sessionId: 's1', requestId: 'cargo-1', expectedCycle: 4, expectedRevision: 0,
@@ -224,9 +226,9 @@ it.each([
   ['expired Coordination window', (stored: Fields) => {
     (stored.turnPhase as Fields).openAirspaceEndsAt = '2000-01-01T00:00:00.000Z';
   }],
-  ['paused Coordination window', (stored: Fields) => {
+  ['paused Coordination window with no time left', (stored: Fields) => {
     (stored.turnPhase as Fields).timerPause = {
-      window: 'open', remainingMs: 60_000, pausedAt: '2099-09-24T12:01:00.000Z',
+      window: 'open', remainingMs: 0, pausedAt: '2099-09-24T12:01:00.000Z',
     };
   }],
   ['malformed Coordination clock', (stored: Fields) => {
@@ -448,4 +450,18 @@ it('advances the vessel action revision of the cargo host only (#623)', async ()
   (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { aegis: 4, dione: 9 };
   await expect(transferBaseCapybaraCargo.run(request(command))).resolves.toMatchObject({ status: 'committed' });
   expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
+
+// #679 round 7: the hold-aware Coordination window, shared with the other timed console callables.
+coordinationWindowCases({
+  name: 'Base Capybara cargo transfer', mock,
+  run: (data, uid) => transferBaseCapybaraCargo.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #679 round 11: the pursuit emergency pause refuses a new request as every other crew action does.
+pursuitEmergencyPauseCases({
+  name: 'Base Capybara cargo transfer', mock,
+  run: (data, uid) => transferBaseCapybaraCargo.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

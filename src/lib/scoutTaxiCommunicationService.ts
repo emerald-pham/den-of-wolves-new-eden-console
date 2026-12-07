@@ -78,7 +78,7 @@ export function createScoutTaxiCommunicationActions(getContext: () => ScoutTaxiC
     });
     if (outcome.kind === 'dropped') return outcome;
     if (outcome.kind === 'error') {
-      if (authorityChanged) return { kind: 'error', message: 'Courier authority changed. Refresh your current group.' };
+      if (authorityChanged) return { kind: 'error', message: 'Courier authority changed. Refresh to continue.' };
       if (definitive.has(outcome.error.code) && !reconciling) {
         pending = null;
         return { kind: 'error', message: outcome.error.message };

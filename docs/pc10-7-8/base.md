@@ -110,8 +110,8 @@ failure. The leader dropped the reward at the AEGIS; mission `complete`.
 
 ## G2.1 #327 Complete Base combat in that session
 
-**Met.** Cycle 1, the printed Turn 1 attack (10 Wolf Fighter Wings, 5 Assault
-Transports), staged, declared (exact retry replayed) and fought: launch owners
+**Met.** Cycle 1, the printed first-cycle attack (5 Assault Transports with 10 Wolf
+Fighter Wings), staged, declared (exact retry replayed) and fought: launch owners
 held their fighters, the Executive Officer passed Command and Control and fired
 every eligible AEGIS weapon at long, medium and short range with server-locked
 hits; the targeted crews committed their security teams at boarding. 9 Wolves

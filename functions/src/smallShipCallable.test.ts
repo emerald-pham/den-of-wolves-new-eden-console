@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { emptySmallShipState } from './smallShip';
 import { navigationStateDocumentPath } from './navigationProjection';
@@ -123,6 +123,35 @@ describe('jumpSmallShip admission through the main file\'s Captain authority (#4
     });
     expect(receiptReads()).toEqual([]);
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // #681: a player reads this refusal, so it names the facilitator, not the GM.
+  it('tells a disconnected member that an active Captain or facilitator is required', async () => {
+    mock.role = 'player';
+    mock.connected = false;
+    await expect(jumpSmallShip.run(request({ ...jump, instanceId: undefined }))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'An active small-craft Captain or facilitator is required.',
+    });
+  });
+});
+
+// #681: players read these admission refusals, so they name the facilitator, not the GM.
+it('tells a disconnected member small-craft maintenance needs an active Captain or facilitator', async () => {
+  mock.role = 'player';
+  mock.connected = false;
+  await expect(runSmallShipMaintenance.run(request({ ...maintenanceBase, instanceId: undefined }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active small-craft Captain or facilitator is required.',
+  });
+});
+
+it('tells a disconnected member Additional Labour needs an active Vulcan Captain or facilitator', async () => {
+  mock.role = 'player';
+  mock.connected = false;
+  await expect(runVulcanAdditionalLabour.run(request({
+    sessionId: 's1', requestId: 'vulcan-labour-disconnected', expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+  }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active Vulcan Captain or facilitator is required.',
   });
 });
 
@@ -356,7 +385,15 @@ it('commits the Jump Drive and Repair Drones together in one authorized GM react
   });
 });
 
+// #679: a player's Team action reads the Team deadline and fails closed without a
+// whole phase clock, so player-path maintenance fixtures carry a far-future one.
+const wholeTeamClock = () => ({
+  turn: 1, teamPhaseEndsAt: '2099-01-01T12:05:00.000Z', openAirspaceEndsAt: '2099-01-01T12:20:00.000Z',
+  airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+});
+
 it('binds small-ship maintenance to the live craft Captain instead of a host console', async () => {
+  mock.session.turnPhase = wholeTeamClock();
   mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
   mock.role = 'player';
   mock.replacementRoleId = 'gorgoneion-captain';
@@ -669,7 +706,10 @@ it('runs Vulcan Additional Labour atomically for two independent charges, immedi
   };
   mock.session = {
     activeVesselIds: ['aegis', 'dione'], phase: 'active', currentTurn: 1,
-    turnPhase: { turn: 1, airspace: { state: 'lifted' } },
+    turnPhase: {
+      turn: 1, teamPhaseEndsAt: '2099-09-06T12:05:00.000Z', openAirspaceEndsAt: '2099-09-06T12:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
     shipResources: {
       aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
       dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
@@ -1048,6 +1088,7 @@ describe('small-craft Captain consoles in a split fleet (#647)', () => {
   });
 
   it('keeps small-ship maintenance working for a Captain in the craft\'s own part', async () => {
+    mock.session.turnPhase = wholeTeamClock();
     mock.replacementRoleId = 'gorgoneion-captain';
     mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
     splitWithCaptainAt('aegis');
@@ -1254,4 +1295,129 @@ it('advances the vessel action revision of the Additional Labour target ship onl
     sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
   }))).resolves.toMatchObject({ status: 'committed', targetShipId: 'dione' });
   expect(storedVesselRevisions(revisions)).toEqual({ aegis: 9, dione: 5 });
+});
+
+// #679: small-craft maintenance is a Team action. The stored airspace stays
+// restricted after the Team deadline until something lifts it, so the server clock
+// closes a Captain's maintenance start.
+it('refuses a Captain\'s late small-craft maintenance start after the Team deadline without writing (#679)', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:07:00.000Z'));
+  try {
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    mock.session.turnPhase = {
+      turn: 1, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    };
+    mock.role = 'player';
+    mock.replacementRoleId = 'gorgoneion-captain';
+    await expect(runSmallShipMaintenance.run(request({
+      ...maintenanceBase, instanceId: undefined, requestId: 'craft-captain-late',
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'maintenance is only available during Team Phase.' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #679 round 4: the stored airspace stays lifted after the Coordination deadline
+// until the facilitator advances the cycle, so the server clock closes a new
+// Vulcan Additional Labour order from the Vulcan Captain. The facilitator's
+// path is unchanged, and an exact replay of an order committed in time replays.
+describe('runVulcanAdditionalLabour closes a player order with the Coordination deadline (#679)', () => {
+  afterEach(() => vi.useRealTimers());
+  const labour = {
+    sessionId: 's1', requestId: 'timed-labour', expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+  };
+
+  function clockAt(instant: string, timerPause?: Record<string, unknown>): void {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    mock.role = 'player';
+    mock.replacementRoleId = 'vulcan-captain';
+    mock.session = {
+      activeVesselIds: ['aegis', 'dione'], phase: 'active', currentTurn: 1,
+      turnPhase: {
+        turn: 1, teamPhaseEndsAt: '2026-09-06T12:05:00.000Z', openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+        ...(timerPause ? { timerPause } : {}),
+      },
+      shipResources: {
+        aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
+        dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+      },
+      shipDamage: {},
+      smallShipStates: {
+        vulcan: {
+          ...emptySmallShipState('vulcan', 'aegis'),
+          cycle: { step: 5, revision: 0, turn: 1, results: {}, charges: ['additional-labour-1'] },
+        },
+      },
+      maintenanceCycles: { dione: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } },
+    };
+  }
+
+  it.each([
+    ['exactly at the deadline', '2026-09-06T12:20:00.000Z'],
+    ['after the deadline, before the cycle advances', '2026-09-06T12:25:00.000Z'],
+  ])('refuses a Captain order that arrives %s without any write', async (_label, instant) => {
+    clockAt(instant);
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'late-labour' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+    });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another vessel\'s Captain after the deadline, writing nothing', async () => {
+    clockAt('2026-09-06T12:25:00.000Z');
+    mock.replacementRoleId = 'warrior-captain';
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'late-foreign' })))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('leaves the facilitator\'s order open after the deadline', async () => {
+    clockAt('2026-09-06T12:25:00.000Z');
+    mock.role = 'gm';
+    mock.replacementRoleId = null;
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'late-gm', instanceId: 'gm1' })))
+      .resolves.toMatchObject({ status: 'committed' });
+  });
+
+  it('commits a millisecond before the deadline with every read before the first write, and replays it exactly after the deadline', async () => {
+    clockAt('2026-09-06T12:19:59.999Z');
+    await expect(runVulcanAdditionalLabour.run(request(labour))).resolves.toMatchObject({ status: 'committed' });
+    const firstWrite = Math.min(...mock.set.mock.invocationCallOrder, ...mock.update.mock.invocationCallOrder);
+    expect(Math.max(...mock.get.mock.invocationCallOrder)).toBeLessThan(firstWrite);
+
+    const receiptPath = 'sessions/s1/vulcanLabourRequests/timed-labour';
+    mock.receipts[receiptPath] = mock.set.mock.calls.find(([path]) => path === receiptPath)?.[1] as Record<string, unknown>;
+    mock.update.mockClear();
+    mock.set.mockClear();
+    vi.setSystemTime(new Date('2026-09-06T12:25:00.000Z'));
+    await expect(runVulcanAdditionalLabour.run(request(labour))).resolves.toMatchObject({ status: 'replayed' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps a Captain order open while a hold freezes time left past the old deadline', async () => {
+    clockAt('2026-09-06T12:40:00.000Z', { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T12:15:00.000Z' });
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'held-labour' })))
+      .resolves.toMatchObject({ status: 'committed' });
+  });
+
+  // Review R4-N1: a lifted phase with no readable clock, the shape stored before #679, is closed.
+  it('refuses a Captain order when the stored phase has no readable clock, writing nothing', async () => {
+    clockAt('2026-09-06T12:10:00.000Z');
+    mock.session.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
+    await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'clockless-labour' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+    });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
 });

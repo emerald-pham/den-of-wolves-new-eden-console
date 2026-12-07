@@ -112,6 +112,7 @@ async function canonicalPath(path) {
 async function resolveProspectivePath(path) {
   let current = resolve(path);
   const missingSegments = [];
+  // eslint-disable-next-line no-constant-condition -- a polling loop whose exits decide the outcome; kept as written
   while (true) {
     try {
       const actual = await realpath(current);

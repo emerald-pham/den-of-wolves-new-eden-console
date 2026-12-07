@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import RoleConsoleTemplate from './RoleConsoleTemplate';
 import type { ShipDamageState } from '@/types/game';
 import { useVisitedShipAboard } from '@/lib/aboardShip';
+import { shipRoleName } from '@/lib/inlineRoleName';
 
 interface Props<Page extends string> {
   /** The console's own ship; with it, a taxi passenger's telemetry names the ship they are aboard (#645). */
@@ -53,7 +54,7 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
   const visited = useVisitedShipAboard(shipId);
   return (
     <RoleConsoleTemplate
-      label={`${shipName} ${roleName} console`}
+      label={`${shipRoleName(shipName, roleName)} console`}
       eyebrow={`${shipName} command console // ${roleName}`}
       title={title}
       telemetry={<>

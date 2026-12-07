@@ -16,7 +16,8 @@ import { isResourceShipId } from './resources';
 import { readFleetParts, requireSmallCraftCaptainAdmitted } from './fleetPartAdmission';
 import { replacementRoleAvailable, replacementRoleFor } from './replacementRoles';
 import { vesselModeForConfiguration } from './gameSetup';
-import { turnPhaseState } from './turnZero';
+import { phaseWindowDeadlinePassed, turnPhaseState } from './turnZero';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { isSmallShipInMutiny, parseSmallShipState } from './smallShip';
 import { withVesselStateRevisions } from './vesselStateRevisions';
 
@@ -225,14 +226,15 @@ export const transferBaseCapybaraCargo = onCall<{
       if (session.get('phase') !== 'active') {
         failClosed('Cargo Transfer is available only during active gameplay.');
       }
+      // #679 round 11: a pursuit emergency pauses this as it pauses every crew action; a replay never reaches here.
+      requirePursuitEmergencyWindowAbsent(session);
       const currentCycle = session.get('currentTurn');
       const turnPhase = turnPhaseState(session.get('turnPhase'));
       const currentTime = Date.now();
-      const openAirspaceEndsAt = turnPhase ? Date.parse(turnPhase.openAirspaceEndsAt) : Number.NaN;
+      // #679: a hold with time left keeps the window open; a passed deadline or an unreadable clock closes it.
       if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
           !turnPhase || turnPhase.turn !== currentCycle || turnPhase.airspace.state !== 'lifted' ||
-          turnPhase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) ||
-          currentTime >= openAirspaceEndsAt) {
+          phaseWindowDeadlinePassed(turnPhase, 'open', currentTime)) {
         failClosed('Base Capybara Cargo Transfer requires the current live Coordination cycle.');
       }
       const vesselMode = requireBaseVesselMode(session);
@@ -260,7 +262,7 @@ export const transferBaseCapybaraCargo = onCall<{
       // The Captain moves cargo only from the host's part of a split fleet (#647).
       requireSmallCraftCaptainAdmitted(fleetParts, uid, { hostShipId: command.expectedHostShipId });
       if (isSmallShipInMutiny(smallShipRecord)) {
-        failClosed('Base Capybara is in mutiny and cannot be used until a new captain is installed.');
+        failClosed('Base Capybara is in mutiny and stays out of use until the facilitator installs a new captain.');
       }
       const storedResources = isRecord(session.get('shipResources'))
         ? session.get('shipResources') as RecordValue : undefined;

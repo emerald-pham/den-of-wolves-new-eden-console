@@ -5,6 +5,8 @@ import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
+import { heldCoordinationPhase } from '@/test/heldCoordinationPhase';
+import { FLEET_PAUSE_AWAITING, pursuitEmergencyPause } from '@/test/pursuitEmergencyPause';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
 import ChacauRepairPanel from './ChacauRepairPanel';
@@ -374,4 +376,49 @@ it('offers no exact retry after the server clearly refuses the Chacau repair, so
   expect(await within(panel).findByRole('alert')).toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: /Retry exact repair request/ })).not.toBeInTheDocument();
   expect(within(panel).queryByText(/Retry it safely with the same request id/)).not.toBeInTheDocument();
+});
+
+// #679 round 7: the server takes a Chacau repair while a hold keeps Coordination time left, even
+// past the original deadline, and refuses it once the held window has none. The panel mirrors it.
+it('sends a Chacau repair while a hold keeps Coordination time left past the original deadline (#679)', async () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 300_000) });
+  transport.handle((_callable, payload) => committed(payload, {
+    systemIds: ['reactor'], materialsRemaining: 8, repairRevision: 1,
+  }));
+  renderRepair();
+
+  const repair = screen.getByRole('region', { name: 'Chacau console repair' });
+  expect(within(repair).queryByText('Chacau repairs open during Coordination Phase.')).not.toBeInTheDocument();
+  fireEvent.click(await within(repair).findByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(await within(repair).findByRole('status')).toHaveTextContent('Repaired 1 console // 8 materials remain.');
+});
+
+it('closes a Chacau repair with its reason once the held Coordination window has no time left (#679)', () => {
+  installSession({ turnPhase: heldCoordinationPhase(3, 0) });
+  renderRepair();
+
+  const repair = screen.getByRole('region', { name: 'Chacau console repair' });
+  expect(within(repair).getByText('Chacau repairs open during Coordination Phase.')).toBeVisible();
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.calls).toEqual([]);
+});
+
+// #679 round 10: while a pursuit emergency holds the fleet the server refuses this callable before
+// the Coordination window is read, so the console closes with the server's line beside it.
+it('closes a Chacau repair with the fleet pause reason while a pursuit emergency holds the fleet (#679)', () => {
+  installSession(pursuitEmergencyPause());
+  renderRepair();
+
+  const repair = screen.getByRole('region', { name: 'Chacau console repair' });
+  expect(within(repair).getByText(FLEET_PAUSE_AWAITING)).toBeVisible();
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  const submit = within(repair).getByRole('button', { name: 'Repair selected consoles' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(submit);
+  expect(transport.calls).toEqual([]);
 });

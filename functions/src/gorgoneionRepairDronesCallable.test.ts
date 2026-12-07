@@ -3,6 +3,8 @@ import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import type { ShipResourceInventory } from './resources';
 import { advanceSmallShipMaintenance, emptySmallShipState, type SmallShipMaintenanceInput } from './smallShip';
+import { coordinationWindowCases } from './testing/coordinationWindowCases';
+import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -299,7 +301,7 @@ it('rejects non-Coordination, expired, and paused cycles before mutation', async
   session.turnPhase = {
     ...session.turnPhase as Fields,
     openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
-    timerPause: { window: 'open', remainingMs: 1_000, pausedAt: '2026-09-22T08:00:00.000Z' },
+    timerPause: { window: 'open', remainingMs: 0, pausedAt: '2026-09-22T08:00:00.000Z' },
   };
   await expect(repairGorgoneionWithDrones.run(request({ ...command, requestId: 'paused' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
@@ -389,4 +391,17 @@ it('advances the vessel action revision of the Gorgoneion host only (#623)', asy
   (mock.documents.get('sessions/s1') as Fields).vesselActionRevisions = { aegis: 4, dione: 9 };
   await expect(repairGorgoneionWithDrones.run(request(command))).resolves.toMatchObject({ status: 'committed' });
   expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ aegis: 5, dione: 9 });
+});
+
+coordinationWindowCases({
+  name: 'Gorgoneion Repair Drones', mock,
+  run: (data, uid) => repairGorgoneionWithDrones.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #679 round 11: the pursuit emergency pause refuses a new request as every other crew action does.
+pursuitEmergencyPauseCases({
+  name: 'Gorgoneion Repair Drones', mock,
+  run: (data, uid) => repairGorgoneionWithDrones.run(request(data, uid)),
+  command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });

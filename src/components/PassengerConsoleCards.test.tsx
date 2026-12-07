@@ -111,7 +111,8 @@ describe('a taxi passenger\'s maintenance cycle (#645 round 2)', () => {
   });
 
   it('keeps the maintenance lane open for crew aboard the Refinery 124', () => {
-    seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'));
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    seat('refinery-124-engineer', aboard('refinery-124', 'fleet-1'), { turnPhase: { turn: 4, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } });
     openConsole('refinery-124', 'refinery-124-engineer');
 
     const cycle = screen.getByRole('region', { name: 'Refinery 124 maintenance cycle' });

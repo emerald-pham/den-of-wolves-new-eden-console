@@ -952,7 +952,7 @@ it.each([
 
   expect(screen.getByRole('heading', { name: 'AEGIS' })).toBeInTheDocument();
   const vesselType = screen.getByText('Battleship / carrier');
-  const description = screen.getByText(/main protector of the survivor fleet/i);
+  const description = screen.getByText(/chief guardian, armed with weapon batteries/i);
   const roleLabel = screen.getByText('Role assignment');
   const renderedRole = screen.getByText(roleName);
   expect(roleLabel.tagName).toBe('DT');
@@ -1444,6 +1444,8 @@ it('routes the held Executive Officer maintenance sequence to the current AEGIS 
   state.setSession({ ...state.session, phase: 'active', currentTurn: 2,
     activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
     maintenanceCycles: { aegis: { turn: 2, step: 1, revision: 7, charges: [], refuelled: [], results: {} } },
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    turnPhase: { turn: 2, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
   });
   state.setMe({ ...state.me, assignedRoleId: 'executive-officer', seatId: 'executive-officer',
     activeConsoleRoleId: 'executive-officer' });
@@ -1626,7 +1628,7 @@ it('shows authoritative AEGIS damage and its drawn card without exposing a damag
   );
 
   expect(screen.getByRole('article', { name: 'Reactor system // damaged' }))
-    .toHaveTextContent(/condition.*damaged.*if upgraded \(by shepherd\).*charge 6 consoles.*if damaged.*charge 2 consoles/i);
+    .toHaveTextContent(/condition.*damaged.*if upgraded \(by shepherd\).*charges as many as 6 consoles.*if damaged.*charges as many as 2 consoles/i);
   expect(screen.getByRole('article', { name: 'Storage system // operational' }))
     .toHaveTextContent(/condition.*operational/i);
   expect(screen.queryByRole('button', { name: /damage/i })).not.toBeInTheDocument();
@@ -1699,7 +1701,7 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   const workspace = screen.getByRole('region', { name: 'AEGIS Wing Commander console' });
   const starlight = within(workspace).getAllByRole('heading', { name: 'I.C.S.S. Starlight' })[0]?.closest('article');
   if (!starlight) throw new Error('Expected the Starlight flight card.');
-  expect(within(starlight).getByText(/within 2 jumps/i)).toBeInTheDocument();
+  expect(within(starlight).getByText(/no more than 2 jumps from AEGIS/i)).toBeInTheDocument();
   expect(within(starlight).getByText(/explore.*\+3.*salvage.*\+1/i)).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Fighter Wing Alpha' })).toBeInTheDocument();
   expect(within(workspace).getByRole('heading', { name: 'Fighter Wing Bravo' })).toBeInTheDocument();
@@ -1711,8 +1713,8 @@ it('gives the Wing Commander Starlight and fighter-wing operations without XO sy
   await user.click(within(workspace).getByRole('button', { name: 'Combat doctrine' }));
   expect(within(workspace).getByText(/medium range/i)).toBeInTheDocument();
   expect(within(workspace).getByText(/damage on 5\+/i)).toBeInTheDocument();
-  expect(within(workspace).getByText(/short range/i)).toBeInTheDocument();
-  expect(within(workspace).getByText(/damage on 3\+.*fighter is destroyed.*1 or 2/i)).toBeInTheDocument();
+  expect(within(workspace).getByText(/^short range$/i)).toBeInTheDocument();
+  expect(within(workspace).getByText(/damage on 3\+.*every 1 or 2 rolled destroys one fighter/i)).toBeInTheDocument();
   expect(within(workspace).queryByText(/command and control|missile launchers|point defence|pallas/i))
     .not.toBeInTheDocument();
 
@@ -1861,8 +1863,9 @@ it.each([
     </MemoryRouter>,
   );
 
+  // #645: a role whose printed name already carries its ship ("Capybara Captain") names the ship once.
   const scaffold = screen.getByRole('region', {
-    name: `${shipName} ${roleName} console`,
+    name: `${roleName.startsWith(`${shipName} `) ? roleName : `${shipName} ${roleName}`} console`,
   });
   expect(within(scaffold).getByRole('heading', { name: 'Ship systems' })).toBeInTheDocument();
   expect(within(scaffold).getByRole('heading', { name: 'Role procedures' })).toBeInTheDocument();
@@ -1878,8 +1881,8 @@ it('routes every Icebreaker Engineer responsibility to live controls', async () 
     ...session, phase: 'active', currentTurn: 2,
     activeRoleIds: ['icebreaker-engineer'], activeVesselIds: ['icebreaker'],
     turnPhase: {
-      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
-      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      turn: 2, teamPhaseEndsAt: '2999-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2999-09-21T12:15:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     },
     maintenanceCycles: { icebreaker: {
@@ -2185,8 +2188,8 @@ it('routes the bound Dione Engineer workspace to live maintenance, craft, produc
     activeRoleIds: ['dione-engineer'], activeVesselIds: ['dione'],
     turnPhase: {
       turn: 1,
-      teamPhaseEndsAt: '2026-01-01T00:10:00.000Z',
-      openAirspaceEndsAt: '2026-01-01T00:20:00.000Z',
+      teamPhaseEndsAt: '2999-01-01T00:10:00.000Z',
+      openAirspaceEndsAt: '2999-01-01T00:20:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     },
     shipResources: {
@@ -2251,8 +2254,8 @@ it('routes the bound Icebreaker Miner workspace to authoritative production and 
     activeRoleIds: ['icebreaker-miner'], activeVesselIds: ['icebreaker'],
     turnPhase: {
       turn: 2,
-      teamPhaseEndsAt: '2026-01-01T00:10:00.000Z',
-      openAirspaceEndsAt: '2099-01-01T00:20:00.000Z',
+      teamPhaseEndsAt: '2999-01-01T00:10:00.000Z',
+      openAirspaceEndsAt: '2999-01-01T00:20:00.000Z',
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     },
     shipResources: {
@@ -2329,7 +2332,7 @@ it('applies the capital-ship identity and survivor instruments to AEGIS', () => 
     .getByRole('list', { name: 'Survivor Population steps' });
   expect(within(track).getAllByRole('listitem')).toHaveLength(9);
   expect(within(track).getByText('2,500').closest('li')).toHaveAttribute('aria-current', 'step');
-  expect(within(track).getByLabelText('0 — GM alert threshold')).toBeInTheDocument();
+  expect(within(track).getByLabelText('0 — facilitator alert threshold')).toBeInTheDocument();
 });
 
 it.each([
@@ -2519,7 +2522,7 @@ it('exposes the live Construction Bay action on the Wing Commander cards', async
     ...session,
     phase: 'active',
     currentTurn: 1,
-    turnPhase: { turn: 1, teamPhaseEndsAt: '2026-01-01T00:10:00.000Z', openAirspaceEndsAt: '2026-01-01T00:30:00.000Z', airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:30:00.000Z', airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
     maintenanceCycles: { aegis: { turn: 1, step: 5, revision: 3, results: {}, charges: ['construction-bay'], refuelled: [] } },
     shipUpgrades: { aegis: [] },
     shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
@@ -2701,7 +2704,9 @@ it.each([
     seatId: ownRole,
     activeConsoleRoleId: ownRole,
   };
-  useSessionStore.setState({ me, connection: 'live' });
+  useSessionStore.setState({ me, connection: 'live',
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    session: { ...useSessionStore.getState().session!, turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } } } });
   const { subscribeConnectedPlayers } = await import('@/lib/firestore');
   let update: (players: readonly Player[]) => void = () => undefined;
   vi.mocked(subscribeConnectedPlayers).mockImplementation((_id, callback) => { update = callback; callback(roles.map((role, index) => ({ ...me, uid: String(index), activeConsoleRoleId: role }))); return vi.fn(); });
@@ -2844,6 +2849,8 @@ it('lets the current replacement VIP Host reach the Dione draw control without a
     activeVesselIds: ['dione'],
     shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
     maintenanceCycles: { dione: { turn: 1, step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+    // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+    turnPhase: { turn: 1, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } },
   });
   useSessionStore.getState().setMe({ ...activeMe, replacementRoleId: 'vip-host', activeConsoleRoleId: null });
   useSessionStore.getState().setConnection('live');
@@ -2870,6 +2877,8 @@ it.each(['player', 'foreign-role', 'gm-observer'] as const)(
       activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
       shipConsoleLocks: { aegis: true },
       maintenanceCycles: { aegis: { turn: 2, step: 1, revision: 7, charges: [], refuelled: [], results: {} } },
+      // A whole Team Phase clock far in the future: a player's Team action fails closed without one (#679, #617 round 4).
+      turnPhase: { turn: 2, teamPhaseEndsAt: '2999-01-01T00:10:00.000Z', openAirspaceEndsAt: '2999-01-01T00:25:00.000Z', airspace: { state: 'restricted' as const, tickerActive: true, pressAccess: false } },
     };
     const legacyPlayer = { ...state.me,
       role: actor === 'gm-observer' ? 'gm' as const : 'player' as const,
@@ -3141,4 +3150,30 @@ describe('a taxi passenger\'s ship console shell (#645 round 2)', () => {
     await act(async () => { await Promise.resolve(); });
     expect(getDioneMaliadesLaunch).not.toHaveBeenCalled();
   });
+});
+
+// #645 (0.5.99 round 2): the member's pursuit tracker names whose track it is in lexicon words,
+// "your part of the fleet" while split and "the whole fleet" otherwise, never a bare "group".
+it('names the member\'s pursuit track as their part of the fleet or the whole fleet', () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  const renderCapybara = () => render(
+    <MemoryRouter initialEntries={['/ships/capybara']}>
+      <Routes><Route path="/ships/:shipId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 4,
+    activeVesselIds: ['aegis', 'dione', 'capybara'], fleetPartitionRevision: 2,
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['dione', 'capybara'], craftIds: [] } });
+  const split = renderCapybara();
+  let tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('PURSUIT // YOUR PART OF THE FLEET');
+  expect(tracker.textContent).not.toMatch(/\bgroup/i);
+  split.unmount();
+
+  useSessionStore.getState().setSession({ ...activeSession, currentTurn: 4 });
+  renderCapybara();
+  tracker = screen.getByRole('region', { name: 'Pursuit tracker' });
+  expect(tracker).toHaveTextContent('PURSUIT // THE WHOLE FLEET');
+  expect(tracker.textContent).not.toMatch(/\bgroup/i);
 });

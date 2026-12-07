@@ -18,6 +18,8 @@ export interface BoardingSecurityTeamAuthority {
   readonly shipSecurityTeams: Readonly<Record<string, number>>;
   readonly shuttleSecurityTeams: Readonly<Record<string, number>>;
   readonly boardingSecurityTeamsByHost: Readonly<Record<string, number>>;
+  /** Each docked shuttle's current host (#596): the craft whose teams a boarded host may add. */
+  readonly shuttleHostShipIds: Readonly<Record<string, string>>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -230,5 +232,9 @@ export function boardingSecurityTeamAuthority(input: Readonly<{
     shipSecurityTeams: Object.freeze(shipSecurityTeams),
     shuttleSecurityTeams: Object.freeze(shuttleSecurityTeams),
     boardingSecurityTeamsByHost: Object.freeze(boardingSecurityTeamsByHost),
+    shuttleHostShipIds: Object.freeze(Object.fromEntries(enabledShuttleIds.flatMap((shuttleId) => {
+      const host = hostByShuttle.get(shuttleId);
+      return host ? [[shuttleId, host]] : [];
+    }))),
   });
 }

@@ -1,7 +1,8 @@
 import { pickupShipDestroyed, retainedFromDestroyedShip, type ScrapCustodyContext } from '@/lib/attackScrapCustody';
 import type { AttackScrapPickup, GameSession, WolfAttackDeclarationState } from '@/types/game';
 import './WolfAttackGmAftermathView.css';
-import { vesselName } from '@/lib/personName';
+import { shipSystemName, vesselName } from '@/lib/personName';
+import { wolfInstanceLabel } from '@/lib/wolfContactCopy';
 
 type UnknownRecord = Record<string, unknown>;
 type GmScrapContext = ScrapCustodyContext & Readonly<{
@@ -136,6 +137,9 @@ const shipCaps = (shipId: string) => vesselName(shipId).toUpperCase();
 
 export function WolfAttackGmAftermathView({ view }: Readonly<{ view: WolfAttackGmAftermathViewModel }>) {
   const claims = view.scrapClaims ?? {};
+  // #645: a Wolf ship by its contact number and card, from the surviving roster where the id alone is not enough.
+  const wolfLabel = (instanceId: string) => wolfInstanceLabel(instanceId,
+    view.survivingWolfShips.find((ship) => ship.instanceId === instanceId)?.shipId);
   const recoveryRows: string[] = [];
   view.pendingWork.doctorShipIds.forEach((shipId) => recoveryRows.push(`Doctor Medical Aid // ${shipCaps(shipId)}`));
   if (view.pendingWork.salvageAvailable) recoveryRows.push('Warrior Salvage Drones // resolve charged salvage');
@@ -143,8 +147,9 @@ export function WolfAttackGmAftermathView({ view }: Readonly<{ view: WolfAttackG
   view.pendingWork.carriedPickups.forEach(({ shipId, turn, destroyed }) => recoveryRows.push(
     `Collect carried Scrap // ${shipCaps(shipId)} // cycle ${turn} attack${destroyed ? ' // retained shuttle only' : ''}`));
   view.pendingWork.damagedSystems.forEach(({ shipId, systemIds }) =>
-    systemIds.forEach((systemId) => recoveryRows.push(`Repair ${systemId} on ${shipCaps(shipId)}`)));
-  view.pendingWork.survivingThreatInstanceIds.forEach((instanceId) => recoveryRows.push(`Surviving threat // ${instanceId}`));
+    systemIds.forEach((systemId) => recoveryRows.push(`Repair ${shipSystemName(shipId, systemId)} on ${shipCaps(shipId)}`)));
+  view.pendingWork.survivingThreatInstanceIds.forEach((instanceId) =>
+    recoveryRows.push(`Surviving threat // ${wolfLabel(instanceId)}`));
 
   return (
     <section className="wolf-attack-gm-aftermath cic-frame" aria-label="Private Wolf aftermath receipt">
@@ -190,9 +195,9 @@ export function WolfAttackGmAftermathView({ view }: Readonly<{ view: WolfAttackG
         <h4>Outstanding recovery work and remaining threats</h4>
         {recoveryRows.length ? <ul aria-label="Outstanding recovery work">{recoveryRows.map((item) => <li key={item}>{item}</li>)}</ul> :
           <p>No outstanding aftermath work is recorded.</p>}
-        {view.returningInstanceIds.length > 0 && <p>Returning Wolves // {view.returningInstanceIds.join(', ')}</p>}
+        {view.returningInstanceIds.length > 0 && <p>Returning Wolves // {view.returningInstanceIds.map(wolfLabel).join(', ')}</p>}
         {view.survivingWolfShips.length > 0 && <p>Surviving Wolf ships // {view.survivingWolfShips
-          .map(({ instanceId, shipId, target }) => `${instanceId} ${shipId} targeting ${target}`).join(' // ')}</p>}
+          .map(({ instanceId, shipId, target }) => `${wolfInstanceLabel(instanceId, shipId)} targeting ${shipCaps(target)}`).join(' // ')}</p>}
       </section>
     </section>
   );

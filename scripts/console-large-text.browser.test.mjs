@@ -916,15 +916,36 @@ export function recoverCandidateAttempt() { return undefined; }
 export async function selectCandidateEdition() { return { status: 'committed', edition: 'home', revision: 1 }; }
 export class CandidateReadMovedError extends Error {}
 `;
+// #617 round 7: the facilitator's failed-jump list, in the client's own shape: one unprinted
+// destination (both selects shown) and one fuel shortage, so the adjudication selects can be measured.
+const JUMP_FAILURE_SERVICE_STUB = `
+export async function listUnresolvedJumpFailures() {
+  return { stale: false, failures: [
+    { requestId: 'jf-1', shipId: 'icebreaker', origin: '0408', destination: '9999', failureStatus: 'wrong-destination',
+      failureRevision: 1, currentTurn: 4, fuelAtFailure: 6 },
+    { requestId: 'jf-2', shipId: 'refinery-124', origin: '0408', destination: '6798', failureStatus: 'fuel-shortage',
+      failureRevision: 1, currentTurn: 4, fuelAtFailure: 2, requiredFuel: 5 },
+  ] };
+}
+export async function adjudicateFailedJump() { return { status: 'stale' }; }
+export function createFailedJumpAdjudicationAttempt(failure, destination, consequence) {
+  return { requestId: failure.requestId, destination, consequence };
+}
+export function isFailedJumpOutcomeUncertain() { return false; }
+`;
 const PANELS_PAGE = '/__large-text-panels.html';
 const panelsHarness = {
   name: 'large-text-panels-harness',
   enforce: 'pre',
   resolveId(source, importer) {
+    if (importer && /JumpFailureAdjudicationPanel\.tsx$/.test(importer) && /lib\/sessionService(\.ts)?$/.test(source)) {
+      return '\0large-text-jump-failure-service';
+    }
     return importer && /CandidatePreparationPanel\.tsx$/.test(importer) && /lib\/candidateService(\.ts)?$/.test(source)
       ? '\0large-text-candidate-service' : null;
   },
   load(id) {
+    if (id === '\0large-text-jump-failure-service') return JUMP_FAILURE_SERVICE_STUB;
     return id === '\0large-text-candidate-service' ? CANDIDATE_SERVICE_STUB : null;
   },
   configureServer(server) {
@@ -985,7 +1006,8 @@ async function openHarnessPanel(devServer, scene, viewport, ready, check, {rootF
       const {mountLargeTextPanel} = await import('/scripts/large-text-panels-harness.tsx');
       mountLargeTextPanel(document.getElementById('root'), scene);
     }, scene);
-    await page.locator(ready).first().waitFor({state: 'visible', timeout: 30_000});
+    // A selector waits for its first match; a locator function waits for exactly the element it names.
+    await (typeof ready === 'function' ? ready(page) : page.locator(ready).first()).waitFor({state: 'visible', timeout: 30_000});
     await page.evaluate(async () => {
       await document.fonts.ready;
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -1740,7 +1762,7 @@ async function nebulaPanelTextSizes(page) {
 test('the Deep Nebula panel labels read at least 0.75rem, and its text doubles with a 200% root font (#613)', async () => {
   const sizes = {};
   for (const rootFontSize of ['16px', '32px']) {
-    await withHarnessPanel('nebula', PHONE, `${NEBULA_PANEL} [role="note"]`, async (page) => {
+    await withHarnessPanel('nebula', PHONE, nebulaPreparationNote, async (page) => {
       sizes[rootFontSize] = await nebulaPanelTextSizes(page);
     }, {rootFontSize});
   }
@@ -3116,6 +3138,25 @@ const LIVE_STATE_HELPERS = `window.__liveState = {
       else if (state !== value) hook.queue.dispatch(value); }
     return found;
   },
+  // A named state hook in the one component whose source holds every \`match\` string. \`layout\`
+  // lists the component's leading state hooks in order, each with the kinds its value may hold
+  // ('null|object', 'array', 'string', 'boolean'). An added, removed or reordered hook, or no
+  // or several matching components, is reported instead of guessed at.
+  namedState({match, layout, name, value}) {
+    const kind = (state) => state === null ? 'null' : Array.isArray(state) ? 'array' : typeof state;
+    const components = [...this.fibers()].filter((fiber) => typeof fiber.type === 'function'
+      && match.every((text) => this.source(fiber).includes(text)));
+    if (components.length !== 1) return \`\${components.length} components match \${JSON.stringify(match)}\`;
+    const hooks = this.stateHooks(components[0]);
+    const kinds = hooks.slice(0, layout.length).map((hook) => kind(hook.queue.lastRenderedState));
+    if (hooks.length < layout.length || layout.some(([, allowed], at) => !allowed.split('|').includes(kinds[at]))) {
+      return \`\${JSON.stringify(match)} state hooks hold \${JSON.stringify(kinds)}, not \${JSON.stringify(layout)}\`;
+    }
+    const at = layout.findIndex(([entry]) => entry === name);
+    if (at < 0 || layout.findLastIndex(([entry]) => entry === name) !== at) return \`no single hook named \${name}\`;
+    if (hooks[at].queue.lastRenderedState !== value) hooks[at].queue.dispatch(value);
+    return true;
+  },
 };`;
 
 async function applyLiveState(page, spec) {
@@ -3134,10 +3175,14 @@ async function applyLiveState(page, spec) {
       if (spec.commError && state.communicationError?.message !== spec.commError.message) state.setCommunicationError(spec.commError);
       if (spec.privateLoyalty && state.privateLoyalty?.kind !== spec.privateLoyalty.kind) state.setPrivateLoyalty(spec.privateLoyalty);
       if (spec.roleBrief && state.roleBrief?.roleId !== spec.roleBrief.roleId) state.setRoleBrief(spec.roleBrief);
+      // #617 (0.5.99): other store values a scene needs, each [key, its setter, the value], kept as given.
+      for (const [key, setter, value] of spec.store ?? []) {
+        if (JSON.stringify(state[key]) !== JSON.stringify(value)) state[setter](value);
+      }
       if (spec.gmAwayMissionHandPointers && JSON.stringify(state.gmAwayMissionHandPointers) !==
         JSON.stringify(spec.gmAwayMissionHandPointers)) state.setGmAwayMissionHandPointers(spec.gmAwayMissionHandPointers);
       if (spec.feed) result.feed = live.feed(spec.feed);
-      if (spec.states) result.states = spec.states.map((entry) => live.componentState(entry));
+      if (spec.states) result.states = spec.states.map((entry) => entry.layout ? live.namedState(entry) : live.componentState(entry));
     };
     apply();
     clearInterval(window.__liveStateKeeper);
@@ -3149,7 +3194,10 @@ async function applyLiveState(page, spec) {
   }, spec);
   assert.ok(applied.store, 'the app\'s session store was found');
   if (spec.feed) assert.ok(applied.feed, 'the facilitator feed was found');
-  if (spec.states) assert.ok(applied.states.every(Boolean), 'each panel state was found');
+  if (spec.states) {
+    const unapplied = applied.states.filter((state) => state !== true);
+    assert.deepEqual(unapplied, [], `each panel state was found: ${unapplied.join('; ')}`);
+  }
 }
 
 const LIVE_ROLES = ['admiral', 'executive-officer', 'dione-captain', 'quellon-captain', 'refinery-124-captain',
@@ -3999,21 +4047,46 @@ const GM_WOLF_BOARDING = gmState('gm-wolf-boarding', ['.gm-wolf-decisions'], {li
 
 // The fleet has split across two systems, the facilitator's group notes hold player text, and the
 // last confirmation retired a second arrival that carried a pending Boa choice.
-const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/true';
+// The workspace's notes key: session, facilitator uid, group, facilitator instance, held for
+// placement, ended role, shown.
+const FLEET_KEY = 'console-text/console-text-player/fleet-1/bridge/false/false/true';
+// FleetGroupWorkspace's leading state hooks, in order; the facilitator roster hook arrived with #645.
+const FLEET_WORKSPACE_HOOKS = {match: ['Fleet notes could not be loaded.'], layout: [['loaded', 'null|object'],
+  ['loadedNavigation', 'null|object'], ['connectedPlayers', 'array'], ['facilitatorRoster', 'array'], ['draft', 'string'],
+  ['notice', 'string'], ['busy', 'boolean']]};
 const GM_FLEET_GROUP = gmState('gm-fleet-group', ['.fleet-group-workspace', 'section[aria-label="Fleet partition warning"]'], {
   navigation: {shipGalacticCoordinates: {aegis: '0412', dione: '0412', shepherd: '0733', quellon: '0733', 'refinery-124': '0412'},
     playerDiscovery: {...EMERGENCY_DISCOVERY, currentCoordinate: '0412', knownCoordinates: ['0412', '0733']}},
   live: {states: [SABOTAGE_ALERTS_READY,
-    {match: ['Fleet notes could not be loaded.'], index: 0, value: {key: FLEET_KEY, notes: [
+    {...FLEET_WORKSPACE_HOOKS, name: 'loaded', value: {key: FLEET_KEY, notes: [
       {id: 'note-1', actorUid: 'p-dione', sentAt: STAMP,
         text: 'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.'},
       {id: 'note-2', actorUid: 'console-text-player', sentAt: STAMP,
         text: 'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.'}]}},
-    {match: ['Fleet notes could not be loaded.'], index: 4, value: 'Current ship positions confirmed. Colocated groups merge '
+    {...FLEET_WORKSPACE_HOOKS, name: 'notice', value: 'Current ship positions confirmed. Colocated groups merge '
       + 'automatically and keep the highest prior pursuit score. Fleet group fleet-2 away mission arrival at 0733 (Derelict '
       + 'Freighter Graveyard), from the SHEPHERD, was retired: fleet group fleet-1 already holds an arrival there, so the '
       + 'regrouped fleet keeps one away mission at this system this cycle. The Boa Recycler’s pending Boa choice moved to the '
-      + 'kept arrival.'}]}});
+      + 'kept arrival.'}]},
+  // Both notes must be on screen before the panel is measured: an injection that stops landing
+  // would otherwise leave an emptier panel that passes.
+  present: [['.fleet-group-workspace ul[aria-label="Fleet notes"] li > p', [
+    'Featherstonehaugh here: Dione holds 0412 with 4 fuel; Shepherd and Quellon jumped to 0733 for the derelict.',
+    'Facilitator: confirm the separated groups before Advance; the Boa Recycler keeps its choice.']]]});
+
+// The live-state content a scene declares in `present` that is not on the page as declared.
+async function missingSceneContent(page, scene) {
+  const missing = [];
+  for (const [selector, expected] of scene.present ?? []) {
+    await page.locator(selector).first().waitFor({state: 'attached', timeout: 5_000}).catch(() => {});
+    const texts = await page.locator(selector).evaluateAll((nodes) =>
+      nodes.map((node) => node.textContent.replace(/\s+/g, ' ').trim()));
+    if (JSON.stringify(texts) !== JSON.stringify(expected)) {
+      missing.push(`${selector} reads ${JSON.stringify(texts)}, not ${JSON.stringify(expected)}`);
+    }
+  }
+  return missing;
+}
 
 // A tied presidential ballot waiting on the facilitator, with population-weighted tallies.
 const ELECTION = {type: 'presidential-election', revision: 4, state: 'tie-pending',
@@ -4165,6 +4238,7 @@ async function gmStateProblems(engine, engineName, sfMonoWidth, scenes = GM_STAT
       await withConsolePage(scene, viewport, async (page) => {
         const where = `${engineName} ${scene.name} ${viewport.width}px`;
         await applyLiveState(page, scene.live);
+        problems.push(...(await missingSceneContent(page, scene)).map((problem) => `${where}: ${problem}`));
         const regions = scene.dialog ? [scene.dialog] : [];
         for (const region of [...regions, ...scene.regions]) {
           if (region === scene.dialog || !scene.dialog) {
@@ -4219,6 +4293,9 @@ const NEBULA_WORKSPACE_LIVE = {type: 'nebula-jump-workspace', groupId: 'fleet-1'
     {shipId: 'dione', status: 'awaiting', canAttempt: true, fuelCost: 3, revision: 5},
     {shipId: 'refinery-124', status: 'lost', canAttempt: false, result: {outcome: 'lost', face: 1, fuelSpent: 3, cycle: 4}},
     {shipId: 'shepherd', status: 'destroyed', canAttempt: false}]};
+// The Nebula preparation note itself, by its role and its heading: the panel can hold other
+// notes too, such as the closed-window notice beside a ship's long jump button.
+const nebulaPreparationNote = (page) => page.locator(NEBULA_PANEL).getByRole('note', {name: 'Nebula preparation', exact: true});
 const NEBULA_SHIP = {name: 'dione-nebula', route: '/ships/dione/roles/dione-captain',
   state: liveSession('dione-captain'), ready: '.ship-console__name',
   live: {session: {currentGroupCandidateReveals: {groupId: 'fleet-1', revision: 3, candidateReveals: [{code: 'O', title: 'Deep Nebula'}]}},
@@ -4251,7 +4328,7 @@ async function nebulaPanelWordProblems(engine, engineName, sfMonoWidth) {
   for (const viewport of [NARROW_PHONE, {width: 360, height: 800}, PHONE]) {
     await withConsolePage(NEBULA_SHIP, viewport, async (page) => {
       await applyLiveState(page, NEBULA_SHIP.live);
-      const panel = page.locator(`${NEBULA_PANEL} [role="note"]`);
+      const panel = nebulaPreparationNote(page);
       if (!await panel.waitFor({state: 'visible', timeout: 10_000}).then(() => true, () => false)) {
         problems.push(`${engineName} ${viewport.width}px: the Nebula preparation note is not shown`);
         return;
@@ -4332,7 +4409,7 @@ test('the Deep Nebula panel\'s rules, note and result lines are spaced at least 
   for (const rootFontSize of ['16px', '32px']) {
     await withConsolePage(NEBULA_SHIP, PHONE, async (page) => {
       await applyLiveState(page, NEBULA_SHIP.live);
-      await page.locator(`${NEBULA_PANEL} [role="note"]`).waitFor({state: 'visible', timeout: 10_000});
+      await nebulaPreparationNote(page).waitFor({state: 'visible', timeout: 10_000});
       problems.push(...(await page.evaluate((panel) => [...document.querySelectorAll(
         `${panel} p:not(.ship-resources__eyebrow), ${panel} li > span`)].flatMap((element) => {
         const style = getComputedStyle(element);
@@ -5488,6 +5565,293 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
     });
 }
 
+// #617 (0.5.99, from the #681 slice C round 5 render): on the facilitator's fleet operations at
+// 320 px with 200% text, each optional small ship's Host ship select kept its 10rem minimum (320 px),
+// so it reached past its card's frame (seen on the Gorgoneion card in mutiny lock, AEGIS chosen).
+// Every small-ship card's select stays inside its card's frame on 320 and 390 px phones at 200%
+// text, the page does not scroll sideways, and wherever the card has room the select keeps its
+// 10rem width: at default text, on wide desktop and in short landscape.
+const SMALL_SHIP_GM = {name: 'gm-small-ships', route: '/gm', ready: '.small-ship-operations__card',
+  state: gmPreparedSession({activeVesselIds: ['aegis'], smallShipStates: {gorgoneion: {id: 'gorgoneion', hostShipId: 'aegis',
+    dockingRevision: 1, population: 1000, unrest: 8, cycle: {step: 0, revision: 0, results: {}, charges: []},
+    mutiny: {status: 'active', revision: 1, triggerUnrest: 8, triggeredAt: STAMP}}}})};
+const SMALL_SHIP_CASES = [[NARROW_PHONE, '32px'], [PHONE, '32px'], [NARROW_PHONE, '16px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+
+const hostSelectProblems = (page, root) => page.evaluate((root) => {
+  const cards = [...document.querySelectorAll('.small-ship-operations__card')];
+  const problems = cards.some((card) => card.getAttribute('aria-label') === 'Gorgoneion small-ship operations')
+    ? [] : ['the Gorgoneion small-ship card is not shown'];
+  for (const card of cards) {
+    const select = card.querySelector(':scope > label > select');
+    const name = card.getAttribute('aria-label');
+    // A card the session does not offer (the base Capybara when it is off) has no select.
+    if (!select && card.textContent.includes('Unavailable //') && name !== 'Gorgoneion small-ship operations') continue;
+    if (!select) { problems.push(`${name}: no Host ship select`); continue; }
+    const style = getComputedStyle(card);
+    const frame = card.getBoundingClientRect();
+    const left = frame.left + parseFloat(style.borderLeftWidth);
+    const right = frame.right - parseFloat(style.borderRightWidth);
+    const box = select.getBoundingClientRect();
+    if (box.left < left - 0.5 || box.right > right + 0.5) {
+      problems.push(`${name}: the Host ship select spans ${Math.round(box.left)}-${Math.round(box.right)}px, past its card's frame (${Math.round(left)}-${Math.round(right)}px)`);
+    }
+    const room = right - left - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const expected = Math.min(10 * root, room);
+    if (box.width < expected - 0.5) {
+      problems.push(`${name}: the Host ship select is ${box.width.toFixed(1)}px wide, under ${expected.toFixed(1)}px (10rem, or the card's room)`);
+    }
+  }
+  return problems;
+}, root);
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, each facilitator small-ship card's Host ship select stays inside its card on 320 and 390 px phones with 200% text, and keeps its 10rem width where the card has room (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of SMALL_SHIP_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(SMALL_SHIP_GM, viewport, async (page) => {
+          const gorgoneion = page.locator('.small-ship-operations__card[aria-label="Gorgoneion small-ship operations"]');
+          await gorgoneion.scrollIntoViewIfNeeded();
+          await gorgoneion.screenshot({path: `${EVIDENCE}/gm-small-ship-gorgoneion-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...(await hostSelectProblems(page, Number.parseFloat(rootFontSize))).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99 round 5, runner review N3): the facilitator must read each small ship's Host ship
+// select. Its box stayed inside the card, but its shown choice ("Choose an active host", 166 px)
+// was cut off in a 151 px select at 320 px with default text, and at 200% text (332 px) in 183 px
+// at 320 px and 246 px at 390 px, in both engines. Every small-ship card's Host ship select shows
+// its whole chosen text, on one line or wrapped at spaces, on 320 and 390 px phones, at default and
+// 200% text, on wide desktop and in short landscape.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, each facilitator small-ship card's Host ship select shows its whole chosen text on 320 and 390 px phones at default and 200% text, on wide desktop and in short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of SMALL_SHIP_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(SMALL_SHIP_GM, viewport, async (page) => {
+          const capybara = page.locator('.small-ship-operations__card').filter({has: page.locator(':scope > label > select:not([disabled])')}).first();
+          await capybara.scrollIntoViewIfNeeded();
+          await capybara.screenshot({path: `${EVIDENCE}/gm-small-ship-host-choice-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const hosts = await page.locator('.small-ship-operations__card > label > select').count();
+          if (hosts === 0) problems.push(`${at}: no small-ship Host ship select is shown`);
+          problems.push(...(await measureChosenText(page, '.small-ship-operations__card > label')).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99 round 5 addendum, from the PC08 scene check): the Boa holder's Scrap Strike target
+// select is a touch target, so like the repo's other selects it is at least 44 px tall. WebKit lays
+// out a native select at its own height and ignores min-height, so the select stood under 44 px
+// there. On a 320 px phone at default and 200% text, in Chromium and WebKit, the Boa target select
+// is at least 44 px tall, stays inside its panel and shows its whole chosen text.
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Boa's Scrap Strike target select is at least 44 px tall, inside its panel and shows its whole choice on a 320 px phone at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const rootFontSize of ['16px', '32px']) {
+        const at = `${NARROW_PHONE.width}x${NARROW_PHONE.height} root ${rootFontSize}`;
+        await withHarnessPanel('boa-support', NARROW_PHONE, (page) => page.getByRole('combobox', {name: 'Boa target', exact: true}), async (page) => {
+          const panel = page.getByRole('region', {name: 'Boa Scrap Strike Medium Range choice', exact: true});
+          await panel.screenshot({path: `${EVIDENCE}/boa-target-select-${engineName}-${NARROW_PHONE.width}x${NARROW_PHONE.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const {select, frame} = await panel.evaluate((section) => {
+            const box = section.querySelector('select').getBoundingClientRect();
+            const style = getComputedStyle(section);
+            const outer = section.getBoundingClientRect();
+            return {select: {left: box.left, right: box.right, height: box.height},
+              frame: {left: outer.left + parseFloat(style.borderLeftWidth), right: outer.right - parseFloat(style.borderRightWidth)}};
+          });
+          if (select.height < 44 - 0.5) problems.push(`${at}: the Boa target select is ${select.height.toFixed(1)}px tall, under 44px`);
+          if (select.left < frame.left - 0.5 || select.right > frame.right + 0.5) {
+            problems.push(`${at}: the Boa target select spans ${Math.round(select.left)}-${Math.round(select.right)}px, past its panel (${Math.round(frame.left)}-${Math.round(frame.right)}px)`);
+          }
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...(await measureChosenText(page, '.wolf-range-support__target')).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99, from the 0.5.98 typography review): the Wing Commander's Combat doctrine cards
+// are System rules, so their rules text reads at least 0.875rem in bone-white ink (docs/AESTHETICS.md,
+// System reference readability), never 0.6rem (9.6px at default text, 19.2px at 200%) in muted
+// grey. With 200% text it doubles to 28px at every width, and it stays inside its card and the
+// console in whole words on 320 and 390 px phones, at 1440 px and in 844x390 landscape.
+const DOCTRINE_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+
+const doctrineTextProblems = (page, root) => page.evaluate((root) => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--cic-ink)';
+  document.body.append(probe);
+  const ink = getComputedStyle(probe).color;
+  probe.remove();
+  const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+  const rules = [...document.querySelectorAll('.aegis-doctrine > p:not(:first-child)')];
+  const problems = rules.length === 2 ? [] : [`${rules.length} doctrine rules paragraphs are shown, not 2`];
+  for (const rule of rules) {
+    const style = getComputedStyle(rule);
+    const size = Number.parseFloat(style.fontSize);
+    const label = `"${rule.textContent.trim().slice(0, 28)}"`;
+    if (size < 0.875 * root - 0.05) problems.push(`${label} is ${size}px, under 0.875rem (${0.875 * root}px)`);
+    if (style.color !== ink) problems.push(`${label} is ${style.color}, not bone-white ink ${ink}`);
+    const card = rule.closest('.aegis-doctrine').getBoundingClientRect();
+    const box = rule.getBoundingClientRect();
+    if (box.left < card.left - 0.5 || box.right > card.right + 0.5) {
+      problems.push(`${label} spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside its card (${Math.round(card.left)}-${Math.round(card.right)}px)`);
+    }
+    if (card.left < workspace.left - 0.5 || card.right > workspace.right + 0.5) {
+      problems.push(`the card of ${label} spans ${Math.round(card.left)}-${Math.round(card.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`);
+    }
+  }
+  return problems;
+}, root);
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's Combat doctrine rules read at least 0.875rem in bone-white ink, doubling with 200% text, inside their cards in whole words on phones, desktop and short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of DOCTRINE_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.console-workspace__nav button', {hasText: 'Combat doctrine'}).click();
+          await page.locator('.aegis-doctrine').first().waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.aegis-combat-grid').screenshot({path: `${EVIDENCE}/aegis-doctrine-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+          problems.push(...[...await doctrineTextProblems(page, Number.parseFloat(rootFontSize)),
+            ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-combat-grid')).map(shownSplit)]
+            .map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99 round 3, follow-ups to the Combat doctrine fix): the rest of the Wing Commander's
+// reference text reads as System rules do, at least 0.875rem in bone-white ink: the Combat
+// doctrine notice strip (0.62rem cyan before) and the craft cards' definition values (0.6rem
+// muted before). A craft's condition value keeps its state colour (cyan, or red when damaged),
+// and the away condition keeps its own reviewed size (0.78rem, capped on phones). With 200% text
+// both double to 28px, and stay inside the console in whole words at 320 px, 1440 px and 844x390.
+const WING_REFERENCE_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+
+const wingReferenceProblems = (page, selector, root) => page.evaluate(({selector, root}) => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--cic-ink)';
+  document.body.append(probe);
+  const ink = getComputedStyle(probe).color;
+  probe.remove();
+  const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+  const parts = [...document.querySelectorAll(selector)];
+  const problems = parts.length > 0 ? [] : [`no ${selector} is shown`];
+  for (const part of parts) {
+    const style = getComputedStyle(part);
+    const size = Number.parseFloat(style.fontSize);
+    const label = `${selector} "${part.textContent.trim().slice(0, 28)}"`;
+    if (!part.closest('.aegis-away-condition') && size < 0.875 * root - 0.05) {
+      problems.push(`${label} is ${size}px, under 0.875rem (${0.875 * root}px)`);
+    }
+    if (!part.closest('.aegis-system__condition') && style.color !== ink) {
+      problems.push(`${label} is ${style.color}, not bone-white ink ${ink}`);
+    }
+    const box = part.getBoundingClientRect();
+    if (box.left < workspace.left - 0.5 || box.right > workspace.right + 0.5) {
+      problems.push(`${label} spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`);
+    }
+  }
+  return problems;
+}, {selector, root});
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's Combat doctrine notice and craft card values read at least 0.875rem in bone-white ink, doubling with 200% text, inside the console in whole words at 320 px, desktop and short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of WING_REFERENCE_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        const root = Number.parseFloat(rootFontSize);
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.aegis-craft-grid').screenshot({path: `${EVIDENCE}/aegis-craft-values-${engineName}-${viewport.width}x${viewport.height}-root${root}.png`});
+          const {scroll: craftScroll} = await measurePageScroll(page);
+          if (craftScroll > 0) problems.push(`${at} Flight group: the page scrolls ${craftScroll}px sideways`);
+          problems.push(...[...await wingReferenceProblems(page, '.aegis-craft dd', root),
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'dd', '.aegis-craft-grid')).map(shownSplit)]
+            .map((problem) => `${at} Flight group: ${problem}`));
+          await page.locator('.console-workspace__nav button', {hasText: 'Combat doctrine'}).click();
+          await page.locator('.aegis-doctrine__notice').waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.aegis-doctrine__notice').screenshot({path: `${EVIDENCE}/aegis-doctrine-notice-${engineName}-${viewport.width}x${viewport.height}-root${root}.png`});
+          const {scroll: doctrineScroll} = await measurePageScroll(page);
+          if (doctrineScroll > 0) problems.push(`${at} Combat doctrine: the page scrolls ${doctrineScroll}px sideways`);
+          problems.push(...[...await wingReferenceProblems(page, '.aegis-doctrine__notice', root),
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'p', '.aegis-combat-grid')).map(shownSplit)]
+            .map((problem) => `${at} Combat doctrine: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99 round 4): a craft card's labels (the terms its values define) are amber System
+// reference labels, so they read at least the 0.75rem amber label floor, as the ship systems'
+// labels above do (0.52rem before). A damaged system's rule label keeps its danger colour. With
+// 200% text they double, and stay inside the console in whole words at 320 px, 1440 px and 844x390.
+const craftLabelProblems = (page, root) => page.evaluate((root) => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--cic-amber)';
+  document.body.append(probe);
+  const amber = getComputedStyle(probe).color;
+  probe.remove();
+  const workspace = document.querySelector('.ship-console .console-workspace').getBoundingClientRect();
+  const labels = [...document.querySelectorAll('.aegis-craft dt')];
+  const problems = labels.length > 0 ? [] : ['no .aegis-craft dt is shown'];
+  for (const label of labels) {
+    const style = getComputedStyle(label);
+    const size = Number.parseFloat(style.fontSize);
+    const name = `.aegis-craft dt "${label.textContent.trim().slice(0, 28)}"`;
+    if (size < 0.75 * root - 0.05) problems.push(`${name} is ${size}px, under the 0.75rem amber label floor (${0.75 * root}px)`);
+    if (!label.closest('.aegis-system__damaged-rule') && style.color !== amber) {
+      problems.push(`${name} is ${style.color}, not amber ${amber}`);
+    }
+    const box = label.getBoundingClientRect();
+    if (box.left < workspace.left - 0.5 || box.right > workspace.right + 0.5) {
+      problems.push(`${name} spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside the console (${Math.round(workspace.left)}-${Math.round(workspace.right)}px)`);
+    }
+  }
+  return problems;
+}, root);
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's craft card labels read at least the 0.75rem amber label floor, doubling with 200% text, inside the console in whole words at 320 px, desktop and short landscape (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of WING_REFERENCE_CASES) {
+        const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+        const root = Number.parseFloat(rootFontSize);
+        await withConsolePage(WING_COMMANDER_PAGE, viewport, async (page) => {
+          await page.locator('.aegis-craft-grid').screenshot({path: `${EVIDENCE}/aegis-craft-labels-${engineName}-${viewport.width}x${viewport.height}-root${root}.png`});
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at} Flight group: the page scrolls ${scroll}px sideways`);
+          problems.push(...[...await craftLabelProblems(page, root),
+            ...unhyphenatedSplits(await measureWordBreaks(page, 'dt', '.aegis-craft-grid')).map(shownSplit)]
+            .map((problem) => `${at} Flight group: ${problem}`));
+        }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser, sfMonoWidth});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.5.97, from the #671 brief re-listen lane): on Roles at 844x390 and 390x844 the pinned
 // airspace banner floated over the page. Scrolled, the fleet panel at the top of Roles (and the
 // header behind it) showed in the strip above the banner and beside it, so its text ran past the
@@ -5714,11 +6078,12 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
         ? structuredClone(fixture.plot) : send(callable, payload);
       const {reconcileSession, initialClientSessionState} = await import('/src/lib/sessionReconciliation.ts');
       let state = initialClientSessionState(fixture.header);
-      let context = {sessionId: fixture.header.id, playerUid: fixture.me.uid, gmInstanceId: undefined, me: fixture.me,
-        gmInstance: null, connection: 'connecting', sessionSnapshotFreshness: 'unknown'};
+      let context = {sessionId: fixture.header.id, playerUid: fixture.me.uid, gmInstanceId: fixture.gmInstance?.id, me: fixture.me,
+        gmInstance: fixture.gmInstance ?? null, connection: 'connecting', sessionSnapshotFreshness: 'unknown'};
+      // A facilitator fixture (`gmInstance`) has no player discovery projection.
       for (const event of [{type: 'header-snapshot', session: fixture.header}, {type: 'session-freshness', fresh: true},
         {type: 'player', player: fixture.me}, {type: 'player-freshness', fresh: true},
-        {type: 'player-discovery', projection: fixture.discovery}]) {
+        ...(fixture.discovery ? [{type: 'player-discovery', projection: fixture.discovery}] : [])]) {
         const {next, signals} = reconcileSession(state, event, context);
         state = next;
         context = {...context, ...(signals.connection ? {connection: signals.connection} : {}),
@@ -5746,7 +6111,9 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
         const store = useSessionStore.getState();
         if (store.session !== reconciled) {
           store.setIdentity(reconciled, fixture.me);
-          useSessionStore.setState({mode: 'console', gmInstance: null, gmAccessAuthenticatedAt: null});
+          useSessionStore.setState(fixture.gmInstance
+            ? {mode: 'gm', gmInstance: fixture.gmInstance, gmAccessAuthenticatedAt: Date.now()}
+            : {mode: 'console', gmInstance: null, gmAccessAuthenticatedAt: null});
         }
         if (store.connection !== 'live') store.setConnection('live');
         if (store.sessionSnapshotFreshness !== 'server') store.setSessionSnapshotFreshness('server');
@@ -5754,6 +6121,9 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
         if (fixture.attack) deliverAttack();
       };
       apply();
+      // A facilitator's dialog closes the moment the connection drops, and the blocked network
+      // drops it, so a facilitator fixture holds the live, server-fresh connection it describes.
+      if (fixture.gmInstance) useSessionStore.setState({setConnection: () => {}, setSessionSnapshotFreshness: () => {}});
       window.__largeTextKeeper = setInterval(apply, 200);
     }, scene.fixture);
     await page.evaluate((route) => { window.location.hash = route; }, scene.route);
@@ -5842,6 +6212,260 @@ for (const engineName of ['chromium', 'webkit']) {
             await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
             await page.screenshot({path: `${EVIDENCE}/dradis-attack-readout-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
             problems.push(...(await attackReadoutProblems(page)).map((problem) => `${at}: ${problem}`));
+          }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99, from the tooling lane's emulator probe of the facilitator's Fleet DRADIS dialog):
+// on a 320 px phone with 200% text the DRADIS label, the galactic coordinates, the orientation
+// compass and the airspace clock lay over the globe, the docked craft named under AEGIS ran past
+// the plot's right edge, and the ICEBREAKER perspective button was cut off at the dialog's edge
+// ("ICEBREAKE"). Checked in the real app shell, with the eight-player fleet, its docked craft and
+// fighter wings served to the facilitator's DRADIS through the command transport and a held
+// airspace clock. On 320 and 390 px phones at 200% text: no readout or instrument lies over the
+// globe; every return's name, the centre ship's and its docked craft included, lies inside the
+// plot in whole words, clear of every readout and instrument; each perspective control is whole,
+// at least 44px square, inside the screen and reached by the keyboard on screen; nothing scrolls
+// sideways; and Close DRADIS is on screen and closes the dialog from the keyboard. On a wide desktop and a short landscape phone, at default
+// and 200% text, the names, the controls, Close DRADIS and the sideways scroll keep that standard,
+// and the globe keeps at least three quarters of the plot's short side. No name is hidden or set
+// smaller than at the default text size to make it fit.
+// Round 2: in short landscape at 200% text the orientation compass covered Close DRADIS, the DRADIS
+// label and the galactic coordinates, and the airspace clock lay over the globe. There too no
+// readout lies over the globe; at every size no readout or instrument covers another or Close
+// DRADIS, and nothing is drawn over Close DRADIS. And the console behind the dialog no longer shows
+// through it: a white layer slipped under the dialog's backdrop changes none of the dialog's pixels.
+const GM_DRADIS_STAMP = '2026-12-05T12:00:00.000Z';
+const GM_DRADIS_SHIPS = ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
+const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-console .ship-console__name', fixture: {
+  header: {id: 'console-text', name: 'Console text review', joinCode: '6172', phase: 'active', ownerUid: UID,
+    createdAt: GM_DRADIS_STAMP, updatedAt: GM_DRADIS_STAMP, currentTurn: 2, chartId: 'A', fleetPartitionRevision: 1,
+    gmNavigationRevision: 2,
+    activeRoleIds: ['admiral', 'wing-commander', 'icebreaker-miner', 'shepherd-scientist', 'quellon-explorer',
+      'refinery-124-pdf-colonel', 'joint-engineering-quellon-refinery', 'joint-engineering-shepherd-icebreaker'],
+    activeVesselIds: GM_DRADIS_SHIPS,
+    // A facilitator's emergency hold: the longest airspace clock, and one that does not tick.
+    turnPhase: {turn: 2, teamPhaseEndsAt: '2026-12-05T12:05:00.000Z', openAirspaceEndsAt: '2026-12-05T12:20:00.000Z',
+      airspace: {state: 'restricted', tickerActive: false, pressAccess: false},
+      timerPause: {window: 'restricted', remainingMs: 295_000, pausedAt: '2026-12-05T12:00:05.000Z'}}},
+  me: {uid: UID, sessionId: 'console-text', displayName: 'Text facilitator', role: 'gm', joinedAt: GM_DRADIS_STAMP, connected: true},
+  gmInstance: {id: 'bridge', sessionId: 'console-text', uid: UID, claimedAt: GM_DRADIS_STAMP},
+  plot: {groupId: 'fleet-1', sampledAt: GM_DRADIS_STAMP, navigationRevision: 2, fleetPartitionRevision: 1,
+    ships: GM_DRADIS_SHIPS.map((shipId) => ({shipId, fleetGroupId: 'fleet-1', coordinate: '0000'})),
+    dockedShuttles: [['snn-press-shuttle', 'aegis'], ['starlight', 'aegis'], ['highwall', 'icebreaker'],
+      ['endeavour', 'shepherd'], ['hummingbird', 'quellon'], ['chepu', 'refinery-124']]
+      .map(([shuttleId, hostShipId]) => ({shuttleId, fleetGroupId: 'fleet-1', hostShipId})),
+    dockedFighterWings: [['fighter-wing-alpha', 'aegis'], ['fighter-wing-bravo', 'aegis'], ['pdf-escort-fighter-wing', 'refinery-124']]
+      .map(([wingId, hostShipId]) => ({wingId, fleetGroupId: 'fleet-1', hostShipId})),
+    transits: []},
+}};
+const GM_DRADIS_READOUTS = '.dradis-label, .ship-plot__galactic-coordinate, .turn-phase-timer, .ship-plot__close, .gm-dradis__ships button';
+const GM_DRADIS_NAMES = '.contact-plot__tag, .contact-plot__origin';
+
+async function openGmFleetDradis(page) {
+  await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).first().click();
+  await page.getByRole('dialog', {name: 'Fleet DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
+  // Every ship and the docked craft under AEGIS are on the plot before anything is measured.
+  await page.waitForFunction(() => document.querySelectorAll('.gm-dradis-modal .contact-plot__contact').length === 4
+    && document.querySelectorAll('.gm-dradis-modal .contact-plot__origin .contact-plot__docked-craft').length === 4
+    && document.querySelector('.gm-dradis-modal .turn-phase-timer'), null, {timeout: 20_000});
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+function gmFleetDradisLayoutProblems(page, phone, offGlobe) {
+  return page.evaluate(({phone, offGlobe}) => {
+    const problems = [];
+    const modal = document.querySelector('.gm-dradis-modal');
+    if (!modal) return ['the Fleet DRADIS dialog is not open'];
+    const plot = modal.querySelector('.ship-plot');
+    const field = modal.querySelector('.contact-plot');
+    const rig = modal.querySelector('.contact-plot__rig');
+    const span = (box) => `${Math.round(box.left)}-${Math.round(box.right)} x ${Math.round(box.top)}-${Math.round(box.bottom)}`;
+    const textLines = (element) => {
+      const lines = [];
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.data.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        lines.push(...[...range.getClientRects()].filter((rect) => rect.width > 0.5 && rect.height > 0.5)
+          .map((rect) => ({rect, text: node.data.trim()})));
+      }
+      return lines;
+    };
+    const globe = rig.getBoundingClientRect();
+    const plotBox = plot.getBoundingClientRect();
+    const fieldBox = field.getBoundingClientRect();
+    const short = Math.min(plotBox.width, plotBox.height);
+    // The globe is the circle the rig's square holds.
+    const cx = (globe.left + globe.right) / 2;
+    const cy = (globe.top + globe.bottom) / 2;
+    const radius = Math.min(globe.width, globe.height) / 2;
+    const overGlobe = (rect) => {
+      const x = Math.max(rect.left, Math.min(cx, rect.right));
+      const y = Math.max(rect.top, Math.min(cy, rect.bottom));
+      return Math.hypot(x - cx, y - cy) < radius - 1;
+    };
+    if (offGlobe) {
+      // Text readouts by their lines; the framed instruments and Close DRADIS by their frames.
+      for (const [name, selector, framed] of [['the DRADIS label', '.dradis-label', false],
+        ['the galactic coordinates', '.ship-plot__galactic-coordinate', false], ['the airspace clock', '.turn-phase-timer', true],
+        ['the orientation compass', '.ship-plot__compass', true], ['Close DRADIS', '.ship-plot__close', true]]) {
+        const element = plot.querySelector(selector);
+        if (!element) { problems.push(`${name} is not shown`); continue; }
+        const over = framed ? [element.getBoundingClientRect()].filter(overGlobe)
+          : textLines(element).filter(({rect}) => overGlobe(rect)).map(({rect}) => rect);
+        if (over.length > 0) problems.push(`${name} lies over the globe (${over.map(span).join(', ')} over ${span(globe)})`);
+      }
+    }
+    if (!phone && Math.min(globe.width, globe.height) < 0.75 * short) {
+      problems.push(`the globe is ${Math.round(Math.min(globe.width, globe.height))}px, under three quarters of the plot's ${Math.round(short)}px short side`);
+    }
+    // Every return's name lies inside the plot, and on the screen.
+    const inside = {left: Math.max(fieldBox.left, plotBox.left, 0), right: Math.min(fieldBox.right, plotBox.right, innerWidth),
+      top: Math.max(fieldBox.top, plotBox.top), bottom: Math.min(fieldBox.bottom, plotBox.bottom)};
+    // ... shown, and never smaller than at the least default text size: a return's 0.45rem name, the centre
+    // ship's 0.56rem name and the docked craft under each at 0.86em of it, at a 16px root.
+    for (const [selector, least] of [['.contact-plot__tag', 7.2], ['.contact-plot__tag .contact-plot__docked-craft', 6.19],
+      ['.contact-plot__origin', 8.96], ['.contact-plot__origin > .contact-plot__docked-craft', 7.7]]) {
+      for (const name of modal.querySelectorAll(selector)) {
+        const style = getComputedStyle(name);
+        const text = name.textContent.trim();
+        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) < 0.5 || name.getClientRects().length === 0) {
+          problems.push(`"${text}" is not shown`);
+        }
+        if (parseFloat(style.fontSize) < least - 0.05) problems.push(`"${text}" is set at ${style.fontSize}, under its ${least}px default-text size`);
+      }
+    }
+    // ... and no readout or instrument covers any of it.
+    const instruments = [['the DRADIS label', '.dradis-label'], ['the galactic coordinates', '.ship-plot__galactic-coordinate'],
+      ['the airspace clock', '.turn-phase-timer'], ['the orientation compass', '.ship-plot__compass'], ['Close DRADIS', '.ship-plot__close']]
+      .flatMap(([label, selector]) => [...plot.querySelectorAll(selector)].map((element) => [label, element.getBoundingClientRect()]));
+    // No readout or instrument covers another, or Close DRADIS.
+    const overlaps = (one, two) => one.left < two.right - 0.5 && two.left < one.right - 0.5 && one.top < two.bottom - 0.5 && two.top < one.bottom - 0.5;
+    instruments.forEach(([label, box], index) => {
+      for (const [other, otherBox] of instruments.slice(index + 1)) {
+        if (overlaps(box, otherBox)) problems.push(`${label} (${span(box)}) and ${other} (${span(otherBox)}) overlap`);
+      }
+    });
+    for (const name of modal.querySelectorAll('.contact-plot__tag, .contact-plot__origin')) {
+      for (const {rect, text} of textLines(name)) {
+        if (rect.left < inside.left - 0.5 || rect.right > inside.right + 0.5 || rect.top < inside.top - 0.5 || rect.bottom > inside.bottom + 0.5) {
+          problems.push(`"${text}" (${span(rect)}) runs outside the plot (${span(inside)})`);
+        }
+        for (const [label, box] of instruments) {
+          if (overlaps(rect, box)) {
+            problems.push(`"${text}" (${span(rect)}) lies under ${label} (${span(box)})`);
+          }
+        }
+      }
+    }
+    // Each perspective control is whole, a 44px touch target and inside the screen and the dialog.
+    const dialog = modal.getBoundingClientRect();
+    for (const button of modal.querySelectorAll('.gm-dradis__ships button')) {
+      const box = button.getBoundingClientRect();
+      const name = button.textContent.trim();
+      if (box.width < 44 || box.height < 44) problems.push(`${name} is ${Math.round(box.width)}x${Math.round(box.height)}px, under 44px`);
+      if (box.left < Math.max(0, dialog.left) - 0.5 || box.right > Math.min(innerWidth, dialog.right) + 0.5) {
+        problems.push(`${name} spans ${Math.round(box.left)}-${Math.round(box.right)}px, past the screen or the dialog`);
+      }
+      if (button.scrollWidth > button.clientWidth + 1) problems.push(`${name} shows ${button.clientWidth}px of ${button.scrollWidth}px`);
+    }
+    const close = plot.querySelector('.ship-plot__close');
+    const closeBox = close?.getBoundingClientRect();
+    if (!closeBox || closeBox.left < -0.5 || closeBox.right > innerWidth + 0.5 || closeBox.top < -0.5 || closeBox.width < 44 || closeBox.height < 44) {
+      problems.push(`Close DRADIS is not a whole 44px control on the screen (${closeBox ? span(closeBox) : 'missing'})`);
+    } else {
+      // Nothing is drawn over Close DRADIS: its centre and each corner, 3px in, hit the control.
+      const {left, right, top, bottom} = closeBox;
+      for (const [x, y] of [[(left + right) / 2, (top + bottom) / 2], [left + 3, top + 3], [right - 3, top + 3], [left + 3, bottom - 3], [right - 3, bottom - 3]]) {
+        const hit = document.elementFromPoint(x, y);
+        if (y < innerHeight && !close.contains(hit)) {
+          problems.push(`Close DRADIS is covered at ${Math.round(x)},${Math.round(y)} by ${hit ? `${hit.tagName.toLowerCase()}.${String(hit.className).split(' ')[0]}` : 'nothing'}`);
+        }
+      }
+    }
+    if (document.documentElement.scrollWidth > innerWidth) problems.push(`the page scrolls ${document.documentElement.scrollWidth - innerWidth}px sideways`);
+    if (modal.scrollWidth > modal.clientWidth + 1) problems.push(`the dialog hides ${modal.scrollWidth - modal.clientWidth}px sideways`);
+    return problems;
+  }, {phone, offGlobe});
+}
+
+// The console behind the dialog does not show through it: a white layer put between the console and
+// the dialog's backdrop changes almost none of the screen's pixels (a 97% backdrop lifts every
+// uncovered pixel by about 8 levels; a little room is left for a contact fading between the shots).
+async function gmFleetDradisBleedProblems(page) {
+  const shot = async () => decodePng(await page.screenshot());
+  const before = await shot();
+  await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.id = 'gm-dradis-bleed-probe';
+    probe.style.cssText = 'position: fixed; inset: 0; z-index: 78; background: #fff; pointer-events: none';
+    document.body.append(probe);
+  });
+  const after = await shot();
+  await page.evaluate(() => document.getElementById('gm-dradis-bleed-probe')?.remove());
+  const changed = before.filter((pixel, index) => pixel.some((value, channel) => Math.abs(value - after[index][channel]) >= 4)).length;
+  return changed > 0.01 * before.length
+    ? [`the console shows through the dialog: a white layer behind its backdrop changes ${(100 * changed / before.length).toFixed(1)}% of the screen's pixels`]
+    : [];
+}
+
+// The keyboard reaches every perspective control on screen, then Close DRADIS, which closes the dialog.
+async function gmFleetDradisKeyboardProblems(page, engineName) {
+  const problems = [];
+  const wanted = new Set(['AEGIS', 'Icebreaker', 'Shepherd', 'Quellon', 'Refinery 124'].map((ship) => `View DRADIS from ${ship}`));
+  const reached = new Set();
+  let closeReached = false;
+  for (let press = 0; press < 30 && !closeReached; press += 1) {
+    await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    const focused = await page.evaluate(() => {
+      const element = document.activeElement;
+      const box = element?.getBoundingClientRect();
+      return element ? {label: element.getAttribute('aria-label') ?? element.textContent.trim(),
+        inDialog: Boolean(element.closest('.gm-dradis-modal')),
+        onScreen: box.left >= -0.5 && box.right <= innerWidth + 0.5 && box.top >= -0.5 && box.bottom <= innerHeight + 0.5} : null;
+    });
+    if (!focused?.inDialog) { problems.push(`Tab left the dialog for "${focused?.label}"`); break; }
+    if (wanted.has(focused.label)) {
+      reached.add(focused.label);
+      if (!focused.onScreen) problems.push(`"${focused.label}" has keyboard focus off the screen`);
+    }
+    if (focused.label === 'Close DRADIS' && reached.size === wanted.size) closeReached = true;
+  }
+  for (const label of wanted) if (!reached.has(label)) problems.push(`the keyboard never reaches "${label}"`);
+  if (!closeReached) { problems.push('the keyboard never reaches Close DRADIS after the perspectives'); return problems; }
+  await page.keyboard.press('Enter');
+  try {
+    await page.getByRole('dialog', {name: 'Fleet DRADIS'}).waitFor({state: 'detached', timeout: 5_000});
+  } catch { problems.push('Close DRADIS from the keyboard leaves the dialog open'); }
+  return problems;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS dialog keeps its readouts off the globe, its names inside the plot and every perspective control whole and reachable on 320 and 390 px phones at 200% text, keeps its readouts apart and off the globe in short landscape at 200% text, and hides the console behind it (#617)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        for (const [viewport, rootFontSize, phone] of [[NARROW_PHONE, '32px', true], [PHONE, '32px', true],
+          [DESKTOP, '16px', false], [DESKTOP, '32px', false], [SHORT_LANDSCAPE, '16px', false], [SHORT_LANDSCAPE, '32px', false]]) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+            await openGmFleetDradis(page);
+            await page.screenshot({path: `${EVIDENCE}/gm-fleet-dradis-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            // On phones, and in short landscape at 200% text, no readout lies over the globe.
+            const offGlobe = phone || (viewport === SHORT_LANDSCAPE && rootFontSize === '32px');
+            const layout = await gmFleetDradisLayoutProblems(page, phone, offGlobe);
+            const splits = unhyphenatedSplits([
+              ...await measureWordBreaks(page, GM_DRADIS_READOUTS, '.gm-dradis-modal'),
+              ...(phone ? await measureWordBreaks(page, GM_DRADIS_NAMES, '.gm-dradis-modal') : []),
+            ]).map(shownSplit);
+            const bleed = await gmFleetDradisBleedProblems(page);
+            const keyboard = await gmFleetDradisKeyboardProblems(page, engineName);
+            problems.push(...[...layout, ...splits, ...bleed, ...keyboard].map((problem) => `${at}: ${problem}`));
           }, {rootFontSize, engine: engineName === 'chromium' ? browser : webkitBrowser});
         }
       });
@@ -6495,6 +7119,7 @@ for (const engineName of ['chromium', 'webkit']) {
           await withConsolePage(view.scene, viewport, async (page) => {
             await applyLiveState(page, view.scene.live);
             if (view.scene.name === '645-gm-starmap-parts') assert.ok(await page.evaluate(STARMAP_PART_NOTES));
+            problems.push(...(await missingSceneContent(page, view.scene)).map((problem) => `${at}: ${problem}`));
             const region = page.locator(view.region).first();
             await region.waitFor({state: 'visible', timeout: 15_000});
             for (const [selector, expected] of view.expect) {
@@ -6683,9 +7308,6 @@ const RAW3_SCENES = [
   {name: '645-r3-loyalty', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: 'main',
     live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
     region: '.private-loyalty-panel', lines: '.private-loyalty-panel p',
-    // The Intelligence Bureau section already runs 15px past a 320 px phone at 200% text on the
-    // base build (its eyebrow and heading); that layout is a #617 follow-up, not this copy check.
-    layout: false,
     expect: async (page) => {
       const status = page.locator('.private-loyalty-panel', {hasText: 'No other connected players'});
       await status.first().waitFor({state: 'visible', timeout: 10_000}).catch(() => {});
@@ -6881,6 +7503,289 @@ for (const engineName of ['chromium', 'webkit']) {
           }, {rootFontSize, engine: engineFor(engineName)});
         }
       }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99): at 200% text on a 320 px phone the private loyalty card ran past the screen. An
+// Intelligence Agent's card on the AEGIS role list scrolled the page 15px in Chromium, from its
+// Intelligence Bureau section (#645 round 3 follow-up), and a Wolf agent's card on /brief scrolled
+// WebKit 3px, from its Wolf action box (#645 Wolf Cult lane follow-up 2). The 0.5.98 typography review
+// (S2) found the Wolf Cult card does the same and "Send intelligence" splits, at 390 px in WebKit too.
+// On 320 and 390 px phones with 200% text, each card stays on the phone, the page never scrolls
+// sideways, and the card keeps whole words.
+const LOYALTY_CARD_SCENES = [
+  {name: 'intelligence-agent-roles', target: {name: 'loyalty-intelligence-agent', route: '/ships/aegis/roles',
+    state: liveSession('admiral'), ready: 'main'}, live: {privateLoyalty: {kind: 'intelligence-agent', suspicion: 0}},
+  section: 'Investigate a player'},
+  {name: 'wolf-agent-brief', target: BRIEF_PLAYER, brief: true,
+    live: {...BRIEF_PLAYER.live, privateLoyalty: {kind: 'wolf-agent', suspicion: 0}}, section: 'Deploy homing beacon'},
+  // The 0.5.98 typography review (S2): the Wolf Cult card's own Wolf action box does the same.
+  {name: 'wolf-cult-roles', target: {name: 'loyalty-wolf-cult', route: '/ships/aegis/roles', state: liveSession('admiral'),
+    ready: 'main'}, live: {privateLoyalty: {kind: 'wolf-cult', suspicion: 15}, store: [['wolfCultIntelligence',
+    'setWolfCultIntelligence', {sessionId: 'console-text', recipientUid: UID, revision: 1, fortressCoordinate: '4454',
+      suppliesCoordinate: '1964', agentUid: 'p-engineer', agentDisplayName: 'Bea Okafor', agentRoleId: 'shepherd-engineer',
+      codeWord: 'NIGHTFALL', label: 'WOLF INTEL'}]]}, section: 'Deploy homing beacon'},
+];
+
+async function loyaltyCardProblems(page) {
+  const {scroll, reaching} = await measurePageScroll(page);
+  const past = await page.locator('.private-loyalty-panel').first().evaluate((panel) =>
+    [panel, ...panel.querySelectorAll('*')].filter((element) => { const box = element.getBoundingClientRect();
+      return box.width > 0 && box.right > innerWidth + 0.5; })
+      .map((element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''} `
+        + `"${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}" ends at ${Math.round(element.getBoundingClientRect().right)}px`));
+  return [...(scroll > 0 ? [`the page scrolls ${scroll}px sideways: ${reaching.slice(0, 8).join('; ')}`] : []),
+    ...past.map((element) => `the card passes the right edge: ${element}`),
+    ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.private-loyalty-panel')).map(shownSplit)];
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320 and 390 px phones with 200% text, the Intelligence Agent's, Wolf agent's and Wolf Cult's private cards stay on the phone and keep whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const scene of LOYALTY_CARD_SCENES) for (const viewport of [NARROW_PHONE, PHONE]) {
+        const at = `${scene.name} ${viewport.width}px root 32px`;
+        await withConsolePage(scene.target, viewport, async (page) => {
+          if (scene.brief) await openBrief(page, {live: scene.live});
+          else await applyLiveState(page, scene.live);
+          const dialog = page.getByRole('dialog', {name: 'Private result'});
+          if (await dialog.isVisible()) {
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state: 'hidden', timeout: 5_000});
+          }
+          const section = page.locator('.private-loyalty-panel__wolf-action', {hasText: scene.section}).first();
+          try { await section.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the card's "${scene.section}" section is not shown`); return;
+          }
+          await page.locator('.private-loyalty-panel').first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/loyalty-card-${scene.name}-${engineName}-${viewport.width}-root32.png`, fullPage: true});
+          problems.push(...(await loyaltyCardProblems(page)).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99, #645 risk review N7): the Wolf Cult leader's intelligence card fixed its heading at
+// 18px and its code word at 16px, so with 200% text they read smaller than the card's other lines
+// (27.2px). With 200% text, on a 320 px phone and a desktop, the heading and the code word are at
+// least the size of the card's other lines and the heading keeps whole words; at default text they
+// keep 18px and 16px.
+const WOLF_CULT_CARD = {name: 'wolf-cult-card', route: '/ships/aegis/roles', state: liveSession('admiral'), ready: 'main',
+  live: {privateLoyalty: {kind: 'wolf-cult', suspicion: 15}, store: [['wolfCultIntelligence', 'setWolfCultIntelligence', {
+    sessionId: 'console-text', recipientUid: UID, revision: 1, fortressCoordinate: '4454', suppliesCoordinate: '1964',
+    agentUid: 'p-engineer', agentDisplayName: 'Bea Okafor', agentRoleId: 'shepherd-engineer', codeWord: 'NIGHTFALL',
+    label: 'WOLF INTEL'}]]}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Wolf Cult card's heading and code word grow with 200% text to the card's line size and keep 18px and 16px at default text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [DESKTOP, '32px'], [NARROW_PHONE, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(WOLF_CULT_CARD, viewport, async (page) => {
+          await applyLiveState(page, WOLF_CULT_CARD.live);
+          const dialog = page.getByRole('dialog', {name: 'Private result'});
+          if (await dialog.isVisible()) {
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state: 'hidden', timeout: 5_000});
+          }
+          const card = page.locator('.role-brief__rules--wolf-cult-intelligence').first();
+          try { await card.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the Wolf Cult card is not shown`); return;
+          }
+          await card.scrollIntoViewIfNeeded();
+          await card.screenshot({path: `${EVIDENCE}/wolf-cult-card-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const sizes = await card.evaluate((element) => {
+            const size = (node) => Number.parseFloat(getComputedStyle(node).fontSize);
+            const code = [...element.querySelectorAll(':scope > p')].find((line) => line.textContent.startsWith('Code word //'));
+            return {heading: size(element.querySelector('h3')), line: size(element.querySelector('.role-brief__wolf-cult-agent')),
+              code: code ? size(code) : null};
+          });
+          if (sizes.code === null) { problems.push(`${at}: the card has no code word line`); return; }
+          if (rootFontSize === '32px') {
+            if (sizes.heading + 0.05 < sizes.line) problems.push(`${at}: the heading is ${sizes.heading}px, under the card's ${sizes.line}px lines`);
+            if (sizes.code + 0.05 < sizes.line) problems.push(`${at}: the code word is ${sizes.code}px, under the card's ${sizes.line}px lines`);
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'h3', '.role-brief__rules--wolf-cult-intelligence'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          } else {
+            if (Math.abs(sizes.heading - 18) > 0.05) problems.push(`${at}: the heading is ${sizes.heading}px at default text, not 18px`);
+            if (Math.abs(sizes.code - 16) > 0.05) problems.push(`${at}: the code word is ${sizes.code}px at default text, not 16px`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99, #645 Wolf Cult lane follow-up 8): the facilitator's Wolf Cult form kept its status
+// line and its "Cult leader //" line at the roster-note size, 0.66rem (10.56px at default text),
+// under delivered facts and labels at 0.875rem. At default text and with 200% text, on a 320 px phone
+// and a desktop, both lines read at least at the delivered facts' size, stay inside the form and keep
+// whole words, and the form stays on the screen.
+const GM_WOLF_CULT_FORM = gmState('gm-wolf-cult-form', ['.gm-wolf-cult-intelligence'], {live: {store: [
+  ['gmLoyaltyCensus', 'setGmLoyaltyCensus', {revision: 7, entries: [{uid: 'p-admiral', kind: 'wolf-cult', suspicion: 15},
+    {uid: 'p-engineer', kind: 'wolf-agent', suspicion: 0}]}],
+  ['gmWolfCultIntelligence', 'setGmWolfCultIntelligence', {sessionId: 'console-text', recipientUid: 'p-admiral', revision: 4,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964', agentUid: 'p-engineer', codeWord: 'NIGHTFALL', label: 'WOLF INTEL'}],
+]}});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Wolf Cult form status and Cult leader lines read at the delivered facts' size at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [DESKTOP, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(GM_WOLF_CULT_FORM, viewport, async (page) => {
+          await applyLiveState(page, GM_WOLF_CULT_FORM.live);
+          const form = page.locator('.gm-wolf-cult-intelligence__form').first();
+          try {
+            await form.locator('.gm-wolf-cult-intelligence__delivered').waitFor({state: 'visible', timeout: 15_000});
+          } catch { problems.push(`${at}: the Wolf Cult form and its delivered facts are not shown`); return; }
+          await form.scrollIntoViewIfNeeded();
+          await form.screenshot({path: `${EVIDENCE}/gm-wolf-cult-form-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const facts = await form.evaluate((element) => {
+            const size = (node) => Number.parseFloat(getComputedStyle(node).fontSize);
+            const box = element.getBoundingClientRect();
+            const lines = [...element.querySelectorAll(':scope > p')].map((line) => {
+              const own = line.getBoundingClientRect();
+              return {text: line.textContent.trim().slice(0, 40), size: size(line),
+                inside: own.left >= box.left - 1 && own.right <= box.right + 1 && line.scrollWidth <= line.clientWidth + 1};
+            });
+            return {delivered: size(element.querySelector('.gm-wolf-cult-intelligence__delivered p')), lines};
+          });
+          if (!facts.lines.some((line) => line.text.startsWith('Cult leader //')) ||
+              !facts.lines.some((line) => line.text.startsWith('Current delivery //'))) {
+            problems.push(`${at}: the form shows ${JSON.stringify(facts.lines.map((line) => line.text))}, not the Cult leader and status lines`);
+          }
+          for (const line of facts.lines) {
+            if (line.size + 0.05 < facts.delivered) problems.push(`${at}: "${line.text}" is ${line.size}px, under the delivered facts' ${facts.delivered}px`);
+            if (!line.inside) problems.push(`${at}: "${line.text}" reaches past the form`);
+          }
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.gm-wolf-cult-intelligence__form > p', '.gm-wolf-cult-intelligence'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+          const edges = await form.evaluate((element) => { const box = element.getBoundingClientRect();
+            return {left: box.left, right: box.right}; });
+          if (edges.left < -0.5 || edges.right > viewport.width + 0.5) {
+            problems.push(`${at}: the form spans ${Math.round(edges.left)}-${Math.round(edges.right)}px on a ${viewport.width}px screen`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99, 0.5.98 typography review S1): the Wolf Cult card's "Other Wolf agent" line kept the
+// card's 0.85rem lines, so at 320 px with 200% text only about 12 characters fit a line and any
+// longer word in the agent's name split mid-word. With a 14- and a 17-letter name, the line keeps
+// whole words on 320 and 390 px phones with 200% text, and at default text it keeps 13.6px.
+const WOLF_CULT_LONG_NAME = {...WOLF_CULT_CARD, name: 'wolf-cult-long-name', live: {...WOLF_CULT_CARD.live,
+  store: [['wolfCultIntelligence', 'setWolfCultIntelligence', {...WOLF_CULT_CARD.live.store[0][2],
+    agentDisplayName: 'Christopherson Featherstonehaugh'}]]}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Wolf Cult card's Other Wolf agent line keeps a 17-letter surname whole on 320 and 390 px phones with 200% text and keeps 13.6px at default text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px'], [NARROW_PHONE, '16px']]) {
+        const at = `${viewport.width}px root ${rootFontSize}`;
+        await withConsolePage(WOLF_CULT_LONG_NAME, viewport, async (page) => {
+          await applyLiveState(page, WOLF_CULT_LONG_NAME.live);
+          const dialog = page.getByRole('dialog', {name: 'Private result'});
+          if (await dialog.isVisible()) {
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state: 'hidden', timeout: 5_000});
+          }
+          const line = page.locator('.role-brief__wolf-cult-agent').first();
+          try { await line.waitFor({state: 'visible', timeout: 15_000}); } catch {
+            problems.push(`${at}: the Other Wolf agent line is not shown`); return;
+          }
+          await line.scrollIntoViewIfNeeded();
+          await page.locator('.role-brief__rules--wolf-cult-intelligence').first().screenshot({
+            path: `${EVIDENCE}/wolf-cult-long-name-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          const text = (await line.textContent()).trim();
+          if (text !== 'Other Wolf agent // Christopherson Featherstonehaugh (Shepherd Engineer)') {
+            problems.push(`${at}: the line reads "${text}"`);
+          }
+          if (rootFontSize === '32px') {
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.role-brief__wolf-cult-agent',
+              '.role-brief__rules--wolf-cult-intelligence')).map((split) => `${at}: ${shownSplit(split)}`));
+          } else {
+            const size = await line.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+            if (Math.abs(size - 13.6) > 0.05) problems.push(`${at}: the line is ${size}px at default text, not 13.6px`);
+          }
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.5.99 round 6): WebKit lays out a native select at its own height and replaces the author
+// min-height, so a select styled with min-height: 44px stood 20-23 px tall in Safari, under the
+// touch floor (the facilitator's small-ship Host ship select, 20 px at default text). Every visible
+// single-line select on the console pages, facilitator scenes and harness panels this gate reaches
+// is at least 44 px tall, in Chromium and WebKit, on a 320 px phone at default and 200% text, at
+// 1440x900 and in 844x390 landscape. Each named target must show at least one select.
+const SELECT_SWEEP_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '16px']];
+// Round 7 adds the president workspace (office and Dione console) and, from prepared views, the Dione's
+// Maliades range choices and the facilitator's failed-jump adjudication, whose own lower min-height
+// (2.6rem, 2.25rem) stood under the floor; those two also show their whole chosen text.
+const selectSweepTargets = () => [...PAGES.filter((target) => target.ready.includes('select')), SMALL_SHIP_GM, GM_ELECTION,
+  GM_WOLF_PREPARATION, GM_CONSOLE, GM_AWAY, ...PRESIDENT_PAGES];
+const SELECT_SWEEP_HARNESS = [['battle-sheet', '#aegis-cnc-title'],
+  ['boa-support', (page) => page.getByRole('combobox', {name: 'Boa target', exact: true})],
+  ['maliades-range', (page) => page.getByRole('combobox', {name: 'Maliades Medium attack target', exact: true}),
+    {chosen: '.dione-maliades-range'}],
+  ['jump-failure', (page) => page.getByRole('button', {name: 'Check failed jumps', exact: true}), {chosen: '.jump-failure-panel',
+    prepare: async (page) => {
+      await page.getByRole('button', {name: 'Check failed jumps', exact: true}).click();
+      await page.getByRole('combobox', {name: 'Failed-jump consequence for ICEBREAKER', exact: true}).waitFor({state: 'visible', timeout: 10_000});
+    }}]];
+
+const shortSelects = (page) => page.evaluate(() => {
+  const found = [];
+  for (const select of document.querySelectorAll('select')) {
+    if (select.multiple || select.size > 1) continue;
+    const box = select.getBoundingClientRect();
+    if (box.width <= 2 || select.getClientRects().length === 0 || getComputedStyle(select).visibility !== 'visible') continue;
+    const name = select.getAttribute('aria-label') || select.labels?.[0]?.textContent.trim().slice(0, 40) || select.id || select.name;
+    found.push({name, height: Math.round(box.height * 10) / 10});
+  }
+  return found;
+});
+
+for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
+  engineTest(engineName, `in ${engineName}, every visible select the gate reaches is at least 44 px tall on a 320 px phone at default and 200% text, at 1440x900 and in 844x390 landscape (#617)`,
+    async () => {
+      const problems = [];
+      const seen = new Map();
+      const record = (label, at, selects) => {
+        seen.set(label, (seen.get(label) ?? 0) + selects.length);
+        problems.push(...selects.filter(({height}) => height < 44 - 0.5)
+          .map(({name, height}) => `${label} ${at}: select "${name}" is ${height}px tall, under 44px`));
+      };
+      for (const target of selectSweepTargets()) {
+        for (const [viewport, rootFontSize] of SELECT_SWEEP_CASES) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withConsolePage(target, viewport, async (page) => {
+            if (target.live) await applyLiveState(page, target.live);
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            record(target.name, at, await shortSelects(page));
+          }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      }
+      for (const [scene, ready, {chosen, prepare} = {}] of SELECT_SWEEP_HARNESS) {
+        for (const [viewport, rootFontSize] of SELECT_SWEEP_CASES) {
+          const at = `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+          await withHarnessPanel(scene, viewport, ready, async (page) => {
+            if (prepare) await prepare(page);
+            record(scene, at, await shortSelects(page));
+            if (chosen) problems.push(...(await measureChosenText(page, chosen)).map((problem) => `${scene} ${at}: ${problem}`));
+          }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
+        }
+      }
+      for (const [label, count] of seen) if (count === 0) problems.push(`${label}: no visible select was shown to measure`);
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }

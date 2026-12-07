@@ -6,7 +6,7 @@ import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 
-vi.mock('@/lib/firestore', () => ({ subscribeConnectedPlayers: () => vi.fn() }));
+vi.mock('@/lib/firestore', () => ({ subscribeConnectedPlayers: () => vi.fn(), subscribeSessionPlayers: () => vi.fn() }));
 
 let transport: InMemoryCommandTransport;
 

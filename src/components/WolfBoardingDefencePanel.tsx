@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { commitWolfBoardingDefenceChoice, getWolfBoardingDefenceChoice } from '@/lib/sessionService';
 import type {
@@ -9,6 +9,7 @@ import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/l
 import './WolfBoardingDefencePanel.css';
 import { clockTime } from '@/lib/clockTime';
 import { DeadlineTimeLeft } from './DeadlineTimeLeft';
+import { vesselName } from '@/lib/personName';
 
 function shipLabel(shipId: string): string {
   return shipId.replaceAll('-', ' ').toUpperCase();
@@ -24,17 +25,22 @@ export function WolfBoardingDefencePanelView({
   view: WolfBoardingDefenceChoiceReadResult;
   /** #617: the member projection's server time, a floor for this device's clock. */
   serverTime?: string | undefined;
-  onChoose: (securityTeams: number) => void;
+  /** #596: the craft teams are passed only when craft are docked here. */
+  onChoose: (securityTeams: number, craftSecurityTeams?: Readonly<Record<string, number>>) => void;
   busy?: boolean;
   message?: string;
 }>) {
   const [selectedTeams, setSelectedTeams] = useState('');
+  const [selectedCraftTeams, setSelectedCraftTeams] = useState<Readonly<Record<string, string>>>({});
+  const reasonId = useId();
   const draftKey = view.type === 'wolf-boarding-defence-choice-view'
     ? JSON.stringify([view.sessionId, view.turn, view.revision, view.targetShipId, view.boardingParties,
-      view.availableSecurityTeams, view.choiceStatus, view.chosenSecurityTeams ?? null])
+      view.availableSecurityTeams, view.choiceStatus, view.chosenSecurityTeams ?? null,
+      view.dockedCraftSecurityTeams ?? null, view.craftSecurityTeamsUnavailable ?? null])
     : JSON.stringify([view.sessionId, 'unavailable', view.reason]);
   useEffect(() => {
     setSelectedTeams('');
+    setSelectedCraftTeams({});
   }, [draftKey]);
 
   if (view.type === 'wolf-boarding-defence-choice-unavailable') {
@@ -55,6 +61,19 @@ export function WolfBoardingDefencePanelView({
   }
 
   const committed = view.choiceStatus === 'committed';
+  // #596 (596-A4..A6): craft docked here add their teams; each team stays with the holder it came from.
+  const docked = view.dockedCraftSecurityTeams ?? [];
+  const shipName = vesselName(view.targetShipId);
+  const craftTotal = docked.reduce((total, craft) => total + craft.securityTeams, 0);
+  const craftAboard = docked.map((craft) => `${craft.securityTeams} aboard the ${vesselName(craft.shuttleId)}, docked here`);
+  const ready = selectedTeams !== '' && docked.every((craft) => (selectedCraftTeams[craft.shuttleId] ?? '') !== '');
+  const reason = busy ? 'Committing this ship’s defence choice.'
+    : ready ? undefined
+      : docked.length > 0 ? 'Choose a number of teams from each holder to commit the defence.'
+        : 'Choose a number of teams to commit the defence.';
+  const teamOptions = (count: number) => Array.from({ length: count + 1 }, (_, teams) => (
+    <option key={teams} value={teams}>{teams} {teams === 1 ? 'team' : 'teams'}</option>
+  ));
   return <section className="wolf-boarding-defence cic-frame" aria-label={`${shipLabel(view.targetShipId)} boarding defence`}>
     <header className="wolf-boarding-defence__header">
       <div>
@@ -63,9 +82,18 @@ export function WolfBoardingDefencePanelView({
       </div>
       <span className="wolf-boarding-defence__status">{committed ? 'Choice committed' : 'Crew choice required'}</span>
     </header>
-    <p className="wolf-boarding-defence__detail">
-      {view.boardingParties} surviving boarding parties. {view.availableSecurityTeams} Security Teams are currently available.
-    </p>
+    {docked.length > 0 ? (
+      <p className="wolf-boarding-defence__detail">
+        {view.boardingParties} surviving boarding parties. {view.availableSecurityTeams + craftTotal} Security Teams can
+        defend this ship: {[`${view.availableSecurityTeams} aboard the ${shipName}`, ...craftAboard]
+          .map((part, index, parts) => index === 0 ? part : `${index === parts.length - 1 ? ' and' : ','} ${part}`)
+          .join('')}.
+      </p>
+    ) : (
+      <p className="wolf-boarding-defence__detail">
+        {view.boardingParties} surviving boarding parties. {view.availableSecurityTeams} Security Teams are currently available.
+      </p>
+    )}
     <p className="wolf-boarding-defence__deadline">
       Attack deadline <time dateTime={view.deadlineAt}>{clockTime(view.deadlineAt)}</time>
       <DeadlineTimeLeft deadlineAt={view.deadlineAt} serverTime={serverTime} />
@@ -79,19 +107,55 @@ export function WolfBoardingDefencePanelView({
         <p className="wolf-boarding-defence__notice" role="status">
           A member of this ship’s current crew must choose explicitly. A disconnect leaves the choice pending; no timeout choice is applied.
         </p>
+        {docked.length > 0 && (
+          <p className="wolf-boarding-defence__notice">
+            The crew chooses how many teams defend from each holder; none has to defend. Each team defends for its
+            own holder: survivors return to it, and a team lost is lost from it. A craft’s teams count only while it is
+            docked here.
+          </p>
+        )}
+        {docked.length > 0 && (
+          // #596 (596-A8): the Militia Leader's front line reaches only the ship's own teams and committed craft teams.
+          <p className="wolf-boarding-defence__notice">
+            Teams kept aboard a docked craft stay out of the fight. Losses at the Rosal Militia Leader’s front line fall
+            on the {shipName}’s own teams first, then on the craft teams committed.
+          </p>
+        )}
+        {view.craftSecurityTeamsUnavailable && (
+          // #596 review N1: the crew reads why no docked craft teams are offered.
+          <p className="wolf-boarding-defence__notice">
+            The craft records cannot be read right now, so only the {shipName}’s own Security Teams are offered.
+          </p>
+        )}
         <label className="wolf-boarding-defence__choice">
-          Security Teams committed
+          {docked.length > 0
+            ? `Security Teams committed from the ${shipName} (${view.availableSecurityTeams} aboard)`
+            : 'Security Teams committed'}
           <select value={selectedTeams} disabled={busy} onChange={(event) => setSelectedTeams(event.target.value)}>
             <option value="">Choose a number of teams</option>
-            {Array.from({ length: view.availableSecurityTeams + 1 }, (_, count) => (
-              <option key={count} value={count}>{count} {count === 1 ? 'team' : 'teams'}</option>
-            ))}
+            {teamOptions(view.availableSecurityTeams)}
           </select>
         </label>
-        <button type="button" className="cic-action-button" disabled={busy || selectedTeams === ''}
-          onClick={() => onChoose(Number(selectedTeams))}>
+        {docked.map((craft) => (
+          <label key={craft.shuttleId} className="wolf-boarding-defence__choice">
+            {`Security Teams committed from the ${vesselName(craft.shuttleId)}, docked here (${craft.securityTeams} aboard)`}
+            <select value={selectedCraftTeams[craft.shuttleId] ?? ''} disabled={busy}
+              onChange={(event) => setSelectedCraftTeams((current) =>
+                ({ ...current, [craft.shuttleId]: event.target.value }))}>
+              <option value="">Choose a number of teams</option>
+              {teamOptions(craft.securityTeams)}
+            </select>
+          </label>
+        ))}
+        <button type="button" className="cic-action-button" disabled={busy || !ready}
+          aria-describedby={reason ? reasonId : undefined}
+          onClick={() => docked.length > 0
+            ? onChoose(Number(selectedTeams), Object.fromEntries(docked.map((craft) =>
+              [craft.shuttleId, Number(selectedCraftTeams[craft.shuttleId])])))
+            : onChoose(Number(selectedTeams))}>
           Commit defence
         </button>
+        {reason && <p id={reasonId} className="wolf-boarding-defence__notice">{reason}</p>}
       </>
     )}
     {message && <p className="wolf-boarding-defence__message" role="status">{message}</p>}
@@ -140,9 +204,9 @@ export default function WolfBoardingDefencePanel({
   const displayMessage = error ?? message;
   return <WolfBoardingDefencePanelView view={view} busy={busy} serverTime={memberView.serverTime}
     {...(displayMessage ? { message: displayMessage } : {})}
-    onChoose={(securityTeams) => runMutation(
+    onChoose={(securityTeams, craftSecurityTeams) => runMutation(
       () => commitWolfBoardingDefenceChoice(
-        view.turn, view.revision, view.targetShipId, securityTeams,
+        view.turn, view.revision, view.targetShipId, securityTeams, craftSecurityTeams ?? {},
       ),
       'Boarding defence committed. The server will finish the attack after all required choices are recorded.',
     )} />;

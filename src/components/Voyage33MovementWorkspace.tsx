@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSessionServerClock } from '@/lib/useServerClock';
 import { SHIPS } from '@/data/ships';
 import { STAR_CHART_SYSTEMS } from '@/data/starChartTopology';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -21,6 +22,7 @@ import {
   jumpVoyage33Movement,
 } from '@/lib/voyage33MovementService';
 import { phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 import Voyage33MovementPanel, {
   type Voyage33JumpLength,
   type Voyage33MovementConnection,
@@ -115,19 +117,25 @@ export default function Voyage33MovementWorkspace() {
   const [uncertainAction, setUncertainAction] = useState<UncertainAction | null>(null);
   const [projectionGuard, setProjectionGuard] = useState<ProjectionGuard | null>(null);
   const [lastDockedHost, setLastDockedHost] = useState<{ sessionId: string; shipId: string } | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  // The same server-time floor as the attack deadline (617-A1); the server still ends each window.
+  const serverNow = useSessionServerClock();
+  const [now, setNow] = useState(serverNow);
   const [online, setOnline] = useState(() =>
     typeof window !== 'undefined' && window.navigator.onLine,
   );
 
   useEffect(() => {
-    const tick = () => setNow(Date.now());
-    const updateOnline = () => setOnline(window.navigator.onLine);
+    const tick = () => setNow(serverNow());
+    tick();
     const timer = window.setInterval(tick, 1_000);
+    return () => window.clearInterval(timer);
+  }, [serverNow]);
+
+  useEffect(() => {
+    const updateOnline = () => setOnline(window.navigator.onLine);
     window.addEventListener('online', updateOnline);
     window.addEventListener('offline', updateOnline);
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('online', updateOnline);
       window.removeEventListener('offline', updateOnline);
     };
@@ -481,6 +489,7 @@ export default function Voyage33MovementWorkspace() {
               outcome={outcome}
               onDock={(hostShipId) => { void handleDock(hostShipId); }}
               onJump={(destination) => { void handleJump(destination); }}
+              fleetPause={fleetPauseNotice(session)}
             />
           )}
           {uncertainAction && (

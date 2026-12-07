@@ -17,6 +17,9 @@ import {
 } from '@/lib/sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
+import { sessionServerNow } from '@/lib/useServerClock';
+import { liftedCoordinationOpen } from '@/lib/phaseWindow';
+import { fleetPauseNotice } from '@/lib/fleetPause';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -77,13 +80,12 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
   const visibleSystemIds = [...repairOptions, ...staleSelectedIds];
   const selectionIsCurrent = systemIds.length >= 1 && systemIds.every(id => repairOptions.includes(id));
   const materials = docking ? session.shipResources?.[docking.shipId]?.materials ?? 0 : 0;
-  const repairDeadline = session.turnPhase?.openAirspaceEndsAt
-    ? Date.parse(session.turnPhase.openAirspaceEndsAt) : Number.NaN;
   const turnPhase = session.turnPhase;
-  const repairWindowOpen = session.phase === 'active' && currentCycle >= 1 &&
+  // #679 round 10: a pursuit emergency pause closes it too, as the server refuses then; its line is the reason.
+  const fleetPause = fleetPauseNotice(session);
+  const repairWindowOpen = session.phase === 'active' && currentCycle >= 1 && fleetPause === undefined &&
     turnPhase !== undefined && turnPhase.turn === currentCycle &&
-    turnPhase.airspace.state === 'lifted' && turnPhase.timerPause === undefined &&
-    Number.isFinite(repairDeadline) && Date.now() < repairDeadline;
+    liftedCoordinationOpen(turnPhase, sessionServerNow());
   const authorityBinding: ChacauRepairAuthorityBinding = {
     sessionId: session.id,
     uid: me.uid,
@@ -304,7 +306,7 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
       ? <p>Docked host // {findShip(docking.shipId)?.name ?? docking.shipId} // materials // {materials} // repair slots remaining // {repairSlotsRemaining}</p>
       : <p>Dock Chacau before repairing consoles.</p>}
     {!isHolder && <p>The current Refinery 124 Engineer holding Chacau controls repairs.</p>}
-    {!repairWindowOpen && <p>Chacau repairs open during Coordination Phase.</p>}
+    {!repairWindowOpen && <p>{fleetPause ?? 'Chacau repairs open during Coordination Phase.'}</p>}
     {hostsUsedThisCycle === 1 && !hostAlreadyUsed && !fuelled &&
       <p>Fuel Chacau before repairing a second ship this cycle.</p>}
     {hostsUsedThisCycle >= 2 && !hostAlreadyUsed &&

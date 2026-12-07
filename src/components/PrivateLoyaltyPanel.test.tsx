@@ -494,6 +494,24 @@ it.each([
   expect(document.body).not.toHaveTextContent('agent-uid-7');
 });
 
+// Review 645 (0.5.99) N5: one printed role name carries the card's own "//" separator ("Capybara Captain // base
+// small ship"); a re-role now puts it on the card unprompted, so the card line uses the separator once.
+it('names a role whose printed name holds the separator with the separator once on the Cult card', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-cult', suspicion: 15 });
+  useSessionStore.getState().setWolfCultIntelligence({
+    sessionId: 's1', recipientUid: 'u2', revision: 1,
+    fortressCoordinate: '4454', suppliesCoordinate: '1964',
+    agentUid: 'agent-uid-7', agentDisplayName: 'Bea', agentRoleId: 'capybara-small-captain',
+    codeWord: 'NIGHTFALL', label: 'WOLF INTEL',
+  });
+
+  render(<PrivateLoyaltyPanel />);
+
+  const card = screen.getByRole('region', { name: /wolf cult intelligence/i });
+  expect(within(card).getByText('Other Wolf agent // Bea (Capybara Captain, base small ship)', { exact: true }))
+    .toBeInTheDocument();
+});
+
 it('renders no panel before the entitled secret hydrates', () => {
   render(<PrivateLoyaltyPanel />);
   expect(screen.queryByRole('region', { name: /private loyalty card/i })).not.toBeInTheDocument();
@@ -601,4 +619,12 @@ it('never shows a partner uid on a non-Friend card', () => {
   render(<PrivateLoyaltyPanel />);
   expect(screen.queryByText(/Xy7fPartnerUid/)).not.toBeInTheDocument();
   expect(screen.getByText('Partner assignment // another crew member')).toBeInTheDocument();
+});
+
+// #645 round 3: the Friend card's partner line already uses " // ", so the printed role reads with a comma.
+it('names a Friend partner who is the base small-ship Capybara Captain without repeating the separator', () => {
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'friend', suspicion: 0, partnerRoleId: 'capybara-small-captain' });
+  render(<PrivateLoyaltyPanel />);
+  expect(screen.getByRole('region', { name: /private loyalty card/i }))
+    .toHaveTextContent('Friend trust // partner role // Capybara Captain, base small ship');
 });

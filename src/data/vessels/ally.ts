@@ -23,9 +23,9 @@ export default defineShuttle({
     {
       name: 'Repair',
       phase: 'Coordination',
-      effect: 'Repair up to 2 consoles on one ship for 4 materials each, or damage a console with a ship player’s permission to gain 3 materials.',
+      effect: 'On one ship, repair up to 2 consoles at 4 materials each, or, with a ship player’s permission, damage consoles instead to gain 3 materials each.',
       // P385 owns permissioned dismantling; P384 exposes only the released repair action.
-      surfaceEffect: 'Repair up to 2 consoles on one ship for 4 materials each.',
+      surfaceEffect: 'On one ship, repair up to 2 consoles at 4 materials each.',
     },
     {
       name: 'Fuelled repair',
@@ -35,7 +35,7 @@ export default defineShuttle({
     {
       name: 'Boarding defence',
       phase: 'Wolf attack',
-      effect: 'The docked ship may use its security teams to help repel boarders.',
+      effect: 'The host ship can add this craft’s security teams to its boarding defence.',
     },
   ],
 });
