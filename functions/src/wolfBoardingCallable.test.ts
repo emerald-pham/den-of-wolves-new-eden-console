@@ -3049,8 +3049,8 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       cause: 'boarding-stored-record',
       message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
       remedy: expect.stringContaining('Settle boarding'),
-      settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20,
-        craftIds: expect.arrayContaining(['pallas', 'philia']) }] });
+      // Round 2 (review MF1): only the craft whose teams the defence committed; the Pallas committed none.
+      settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20, craftIds: ['philia'] }] });
   });
 
   it('offers no table settlement for a ship record the facilitator resource controls set, and refuses one', async () => {
@@ -3247,6 +3247,79 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       .rejects.toMatchObject({ code: 'failed-precondition' });
 
     expect([...testState.documents]).toEqual(before);
+  });
+
+  // #596 round 2 (review MF1): a settlement changes only the craft whose teams the defence committed or, when the
+  // committed split cannot be read, a docked craft whose printed cargo carries Security Teams. A Security Teams entry
+  // on any other craft would leave the fleet's Security Team authority unreadable for the rest of the game.
+  const locations = () => getBoardingSecurityTeamLocations.run(
+    request({ sessionId: 's1', instanceId: 'gm-instance' }, 'gm-1'));
+  /** With the Wing Commander seated, the Starlight, which carries no cargo, is docked at the AEGIS too. */
+  function starlightAtAegisFixture() {
+    dockedCraftFixture();
+    const withWing = [...roles, 'wing-commander'];
+    const start = initialShuttleDockingsForRoles(withWing);
+    patch(sessionPath, {
+      activeRoleIds: withWing,
+      shuttleDockings: start.map((docking) => docking.shuttleId === 'philia'
+        ? { ...docking, shipId: 'aegis', dockedAt: '2026-10-03T11:00:01.000Z' } : docking),
+      shuttleVisitLog: [...initialShuttleVisitsForDockings(start),
+        { id: 'philia-departed-dione', shuttleId: 'philia', shipId: 'dione', action: 'departed', occurredAt: '2026-10-03T11:00:00.000Z' },
+        { id: 'philia-docked-aegis', shuttleId: 'philia', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T11:00:01.000Z' }],
+    });
+    put(manifestPath, { vesselMode: 'none', startingCraft: craftStartingManifestForSetup(withWing, 'none', start) });
+  }
+  /** The crew commits 2 AEGIS and 1 Philia teams with the Starlight docked; the Philia record then cannot be read. */
+  async function starlightHeld(): Promise<Fields> {
+    starlightAtAegisFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    unreadableTeams('philia');
+    await lifecycle();
+    return fields(attackPath);
+  }
+
+  it('offers a settlement of only the craft the defence committed, never a docked craft that carries no Security Teams', async () => {
+    const held = await starlightHeld();
+
+    expect(held.resolutionBlocker).toMatchObject({ cause: 'boarding-stored-record',
+      settlementTargets: [{ targetShipId: 'aegis', craftIds: ['philia'] }] });
+  });
+
+  it('refuses a settlement naming a docked craft the defence did not commit or that carries no Security Teams, and changes nothing', async () => {
+    await starlightHeld();
+    const before = snapshotDocs();
+
+    for (const craftSecurityTeams of [{ philia: 2, starlight: 0 }, { philia: 2, pallas: 0 }]) {
+      await expect(settle(settlementPayload([{ ...aegisResult, craftSecurityTeams }])))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+    }
+
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('leaves the facilitator\'s Security Team locations readable after a settlement', async () => {
+    starlightAtAegisFixture();
+    await expect(locations()).resolves.toMatchObject({ ships: expect.any(Array) });
+    await starlightHeld();
+
+    await settle(settlementPayload([aegisResult]));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    await expect(locations()).resolves.toMatchObject({ ships: expect.any(Array) });
+  });
+
+  it('offers, when the committed split cannot be read, only the docked craft whose printed cargo carries Security Teams', async () => {
+    starlightAtAegisFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    const choices = fields(attackPath).boardingDefenceChoices as Record<string, Fields>;
+    patch(attackPath, { boardingDefenceChoices: { aegis: { ...choices.aegis, craftAvailableBefore: { philia: 'three' } } } });
+
+    await lifecycle();
+
+    expect(fields(attackPath).resolutionBlocker).toMatchObject({ cause: 'boarding-stored-record',
+      settlementTargets: [{ targetShipId: 'aegis', craftIds: ['pallas', 'philia'] }] });
   });
 
   // #596 (risk review S4b): the craft's holder is told when the host crew commits its teams to a boarding defence,
