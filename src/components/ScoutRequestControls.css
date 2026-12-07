@@ -25,12 +25,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Ticket 617: operational rules beside a control read at least 0.875rem (docs/AESTHETICS.md). */
 .scout-request__description,
 .scout-request__phase,
 .scout-request__notice,
 .scout-request__help {
   margin: 0;
-  font: 0.86rem/1.5 var(--cic-mono);
+  font: 0.875rem/1.5 var(--cic-mono);
   overflow-wrap: anywhere;
 }
 

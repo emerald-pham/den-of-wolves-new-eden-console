@@ -48,12 +48,13 @@ async function main() {
       const now = Date.now();
       await context.addInitScript(({ state, timestamp }) => {
         localStorage.setItem('dow-new-eden-session', state);
-        localStorage.setItem('dow-new-eden-session-waiver', String(timestamp));
+        localStorage.setItem('dow-new-eden-session-waiver', JSON.stringify({ acknowledgedAt: timestamp, termsVersion: 'code-of-conduct-v1' }));
         localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({ acknowledgedAt: timestamp, choice: 'full' }));
       }, { state: persistedState(now), timestamp: now });
       const page = await context.newPage();
       await page.goto(`${appUrl}/#/roles`, { waitUntil: 'domcontentloaded' });
-      await page.getByRole('heading', { name: 'Connect this device' }).waitFor({ state: 'visible', timeout: 12_000 });
+      // #530: #/roles sends a player to their device's station catalog (75d7471ae removed the old heading).
+      await page.getByRole('heading', { name: 'Stations and consoles' }).waitFor({ state: 'visible', timeout: 12_000 });
       await page.evaluate(async () => {
         const { useSessionStore } = await import('/src/store/useSessionStore.ts');
         useSessionStore.getState().setRoleBrief({

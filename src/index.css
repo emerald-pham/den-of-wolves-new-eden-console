@@ -4020,9 +4020,10 @@ body {
   min-width: min(100%, 12rem);
 }
 
+/* Ticket 617: each digit stepper keeps a 44px touch target at every text size. */
 .jump-drive__digit {
   display: grid;
-  grid-template-rows: 2.25rem 1.6rem 2.25rem;
+  grid-template-rows: max(44px, 2.25rem) 1.6rem max(44px, 2.25rem);
   min-width: 0;
   border: 1px solid var(--cic-rule);
   background: color-mix(in srgb, var(--cic-panel) 84%, transparent);
@@ -4031,7 +4032,7 @@ body {
 
 .jump-drive__digit button {
   min-width: 44px;
-  min-height: 36px;
+  min-height: 44px;
   border: 0;
   background: transparent;
   color: var(--ship-accent-text, var(--ship-accent));
@@ -4239,8 +4240,30 @@ body {
 .jump-failure-panel__failure span,
 .jump-failure-panel__destination span { color: var(--cic-muted); font-size: 0.62rem; }
 .jump-failure-panel__destination { flex: 0 1 10rem; }
-/* Ticket 617: only the buttons keep this min-height; the selects take the shared 44px select rule. */
-.jump-failure-panel button { min-height: 2.25rem; }
+/* Ticket 617: the panel fits the column it is given. Its one track never grows past the column for
+   a long option or line, every row and field may shrink to it, and a field keeps its 10rem only
+   while the row has the room. A select fills its field and wraps its chosen text at spaces, and
+   every button keeps a 44px target and wraps its words. */
+.jump-failure-panel { grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
+.jump-failure-panel__header,
+.jump-failure-panel__item { flex-wrap: wrap; min-width: 0; }
+.jump-failure-panel__header > *,
+.jump-failure-panel__item > * { min-width: 0; max-width: 100%; }
+.jump-failure-panel__failure,
+.jump-failure-panel__destination { min-width: min(10rem, 100%); grid-template-columns: minmax(0, 1fr); }
+.jump-failure-panel__header h2,
+.jump-failure-panel__eyebrow,
+.jump-failure-panel__rule,
+.jump-failure-panel__failure { overflow-wrap: break-word; }
+.jump-failure-panel select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.jump-failure-panel button { min-height: 44px; white-space: normal; overflow-wrap: break-word; }
 .jump-failure-panel button,
 .jump-failure-panel select {
   padding: 0.45rem 0.65rem;
@@ -4255,8 +4278,14 @@ body {
 .jump-failure-panel button:focus-visible,
 .jump-failure-panel select:focus-visible { outline: 2px solid var(--cic-cyan-hot); outline-offset: 2px; }
 @media (max-width: 620px) {
+  /* Ticket 617: on a phone the fields' insets stop at their default-text size, so DESTINATION
+     fits a select's line at 200% text. */
+  .jump-failure-panel button,
+  .jump-failure-panel select { padding: min(0.45rem, 7.2px) min(0.65rem, 10.4px); }
   .jump-failure-panel__header,
   .jump-failure-panel__item { align-items: stretch; flex-direction: column; }
+  /* Stacked, a field's 13rem or 10rem basis would become its height, so each takes its content's. */
+  .jump-failure-panel__item > * { flex-basis: auto; }
   .jump-failure-panel__header > button,
   .jump-failure-panel__item > button,
   .jump-failure-panel__destination { width: 100%; }
@@ -5652,6 +5681,29 @@ body {
   position: static;
 }
 
+/* Ticket 617: in the compact DRADIS the airspace clock shares the bottom edge with ZOOM, so it
+   stops a gap short of the button and its words wrap there instead of running under it. ZOOM is
+   its four letters at 0.56rem (0.72em advance with spacing), its 0.7rem insets and border, never
+   under 44px. */
+.ship-plot[data-expanded='false'] > .turn-phase-timer {
+  --timer-room: calc(100% - 0.45rem - 0.7rem - max(44px, 3.01rem + 2px) - 0.35rem);
+  min-width: min(5.5rem, var(--timer-room));
+  max-width: var(--timer-room);
+}
+/* Under 10rem across (a phone's corner plot, whatever the text size) the clock's longest word,
+   FACILITATOR, would not fit beside ZOOM. There ZOOM keeps only its 44px target and narrower
+   insets, and the clock drops its letter spacing and part of its inset, so every word stays whole
+   beside the button. */
+@container ship-plot (width < 10rem) {
+  .ship-plot[data-expanded='false'] .ship-plot__compact-controls { right: 0.45rem; }
+  .ship-plot[data-expanded='false'] .ship-plot__toggle { padding-inline: 0.45rem; }
+  .ship-plot[data-expanded='false'] > .turn-phase-timer {
+    --timer-room: calc(100% - 0.45rem - 0.45rem - max(44px, 2.51rem + 2px) - 0.25rem);
+    padding-inline: 0.3rem;
+    letter-spacing: 0;
+  }
+}
+
 .ship-plot__galactic-coordinate {
   color: var(--cic-cyan);
   font: 0.64rem/1 var(--cic-mono);
@@ -5859,6 +5911,8 @@ body {
     transform: scale(0.78);
     transform-origin: top left;
   }
+  /* Ticket 617: the scaled housing still gives its cover and trigger a 44px target. */
+  .confetti-dispenser .confetti-dispenser__housing { height: max(3.25rem, calc(44px / 0.78)); }
 
 
   .gm-dradis[data-expanded='true'] { grid-template-columns: 1fr; }
@@ -6631,11 +6685,13 @@ body {
 
 .console-workspace__section > .aegis-system-grid { padding-right: 0; padding-bottom: 0; padding-left: 0; }
 
+/* Ticket 617: the harvest panel follows the text size. Its text was a fixed 14px and its actions
+   16px, so they stayed that size at 200% text while the console around them doubled. */
 .hummingbird-harvest {
   display: grid;
   gap: 0.75rem;
   color: var(--cic-ink);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.5;
 }
 .hummingbird-harvest h3 { margin: 0; }
@@ -6645,13 +6701,29 @@ body {
 .hummingbird-harvest__dice { display: flex; flex-wrap: wrap; gap: 0.65rem; }
 .hummingbird-harvest .cic-action-button {
   min-height: 44px;
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.25;
   letter-spacing: 0.04em;
   text-transform: none;
   white-space: normal;
 }
 .hummingbird-harvest__error { color: var(--cic-danger); }
+/* Ticket 617: the Hummingbird and Condor consoles on a 320px phone at 200% text. Their shuttle
+   control, scouting request and harvest text, the closed-window notices among it, stops at 6vw,
+   where a 13-character word with its stop (Coordination.) still fits in the widest monospace face;
+   their action words (DEPARTURE, SURVIVORS, RECHARGE) stop there too, with default-size padding,
+   and the scouting request's insets stop at their default-text size. Each 6vw is above the rem
+   size at 320px, so default text is unchanged and never falls under its own size. */
+@media (max-width: 42rem) {
+  .shuttle-control p,
+  .shuttle-control .cic-action-button,
+  .hummingbird-harvest .cic-action-button { font-size: min(1rem, 6vw); }
+  .scout-request :is(.scout-request__description, .scout-request__phase, .scout-request__notice),
+  .hummingbird-harvest { font-size: min(0.875rem, 6vw); }
+  .shuttle-control .cic-action-button { padding-inline: min(1rem, 16px); }
+  .scout-request { padding: min(0.8rem, 12.8px); }
+  .scout-request__notice { padding: min(0.65rem, 10.4px) min(0.75rem, 12px); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .hummingbird-harvest *,
@@ -7123,6 +7195,14 @@ body {
 }
 @container console-workspace (width < 40rem) {
   .maintenance-systems { grid-template-columns: minmax(0, 1fr); }
+}
+/* Ticket 617: a craft card's live value keeps its 0.875rem and never splits a word. Under 12rem,
+   which on a phone only enlarged text reaches (a 320px phone's workspace is about 15.8rem at
+   default text), the craft grid and card insets drop to 8px, so CONSTRUCTION, the longest value
+   word, fits a 320px phone's card at 200% text in the widest monospace face. */
+@container console-workspace (width < 12rem) {
+  .console-workspace .aegis-craft-grid { padding-inline: 8px; }
+  .console-workspace .aegis-craft { padding-inline: 8px; }
 }
 
 /* Enlarged text on phones: nested console gutters and coordinate digits stop
@@ -7732,6 +7812,8 @@ body {
    whole; in short landscape the plot's column scrolls beside the controls. The desktop layout keeps
    its overlay. */
 .gm-dradis-modal__plot { container: gm-dradis-plot / inline-size; }
+/* Where the plot column scrolls it takes a Tab stop (ticket 617), and shows where the keyboard is. */
+.gm-dradis-modal__plot:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
 @container gm-dradis-modal (width < 18rem) {
   /* The plot and the perspective controls keep their whole content and the dialog scrolls, rather
      than squeezing the controls into a scroller of their own. */
