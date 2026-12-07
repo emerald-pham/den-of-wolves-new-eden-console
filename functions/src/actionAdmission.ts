@@ -277,6 +277,16 @@ export const ACTION_ADMISSION = {
     callSite: 'Session phase must be active. Writes nothing itself; after its transaction it runs the Wolf ' +
       'attack lifecycle, which advances the attack or leaves the same hold, recorded once (#624).',
   },
+  settleWolfBoarding: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: { exception: 'Requires a declared attack held at boarding, at its current revision, on a stored ' +
+      'record no facilitator control corrects (#596, 596-A9).' },
+    revision: 'required',
+    revisionFields: ['expectedRevision'],
+    callSite: 'Session phase must be active. Sets each boarded ship\'s and docked craft\'s Security Teams to the ' +
+      'table result and stores the settlement in one transaction; after it the Wolf attack lifecycle resolves ' +
+      'the attack from that result, drawing no boarding dice (#596, 596-A9).',
+  },
   advanceWolfAttackToLongRange: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step (reasoned recovery ' +

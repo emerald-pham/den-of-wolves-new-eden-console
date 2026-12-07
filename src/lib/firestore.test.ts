@@ -468,6 +468,27 @@ it('hydrates only canonical per-shuttle evacuation accounting', () => {
   });
 });
 
+// #596 (risk review S4b): a craft's holder reads that its teams went to a boarding defence, and what came back.
+it('hydrates only canonical craft boarding defence notices', () => {
+  const committed = { attackId: 'wolf-attack-1', turn: 3, shipId: 'aegis', committed: 2, status: 'committed',
+    updatedAt: '2026-10-03T12:00:00.000Z' };
+  const resolved = { ...committed, shipId: 'dione', status: 'resolved', lost: 1, returned: 1, securityTeamsAfter: 2 };
+  const settled = { ...committed, status: 'settled', securityTeamsAfter: null };
+  const session = sessionFrom('s1', {
+    ...sessionData(8),
+    shuttleBoardingDefence: {
+      philia: committed,
+      pallas: resolved,
+      chepu: settled,
+      starlight: { ...committed, status: 'lost' },
+      hummingbird: { ...committed, committed: -1 },
+      endeavour: { ...committed, forged: true },
+      unknown: committed,
+    },
+  });
+  expect(session.shuttleBoardingDefence).toEqual({ philia: committed, pallas: resolved, chepu: settled });
+});
+
 it('hydrates only canonical service-shuttle recharge accounting', () => {
   const session = sessionFrom('s1', {
     ...sessionData(8),
@@ -4571,6 +4592,121 @@ it('#611 delivers the server attack hold, its step and its remedy to the private
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({
     resolutionBlocker: { revision: 4, turn: 1, message: 'Held.' },
   }));
+});
+
+// #596 (596-A9): a boarding hold the facilitator may settle at the table names each boarded ship and its craft.
+it('delivers a settleable boarding hold with the ships and craft the settlement covers', () => {
+  const holders = [
+    { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 2, max: 4, allReturned: 4, bounded: true },
+    { kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true },
+  ];
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 9, preparationRevision: 1,
+    currentStep: 'boarding', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-hold', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+    resolutionBlocker: {
+      revision: 9, turn: 1, step: 'boarding', recordedAt: '2026-09-12T22:30:00.000Z',
+      message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+      remedy: 'Resolve this boarding at the table and enter its result with Settle boarding.',
+      cause: 'boarding-stored-record',
+      // Round 2 (review MF2, MF3): each offered holder carries its counts and bounds for the form.
+      settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20, craftIds: ['philia'], holders }],
+    },
+  };
+  const send = (value: unknown) => callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => value });
+
+  send(state);
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({
+    resolutionBlocker: {
+      revision: 9, turn: 1, step: 'boarding',
+      message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+      remedy: 'Resolve this boarding at the table and enter its result with Settle boarding.',
+      cause: 'boarding-stored-record',
+      settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20, craftIds: ['philia'], holders }],
+    },
+  }));
+
+  // A settlement offer that does not read offers none; the hold itself still shows.
+  send({ ...state, revision: 10, resolutionBlocker: { ...state.resolutionBlocker, revision: 10,
+    settlementTargets: [{ targetShipId: 'aegis', boardingParties: -1, craftIds: [] }] } });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({
+    resolutionBlocker: {
+      revision: 10, turn: 1, step: 'boarding',
+      message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+      remedy: 'Resolve this boarding at the table and enter its result with Settle boarding.',
+    },
+  }));
+});
+
+// #596 round 2 (review MF2, MF3, S2): an offer whose holders do not read offers no settlement, and the stored
+// settlement reaches the facilitator with each holder's Security Teams before and after.
+it('offers no settlement whose holders do not read, and delivers the stored settlement to the facilitator', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const ship = { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 2, max: 4, allReturned: 4, bounded: true };
+  const blocker = { revision: 9, turn: 1, step: 'boarding', recordedAt: '2026-09-12T22:30:00.000Z',
+    message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+    remedy: 'Resolve this boarding at the table and enter its result with Settle boarding.',
+    cause: 'boarding-stored-record' };
+  const settlement = { type: 'wolf-boarding-settlement', attackId: 'wolf-attack-hold', turn: 1, requestId: 'r1',
+    actorUid: 'gm-1', reason: 'Resolved at the battle table.', holdMessage: blocker.message, replacedHeldDraw: false,
+    settledAt: '2026-09-12T22:40:00.000Z', revision: 10, targets: [{ targetShipId: 'aegis', boardingParties: 20,
+      commanderLed: false, survivingBoardingParties: 2, boarderCasualties: 18, damage: 2, securityTeamsBefore: 2,
+      securityTeamsCommitted: 2, securityTeamsAllReturned: 4, securityTeamsMin: 2, securityTeamsMax: 4,
+      securityTeamsBounded: true, securityTeamsAfter: 3, militiaLeaderKilled: false, frontLineDice: 0,
+      craft: [{ shuttleId: 'philia', securityTeamsBefore: null, securityTeamsCommitted: 1, securityTeamsAllReturned: 3,
+        securityTeamsMin: 2, securityTeamsMax: 3, securityTeamsBounded: true, securityTeamsAfter: 2 }] }] };
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 9, preparationRevision: 1,
+    currentStep: 'boarding', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-hold', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const send = (value: unknown) => callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => value });
+
+  for (const holders of [[], [{ ...ship, min: 5 }], [{ ...ship, kind: 'wing' }], [ship, { ...ship, kind: 'craft', id: 'unknown' }]]) {
+    send({ ...state, resolutionBlocker: { ...blocker, settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20,
+      craftIds: [], holders }] } });
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ resolutionBlocker: expect.not.objectContaining({
+      settlementTargets: expect.anything() }) }));
+  }
+
+  send({ ...state, revision: 10, boardingSettlement: settlement });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ boardingSettlement: {
+    attackId: 'wolf-attack-hold', turn: 1, actorUid: 'gm-1', reason: 'Resolved at the battle table.',
+    settledAt: '2026-09-12T22:40:00.000Z', replacedHeldDraw: false,
+    targets: [{ targetShipId: 'aegis', boardingParties: 20, survivingBoardingParties: 2, damage: 2,
+      militiaLeaderKilled: false, holders: [
+        { kind: 'ship', id: 'aegis', committed: 2, before: 4, after: 3, bounded: true },
+        { kind: 'craft', id: 'philia', committed: 1, before: 3, after: 2, bounded: true }] }] } }));
+
+  // A stored settlement that does not read is left out; the attack still reads.
+  send({ ...state, revision: 11, boardingSettlement: { ...settlement, targets: [{ ...settlement.targets[0], securityTeamsAfter: 'three' }] } });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 11 }));
+  expect(onState.mock.lastCall?.[0]).not.toHaveProperty('boardingSettlement');
 });
 
 it('keeps a malformed boarding roster visible in the private GM decision summary (server review 15)', () => {

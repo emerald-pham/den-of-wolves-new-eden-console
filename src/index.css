@@ -2867,6 +2867,45 @@ body {
 }
 
 .gm-wolf-preparation__field input { padding: 0.45rem; }
+
+/* Ticket 596: the table settlement sits inside the Wolf attack hold. Its nested fieldsets keep the hold's column on a
+   narrow phone with large text: one slim frame for the form, and each ship marked by a top rule only. */
+.gm-wolf-boarding-settlement,
+.gm-wolf-boarding-settlement__ship {
+  min-width: 0;
+  margin: 0;
+  padding: 0.55rem 0.35rem;
+  border: 1px solid var(--cic-rule);
+}
+
+.gm-wolf-boarding-settlement__ship {
+  padding-inline: 0;
+  border-width: 1px 0 0;
+}
+
+/* Ticket 596 round 2: each holder's counts, its after field, its bounds and its change sit together under a dashed
+   top rule, which spends none of the hold's narrow column, so the facilitator reads the change beside the number
+   they enter. Its lines read as the hold's sentences do, whichever line they follow. */
+.gm-wolf-boarding-settlement__holder {
+  display: grid;
+  gap: 0.35rem;
+  margin-block: 0.45rem;
+  padding-block-start: 0.45rem;
+  border-block-start: 1px dashed var(--cic-rule);
+}
+
+.gm-event-alert--critical .gm-wolf-boarding-settlement__holder p {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.gm-wolf-boarding-settled ul {
+  margin: 0;
+  padding-inline-start: 1.1rem;
+}
 .gm-wolf-preparation__field select { padding: 0.45rem; }
 
 .gm-wolf-preparation__field input:focus-visible,
@@ -8766,7 +8805,8 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     padding-left: 0;
     list-style-position: inside;
   }
-  .gm-event-alert--critical p + p { font-size: min(0.875rem, 5vw); }
+  .gm-event-alert--critical p + p,
+  .gm-event-alert--critical .gm-wolf-boarding-settlement__holder p { font-size: min(0.875rem, 5vw); }
   .gm-console .gm-wolf-decisions { padding: min(0.8rem, 12.8px); font-size: min(0.875rem, 4.5vw); }
 }
 

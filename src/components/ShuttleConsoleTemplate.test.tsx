@@ -151,3 +151,35 @@ it('renders a presentation-only shuttle control snapshot without mounting live c
   expect(within(preview).getByText('Review view only. No shuttle action is sent.')).toBeVisible();
   expect(shuttleControlMocks.render).not.toHaveBeenCalled();
 });
+
+// #596 (risk review S4b): the craft's holder is told its Security Teams went to a boarding defence, and what came back.
+it.each([
+  ['committed', { committed: 2, status: 'committed' },
+    'Boarding defence // 2 Security Teams from this craft are defending the AEGIS against Wolf boarders.'],
+  ['resolved', { committed: 2, status: 'resolved', lost: 1, returned: 1, securityTeamsAfter: 2 },
+    'Boarding defence // 1 of the 2 Security Teams this craft sent to defend the AEGIS was lost; 1 came back. ' +
+    'This craft now carries 2 Security Teams.'],
+  ['settled', { committed: 1, status: 'settled', securityTeamsAfter: 1 },
+    'Boarding defence // The facilitator settled the boarding of the AEGIS at the table. This craft now carries ' +
+    '1 Security Team.'],
+  ['settled with no readable count', { committed: 0, status: 'settled', securityTeamsAfter: null },
+    'Boarding defence // The facilitator settled the boarding of the AEGIS at the table. Ask the facilitator how ' +
+    'many Security Teams this craft carries.'],
+] as const)('tells the craft\'s holder about a %s boarding defence', (_label, notice, copy) => {
+  const shuttle = SHUTTLECRAFT.find((craft) => craft.id === 'philia')!;
+  render(<MemoryRouter><ShuttleConsoleTemplate shuttle={shuttle} captainName="Engineer" canLeave={false}
+    docking={{ shuttleId: 'philia', shipId: 'aegis', dockedAt: 'SESSION START' }}
+    boardingNotice={{ attackId: 'wolf-attack-1', turn: 2, shipId: 'aegis', updatedAt: '2026-10-03T12:00:00.000Z',
+      ...notice }}
+  /></MemoryRouter>);
+
+  const workspace = screen.getByRole('region', { name: 'Engineer console' });
+  expect(within(workspace).getByRole('status', { name: 'Boarding defence' })).toHaveTextContent(copy);
+});
+
+it('shows no boarding defence notice when the craft has none', () => {
+  const shuttle = SHUTTLECRAFT.find((craft) => craft.id === 'philia')!;
+  render(<MemoryRouter><ShuttleConsoleTemplate shuttle={shuttle} captainName="Engineer" canLeave={false} /></MemoryRouter>);
+
+  expect(screen.queryByRole('status', { name: 'Boarding defence' })).toBeNull();
+});

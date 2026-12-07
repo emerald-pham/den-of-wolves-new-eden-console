@@ -415,6 +415,32 @@ describe('central Wolf combat math', () => {
     });
   });
 
+  // #596 (596-A9): a boarding the facilitator settled at the table from its result draws no dice.
+  it('resolves a facilitator-settled boarding from the table result, drawing no dice', () => {
+    const boarding = resolveWolfBoarding(
+      firstTurnRoster(),
+      [{ target: 'aegis', securityTeams: 0, commanderLed: true,
+        settled: { survivingBoardingParties: 3, militiaLeaderKilled: false } } as unknown as WolfBoardingDefence],
+      () => { throw new Error('A settled boarding draws no dice.'); },
+    );
+
+    expect(boarding[0]).toEqual({
+      target: 'aegis', baseBoardingParties: 20, commanderBonus: 2, boardingParties: 22,
+      securityTeams: 0, availableSecurityTeams: 0, rolls: [], frontLineDice: 0, militiaLeaderKilled: false,
+      rerolls: [], securityCasualties: 0, boarderCasualties: 19, survivingBoardingParties: 3, damage: 3,
+      settledByFacilitator: true,
+    });
+  });
+
+  it('refuses a settled boarding result with more surviving parties than boarded', () => {
+    expect(() => resolveWolfBoarding(
+      firstTurnRoster(),
+      [{ target: 'aegis', securityTeams: 0,
+        settled: { survivingBoardingParties: 21, militiaLeaderKilled: false } } as unknown as WolfBoardingDefence],
+      samples([]),
+    )).toThrow('A settled boarding cannot leave more boarding parties than boarded.');
+  });
+
   it('resolves Militia double-team dice and front-line risk as separate logged outcomes', () => {
     const boarding = resolveWolfBoarding(
       firstTurnRoster(),

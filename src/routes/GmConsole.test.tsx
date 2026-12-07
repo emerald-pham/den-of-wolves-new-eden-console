@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { WolfBoardingSettlementHolder } from '@/types/game';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -55,6 +56,7 @@ vi.mock('@/lib/sessionService', () => ({
   advanceWolfAttackToLongRange: vi.fn(),
   recheckWolfAttackHold: vi.fn(),
   releaseWolfRangeLock: vi.fn(),
+  settleWolfBoarding: vi.fn(),
   commitWolfBoardingSpecialChoice: vi.fn(),
   getWolfBoardingSpecialChoice: vi.fn(),
   getWolfAmnestyView: vi.fn(async () => ({ type: 'wolf-amnesty-view',
@@ -98,7 +100,7 @@ vi.mock('@/lib/vipHostService', () => ({
 
 const { kickGmInstance, kickPlayer, assignRole, releaseRole, setReplacementEligibility, assignReplacementRole, setCapybaraEnabled, setDioneEnabled, setPressEnabled, setDebriefMode, setGmControlsLocked,
   replayTurnStartAnnouncement, advanceTurn, startGame, extendAirspaceWindow, setWolfAttackWindow, getWolfAttackThreatWindowOptions, stageWolfAttackPreparation, declareWolfAttack, startWolfConsoleVisit, resolveWolfConsoleSabotage, setEmergencyTimerPaused, calculateArrestPosse,
-  advanceWolfAttackToLongRange, recheckWolfAttackHold, releaseWolfRangeLock,
+  advanceWolfAttackToLongRange, recheckWolfAttackHold, releaseWolfRangeLock, settleWolfBoarding,
   confirmSetup, setFacilitatorResponsibility, setFacilitatorCensusNote, deliverWolfCultIntelligence, authorUniversalArbourVision, authorFacilitatorRuleCall, setCandidatePlanCheckpoint, transitionCrisis, setDiseaseQuarantine, admitVoyage33, recordZealotryResponse, recordCivilUnrestResolution, applyShipCounterSteps, scavengeDestroyedShipStores, triggerDradisContact,
   setFighterWingCount } =
   await import('@/lib/sessionService');
@@ -4882,6 +4884,208 @@ it('#624 lets the facilitator re-check a held Wolf attack at the revision it sho
   await user.click(within(hold).getByRole('button', { name: 'Re-check attack' }));
   await waitFor(() => expect(recheckWolfAttackHold).toHaveBeenCalledWith(4));
   expect(await within(hold).findByText('Hold released // the attack continues.')).toBeVisible();
+});
+
+// #596 (596-A9): a boarding held on a record no facilitator control corrects is settled from the table's result.
+// Round 2 (review MF1, MF2, MF3): the offer names only the committed Philia, with each holder's counts and bounds.
+const settleableHolders = [
+  { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 2, max: 4, allReturned: 4, bounded: true },
+  { kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true },
+] as const;
+function streamSettleableBoardingHold(cause: 'boarding-stored-record' | undefined,
+  holders: readonly WolfBoardingSettlementHolder[] = settleableHolders) {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 9, preparationRevision: 2, currentStep: 'boarding',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      resolutionBlocker: { revision: 9, turn: 1, step: 'boarding',
+        message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+        remedy: 'No facilitator control in the app corrects this record.',
+        ...(cause ? { cause, settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20,
+          craftIds: holders.filter((holder) => holder.kind === 'craft').map((holder) => holder.id),
+          holders }] } : {}) },
+    });
+    return vi.fn();
+  });
+}
+
+it('#596 settles a held boarding from the table result the facilitator enters, at the revision it shows', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record');
+  vi.mocked(settleWolfBoarding).mockResolvedValue({ status: 'committed', type: 'wolf-boarding-settlement',
+    sessionId: 's1', requestId: 'r1', attackId: 'wolf-attack-1', turn: 1, revision: 10 } as never);
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Wolf attack hold' });
+  const settlement = within(hold).getByRole('group', { name: 'Settle boarding at the table' });
+  const settle = within(settlement).getByRole('button', { name: 'Settle boarding' });
+  expect(within(settlement).getByText('AEGIS // 20 boarding parties')).toBeVisible();
+  expect(settle).toBeDisabled();
+  await user.type(within(settlement).getByLabelText('AEGIS surviving boarding parties'), '2');
+  // Round 2 (review MF3): each holder starts at every committed team back aboard, and the Pallas, which committed
+  // nothing, is not offered.
+  const aegisAfter = within(settlement).getByLabelText('AEGIS Security Teams after the boarding');
+  const philiaAfter = within(settlement).getByLabelText('Philia Security Teams after the boarding');
+  expect(aegisAfter).toHaveValue(4);
+  expect(philiaAfter).toHaveValue(3);
+  expect(within(settlement).queryByLabelText('Pallas Security Teams after the boarding')).toBeNull();
+  await user.clear(aegisAfter);
+  await user.type(aegisAfter, '3');
+  await user.clear(philiaAfter);
+  await user.type(philiaAfter, '2');
+  expect(within(settlement).getByRole('checkbox',
+    { name: 'The Rosal Militia Leader died on the front line at the AEGIS' })).not.toBeChecked();
+  expect(settle).toBeDisabled();
+  await user.type(within(settlement).getByLabelText('Settlement reason'), 'Resolved at the battle table.');
+  // Round 2 (review MF3): the first click asks ARE YOU SURE? with the damage and Security Team changes.
+  await user.click(settle);
+  expect(settleWolfBoarding).not.toHaveBeenCalled();
+  expect(settle).toHaveAccessibleName(
+    'ARE YOU SURE? // AEGIS: 2 damage, Security Teams 4 to 3, Philia Security Teams 3 to 2');
+  await user.click(settle);
+
+  await waitFor(() => expect(settleWolfBoarding).toHaveBeenCalledWith(9, 'Resolved at the battle table.', [{
+    targetShipId: 'aegis', survivingBoardingParties: 2, securityTeams: 3, craftSecurityTeams: { philia: 2 },
+    militiaLeaderKilled: false }]));
+  expect(await within(hold).findByText('Boarding settled // the attack resolves from the table result.')).toBeVisible();
+});
+
+// #596 round 2 (review MF3): the settlement form shows each holder's counts, bounds and change, requires every offered
+// holder within its bounds, and sends only after a second ARE YOU SURE? click.
+it('#596 shows each holder\'s teams now, committed teams, bounds and change in the settlement form', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record');
+  renderConsole();
+
+  const settlement = within(await screen.findByRole('region', { name: 'Wolf attack hold' }))
+    .getByRole('group', { name: 'Settle boarding at the table' });
+  const aegis = within(settlement).getByRole('group', { name: 'AEGIS Security Teams' });
+  const philia = within(settlement).getByRole('group', { name: 'Philia Security Teams' });
+  expect(within(aegis).getByText('Aboard now 2 // committed 2 // 4 before the boarding')).toBeVisible();
+  expect(within(aegis).getByText('Allowed 2 to 4')).toBeVisible();
+  expect(within(aegis).getByText('4 to 4 // none lost')).toBeVisible();
+  expect(within(philia).getByText('Aboard now: record unreadable // committed 1 // 3 before the boarding')).toBeVisible();
+  expect(within(philia).getByText('Allowed 2 to 3')).toBeVisible();
+  await user.clear(within(philia).getByLabelText('Philia Security Teams after the boarding'));
+  await user.type(within(philia).getByLabelText('Philia Security Teams after the boarding'), '2');
+  expect(within(philia).getByText('3 to 2 // 1 lost')).toBeVisible();
+  expect(within(settlement).queryByText(/Leave a docked craft blank/)).toBeNull();
+});
+
+it('#596 marks a holder no record bounds and accepts any count for it', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record', [
+    { kind: 'ship', id: 'aegis', teamsNow: 2, committed: null, min: 2, max: 99, allReturned: null, bounded: false },
+    { kind: 'craft', id: 'philia', teamsNow: null, committed: null, min: 0, max: 99, allReturned: null, bounded: false },
+  ]);
+  renderConsole();
+
+  const settlement = within(await screen.findByRole('region', { name: 'Wolf attack hold' }))
+    .getByRole('group', { name: 'Settle boarding at the table' });
+  const philia = within(settlement).getByRole('group', { name: 'Philia Security Teams' });
+  expect(within(philia).getByText('Aboard now: record unreadable // committed: record unreadable')).toBeVisible();
+  expect(within(philia).getByText('Allowed 0 to 99 // not bounded: its record cannot be read')).toBeVisible();
+  const after = within(philia).getByLabelText('Philia Security Teams after the boarding');
+  expect(after).toHaveValue(null);
+  await user.type(after, '7');
+  expect(within(philia).getByText('7 after the boarding // change cannot be read')).toBeVisible();
+});
+
+it('#596 will not send a settlement with a holder left blank or outside its bounds', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record');
+  renderConsole();
+
+  const settlement = within(await screen.findByRole('region', { name: 'Wolf attack hold' }))
+    .getByRole('group', { name: 'Settle boarding at the table' });
+  const settle = within(settlement).getByRole('button', { name: 'Settle boarding' });
+  await user.type(within(settlement).getByLabelText('AEGIS surviving boarding parties'), '2');
+  await user.type(within(settlement).getByLabelText('Settlement reason'), 'Resolved at the battle table.');
+  expect(settle).toBeEnabled();
+  const philiaAfter = within(settlement).getByLabelText('Philia Security Teams after the boarding');
+  await user.clear(philiaAfter);
+  expect(settle).toBeDisabled();
+  await user.type(philiaAfter, '4');
+  expect(settle).toBeDisabled();
+  await user.clear(philiaAfter);
+  await user.type(philiaAfter, '1');
+  expect(settle).toBeDisabled();
+  const aegisAfter = within(settlement).getByLabelText('AEGIS Security Teams after the boarding');
+  await user.clear(philiaAfter);
+  await user.type(philiaAfter, '2');
+  await user.clear(aegisAfter);
+  await user.type(aegisAfter, '5');
+  expect(settle).toBeDisabled();
+  await user.clear(aegisAfter);
+  await user.type(aegisAfter, '2');
+  expect(settle).toBeEnabled();
+});
+
+it('#596 cancels the settlement ARE YOU SURE? with Escape, sending nothing', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record');
+  renderConsole();
+
+  const settlement = within(await screen.findByRole('region', { name: 'Wolf attack hold' }))
+    .getByRole('group', { name: 'Settle boarding at the table' });
+  await user.type(within(settlement).getByLabelText('AEGIS surviving boarding parties'), '0');
+  await user.type(within(settlement).getByLabelText('Settlement reason'), 'Resolved at the battle table.');
+  const settle = within(settlement).getByRole('button', { name: 'Settle boarding' });
+  await user.click(settle);
+  expect(settle).toHaveAccessibleName(
+    'ARE YOU SURE? // AEGIS: 0 damage, Security Teams 4 to 4, Philia Security Teams 3 to 3');
+  await user.keyboard('{Escape}');
+
+  expect(settle).toHaveAccessibleName('Settle boarding');
+  expect(settleWolfBoarding).not.toHaveBeenCalled();
+});
+
+it('#596 shows the facilitator the stored table settlement with each holder\'s Security Teams before and after', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'resolved', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'resolved',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: false, parkedCraftIds: [], launchedCraftIds: [],
+      attackId: 'wolf-attack-1',
+      boardingSettlement: { attackId: 'wolf-attack-1', turn: 1, actorUid: 'gm-1',
+        reason: 'Resolved at the battle table.', settledAt: '2026-09-24T19:30:00.000Z', replacedHeldDraw: false,
+        targets: [{ targetShipId: 'aegis', boardingParties: 20, survivingBoardingParties: 2, damage: 2,
+          militiaLeaderKilled: false, holders: [
+            { kind: 'ship', id: 'aegis', committed: 2, before: 4, after: 3, bounded: true },
+            { kind: 'craft', id: 'philia', committed: 1, before: 3, after: 2, bounded: true }] }] },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const receipt = await screen.findByRole('region', { name: 'Boarding settled at the table' });
+  expect(within(receipt).getByText('Reason // Resolved at the battle table.')).toBeVisible();
+  expect(within(receipt).getByText('AEGIS // 20 boarding parties // 2 survived // 2 damage')).toBeVisible();
+  expect(within(receipt).getByText('AEGIS Security Teams // 4 to 3 // 1 lost')).toBeVisible();
+  expect(within(receipt).getByText('Philia Security Teams // 3 to 2 // 1 lost')).toBeVisible();
+});
+
+it('#596 offers no table settlement for a boarding hold the facilitator resource controls clear', async () => {
+  streamSettleableBoardingHold(undefined);
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Wolf attack hold' });
+  expect(within(hold).getByRole('button', { name: 'Re-check attack' })).toBeVisible();
+  expect(within(hold).queryByRole('group', { name: 'Settle boarding at the table' })).toBeNull();
+  expect(within(hold).queryByRole('button', { name: 'Settle boarding' })).toBeNull();
 });
 
 // #635: the facilitator releases a range whose locked dice belong to a former Battle Sheet operator.

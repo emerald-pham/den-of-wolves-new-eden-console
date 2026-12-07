@@ -53,6 +53,16 @@ describe('current member session privacy', () => {
     expect(value.pressClaimed).toBe(true);
   });
 
+  // #596 (risk review S4b): a craft's boarding defence notice reaches whoever reads the craft, as its cargo does.
+  it('shows a craft\'s boarding defence notice only for craft in the current group', () => {
+    const notice = { attackId: 'wolf-attack-7', turn: 2, shipId: 'shepherd', committed: 1, status: 'committed',
+      updatedAt: '2026-10-02T11:30:00.000Z' };
+    const value = memberSessionProjection({ ...root, shuttleBoardingDefence: {
+      endeavour: notice, starlight: { ...notice, shipId: 'aegis' },
+    } }, memberSessionScope(player, groups));
+    expect(value.shuttleBoardingDefence).toEqual({ endeavour: notice });
+  });
+
   it('shows pending attack Scrap pickups only for the current group ships', () => {
     const value = memberSessionProjection({ ...root, attackScrapPickups: {
       aegis: [{ attackId: 'wolf-attack-7', turn: 1, destroyed: false }],
