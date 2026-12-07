@@ -34,6 +34,16 @@ export function hostDestroyedByAttackReceipt(shipDamage, receipt, shipId) {
 }
 
 /**
+ * A maintenance step (a hazard at begin, or a riot) can draw a ship's destruction. True only
+ * when the session records the ship destroyed and the step with this request id recorded that
+ * destruction draw; a ship marked destroyed any other way is a failure for the runner to report.
+ */
+export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId, requestId }) {
+  return shipDamage?.[shipId]?.destroyed === true && (damageDraws ?? []).some((draw) =>
+    draw?.shipId === shipId && draw.requestId === requestId && draw.type === 'ship-destroyed');
+}
+
+/**
  * Maintenance halves a ship's stores (rounding the loss down) when its Storage is
  * damaged. True only when the stores would cover the printed rations but the
  * halving a Storage damage card dealt leaves too little; a shortfall without
