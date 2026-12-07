@@ -8,6 +8,7 @@ import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs
 import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
 import { DicePreconditionMiss, retryOnDicePreconditionMiss, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { launchViewSuperseded, shuttleDockedAt } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_AFTER_BRANCH_EVIDENCE_PATH ?? '/tmp/pc09-aftermath-row4.json';
 const aftermathDirectory = join(dirname(evidencePath), basename(evidencePath, '.json'));
@@ -67,6 +68,33 @@ async function exactRetry(actor, name, request) {
   const replay = await command(actor, name, request);
   assert.deepEqual(withoutReplayStatus(replay), withoutReplayStatus(first), `${name} exact retry changed its result.`);
   return first;
+}
+// #530 (0.5.99 r1): the server's asynchronous attack lifecycle step can commit between the Wing
+// Commander's launch view and the launch, which is then refused as a stale view. As a player
+// would, the runner reads the view again and launches, at most twice, only when the refusal is
+// exactly a stale view and the attack has moved past the revision that view showed; each re-read
+// is recorded. The accepted launch is still replayed exactly, as exactRetry does.
+const LAUNCH_VIEW_REREADS = 2;
+async function launchFromCurrentView(actor, wingId) {
+  let view = await command(actor, 'getAegisFighterWingLaunch', { wingId });
+  for (let reread = 0; ; reread += 1) {
+    const request = { wingId, requestId: randomUUID(), expectedTurn: view.turn, expectedRevision: view.revision,
+      expectedWingRevision: view.wingRevision };
+    const reply = await f.call(actor, 'launchAegisFighterWing', { sessionId: f.sessionId, ...request });
+    if (reread < LAUNCH_VIEW_REREADS && launchViewSuperseded({ reply, viewRevision: view.revision,
+      attackRevision: (await attackState())?.revision })) {
+      actions.push({ name: 'launchAegisFighterWing', status: 'refused: stale view superseded by the attack; view read again',
+        revision: view.revision });
+      view = await command(actor, 'getAegisFighterWingLaunch', { wingId });
+      continue;
+    }
+    const first = f.ok(reply, 'launchAegisFighterWing');
+    assert.notEqual(first?.status, 'stale', 'launchAegisFighterWing returned stale authority.');
+    actions.push({ name: 'launchAegisFighterWing', status: first?.status ?? 'committed', revision: first?.revision ?? null });
+    const replay = await command(actor, 'launchAegisFighterWing', request);
+    assert.deepEqual(withoutReplayStatus(replay), withoutReplayStatus(first), 'launchAegisFighterWing exact retry changed its result.');
+    return first;
+  }
 }
 async function replace(actor, replacementRoleId) {
   const current = (await f.session.get()).data();
@@ -263,6 +291,14 @@ async function completeBoarding() {
 }
 async function routeShuttle(actor, shuttleId, destinationShipId, cycle) {
   let current = (await f.session.get()).data();
+  // #530: the Macaw and Boa start docked at the Capybara, and the attack's dice can make the Capybara
+  // the chosen host. A craft already uniquely docked at that host needs no flight (the server refuses
+  // one), so the route is skipped and recorded; the proof still requires the unique dock it reads.
+  if (shuttleDockedAt(current.shuttleDockings, shuttleId) === destinationShipId) {
+    actions.push({ name: 'requestShuttleDeparture', status: 'skipped: already docked at the destination',
+      shuttleId, destinationShipId });
+    return undefined;
+  }
   const controlRevision = current.shuttleControl[shuttleId].revision;
   const departure = await command(actor, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId,
     destinationShipId, expectedControlRevision: controlRevision, expectedCycle: cycle });
@@ -370,11 +406,7 @@ async function attemptRun(attemptNumber) {
   const warhead = await command(eo,'getAegisEnrichedWarheadChoice');
   if (warhead.choiceStatus === 'pending') await exactRetry(eo,'commitAegisEnrichedWarheadChoice',{requestId:randomUUID(),
     expectedTurn:warhead.turn,expectedRevision:warhead.revision,choice:warhead.eligible?'enrich':'pass'});
-  for (const wingId of ['fighter-wing-alpha','fighter-wing-bravo']) {
-    const launch = await command(wing,'getAegisFighterWingLaunch',{wingId});
-    await exactRetry(wing,'launchAegisFighterWing',{wingId,requestId:randomUUID(),expectedTurn:launch.turn,
-      expectedRevision:launch.revision,expectedWingRevision:launch.wingRevision});
-  }
+  for (const wingId of ['fighter-wing-alpha','fighter-wing-bravo']) await launchFromCurrentView(wing, wingId);
   const pdf = f.byRole('refinery-124-pdf-colonel');
   const pdfView = await command(pdf,'getPdfEscortWingLaunch');
   await exactRetry(pdf,'launchPdfEscortWing',{requestId:randomUUID(),expectedTurn:pdfView.turn,

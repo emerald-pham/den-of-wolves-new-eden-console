@@ -3,6 +3,7 @@
 // bundles them without a browser so a stale port fails in the unit suite.
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inertSessionStoreSource } from './proof-port-session-store.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -36,7 +37,7 @@ export async function fleetAlertControlBundle() {
         builder.onLoad({ filter: /.*/, namespace: 'proof-port' }, args => ({
           loader: 'js',
           contents: args.path.endsWith('useSessionStore')
-            ? 'export const useSessionStore=Object.assign(select=>select(window.__proofState),{getState:()=>window.__proofState??{},subscribe:()=>()=>{}});'
+            ? inertSessionStoreSource('window.__proofState')
             : args.path.endsWith('consoleAccess')
               ? 'export const useConsoleAccess=()=>window.__proofAccess;'
               : args.path.endsWith('commandClientContext')

@@ -36,14 +36,31 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
+  spawnScriptAttempt } from './dice-precondition-retry.mjs';
 import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
+import { maintenanceDrawDamagingSystem, systemDamagedByMaintenanceDraw } from './runner-dice-preconditions.mjs';
 
 const script = 'node scripts/test-pc10-split-wolf-attack.emulator.mjs';
 const OTHER_PART = ['dione', 'refinery-124', 'quellon'];
 const ATTACKED_PART = ['aegis', 'icebreaker', 'shepherd'];
 const DENIALS = ['FAILED_PRECONDITION', 'PERMISSION_DENIED', 'INVALID_ARGUMENT'];
 
-if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
+// #530: the other part's Hummingbird harvest needs Quellon's Shuttle Bay to refuel it in cycle 2
+// maintenance, and that maintenance's own hazard and riot dice can damage the bay. Inside the
+// emulator, the parent runs the whole proof as fresh child processes, each in a new session, at most
+// this many times; an attempt whose dice damage the bay is recorded as "precondition not met", and
+// every claim is asserted only on the attempt that meets it. No attempt meeting it fails the run.
+// Each attempt rewrites evidence.json, so a missed attempt's full evidence survives only as
+// attempt-N-precondition-not-met/evidence.attempt-N.precondition-not-met.json beside the parent's
+// dice-precondition-attempts.json.
+const SPLIT_WOLF_ATTEMPTS = 8;
+if (process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
+  await retryInFreshProcesses({ label: 'PC10 split Wolf attack', maxAttempts: SPLIT_WOLF_ATTEMPTS,
+    directory: process.env.PC10_SPLIT_WOLF_EVIDENCE_DIR ?? join(tmpdir(), 'pc10-split-wolf-attack'),
+    run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
+} else if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
   const { createPc07AuthenticatedSession } = await import('./pc07-authenticated-session.mjs');
   const { createWolfAttackDriver } = await import('./wolf-attack-driver.mjs');
   const require = createRequire(join(repository, 'functions/package.json'));
@@ -85,9 +102,26 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
     // Quellon's Captain runs cycle 2 maintenance and refuels the docked Hummingbird in its shuttle bay, so
     // the Explorer has a fuelled harvest to fly in the other part during the attack.
     let quellonRevision = (await sessionData()).maintenanceCycles?.quellon?.revision ?? 0;
+    const quellonSteps = [];
     for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
+      if (action === 'bays' && (await sessionData()).shipDamage?.quellon?.damagedSystemIds?.includes('shuttle-bay')) {
+        const shipDamage = (await sessionData()).shipDamage;
+        const damageDraws = (await db.collection(`sessions/${sessionId}/damageDraws`).where('shipId', '==', 'quellon').get())
+          .docs.map((doc) => doc.data());
+        assert.ok(systemDamagedByMaintenanceDraw({ shipDamage, damageDraws, shipId: 'quellon', systemId: 'shuttle-bay',
+          steps: quellonSteps }),
+        "Quellon's Shuttle Bay is damaged, but no draw of its own begin hazard or riot dealt it.");
+        const draw = maintenanceDrawDamagingSystem({ damageDraws, shipId: 'quellon', systemId: 'shuttle-bay', steps: quellonSteps });
+        throw new DicePreconditionMiss("Quellon's Shuttle Bay survives its cycle 2 maintenance (the Hummingbird refuels there)",
+          { attempt: freshProcessAttempt(), quellonDamage: shipDamage.quellon,
+            draw: { card: draw.card, requestId: draw.requestId,
+              step: quellonSteps.find((step) => step.requestId === draw.requestId)?.action ?? null },
+            results: (await sessionData()).maintenanceCycles?.quellon?.results ?? null });
+      }
+      const requestId = randomUUID();
+      quellonSteps.push({ action, requestId });
       const result = await driver.command(f.byRole('quellon-captain'), 'runMaintenance', { shipId: 'quellon', action,
-        expectedRevision: quellonRevision, requestId: randomUUID(),
+        expectedRevision: quellonRevision, requestId,
         ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}), ...(action === 'reactor' ? { consoles: [] } : {}),
         ...(action === 'bays' ? { refuels: { 'shuttle-bay': 'hummingbird' } } : {}) });
       quellonRevision = result.cycle.revision;
@@ -333,6 +367,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-split-wolf-attack' })) {
   } catch (error) {
     evidence.result = 'failed';
     evidence.failure = error instanceof Error ? `${error.message}\n${error.stack}` : String(error);
+    // A dice miss is recorded for the parent, which starts a fresh attempt; this attempt still fails.
+    if (await recordDicePreconditionMiss(error)) {
+      evidence.result = 'precondition not met';
+      await writeFile(join(evidenceDirectory, `evidence.attempt-${freshProcessAttempt()}.precondition-not-met.json`),
+        `${JSON.stringify(evidence, null, 2)}\n`).catch(() => {});
+    }
     const state = (await driver.stateRef.get().catch(() => undefined))?.data();
     evidence.heldAt = { status: state?.status ?? null, currentStep: state?.currentStep ?? null,
       resolutionBlocker: state?.resolutionBlocker ?? null, summary: state?.decisionSummary ?? null };

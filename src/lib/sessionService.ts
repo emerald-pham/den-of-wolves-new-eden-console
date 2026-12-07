@@ -263,8 +263,11 @@ function clearPrivateStationState(): void {
   useSessionStore.getState().setPrivateLoyalty(null);
 }
 
-function requireStationReselection(checkpoint: SessionAuthorityCheckpoint | undefined): boolean {
-  if (!authorityCheckpointIsCurrent(checkpoint)) return false;
+function requireStationReselection(
+  checkpoint: SessionAuthorityCheckpoint | undefined,
+  isCurrent: (checkpoint: SessionAuthorityCheckpoint | undefined) => boolean = authorityCheckpointIsCurrent,
+): boolean {
+  if (!isCurrent(checkpoint)) return false;
   const store = useSessionStore.getState();
   if (!store.session || !store.me) return false;
   store.setMe({ ...store.me, activeConsoleRoleId: null });
@@ -634,6 +637,25 @@ function canApplyGmClaimAfterServerHydration(
     typeof instance.deviceLabel === 'string' && instance.deviceLabel.trim().length > 0 &&
     typeof instance.claimedAt === 'string' && Number.isFinite(Date.parse(instance.claimedAt)) &&
     new Date(instance.claimedAt).toISOString() === instance.claimedAt;
+}
+
+/**
+ * #530 (PC10.3 T2.1): a periodic heartbeat sent from a recovering view (a resume outstanding, or a
+ * session shown without a live server snapshot; App passes both as `resumeOutstanding`) can be the
+ * server's first answer that this member's station is gone, and it can land before the view is live
+ * and server fresh again. The answer is server authority about this member, so it applies to the
+ * unverified view, but only while nothing newer was accepted since it was sent: the same session,
+ * member, authority cursor and version, with the browser online.
+ */
+function heartbeatAnswerIsCurrent(checkpoint: SessionAuthorityCheckpoint | undefined): boolean {
+  const store = useSessionStore.getState();
+  return checkpoint !== undefined &&
+    store.session?.id === checkpoint.sessionId &&
+    store.me?.sessionId === checkpoint.sessionId &&
+    store.me?.uid === checkpoint.uid &&
+    sessionSnapshotAuthorityFor(checkpoint.sessionId, checkpoint.uid) === checkpoint.authority &&
+    sessionSnapshotAuthorityVersion(checkpoint.authority) === checkpoint.version &&
+    window.navigator.onLine;
 }
 
 /** Partial callable replies must not patch over a newer accepted snapshot. */
@@ -3436,7 +3458,8 @@ export async function refreshPresence(
   reportServerReachability(true);
   const stationSelectionRequired = reply.data.stationSelectionRequired === true;
   if (stationSelectionRequired && useSessionStore.getState().session?.id === session.id) {
-    requireStationReselection(checkpoint);
+    requireStationReselection(checkpoint,
+      activeConsoleRoleId === undefined && resumeOutstanding ? heartbeatAnswerIsCurrent : undefined);
   }
   // An accepted Press claim may have dealt a brief this holder missed at the start (#671).
   if (activeConsoleRoleId === 'press-officer') reopenRoleBriefAfterPressClaim();
