@@ -405,12 +405,13 @@ it('checks current membership before ballot replay and preserves a valid retry a
   const replay = await castPresidentialBallot.run(request(ballot, 'u2'));
   expect(replay).toMatchObject({ status: 'committed', electionRevision: 1, requestId: ballot.requestId });
 
+  // #660: the exact retry replays outside the Team window too; only a new ballot is refused.
   const session = mock.documents.get('sessions/s1')!;
   session.turnState = { ...(session.turnState as Fields), phase: 'coordination' };
   const beforeWrongPhaseReplay = JSON.stringify([...mock.documents]);
   mock.set.mockClear();
   mock.update.mockClear();
-  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(replay);
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(beforeWrongPhaseReplay);
