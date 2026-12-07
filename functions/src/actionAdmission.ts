@@ -2875,7 +2875,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller\'s ship must be in the expected current fleet ' +
       'group and the coordinate known to it.',
     handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the sender must ' +
-      'still be in the expected fleet group with its ship in that group.',
+      'still be in the expected fleet group with its ship in that group. The live game and pause are ' +
+      'checked after the exact replay (#660).',
   },
   stageWolfAttackPreparation: {
     actor: [['active-player', 'verified-facilitator']],

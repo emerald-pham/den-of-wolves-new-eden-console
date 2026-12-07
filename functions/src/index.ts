@@ -19994,11 +19994,10 @@ export const shareKnownSystemDetails = onCall(async request => {
       admission: {
         action: 'shareKnownSystemDetails',
         actor: { uid, player: actor, now: new Date() },
-        // The phase gate and the sender's fleet group refused a retry too, so
-        // they stay before the receipt, in their original order.
+        // The sender's fleet group refused a retry too, so it stays before the
+        // receipt. The live game and pause are checked after the exact replay (#660).
         authorize: () => {
           requirePlayerReplacementSettled(actor);
-          requireActiveGameplayPhase(session);
           if (typeof groupId !== 'string' || groupId !== data.expectedGroupId) {
             throw new HttpsError('permission-denied', 'The sending ship is no longer in that fleet group.');
           }
@@ -20014,6 +20013,7 @@ export const shareKnownSystemDetails = onCall(async request => {
           'not-player-role': activePlayerRequired,
         },
         preconditions: () => {
+          requireActiveGameplayPhase(session);
           if (audit.exists) throw new HttpsError('failed-precondition', 'The share audit has no matching replay receipt.');
         },
         revision: {
