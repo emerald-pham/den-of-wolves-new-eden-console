@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import * as preconditions from './runner-dice-preconditions.mjs';
 
 const { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack, hostDestroyedByAttackReceipt,
@@ -251,4 +254,20 @@ test('a craft with no docking, or more than one, docks at no ship the runner may
   assert.equal(preconditions.shuttleDockedAt?.([...START_DOCKINGS, { shuttleId: 'macaw', shipId: 'dione' }], 'macaw'), null,
     'Two dockings name no single dock.');
   assert.equal(preconditions.shuttleDockedAt?.(undefined, 'macaw'), null, 'No dockings were read.');
+});
+
+// #530 (0.5.99 review): a host the session records destroyed is a dice miss only when the attack
+// receipt destroyed it, as the PC08 composed runner checks for the Dione. Every runner that turns
+// a destroyed host into a miss must make that same receipt check, so a ship lost any other way
+// fails instead of being retried away.
+test('every runner that reads a destroyed host as a dice miss checks the attack receipt destroyed it', async () => {
+  const directory = dirname(fileURLToPath(import.meta.url));
+  const runners = (await readdir(directory)).filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs') &&
+    name !== 'runner-dice-preconditions.mjs');
+  const unguarded = [];
+  for (const name of runners) {
+    const text = await readFile(join(directory, name), 'utf8');
+    if (/\bhostDestroyedByAttack\(/.test(text) && !/\bhostDestroyedByAttackReceipt\(/.test(text)) unguarded.push(name);
+  }
+  assert.deepEqual(unguarded, []);
 });
