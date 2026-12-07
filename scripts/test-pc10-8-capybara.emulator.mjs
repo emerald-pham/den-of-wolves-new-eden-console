@@ -470,8 +470,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       `The Capybara Scrap Refinery produced in cycle 1: ${JSON.stringify({ charged: capybaraLog.charged,
         skippedDamaged: capybaraLog.skippedDamaged, actions: capybaraLog.actions })}`);
     Object.assign(stage('C4A.2 #304'), { status: 'met', cycle: 1,
-      ships: cycleOneMaintenance.map(({ shipId, roleId, via, actions, charged, skippedDamaged, unrest }) =>
-        ({ shipId, roleId, via, steps: actions.length, charged, skippedDamaged, unrest })) });
+      ships: cycleOneMaintenance.map(({ shipId, roleId, via, actions, charged, skippedDamaged, unrest, out, outAfterStep }) =>
+        ({ shipId, roleId, via, steps: actions.length, charged, skippedDamaged, unrest, out: out ?? null,
+          outAfterStep: outAfterStep ?? null })) });
     Object.assign(stage('C4A.3 #305'), { status: 'met', cycle: 1,
       production: productionLogs.map(({ shipId, production, before, after }) => ({ shipId, production,
         before: { food: before.food, water: before.water, materials: before.materials, fuel: before.fuel, ore: before.ore, scrap: before.scrap },
@@ -1050,8 +1051,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
     // ================= Cycle 2: maintenance, then a second attack only if no Scrap pickup yet =================
     await advanceCycle(1);
     const cycleTwoMaintenance = await maintainFleet(2);
-    evidence.cycleTwoMaintenance = cycleTwoMaintenance.map(({ shipId, charged, skippedDamaged, production }) =>
-      ({ shipId, charged, skippedDamaged, production }));
+    // #530 round 2: a ship lost to its own cycle-2 maintenance dice keeps its loss in the evidence.
+    evidence.cycleTwoMaintenance = cycleTwoMaintenance.map(({ shipId, charged, skippedDamaged, production, out, outAfterStep }) =>
+      ({ shipId, charged, skippedDamaged, production, out: out ?? null, outAfterStep: outAfterStep ?? null }));
     await openAirspace(2);
     if (deferredRepair) {
       await macawRepair(stage('C4B.3 #309'), 'repairNextCycle', ['jump-drive', 'reactor']);
@@ -1115,12 +1117,12 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
       const ships = FLEET.filter((shipId) => blockers[shipId] === null);
       const stayed = FLEET.filter((shipId) => blockers[shipId] !== null)
         .map((shipId) => ({ shipId, reason: blockers[shipId], fuel: stock[shipId].fuel, cost: cost(shipId) }));
-      // #530: the attacks' dice can leave no ship able to jump: destroyed, a damaged Jump Drive, or a
-      // Jump Drive cycle-2 maintenance skipped because it was damaged. When that alone keeps every
+      // #530: the attacks' or cycle-2 maintenance's own dice can leave no ship able to jump: destroyed,
+      // a damaged Jump Drive, or a Jump Drive cycle-2 maintenance skipped because it was damaged. When that alone keeps every
       // ship back (in STAYS the Capybara stays by choice), this attempt is a dice miss and the parent
       // starts a fresh session; any other reason still fails the assertion below.
       if (secondJumpBlockedByCombatAlone({ ships, stayed, cycleTwoMaintenance, capybaraStays: CAPYBARA_STAYS })) {
-        throw new DicePreconditionMiss('the attacks leave at least one ship able to make the second jump', {
+        throw new DicePreconditionMiss('the attacks and cycle-2 maintenance dice leave at least one ship able to make the second jump', {
           stayed, attacks: attacks.map(({ cycle, attackId, fleetDamage }) => ({ cycle, attackId, fleetDamage })) });
       }
       // Prefer the Capybara in the jump; if combat left it unable, the ships that can still jump go.
