@@ -93,7 +93,7 @@ export function populationForShip(shipId: string, stored?: Readonly<Record<strin
 export function populationChange(shipId: string, current: number, delta: -1 | 1, pending: boolean): {
   amount: number; alertRaised: boolean;
 } {
-  if (pending) throw new Error('The GM population alert must be dismissed first.');
+  if (pending) throw new Error('The facilitator must dismiss the population alert first.');
   const track = populationTrackForShip(shipId);
   if (!track) throw new Error('This ship has no survivor track.');
   if (!isSupportedShipPopulation(shipId, current)) throw new Error('Population is not on the printed track.');
