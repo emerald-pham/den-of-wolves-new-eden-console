@@ -115,7 +115,7 @@ export default function WolfBoardingSettlementForm({ targets, disabled, pending 
             <p id={`${holderId}-bounds`}>{`Allowed ${holder.min} to ${holder.max}${
               holder.bounded ? '' : holder.allReturned !== null
                 // #596 round 3 (R2-N1): only the Militia choice is unreadable, so the top bound stands.
-                ? ' // the Militia choice cannot be read, so the lowest count allows every front-line loss'
+                ? ' // the Militia choice cannot be read, so the lowest count allows every loss on the front line'
                 : ' // not bounded: its record cannot be read'}`}</p>
             <p id={`${holderId}-change`}>{change}</p>
           </div>;
