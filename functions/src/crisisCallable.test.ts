@@ -1036,4 +1036,23 @@ describe('a grievance admits the team and its part before the pause or phase, an
     expect(mock.documents.get('sessions/s1/civilUnrestGrievances/icebreaker')).toEqual(stored);
     expect(mock.documents.has('sessions/s1/civilUnrestGrievances/icebreaker/audit/grievance-2')).toBe(false);
   });
+
+  // #660 round 2 (review SF2): only the facilitator reads the crisis state, so a caller outside an
+  // affected team, or with a team in another part, hears that refusal whatever the crisis state.
+  it.each([
+    ['a role on no affected team', 'admiral', false, 'Your current role is not assigned to an affected team.'],
+    ['a team in another part of a split fleet', 'joint-engineering-shepherd-icebreaker', true, /another part of the fleet/],
+  ] as const)('refuses %s for that while the crisis is not accepting grievances', async (_label, roleId, split, line) => {
+    unrest('u1', roleId);
+    Object.assign(mock.documents.get('sessions/s1/crisisState/current')!, { state: 'resolved' });
+    if (split) {
+      close({ fleetPartitionRevision: 1 });
+      put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] });
+      put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u2'] });
+    }
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1'))).rejects.toMatchObject({
+      code: 'permission-denied', message: typeof line === 'string' ? line : expect.stringMatching(line),
+    });
+    expect(grievancePaths()).toEqual([]);
+  });
 });
