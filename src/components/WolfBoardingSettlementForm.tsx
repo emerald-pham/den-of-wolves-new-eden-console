@@ -7,6 +7,8 @@ import type { WolfBoardingSettlementHolder, WolfBoardingSettlementTarget } from 
 interface Props {
   readonly targets: readonly WolfBoardingSettlementTarget[];
   readonly disabled: boolean;
+  /** A settlement is in flight: the button says so until the callable answers. */
+  readonly pending?: boolean;
   readonly onSettle: (reason: string, results: readonly WolfBoardingSettlementResult[]) => Promise<void>;
 }
 
@@ -46,7 +48,7 @@ const teamsChange = (holder: WolfBoardingSettlementHolder, after: number) => hol
  * holder shows its teams aboard now, its committed teams and the change, starts at every committed team back aboard,
  * and must be entered within the bounds the server reads; the result is sent only on a second ARE YOU SURE? click.
  */
-export default function WolfBoardingSettlementForm({ targets, disabled, onSettle }: Props) {
+export default function WolfBoardingSettlementForm({ targets, disabled, pending = false, onSettle }: Props) {
   const [drafts, setDrafts] = useState<Readonly<Record<string, Draft>>>(() => Object.fromEntries(targets.map(
     (target) => [target.targetShipId, initialDraft(target)])));
   const [reason, setReason] = useState('');
@@ -111,7 +113,10 @@ export default function WolfBoardingSettlementForm({ targets, disabled, onSettle
               aria-invalid={value.trim() !== '' && after === null}
               onChange={(event) => update(target, { after: { ...entry.after, [holder.id]: event.target.value } })} />
             <p id={`${holderId}-bounds`}>{`Allowed ${holder.min} to ${holder.max}${
-              holder.bounded ? '' : ' // not bounded: its record cannot be read'}`}</p>
+              holder.bounded ? '' : holder.allReturned !== null
+                // #596 round 3 (R2-N1): only the Militia choice is unreadable, so the top bound stands.
+                ? ' // the Militia choice cannot be read, so the lowest count allows every front-line loss'
+                : ' // not bounded: its record cannot be read'}`}</p>
             <p id={`${holderId}-change`}>{change}</p>
           </div>;
         })}
@@ -136,7 +141,7 @@ export default function WolfBoardingSettlementForm({ targets, disabled, onSettle
           setConfirming(false);
           void onSettle(reason.trim(), results as WolfBoardingSettlementResult[]);
         }}>
-        {confirming ? `ARE YOU SURE? // ${preview}` : 'Settle boarding'}
+        {pending ? 'Settling boarding…' : confirming ? `ARE YOU SURE? // ${preview}` : 'Settle boarding'}
       </button>
     </div>
   </fieldset>;

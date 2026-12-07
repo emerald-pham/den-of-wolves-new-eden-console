@@ -2465,7 +2465,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       await settleWolfBoardingCommand(revision, reason, results);
       setWolfSettlementMessage('Boarding settled // the attack resolves from the table result.');
     } catch {
-      setWolfSettlementMessage('Settlement failed // refresh the live GM state and retry.');
+      setWolfSettlementMessage("Settlement refused // use Re-check attack to read the hold's current figures, then settle again.");
     } finally {
       setWolfSettlementMutation(false);
     }
@@ -3312,6 +3312,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     key={wolfAttackState.resolutionBlocker.revision}
                     targets={wolfAttackState.resolutionBlocker.settlementTargets}
                     disabled={wolfSettlementMutation || !local || connection !== 'live'}
+                    pending={wolfSettlementMutation}
                     onSettle={(reason, results) => settleWolfBoarding(wolfAttackState.revision, reason, results)} />}
                   {wolfSettlementMessage && <p role="status">{wolfSettlementMessage}</p>}
                 </section>
@@ -3333,7 +3334,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                         return <li key={holder.id}>{`${name} Security Teams // ${holder.before === null
                           ? `${holder.after} after // not bounded: its record could not be read`
                           : `${holder.before} to ${holder.after} // ${holder.before === holder.after ? 'none'
-                            : holder.before - holder.after} lost`}`}</li>;
+                            : holder.before - holder.after} lost${holder.bounded ? ''
+                            // #596 round 3: the stored flag marks a holder whose Militia choice could not be read.
+                            : ' // not bounded below: the Militia choice could not be read'}`}`}</li>;
                       })}
                     </ul>
                   </div>)}
