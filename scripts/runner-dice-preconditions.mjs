@@ -44,6 +44,18 @@ export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId
 }
 
 /**
+ * True only when the session records the system damaged and the server's damage draw for one of
+ * the maintenance steps the runner sent (`requestIds`) dealt it and was not absorbed. Damage no
+ * such draw dealt (a facilitator's, an attack's, or none recorded) is a failure, never a miss.
+ */
+export function systemDamagedByMaintenanceDraw({ shipDamage, damageDraws, shipId, systemId, requestIds }) {
+  const sent = new Set(requestIds ?? []);
+  return shipDamage?.[shipId]?.damagedSystemIds?.includes(systemId) === true && (damageDraws ?? []).some((draw) =>
+    draw?.shipId === shipId && draw.type === 'ship-damage' && draw.systemId === systemId && draw.recycled !== true &&
+    typeof draw.requestId === 'string' && sent.has(draw.requestId));
+}
+
+/**
  * Maintenance halves a ship's stores (rounding the loss down) when its Storage is
  * damaged. True only when the stores would cover the printed rations but the
  * halving a Storage damage card dealt leaves too little; a shortfall without
