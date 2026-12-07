@@ -494,16 +494,14 @@ it('still sends the exact retry of an uncertain scouting request after the Coord
 });
 
 // #660 (0.6.0) refusal display audit: the console cannot see a spent or
-// out-of-range scout, a mutinous home ship or the fleet's pause before it sends.
-// When the server refuses for one of those reasons the console says so in its
-// own words, and the player can correct the coordinate; the server text never shows.
+// out-of-range scout or a mutinous home ship before it sends. When the server
+// refuses for one of those reasons the console says so in its own words, and the
+// player can correct the coordinate; the server text never shows.
 it.each([
   ['a target out of range or a spent cycle', { commandError: 'conflict', reason: 'scout-target-unavailable' },
     'That system is out of this scout’s range, or its request for this cycle is already used.'],
   ['a mutinous home ship', { commandError: 'conflict', reason: 'ship-in-mutiny' },
     'This ship is in mutiny. It can’t act until the facilitator installs a new captain.'],
-  ['a pursuit emergency pause', { commandError: 'invalid-phase', reason: 'pursuit-emergency-window' },
-    'Gameplay is paused while the facilitator decides whether to offer an emergency jump.'],
 ] as const)('says why the server refused a request for %s, and allows a new one (#660)', async (_label, details, line) => {
   const user = userEvent.setup();
   setOwner('starlight');
@@ -521,4 +519,38 @@ it.each([
   expect(controls).not.toHaveTextContent(/not confirmed|private server text/);
   expect(coordinate).toBeEnabled();
   expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+});
+
+// #660 round 2 (review SF2): a server from before 0.6.0 checks the fleet's pause
+// before its exact replay, so after a Functions-only rollback a pause refusal
+// can answer the retry of a request that was already recorded. The console says
+// why, keeps the same request, and sends it unchanged once the pause lifts.
+it.each([
+  ['a pursuit emergency pause', { commandError: 'invalid-phase', reason: 'pursuit-emergency-window' },
+    'Gameplay is paused while the facilitator decides whether to offer an emergency jump.'],
+  ['a split fleet ruling pause', { commandError: 'invalid-phase', reason: 'fleet-ruling-pause' },
+    'Gameplay is paused for the whole fleet while the facilitator makes a ruling.'],
+] as const)('says the fleet is paused for %s and keeps the same request to retry (#660)', async (_label, details, line) => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('private server text'), { code: 'functions/failed-precondition', details });
+  }, (_callable, payload) => receipt(payload, 'replayed'));
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  const coordinate = within(controls).getByLabelText('Printed system coordinate');
+  await user.type(coordinate, '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(line);
+  expect(controls).not.toHaveTextContent(/not confirmed|private server text/);
+  expect(coordinate).toBeDisabled();
+  expect(coordinate).toHaveValue('5143');
+  const retry = within(controls).getByRole('button', { name: 'Retry same request' });
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual(sent()[0]);
 });
