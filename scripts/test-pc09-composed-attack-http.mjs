@@ -14,7 +14,8 @@ import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-afte
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
-import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack } from './runner-dice-preconditions.mjs';
+import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack,
+  hostDestroyedByAttackReceipt } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
@@ -647,6 +648,8 @@ try {
   const requireHostSurvived = (hostId, need) => {
     if (!hostDestroyedByAttack(finalSession.shipDamage, hostId)) return;
     const receipt = finalState.calculationReceipt;
+    assert.ok(hostDestroyedByAttackReceipt(finalSession.shipDamage, receipt, hostId),
+      `The session records ${hostId} destroyed, but the attack receipt did not destroy it: a failure, not a dice miss.`);
     throw new DicePreconditionMiss(`the attack leaves ${hostId} intact (${need})`, {
       attempt: freshProcessAttempt(), attackId: finalState.attackId,
       targeting: receipt?.targeting ?? null, ranges: receipt?.ranges ?? null,
