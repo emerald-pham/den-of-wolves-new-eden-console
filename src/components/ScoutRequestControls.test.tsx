@@ -492,3 +492,33 @@ it('still sends the exact retry of an uncertain scouting request after the Coord
   await waitFor(() => expect(sent()).toHaveLength(2));
   expect(sent()[1]).toEqual(sent()[0]);
 });
+
+// #660 (0.6.0) refusal display audit: the console cannot see a spent or
+// out-of-range scout, a mutinous home ship or the fleet's pause before it sends.
+// When the server refuses for one of those reasons the console says so in its
+// own words, and the player can correct the coordinate; the server text never shows.
+it.each([
+  ['a target out of range or a spent cycle', { commandError: 'conflict', reason: 'scout-target-unavailable' },
+    'That system is out of this scout’s range, or its request for this cycle is already used.'],
+  ['a mutinous home ship', { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    'This ship is in mutiny. It can’t act until the facilitator installs a new captain.'],
+  ['a pursuit emergency pause', { commandError: 'invalid-phase', reason: 'pursuit-emergency-window' },
+    'Gameplay is paused while the facilitator decides whether to offer an emergency jump.'],
+] as const)('says why the server refused a request for %s, and allows a new one (#660)', async (_label, details, line) => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('private server text'), { code: 'functions/failed-precondition', details });
+  });
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  const coordinate = within(controls).getByLabelText('Printed system coordinate');
+  await user.type(coordinate, '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(line);
+  expect(controls).not.toHaveTextContent(/not confirmed|private server text/);
+  expect(coordinate).toBeEnabled();
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+});

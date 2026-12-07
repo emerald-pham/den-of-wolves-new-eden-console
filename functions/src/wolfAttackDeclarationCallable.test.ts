@@ -1615,6 +1615,52 @@ it('requires reasoned revision-bound replay for emergency pause and resume durin
     });
 });
 
+// #660 (0.6.0, 0.5.99 security review N10): the gameplay gate runs after the
+// facilitator check and the exact replay, so an attack-clock hold committed before
+// a pursuit emergency window opened reads back; a new intervention is refused.
+it('replays an attack-clock intervention committed before a pursuit emergency pause, and refuses a new one (#660)', async () => {
+  session({
+    turnPhase: {
+      turn: 1,
+      teamPhaseEndsAt: new Date(Date.now() + 60_000).toISOString(),
+      openAirspaceEndsAt: new Date(Date.now() + 120_000).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+  });
+  await declareWolfAttack.run(request());
+  const pause = {
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'attack-clock-before-pursuit',
+    expectedTurn: 1, expectedAttackRevision: 1, paused: true,
+    reason: 'Hold targeting while checking the current player choice.', dangerConfirmed: true,
+  };
+  const paused = await setEmergencyTimerPaused.run(request(pause));
+  expect(paused).toMatchObject({ status: 'committed', action: 'paused' });
+  patchSession({ pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z',
+  } });
+  const stateBefore = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current'));
+  mock.update.mockClear();
+  mock.set.mockClear();
+
+  await expect(setEmergencyTimerPaused.run(request(pause))).resolves.toEqual(paused);
+  await expect(setEmergencyTimerPaused.run(request({
+    ...pause, requestId: 'attack-clock-during-pursuit', expectedAttackRevision: 2, paused: false,
+    reason: 'Resume the shared Coordination clock after review.',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
+  });
+  put('sessions/s1/players/u2', { uid: 'u2', role: 'player', connected: true, fleetGroupId: 'fleet-1' });
+  await expect(setEmergencyTimerPaused.run(request({
+    ...pause, requestId: 'attack-clock-player', expectedAttackRevision: 2, paused: false,
+    reason: 'Resume the shared Coordination clock after review.',
+  }, 'u2'))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toEqual(stateBefore);
+  expect(mock.documents.has('sessions/s1/commandReceipts/attack-clock-during-pursuit')).toBe(false);
+});
+
 it('rejects an attack-clock intervention from a stale attack revision without a receipt', async () => {
   await declareWolfAttack.run(request());
   const before = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current'));
