@@ -437,10 +437,20 @@ it('rejects a stale lifecycle, wrong phase, and arbitrary ship before writing', 
     type: 'crisis-state', sessionId: 's1', crisisKind: 'civil-unrest', crisisId: 'civil-unrest',
     state: 'delivered', revision: 4, title: 'Civil unrest', details: '',
   });
+  // #660: the team's own ship outside Team Phase is refused for the phase; an
+  // arbitrary ship is refused for the team assignment, which is checked first.
+  await expect(submitCivilUnrestGrievance.run(request({
+    sessionId: 's1', requestId: 'bad-0', crisisId: 'civil-unrest', expectedCrisisRevision: 4,
+    expectedGrievanceRevision: 0, affectedShipId: 'icebreaker', visibility: 'public', text: 'No.',
+  }, 'u1'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Team grievances are only available during Team Phase.',
+  });
   await expect(submitCivilUnrestGrievance.run(request({
     sessionId: 's1', requestId: 'bad-1', crisisId: 'civil-unrest', expectedCrisisRevision: 4,
     expectedGrievanceRevision: 0, affectedShipId: 'dione', visibility: 'public', text: 'No.',
-  }, 'u1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  }, 'u1'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Choose one active ship in your current team assignment.',
+  });
   expect([...mock.documents.keys()].some((path) => path.includes('civilUnrestGrievances'))).toBe(false);
 });
 
