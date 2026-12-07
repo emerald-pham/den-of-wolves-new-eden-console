@@ -211,6 +211,33 @@ function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
     ? PURSUIT_EMERGENCY_OFFERED_PAUSE : PURSUIT_EMERGENCY_PAUSE;
 }
 
+/** #660: refusals a console cannot foresee, each with its own static line. */
+const SHIP_IN_MUTINY = 'This ship is in mutiny. It can’t act until the facilitator installs a new captain.';
+const SCOUT_TARGET_UNAVAILABLE =
+  'That system is out of this scout’s range, or its request for this cycle is already used.';
+
+/**
+ * The static line for a server refusal whose taxonomy reason names why, or undefined when it
+ * carries none this client knows. A console that cannot foresee the refusal shows this line; the
+ * server's own text never reaches a player.
+ */
+export function commandRefusalReasonLine(cause: unknown): string | undefined {
+  if (rawCode(cause) !== 'failed-precondition') {
+    return rawCode(cause) === 'permission-denied' && details(cause)?.reason === GM_ACCESS_PASSWORD_REFUSED_REASON
+      ? GM_ACCESS_PASSWORD_REFUSED : undefined;
+  }
+  switch (details(cause)?.reason) {
+    case 'capybara-damage-deck-exhausted':
+      return 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.';
+    case 'ship-in-mutiny': return SHIP_IN_MUTINY;
+    case 'scout-target-unavailable': return SCOUT_TARGET_UNAVAILABLE;
+    default:
+      return isFleetPartitionHold(cause)
+        ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
+        : pursuitEmergencyPauseMessage(cause);
+  }
+}
+
 /**
  * Errors this module produced. A stored notice is already normalised and has
  * lost the server's details, so normalising it again would drop its
@@ -233,20 +260,11 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
     'status' in cause && cause.status === 'stale';
   const kind = explicit ?? (structured ? 'stale-revision' : codeKind(code));
   const isFirebaseCode = FIREBASE_CODES.has(code) || code.startsWith('functions/');
-  const message = code === 'failed-precondition' &&
-    details(cause)?.reason === 'capybara-damage-deck-exhausted'
-    ? 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.'
-    : code === 'permission-denied' && details(cause)?.reason === GM_ACCESS_PASSWORD_REFUSED_REASON
-    ? GM_ACCESS_PASSWORD_REFUSED
-    : isFleetPartitionHold(cause)
-    ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
-    : pursuitEmergencyPauseMessage(cause) !== undefined
-    ? pursuitEmergencyPauseMessage(cause)!
-    : kind === 'unknown' && !isFirebaseCode &&
+  const message = commandRefusalReasonLine(cause) ?? (kind === 'unknown' && !isFirebaseCode &&
     typeof cause === 'object' && cause !== null && 'message' in cause &&
     typeof cause.message === 'string'
     ? cause.message.slice(0, 240)
-    : GUIDANCE[kind];
+    : GUIDANCE[kind]);
   const wait = retryAfterSeconds(cause);
   const normalized: NormalizedCommandError = wait === undefined
     ? { kind, code, message }

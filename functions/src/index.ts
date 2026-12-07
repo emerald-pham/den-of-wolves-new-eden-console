@@ -2397,7 +2397,8 @@ function requireUsableShip(
   const unrest = shipUnrest(session.get('shipUnrest'))[shipId] ?? 0;
   if (isShipInMutiny(shipMutinyForSession(session, shipId), unrest)) {
     throw commandError('failed-precondition',
-      'This ship is in mutiny and stays out of use until the facilitator installs a new captain.', 'conflict');
+      'This ship is in mutiny and stays out of use until the facilitator installs a new captain.', 'conflict',
+      'ship-in-mutiny');
   }
   const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
   if (closed) throw commandError('failed-precondition', closed, 'conflict');
@@ -47316,7 +47317,8 @@ export const requestScout = onCall<{
             shuttleFuelled: session.get('shuttleFuelled'),
           });
         } catch {
-          throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict');
+          throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict',
+            'scout-target-unavailable');
         }
         const committed: ScoutRequestReply = {
           status: 'requested', resolution: 'pending', requestId, sessionId,
