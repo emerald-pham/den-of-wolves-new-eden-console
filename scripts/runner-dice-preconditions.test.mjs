@@ -171,3 +171,29 @@ test('a destroyed ship whose destruction the step just sent did not draw is no d
     'The session still records the ship intact.');
   assert.equal(decide({ shipDamage: undefined }), false, 'An unread ship is not a miss.');
 });
+
+// #530 (0.5.99 split Wolf attack r1): a cycle 2 maintenance hazard damaged Quellon's Shuttle Bay,
+// so the Hummingbird the split proof flies could not be refuelled there. That is a dice miss only
+// when the server's damage draw for one of the maintenance steps the runner sent dealt the bay.
+const QUELLON_STEPS = ['5d0c1b2a-3e4f-4a5b-8c6d-7e8f9a0b1c2d', '9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a'];
+const QUELLON_DRAWS = [{ shipId: 'quellon', requestId: QUELLON_STEPS[0], type: 'ship-damage', card: '3♠',
+  systemId: 'shuttle-bay', systemName: 'Shuttle Bay', recycled: false }];
+const bayDecision = (overrides) => preconditions.systemDamagedByMaintenanceDraw?.({ shipDamage: { quellon: { destroyed: false,
+  damagedSystemIds: ['shuttle-bay'] } }, damageDraws: QUELLON_DRAWS, shipId: 'quellon', systemId: 'shuttle-bay',
+requestIds: QUELLON_STEPS, ...overrides });
+
+test('a system the damage draw of a maintenance step the runner sent dealt is lost to the dice', () => {
+  assert.equal(bayDecision(), true);
+});
+
+test('a damaged system no step of the runner drew, or a draw the ship absorbed, is no dice outcome', () => {
+  assert.equal(bayDecision({ damageDraws: [] }), false, 'No draw dealt it: the damage came another way.');
+  assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], requestId: undefined }] }), false,
+    'A draw no maintenance step recorded (a facilitator or attack draw) is not this maintenance.');
+  assert.equal(bayDecision({ requestIds: [QUELLON_STEPS[1]] }), false, 'Another step drew it.');
+  assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], recycled: true }] }), false, 'The draw was absorbed.');
+  assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], shipId: 'dione' }] }), false, 'The draw hit another ship.');
+  assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], systemId: 'hydroponics' }] }), false, 'The draw hit another system.');
+  assert.equal(bayDecision({ shipDamage: { quellon: { destroyed: false, damagedSystemIds: [] } } }), false,
+    'The session holds the system intact.');
+});
