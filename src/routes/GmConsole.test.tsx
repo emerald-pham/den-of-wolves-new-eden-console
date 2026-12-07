@@ -5047,6 +5047,72 @@ it('#596 cancels the settlement ARE YOU SURE? with Escape, sending nothing', asy
   expect(settleWolfBoarding).not.toHaveBeenCalled();
 });
 
+// #596 round 3 (re-check R2-N2): leaving the button and editing a field each cancel the ARE YOU SURE? state.
+it('#596 cancels the settlement ARE YOU SURE? when the facilitator leaves the button or edits a field', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record');
+  renderConsole();
+
+  const settlement = within(await screen.findByRole('region', { name: 'Wolf attack hold' }))
+    .getByRole('group', { name: 'Settle boarding at the table' });
+  await user.type(within(settlement).getByLabelText('AEGIS surviving boarding parties'), '2');
+  await user.type(within(settlement).getByLabelText('Settlement reason'), 'Resolved at the battle table.');
+  const settle = within(settlement).getByRole('button', { name: 'Settle boarding' });
+  await user.click(settle);
+  expect(settle).toHaveAccessibleName(/^ARE YOU SURE\? \/\/ /);
+  await user.tab();
+  expect(settle).toHaveAccessibleName('Settle boarding');
+  await user.click(settle);
+  expect(settle).toHaveAccessibleName(/^ARE YOU SURE\? \/\/ /);
+  // A change that reaches the form while focus stays on the button (C4): the edit itself cancels.
+  fireEvent.change(within(settlement).getByLabelText('AEGIS Security Teams after the boarding'), { target: { value: '3' } });
+  expect(settle).toHaveFocus();
+  expect(settle).toHaveAccessibleName('Settle boarding');
+  await user.click(settle);
+
+  expect(settleWolfBoarding).not.toHaveBeenCalled();
+  expect(settle).toHaveAccessibleName(/^ARE YOU SURE\? \/\/ AEGIS: 2 damage, Security Teams 4 to 3/);
+});
+
+// #596 round 3 (re-check R2-N1): an unreadable Militia choice keeps the ship's top bound and widens only its bottom.
+it('#596 says an AEGIS whose Militia choice cannot be read keeps its top bound', async () => {
+  streamSettleableBoardingHold('boarding-stored-record', [
+    { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 0, max: 4, allReturned: 4, bounded: false },
+    { kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true },
+  ]);
+  renderConsole();
+
+  const settlement = within(await screen.findByRole('region', { name: 'Wolf attack hold' }))
+    .getByRole('group', { name: 'Settle boarding at the table' });
+  const aegis = within(settlement).getByRole('group', { name: 'AEGIS Security Teams' });
+  expect(within(aegis).getByText('Allowed 0 to 4 // the Militia choice cannot be read, so the lowest count allows ' +
+    'every front-line loss')).toBeVisible();
+  expect(within(aegis).queryByText(/its record cannot be read/)).toBeNull();
+});
+
+// #596 round 3 (re-check notes): the Settle button says the request is in flight, and a failure points to Re-check.
+it('#596 says the settlement is in flight and points a failed settlement to Re-check attack', async () => {
+  const user = userEvent.setup();
+  streamSettleableBoardingHold('boarding-stored-record');
+  let refuse: (error: Error) => void = () => undefined;
+  vi.mocked(settleWolfBoarding).mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Wolf attack hold' });
+  const settlement = within(hold).getByRole('group', { name: 'Settle boarding at the table' });
+  await user.type(within(settlement).getByLabelText('AEGIS surviving boarding parties'), '2');
+  await user.type(within(settlement).getByLabelText('Settlement reason'), 'Resolved at the battle table.');
+  const settle = within(settlement).getByRole('button', { name: 'Settle boarding' });
+  await user.click(settle);
+  await user.click(settle);
+
+  expect(settle).toHaveAccessibleName('Settling boarding…');
+  expect(settle).toBeDisabled();
+  await act(async () => { refuse(new Error('The AEGIS can end this boarding with 2 to 4 Security Teams.')); });
+  expect(await within(hold).findByText('Settlement refused // use Re-check attack to read the hold\'s current ' +
+    'figures, then settle again.')).toBeVisible();
+});
+
 it('#596 shows the facilitator the stored table settlement with each holder\'s Security Teams before and after', async () => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
@@ -5076,6 +5142,41 @@ it('#596 shows the facilitator the stored table settlement with each holder\'s S
   expect(within(receipt).getByText('AEGIS // 20 boarding parties // 2 survived // 2 damage')).toBeVisible();
   expect(within(receipt).getByText('AEGIS Security Teams // 4 to 3 // 1 lost')).toBeVisible();
   expect(within(receipt).getByText('Philia Security Teams // 3 to 2 // 1 lost')).toBeVisible();
+});
+
+// #596 round 3 (re-check notes): the receipt's "not bounded" marker follows the stored flag, so an AEGIS bounded only
+// by an unreadable Militia choice says so beside its before and after.
+it('#596 marks a settled holder the Militia choice left unbounded on the facilitator\'s receipt', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'resolved', turn: 1, revision: 12, preparationRevision: 2, currentStep: 'resolved',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: false, parkedCraftIds: [], launchedCraftIds: [],
+      attackId: 'wolf-attack-1',
+      boardingSettlement: { attackId: 'wolf-attack-1', turn: 1, actorUid: 'gm-1',
+        reason: 'Resolved at the battle table.', settledAt: '2026-09-24T19:30:00.000Z', replacedHeldDraw: false,
+        targets: [{ targetShipId: 'aegis', boardingParties: 20, survivingBoardingParties: 2, damage: 2,
+          militiaLeaderKilled: false, holders: [
+            { kind: 'ship', id: 'aegis', committed: 2, before: 4, after: 1, bounded: false },
+            { kind: 'craft', id: 'philia', committed: null, before: null, after: 2, bounded: false },
+            { kind: 'craft', id: 'pallas', committed: 1, before: 1, after: 1, bounded: true }] }] },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const receipt = await screen.findByRole('region', { name: 'Boarding settled at the table' });
+  expect(within(receipt).getByText('AEGIS Security Teams // 4 to 1 // 3 lost // not bounded below: the Militia ' +
+    'choice could not be read')).toBeVisible();
+  expect(within(receipt).getByText('Philia Security Teams // 2 after // not bounded: its record could not be read'))
+    .toBeVisible();
+  expect(within(receipt).getByText('Pallas Security Teams // 1 to 1 // none lost')).toBeVisible();
 });
 
 it('#596 offers no table settlement for a boarding hold the facilitator resource controls clear', async () => {
