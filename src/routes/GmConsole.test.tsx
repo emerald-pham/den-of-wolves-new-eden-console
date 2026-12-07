@@ -4886,7 +4886,7 @@ it('#624 lets the facilitator re-check a held Wolf attack at the revision it sho
 });
 
 // #596 (596-A9): a boarding held on a record no facilitator control corrects is settled from the table's result.
-function streamSettleableBoardingHold(cause: string | undefined) {
+function streamSettleableBoardingHold(cause: 'boarding-stored-record' | undefined) {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
   useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
