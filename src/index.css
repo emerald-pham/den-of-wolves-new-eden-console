@@ -2892,6 +2892,20 @@ body {
   border-width: 1px 0 0;
 }
 
+/* Ticket 596 (0.6.0 typography follow-up): inside the hold, the settlement's fieldsets drop WebKit's min-content floor and
+   their legends wrap within the form, so at 320 px a legend never lays out past the form. */
+.gm-event-alert--critical .gm-wolf-boarding-settlement,
+.gm-event-alert--critical .gm-wolf-boarding-settlement__ship {
+  min-inline-size: 0;
+  min-width: 0;
+}
+
+.gm-event-alert--critical .gm-wolf-boarding-settlement legend {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
 /* Ticket 596 (0.6.0 typography review S2): on the hold's red ground the preparation field's muted grey reads 4.39:1,
    so the settlement's legends, labels and lines read in ink (11.16:1) inside the hold. */
 .gm-event-alert--critical .gm-wolf-boarding-settlement,
