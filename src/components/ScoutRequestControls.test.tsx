@@ -590,8 +590,10 @@ it.each([
 // of an uncertain request stays open.
 const PAUSE_AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
 const PAUSE_RULING = 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
-const SCOUT_CRAFT_AWAY = 'Your shuttle is docked with another part of the fleet. ' +
-  'It records scouting requests only while docked in your part of the fleet.';
+// #660 round 2 (review N4): the member scope leaves out a shuttle docked with another part and one
+// in flight for another part's departure alike, so the line says neither "docked" nor "in flight".
+const SCOUT_CRAFT_AWAY = 'Your shuttle is with another part of the fleet. ' +
+  'It records scouting requests only while it is with your part of the fleet.';
 
 function holdFleet(fields: Record<string, unknown>): void {
   const session = useSessionStore.getState().session!;
@@ -608,7 +610,7 @@ const splitPart = (craftIds: readonly string[]) => ({
 it.each([
   ['a pursuit emergency pause', pursuitPause, PAUSE_AWAITING],
   ['a ruling that holds another part of a split fleet', { ...splitPart(['starlight']), fleetPausedForRulingElsewhere: true }, PAUSE_RULING],
-  ['its shuttle docked with another part of a split fleet', splitPart(['hummingbird']), SCOUT_CRAFT_AWAY],
+  ['its shuttle with another part of a split fleet', splitPart(['hummingbird']), SCOUT_CRAFT_AWAY],
 ] as const)('closes a new scouting request during %s and says why beside it (#660)', async (_label, fields, line) => {
   const user = userEvent.setup();
   setOwner('starlight');
@@ -624,6 +626,17 @@ it.each([
   expect(controls).not.toHaveTextContent('Coordination phase available.');
   await user.click(record);
   expect(sent()).toEqual([]);
+});
+
+it('never calls a shuttle the member scope leaves out docked, since it may be in flight for another part (#660)', async () => {
+  setOwner('hummingbird');
+  holdFleet(splitPart([]));
+  render(<ScoutRequestControls entitlementId="hummingbird" />);
+
+  const controls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeDisabled();
+  expect(within(controls).getByRole('note')).toHaveTextContent('Your shuttle is with another part of the fleet.');
+  expect(controls).not.toHaveTextContent(/docked/i);
 });
 
 it('keeps a new scouting request open while the member scope names its shuttle in the reader\'s part (#660)', async () => {
@@ -659,7 +672,7 @@ it.each([
 
 it.each([
   ['a pursuit emergency pause', pursuitPause, PAUSE_AWAITING],
-  ['its shuttle docked with another part of a split fleet', splitPart([]), SCOUT_CRAFT_AWAY],
+  ['its shuttle with another part of a split fleet', splitPart([]), SCOUT_CRAFT_AWAY],
 ] as const)('still sends the exact retry of an uncertain scouting request during %s (#660)', async (_label, fields, line) => {
   const user = userEvent.setup();
   setOwner('hummingbird');
