@@ -72,10 +72,10 @@ describe('the shared inert proof-bundle session store', () => {
 describe('the PC10 base maintenance proof clock', () => {
   it('is the turn 1 phase the server starts', async () => {
     const { proofBundles } = (await import(/* @vite-ignore */ MAINTENANCE_BUNDLE)) as {
-      proofBundles: { MaintenanceSystems: () => Promise<Parameters<typeof build>[0] & { plugins: NonNullable<Parameters<typeof build>[0]['plugins']> }> };
+      proofBundles: { MaintenanceSystems: () => Promise<Parameters<typeof build>[0] & { stdin: { resolveDir: string } }> };
     };
     const options = await proofBundles.MaintenanceSystems();
-    const result = await build({ ...options, stdin: { resolveDir: options.stdin!.resolveDir, loader: 'js',
+    const result = await build({ ...options, stdin: { resolveDir: options.stdin.resolveDir, loader: 'js',
       contents: "import { useSessionStore } from '@/store/useSessionStore';" +
         'globalThis.fixtureTurnPhase = useSessionStore.getState().session.turnPhase;' }, write: false, format: 'iife' });
     const sandbox: { fixtureTurnPhase?: { teamPhaseEndsAt: string } } = {};
