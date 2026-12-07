@@ -21529,6 +21529,10 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
     ...(publicHighwallMining(sessionSnap.get('highwallMining'))
       ? { highwallMining: publicHighwallMining(sessionSnap.get('highwallMining')) } : {}),
     shuttleFuelled: publicShuttleFuelled(sessionSnap.get('shuttleFuelled')),
+    // #596 (596-A10): each craft's boarding defence notice; the member projection keeps only the reader's part's craft.
+    shuttleBoardingDefence: Object.fromEntries(Object.entries(
+      isRecord(sessionSnap.get('shuttleBoardingDefence')) ? sessionSnap.get('shuttleBoardingDefence') as Record<string, unknown> : {})
+      .filter(([, notice]) => isRecord(notice))),
     retainedShuttles,
     ...(quarantineDocking ? { quarantineDocking } : {}),
     shipUpgrades: publicShipUpgrades(sessionSnap.get('shipUpgrades'), activeVesselIds),
