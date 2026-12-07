@@ -110,3 +110,78 @@ it('still ignores a heartbeat answer sent before a newer resume reply was accept
     communicationError: null,
   });
 });
+
+// #530 round 2 (risk review N1): each condition of the relaxed gate, and its scope, is load-bearing.
+/** A periodic heartbeat that leaves now and is held until `answer` is called. */
+async function holdHeartbeat(options: { resumeOutstanding?: boolean } = { resumeOutstanding: true }) {
+  let answer!: (reply: unknown) => void;
+  server.handlers.refreshPresence = () => new Promise((resolve) => { answer = resolve; });
+  const sent = refreshPresence(undefined, options);
+  await vi.waitFor(() => expect(server.calls.at(-1)?.name).toBe('refreshPresence'));
+  return { sent, answer: (reply: unknown) => answer(reply) };
+}
+
+it('ignores a held heartbeat answer once the same session shows another member', async () => {
+  const { session, member } = returningMember('heartbeat-loss-member');
+  const heartbeat = await holdHeartbeat();
+  useSessionStore.getState().setIdentity(session, { ...member, uid: 'u2' });
+  useSessionStore.getState().setConnection('offline');
+
+  heartbeat.answer({ sessionId: session.id, stationSelectionRequired: true });
+  await heartbeat.sent;
+
+  expect(useSessionStore.getState()).toMatchObject({
+    me: { uid: 'u2', activeConsoleRoleId: 'shepherd-scientist' },
+    communicationError: null,
+  });
+});
+
+it('ignores a held heartbeat answer that lands while the browser reports offline', async () => {
+  const { session } = returningMember('heartbeat-loss-online');
+  const heartbeat = await holdHeartbeat();
+  const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    heartbeat.answer({ sessionId: session.id, stationSelectionRequired: true });
+    await heartbeat.sent;
+  } finally {
+    onLine.mockRestore();
+  }
+
+  expect(useSessionStore.getState()).toMatchObject({
+    me: { activeConsoleRoleId: 'shepherd-scientist' },
+    communicationError: null,
+  });
+});
+
+it('ignores a held heartbeat answer once another session is shown for the same member', async () => {
+  const { session, member } = returningMember('heartbeat-loss-session-a');
+  const heartbeat = await holdHeartbeat();
+  const other = { ...session, id: 'heartbeat-loss-session-b' };
+  useSessionStore.getState().setIdentity(other, { ...member, sessionId: other.id });
+  useSessionStore.getState().setConnection('offline');
+
+  heartbeat.answer({ sessionId: session.id, stationSelectionRequired: true });
+  await heartbeat.sent;
+
+  expect(useSessionStore.getState()).toMatchObject({
+    session: { id: 'heartbeat-loss-session-b' },
+    me: { sessionId: 'heartbeat-loss-session-b', activeConsoleRoleId: 'shepherd-scientist' },
+    communicationError: null,
+  });
+});
+
+it('keeps the strict gate for a heartbeat sent from a live, server-fresh view that loses freshness in flight', async () => {
+  const { session } = returningMember('heartbeat-loss-strict');
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const heartbeat = await holdHeartbeat({});
+  useSessionStore.getState().setSessionSnapshotFreshness('cache');
+
+  heartbeat.answer({ sessionId: session.id, stationSelectionRequired: true });
+  await heartbeat.sent;
+
+  expect(useSessionStore.getState()).toMatchObject({
+    me: { activeConsoleRoleId: 'shepherd-scientist' },
+    communicationError: null,
+  });
+});
