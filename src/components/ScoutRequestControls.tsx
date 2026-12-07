@@ -44,6 +44,13 @@ const SCOUT_CRAFT_IN_OTHER_PART = 'Your shuttle is docked with another part of t
   'It records scouting requests only while docked in your part of the fleet.';
 
 /**
+ * #660 round 2 (review N4): the closed line ahead of time. The member scope leaves out a craft docked
+ * with another part and one in flight for another part's departure alike, so it names neither.
+ */
+const SCOUT_CRAFT_WITH_OTHER_PART = 'Your shuttle is with another part of the fleet. ' +
+  'It records scouting requests only while it is with your part of the fleet.';
+
+/**
  * #660 (0.6.0 census): whether the member scope shows this scout craft outside the reader's part of
  * a split fleet, as ShuttleConsole reads it. The server refuses a new request from that craft after
  * its exact replay, so only a new request closes. A replacement role's scout has no craft.
@@ -316,7 +323,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
         <p className="scout-request__notice" id={`${id}-paused`} role="note">{fleetPause}</p>
       )}
       {craftAway && (
-        <p className="scout-request__notice" id={`${id}-away`} role="note">{SCOUT_CRAFT_IN_OTHER_PART}</p>
+        <p className="scout-request__notice" id={`${id}-away`} role="note">{SCOUT_CRAFT_WITH_OTHER_PART}</p>
       )}
 
       {!phaseAvailable && (

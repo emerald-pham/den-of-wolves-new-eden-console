@@ -763,4 +763,30 @@ describe('election callables admit the voter, part and facilitator before the pa
       expect(mock.update).not.toHaveBeenCalled();
       expect(JSON.stringify([...mock.documents])).toBe(before);
     });
+
+  // #660 round 2 (review SF1): after the close cycle's Team window, with ballots cast, only the
+  // live-game and pause check refuses the facilitator's fresh resolution, with its own line.
+  it.each(closed.filter(([label]) => label !== 'Coordination Phase').map(([label, close]) => [label, close,
+    label === 'endgame evaluation' ? /^Gameplay actions are unavailable during endgame evaluation/ : /^Gameplay is paused/,
+  ] as const))('refuses the facilitator\'s fresh resolution during %s, writing nothing', async (_label, close, line) => {
+    const session = mock.documents.get('sessions/s1')!;
+    const turnPhase = session.turnPhase as Fields;
+    Object.assign(turnPhase.airspace as Fields, { state: 'lifted', pressAccess: true });
+    Object.assign(session.turnState as Fields, {
+      phase: 'coordination', startedAt: turnPhase.teamPhaseEndsAt, endsAt: turnPhase.openAirspaceEndsAt,
+    });
+    await configure();
+    put('sessions/s1/presidentialElections/current/ballots/u2', { type: 'presidential-election-ballot', sessionId: 's1', voterUid: 'u2', ballot: { presidentUid: 'u3' } });
+    put('sessions/s1/presidentialElections/current/ballots/u3', { type: 'presidential-election-ballot', sessionId: 's1', voterUid: 'u3', ballot: { presidentUid: 'u3' } });
+    close();
+    const before = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+    mock.update.mockClear();
+    await expect(resolvePresidentialElection.run(request({
+      sessionId: 's1', instanceId: 'gm-instance', requestId: 'resolve-fresh', expectedRevision: 1,
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(line) });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(before);
+  });
 });
