@@ -7,6 +7,7 @@ import {
 } from '@/lib/scoutRequestAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { commandRefusalReasonLine } from '@/lib/commandErrors';
 import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
@@ -225,10 +226,12 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
     } catch (caught) {
       if (authorityEpoch.current !== attemptEpoch ||
           currentScoutAuthorityKey(entitlementId) !== attempt.authorityKey) return;
-      if (isDefinitiveInvalidArgument(caught)) {
+      // #660: a refusal this console cannot foresee says why, and nothing was recorded.
+      const refusal = commandRefusalReasonLine(caught);
+      if (isDefinitiveInvalidArgument(caught) || refusal !== undefined) {
         setRetryAttempt((current) => current?.requestId === attempt.requestId &&
           current.authorityKey === attempt.authorityKey ? null : current);
-        setError('The server rejected this request. Check the printed coordinate, then submit again.');
+        setError(refusal ?? 'The server rejected this request. Check the printed coordinate, then submit again.');
       } else {
         setError('The request was not confirmed. Retry the same request to preserve its identity.');
       }
