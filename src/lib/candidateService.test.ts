@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCandidateAttempt, executeCandidateAttempt, readCandidateWorkspace, recoverCandidateAttempt } from './candidateService';
 
@@ -201,4 +201,20 @@ it('refuses a Station (P) candidate path instead of rendering it (#620)', async 
   transport.call.mockResolvedValueOnce(workspaceReply([{ ...ringWirePath(true), code: 'P', coordinate: '4888',
     title: 'Ancient Space Station' }]));
   await expect(readCandidateWorkspace('fleet-1')).rejects.toThrow(/candidate operation report/i);
+});
+
+describe('a player reads the facilitator, never "GM", in candidate refusals (#681)', () => {
+  it('asks a player with an interrupted request to recover it, without naming a GM connection', async () => {
+    const attempt = createCandidateAttempt(choice);
+    transport.call.mockRejectedValueOnce(new Error('network interrupted'));
+    await expect(executeCandidateAttempt(attempt)).rejects.toThrow('network interrupted');
+    expect(() => createCandidateAttempt(choice))
+      .toThrow('Recover the original candidate request in its fleet group before making a new choice.');
+  });
+  it('tells a player a request from another session belongs there, without naming a GM connection', async () => {
+    const attempt = { ...createCandidateAttempt(choice), sessionId: 's0' };
+    await expect(executeCandidateAttempt(attempt))
+      .rejects.toThrow('This candidate request belongs to its original session and connection.');
+    expect(transport.call).not.toHaveBeenCalled();
+  });
 });

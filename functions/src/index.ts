@@ -44843,7 +44843,7 @@ export const applyCommissarPurge = onCall<{
         }
         const unrestResult = unrestChange(unrest, -1, Boolean(unrestAlerts[purge.shipId]));
         if (unrestResult.kind === 'blocked') {
-          throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'conflict');
+          throw commandError('failed-precondition', 'The facilitator must dismiss the unrest alert first.', 'conflict');
         }
         recordedAt ??= new Date().toISOString();
         const nextConsents = { ...consents };
