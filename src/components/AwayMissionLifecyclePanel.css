@@ -66,6 +66,13 @@
   /* On a phone the select's text stops at 6vw and its insets at their default-text size, so each
      word of a task (REFINERY, CONSOLE) fits its line at 200% text. Default text is unchanged. */
   .away-mission-lifecycle select { padding: min(0.55rem, 8.8px) min(0.7rem, 11.2px); font-size: min(1em, 6vw); }
+  /* Ticket 617: a card's insets stop at their default-text size, and its field labels and the
+     panel's buttons stop at 6vw with default-size padding, so OPPORTUNITY and ASSIGNMENTS stay whole. */
+  .away-mission-lifecycle__card,
+  .away-mission-lifecycle__opportunity { padding: min(0.7rem, 11.2px); }
+  .away-mission-lifecycle label,
+  .away-mission-lifecycle button { font-size: min(1em, 6vw); }
+  .away-mission-lifecycle button { padding: min(0.55rem, 8.8px) min(0.7rem, 11.2px); }
   .away-mission-lifecycle__actions { align-items: stretch; flex-direction: column; }
   .away-mission-lifecycle__actions > * { width: 100%; }
   .away-mission-lifecycle__actions > label { flex-basis: auto; }

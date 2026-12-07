@@ -1275,6 +1275,15 @@ body {
 .extra-ship-workspace__actions p { font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere; }
 .extra-ship-workspace__unavailable { color: var(--cic-muted) !important; }
 .extra-ship-workspace__available { color: var(--cic-cyan) !important; }
+/* Ticket 617: on a phone a procedure card's insets stop at their default-text size and its name and
+   lines at 6vw, so AUTHORITATIVE, COORDINATION and ADDITIONAL stay whole in a Captain's brief at 200%
+   text on a 320px phone. Each min() equals its rem value at the default root, so default text is
+   unchanged. */
+@media (max-width: 36rem) {
+  .extra-ship-workspace__actions article { padding: min(0.75rem, 12px); }
+  .extra-ship-workspace__actions h3,
+  .extra-ship-workspace__actions p { font-size: min(1rem, 6vw); }
+}
 .base-capybara-cargo { gap: 0.65rem; min-width: 0; border-color: var(--cic-cyan-dim); }
 .base-capybara-cargo p { font-size: 0.875rem; line-height: 1.5; overflow-wrap: anywhere; }
 .base-capybara-cargo__inventory {
@@ -7245,6 +7254,9 @@ body {
 .jump-drive { container: jump-drive / inline-size; }
 @container jump-drive (width < 9.5rem) {
   .jump-drive__header { flex-wrap: wrap; }
+  /* Ticket 617: the power reading takes its own line when the label and 100% no longer fit side by
+     side, so POWER THE JUMP DRIVE wraps at its spaces instead of splitting its words. */
+  .jump-drive__power-label { flex-wrap: wrap; }
   .jump-drive__power-scale { display: grid; grid-template-columns: minmax(0, 1fr); }
   .jump-drive__power-scale span:nth-child(2) { justify-self: center; }
   .jump-drive__power-scale span:nth-child(3) { justify-self: end; }
