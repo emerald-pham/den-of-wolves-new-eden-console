@@ -4821,3 +4821,33 @@ it('reads no Wolf Cult record for a caller the Fighter Ace action refuses (#645)
   expect(testState.get.mock.calls.filter(([ref]) =>
     String((ref as { path: string }).path).includes('/wolfCultIntelligence/'))).toEqual([]);
 });
+
+it.each([
+  ['a pursuit emergency pause', { pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z' } }],
+  ['endgame evaluation', { phase: 'failure' }],
+] as const)('replays a committed AEGIS fighter pass during %s, and refuses a new one (#660)', async (_label, fields) => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    maintenanceCycles: { aegis: { ...(session.maintenanceCycles as Fields).aegis as Fields,
+      charges: ['fighter-bay-alpha', 'fighter-bay-bravo'] } },
+    fighterWingCounts: initialFighterWingCounts() });
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting' });
+  put('sessions/s1/players/wc-1', { uid: 'wc-1', role: 'player', connected: true,
+    assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+    vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
+    memberUids: ['xo-1', 'wc-1'], memberShipIds: { 'xo-1': 'aegis', 'wc-1': 'aegis' } });
+  const payload = { sessionId: 's1', requestId: 'closed-pass-alpha', sourceId: 'fighter-wing-alpha',
+    expectedTurn: 1, expectedRevision: 4, expectedWingRevision: 0 };
+  const committed = await passWolfFighterLaunchChoice.run(request(payload, 'wc-1'));
+  expect(committed).toMatchObject({ status: 'committed', choiceStatus: 'passed', revision: 5 });
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, ...fields });
+  const before = structuredClone([...testState.documents]);
+  await expect(passWolfFighterLaunchChoice.run(request(payload, 'wc-1'))).resolves.toEqual({ ...committed, status: 'replayed' });
+  await expect(passWolfFighterLaunchChoice.run(request({ ...payload, requestId: 'closed-pass-bravo',
+    sourceId: 'fighter-wing-bravo', expectedRevision: 5 }, 'wc-1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect([...testState.documents].filter(([path]) => !path.includes('/wolfAttackProgress')))
+    .toEqual(before.filter(([path]) => !path.includes('/wolfAttackProgress')));
+});

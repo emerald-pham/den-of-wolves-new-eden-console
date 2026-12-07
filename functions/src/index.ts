@@ -18793,20 +18793,11 @@ export const submitCivilUnrestGrievance = onCall<{
         action: 'submitCivilUnrestGrievance',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notActivePlayer),
-        // Before the receipt, as before: the Team Phase window, the crisis and the
-        // caller's current team, so a retry is refused once any of them has
-        // changed; the declared crisis revision is compared before it too.
+        // Before the receipt: the caller's current team and its part of the fleet
+        // (#649), then the crisis, so a retry is refused once any of them has
+        // changed; the declared crisis revision is compared before it too. The
+        // game, pause and Team Phase gates run after the exact replay (#660).
         authorize: () => {
-    requireActiveGameplayPhase(session);
-    if (!civilUnrestTeamPhase(session)) {
-      throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
-    }
-    if (!crisis.exists || crisis.get('type') !== 'crisis-state' || crisis.get('crisisKind') !== 'civil-unrest' ||
-        crisis.get('crisisId') !== grievance.crisisId ||
-        !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
-        !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
-      throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
-    }
     if (entitledShips.length === 0) {
       throw commandError('permission-denied', 'Your current role is not assigned to an affected team.', 'unauthorized');
     }
@@ -18815,8 +18806,18 @@ export const submitCivilUnrestGrievance = onCall<{
     }
     // #649: a team speaks for its ship only from that ship's part of a split fleet.
     requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [shipId] });
+    if (!crisis.exists || crisis.get('type') !== 'crisis-state' || crisis.get('crisisKind') !== 'civil-unrest' ||
+        crisis.get('crisisId') !== grievance.crisisId ||
+        !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
+        !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
+      throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
+    }
         },
         preconditions: () => {
+    requireActiveGameplayPhase(session);
+    if (!civilUnrestTeamPhase(session)) {
+      throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
+    }
     if (current?.exists && (
       current.get('type') !== 'civil-unrest-grievance' || current.get('sessionId') !== grievance.sessionId ||
       current.get('crisisId') !== grievance.crisisId || current.get('shipId') !== shipId ||
@@ -19884,10 +19885,10 @@ export const revealAndroidProof = onCall<{
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notAndroidHolder),
         // Before the receipt, as before: only the settled holder of the private
-        // Android proof may disclose it or read back a disclosure.
+        // Android proof may disclose it or read back a disclosure. The live game
+        // and pause are checked after the exact replay (#660).
         authorize: () => {
     if (player.get('replacementStatus') != null) throw new HttpsError('permission-denied', notAndroidHolder);
-    requireActiveGameplayPhase(session);
     if (!secret.exists) throw new HttpsError('permission-denied', 'No private Android proof is assigned to this identity.');
     const visibleToUids = secret.get('visibleToUids');
     if (!Array.isArray(visibleToUids) || visibleToUids.length !== 1 || visibleToUids[0] !== uid) {
@@ -19897,6 +19898,7 @@ export const revealAndroidProof = onCall<{
       throw new HttpsError('permission-denied', 'Only the Android holder may disclose Android proof.');
     }
         },
+        preconditions: () => requireActiveGameplayPhase(session),
       },
       fingerprint,
       label: 'Android disclosure',
@@ -20305,11 +20307,10 @@ export const shareKnownSystemDetails = onCall(async request => {
       admission: {
         action: 'shareKnownSystemDetails',
         actor: { uid, player: actor, now: new Date() },
-        // The phase gate and the sender's fleet group refused a retry too, so
-        // they stay before the receipt, in their original order.
+        // The sender's fleet group refused a retry too, so it stays before the
+        // receipt. The live game and pause are checked after the exact replay (#660).
         authorize: () => {
           requirePlayerReplacementSettled(actor);
-          requireActiveGameplayPhase(session);
           if (typeof groupId !== 'string' || groupId !== data.expectedGroupId) {
             throw new HttpsError('permission-denied', 'The sending ship is no longer in that fleet group.');
           }
@@ -20325,6 +20326,7 @@ export const shareKnownSystemDetails = onCall(async request => {
           'not-player-role': activePlayerRequired,
         },
         preconditions: () => {
+          requireActiveGameplayPhase(session);
           if (audit.exists) throw new HttpsError('failed-precondition', 'The share audit has no matching replay receipt.');
         },
         revision: {
@@ -39934,24 +39936,25 @@ export const passWolfFighterLaunchChoice = onCall<{
           : sourceId === 'pdf-escort-fighter-wing'
             ? 'The active P.D.F. Colonel console is required.'
             : 'The active Dione Engineer console is required.'),
-        // The berth, phase, host and launch view stay before the receipt, so a replay is refused as before.
+        // The berth stays before the receipt, so a replay is refused once it is lost.
         authorize: async () => {
           requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          if (aegisWing) requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
+          else requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
+        },
+        // #660: the live game, pause, host ship and launch view run after the exact
+        // replay, in their order before it, so a committed pass reads back.
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
           if (aegisWing) {
-            requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
-            requireActiveGameplayPhase(session);
             requireUsableShip(session, 'aegis');
             launchView = aegisFighterWingLaunchView(sessionId, session, attack, sourceId);
           } else if (sourceId === 'pdf-escort-fighter-wing') {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
-            requireActiveGameplayPhase(session);
             requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
             requireUsableShip(session, 'refinery-124');
             launchView = pdfEscortWingLaunchView(sessionId, session, attack, pdfWing);
           } else {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
-            requireActiveGameplayPhase(session);
             requireUsableShip(session, 'dione');
             launchView = dioneMaliadesLaunchView(sessionId, session, attack);
           }
@@ -42300,17 +42303,17 @@ export const popShipConfetti = onCall<{
         'disconnected': 'Join the session first.', 'stale-presence': 'Join the session first.',
         'not-verified-facilitator': 'Select this ship for GM write access first.',
       },
-      // Everything the dispenser checked before its Press receipt, in its order:
-      // a pending replacement, a GM's ship write grant, the live game, the
-      // ship, the Press holder or the console rule, a spent dispenser and the
-      // role's firing decision.
+      // What the dispenser checked before its Press receipt, in its order: a
+      // pending replacement, a GM's ship write grant, the ship and its part of
+      // the fleet, the Press holder or the console rule, and the role's firing
+      // decision. #660: the live game, pause and a spent dispenser follow the
+      // exact replay, in preconditions.
       authorize: () => {
         requirePlayerReplacementSettled(player);
         if (player.get('role') === 'gm' && (!activation.instanceId ||
             !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId))) {
           throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
         }
-        requireActiveGameplayPhase(session);
         if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
           throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
         }
@@ -42368,9 +42371,6 @@ export const popShipConfetti = onCall<{
         ) {
           throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
         }
-        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
-          throw new HttpsError('already-exists', 'That dispenser has already been used.');
-        }
         try {
           decision = confettiActivationDecision(
             shipId,
@@ -42385,6 +42385,12 @@ export const popShipConfetti = onCall<{
           );
         } catch {
           throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
+        }
+      },
+      preconditions: () => {
+        requireActiveGameplayPhase(session);
+        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
+          throw new HttpsError('already-exists', 'That dispenser has already been used.');
         }
       },
     };
@@ -51833,17 +51839,24 @@ export const castPresidentialBallot = onCall<{
       admission: {
         action: 'castPresidentialBallot',
         actor: { uid, player, now: new Date() },
-        // A receipt proves the prior write, not current authority. Check the live
-        // game phase, election window and electorate before the receipt, while
-        // still allowing an authorized retry after another transaction advances
-        // the election revision.
+        // A receipt proves the prior write, not current authority. Check the
+        // electorate and the Dione's part before the receipt, while still allowing
+        // an authorized retry after another transaction advances the election
+        // revision. #660: the live game, pause and Team cycles follow the exact
+        // replay, in preconditions.
         authorize: () => {
           if (player.get('replacementStatus') != null || !playerRecordMeets(['not-escaping'], player, new Date())) {
             throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
           }
           if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
-          requireActiveGameplayPhase(session);
           if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
+          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
+        },
+        preconditions: () => {
+          if (!election) throw new Error('A secret ballot passed authorization without its election.');
+          requireActiveGameplayPhase(session);
           const cycle = sessionTurn(session.get('currentTurn'));
           const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
             session.get('currentTurn'), sessionTurnLimit(session));
@@ -51851,9 +51864,6 @@ export const castPresidentialBallot = onCall<{
               !['scheduled', 'open'].includes(election.state)) {
             throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
           }
-          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
-          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
-          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
         },
         denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
         revision: {
@@ -51940,11 +51950,16 @@ export const resolvePresidentialElection = onCall<{
       admission: {
         action: 'resolvePresidentialElection',
         actor: facilitatorAdmissionActor(uid, authority),
-        // Before the receipt, as before: the election must exist and its close window must have ended.
+        // Before the receipt, as before: the election must exist. #660: the live
+        // game, pause and the close window follow the exact replay.
         authorize: () => {
-          requireActiveGameplayPhase(session);
           if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
           if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (!election) throw new Error('An election resolution passed authorization without its election.');
+          requireActiveGameplayPhase(session);
           const currentCycle = sessionTurn(session.get('currentTurn'));
           if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
           if (currentCycle === election.policy.closeCycle) {
@@ -51954,10 +51969,7 @@ export const resolvePresidentialElection = onCall<{
               throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
             }
           }
-        },
-        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
-        preconditions: () => {
-          if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
+          if (!['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
         },
         revision: {
           current: election?.revision ?? -1,

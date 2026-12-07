@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { Timestamp } from 'firebase-admin/firestore';
 
@@ -990,4 +990,51 @@ it('does not remove an existing ordinary Wolf through an unrelated manual loyalt
   });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+describe('Android proof admits its holder before the pause or phase, and replays first (#660)', () => {
+  const pause = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-09-06T12:00:00.000Z' };
+  const closed: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+    ['a pursuit emergency pause', { phase: 'active', pursuitEmergencyWindow: pause }],
+    ['endgame evaluation', { phase: 'failure' }],
+  ];
+  const android = { type: 'loyalty', kind: 'android', suspicion: null };
+
+  it.each(closed)('refuses an identity with no Android proof for that during %s', async (_label, fields) => {
+    mock.session = { ...mock.session, ...fields };
+    await expect(revealAndroidProof.run(request({ sessionId: 's1', requestId: 'android-none' }, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'No private Android proof is assigned to this identity.',
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it.each(closed)('refuses a loyalty card that is not Android for that during %s', async (_label, fields) => {
+    mock.session = { ...mock.session, ...fields };
+    mock.loyaltySecrets = [{ id: 'loyalty-u2', fields: { visibleToUids: ['u2'], payload: { type: 'loyalty', kind: 'wolf-agent', suspicion: 0 } } }];
+    await expect(revealAndroidProof.run(request({ sessionId: 's1', requestId: 'android-wolf' }, 'u2'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the Android holder may disclose Android proof.',
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it.each(closed)('replays the holder\'s exact retry of a committed disclosure during %s, and refuses a new one', async (_label, fields) => {
+    mock.session = { ...mock.session, phase: 'active', ...fields };
+    mock.loyaltySecrets = [{ id: 'loyalty-u2', fields: { visibleToUids: ['u2'], payload: { ...android, proofRevealed: true } } }];
+    mock.priorResults['sessions/s1/commandReceipts/android-1'] = {
+      fingerprint: {
+        action: 'reveal-android-proof', sessionId: 's1', requestId: 'android-1', actorUid: 'u2',
+        instanceId: null, expectedRevision: null, payload: {},
+      },
+      result: { disclosed: true },
+    };
+    mock.priorResults['sessions/s1/events/android-1'] = { type: 'android-proof-disclosed', actorUid: 'u2', requestId: 'android-1' };
+    await expect(revealAndroidProof.run(request({ sessionId: 's1', requestId: 'android-1' }, 'u2')))
+      .resolves.toEqual({ disclosed: true });
+    await expect(revealAndroidProof.run(request({ sessionId: 's1', requestId: 'android-2' }, 'u2')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
 });

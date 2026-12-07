@@ -601,8 +601,9 @@ export const ACTION_ADMISSION = {
       'configured electorate (eligibleVoterUids); Team Phase within the configured open and close ' +
       'cycles; one ballot per voter; no GM path.',
     handlerAuthorization: 'Before the receipt: a pending replacement or escape state is refused as ' +
-      'permission-denied, and the caller must be in the configured electorate during its open Team ' +
-      'cycles, so a retry outside them is refused.',
+      'permission-denied, and the caller must be in the configured electorate and, while the fleet is ' +
+      'split, the Dione\'s part. The live game, pause and open Team cycles are checked after the exact ' +
+      'replay (#660).',
   },
   chooseBoaMissionReclamationOpportunity: {
     actor: [[]],
@@ -643,7 +644,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedCycle', 'expectedPausedAt'],
     callSite: 'Any active session member of any role may clear the held cycle briefing; the ' +
-      'current cycle and hold pausedAt must match.',
+      'current cycle and hold pausedAt must match. The live game and pause are checked after the ' +
+      'exact replay (#660).',
   },
   closeSession: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1731,7 +1733,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'This pass checks no Maliades custody, while the escort range choices do.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the source owner must be ' +
-      'aboard its host ship; the gameplay phase, host and launch view are checked before a replay too.',
+      'aboard its host ship. The gameplay phase and pause, host and launch view are checked after the ' +
+      'exact replay (#660).',
   },
   popShipConfetti: {
     // The firing console is the named role or a short crew's crewmate role
@@ -1750,8 +1753,9 @@ export const ACTION_ADMISSION = {
       'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.' +
       ' While the fleet is split (#647), a player may fire only a dispenser on a ship in their current part of the fleet; the Press shuttle and the GM path are unchanged.',
     handlerAuthorization: 'Before the Press receipt, as before: a pending replacement, a GM\'s ship ' +
-      'write grant, active gameplay, the ship, the Press holder or console rule, a spent dispenser ' +
-      'and the role\'s firing decision.',
+      'write grant, the ship and its part of the fleet, the Press holder or console rule and the ' +
+      'role\'s firing decision. Active gameplay, the pause and a spent dispenser are checked after the ' +
+      'exact replay (#660).',
   },
   proposePermissionedDismantling: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -2356,8 +2360,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Facilitator-only; the close cycle\'s Team window must have ended.',
-    handlerAuthorization: 'Before the receipt: a valid configured election must exist and its close ' +
-      'cycle\'s Team window must have ended, so an early retry is refused.',
+    handlerAuthorization: 'Before the receipt: a valid configured election must exist. The live game, ' +
+      'pause and the end of its close cycle\'s Team window are checked after the exact replay (#660).',
   },
   resolveShipMutiny: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2452,8 +2456,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller must be the sole visibleToUids holder of their ' +
       'Android loyalty secret.',
     openQuestion: 'No escape-state check on this player path.',
-    handlerAuthorization: 'Before the receipt: no pending replacement, an active gameplay phase and ' +
-      'sole possession of a canonical Android loyalty secret, so a retry is refused once any is lost.',
+    handlerAuthorization: 'Before the receipt: no pending replacement and sole possession of a canonical ' +
+      'Android loyalty secret, so a retry is refused once either is lost. The live game and pause are ' +
+      'checked after the exact replay (#660).',
   },
   revokePermissionedDismantlingConsent: {
     actor: [[]],
@@ -2884,7 +2889,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller\'s ship must be in the expected current fleet ' +
       'group and the coordinate known to it.',
     handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the sender must ' +
-      'still be in the expected fleet group with its ship in that group.',
+      'still be in the expected fleet group with its ship in that group. The live game and pause are ' +
+      'checked after the exact replay (#660).',
   },
   stageWolfAttackPreparation: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2931,9 +2937,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Team Phase only; pending replacement refused (no role resolves); the caller\'s ' +
       'current role must belong to an affected active ship team.',
     openQuestion: 'No escape-state check on this player path.',
-    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis, and the caller\'s ' +
-      'current role on an affected active ship team, so a retry is refused once any of them has changed; ' +
-      'the crisis revision is a declared field the module compares before the receipt too.',
+    handlerAuthorization: 'Before the receipt: the caller\'s current role on an affected active ship ' +
+      'team and that ship\'s part of a split fleet, then the Civil Unrest crisis, so a retry is refused ' +
+      'once any of them has changed; the crisis revision is a declared field the module compares before ' +
+      'the receipt too. The live game, pause and Team Phase are checked after the exact replay (#660).',
   },
   submitWolfHomingBeacon: {
     actor: [['active-player', 'player-role']],

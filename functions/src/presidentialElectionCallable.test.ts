@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -327,7 +327,8 @@ it('resolves a shared top candidate from the distinct VP-ballot runner-up and pr
   const session = mock.documents.get('sessions/s1')!;
   session.phase = 'success';
   const beforeTerminalReplay = JSON.stringify([...mock.documents]);
-  await expect(resolvePresidentialElection.run(request(resolution))).rejects.toMatchObject({ code: 'failed-precondition' });
+  // #660: the exact retry replays after the game ends and outside the close window, writing nothing.
+  await expect(resolvePresidentialElection.run(request(resolution))).resolves.toEqual(result);
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(beforeTerminalReplay);
 
@@ -336,7 +337,7 @@ it('resolves a shared top candidate from the distinct VP-ballot runner-up and pr
   session.turnState = { ...(session.turnState as Fields), currentTurn: 1, phase: 'team' };
   session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
   const beforeWrongCycleReplay = JSON.stringify([...mock.documents]);
-  await expect(resolvePresidentialElection.run(request(resolution))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(resolvePresidentialElection.run(request(resolution))).resolves.toEqual(result);
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(beforeWrongCycleReplay);
 });
@@ -405,12 +406,13 @@ it('checks current membership before ballot replay and preserves a valid retry a
   const replay = await castPresidentialBallot.run(request(ballot, 'u2'));
   expect(replay).toMatchObject({ status: 'committed', electionRevision: 1, requestId: ballot.requestId });
 
+  // #660: the exact retry replays outside the Team window too; only a new ballot is refused.
   const session = mock.documents.get('sessions/s1')!;
   session.turnState = { ...(session.turnState as Fields), phase: 'coordination' };
   const beforeWrongPhaseReplay = JSON.stringify([...mock.documents]);
   mock.set.mockClear();
   mock.update.mockClear();
-  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(replay);
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(beforeWrongPhaseReplay);
@@ -665,4 +667,100 @@ it('refuses a non-facilitator before reading a malformed fleet partition (#620)'
   await expect(configure('gm', 'configure-corrupt'))
     .rejects.toMatchObject({ code: 'failed-precondition', message: 'Fleet partition authority is malformed.' });
   expect(mock.documents.has('sessions/s1/presidentialElections/current')).toBe(false);
+});
+
+describe('election callables admit the voter, part and facilitator before the pause or phase, and replay first (#660)', () => {
+  const pause = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-09-06T12:00:00.000Z' };
+  const closed: ReadonlyArray<readonly [string, () => void]> = [
+    ['a pursuit emergency pause', () => { mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = pause; }],
+    ['Coordination Phase', () => {
+      const session = mock.documents.get('sessions/s1')!;
+      session.turnState = { ...(session.turnState as Fields), phase: 'coordination' };
+    }],
+    ['endgame evaluation', () => { mock.documents.get('sessions/s1')!.phase = 'failure'; }],
+  ];
+  async function configure(): Promise<void> {
+    await configurePresidentialElection.run(request({
+      sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-election', expectedRevision: 0,
+      policy: { ...policy, vicePresidentEnabled: false },
+    }));
+  }
+  const ballotPaths = () => [...mock.documents.keys()].filter((path) => path.includes('/ballots/'));
+
+  it.each(closed)('refuses a player outside the configured electorate for the electorate during %s', async (_label, close) => {
+    await configure();
+    put('sessions/s1/players/u5', { uid: 'u5', role: 'player', connected: true, assignedRoleId: 'shepherd-scientist' });
+    close();
+    await expect(castPresidentialBallot.run(request({
+      sessionId: 's1', requestId: 'ballot-u5', expectedRevision: 1, presidentUid: 'u3',
+    }, 'u5'))).rejects.toMatchObject({ code: 'permission-denied', message: 'You are not in the configured electorate.' });
+    expect(ballotPaths()).toEqual([]);
+  });
+
+  it.each(closed)('refuses a voter outside the Dione\'s part of a split fleet for the part during %s', async (_label, close) => {
+    await configure();
+    Object.assign(mock.documents.get('sessions/s1')!, {
+      fleetPartitionRevision: 1, activeVesselIds: ['dione', 'icebreaker', 'shepherd'],
+    });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['u2'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u3', 'u4'] });
+    close();
+    await expect(castPresidentialBallot.run(request({
+      sessionId: 's1', requestId: 'ballot-u3', expectedRevision: 1, presidentUid: 'u2',
+    }, 'u3'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'While the fleet is split, ballots are cast only in the part of the fleet with the Dione.',
+    });
+    expect(ballotPaths()).toEqual([]);
+  });
+
+  it.each(closed)('replays a voter\'s exact retry of a committed ballot during %s, and refuses a new one', async (_label, close) => {
+    await configure();
+    const ballot = { sessionId: 's1', requestId: 'ballot-u2', expectedRevision: 1, presidentUid: 'u3' };
+    const committed = await castPresidentialBallot.run(request(ballot, 'u2'));
+    expect(committed).toMatchObject({ status: 'committed', electionRevision: 1, requestId: 'ballot-u2' });
+    close();
+    const before = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+    mock.update.mockClear();
+    await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(committed);
+    await expect(castPresidentialBallot.run(request({ ...ballot, requestId: 'ballot-u3' }, 'u3')))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(before);
+  });
+
+  it.each(closed)('refuses a player resolving the election for the facilitator path during %s', async (_label, close) => {
+    await configure();
+    close();
+    await expect(resolvePresidentialElection.run(request({
+      sessionId: 's1', instanceId: 'gm-instance', requestId: 'player-resolve', expectedRevision: 1,
+    }, 'u2'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.documents.get('sessions/s1/presidentialElections/current')).toMatchObject({ state: 'scheduled', revision: 1 });
+  });
+
+  it.each(closed.filter(([label]) => label !== 'Coordination Phase'))(
+    'replays the facilitator\'s exact retry of a committed resolution during %s', async (_label, close) => {
+      // After the close cycle's Team window, as the tally test above sets it.
+      const session = mock.documents.get('sessions/s1')!;
+      const turnPhase = session.turnPhase as Fields;
+      Object.assign(turnPhase.airspace as Fields, { state: 'lifted', pressAccess: true });
+      Object.assign(session.turnState as Fields, {
+        phase: 'coordination', startedAt: turnPhase.teamPhaseEndsAt, endsAt: turnPhase.openAirspaceEndsAt,
+      });
+      await configure();
+      put('sessions/s1/presidentialElections/current/ballots/u2', { type: 'presidential-election-ballot', sessionId: 's1', voterUid: 'u2', ballot: { presidentUid: 'u3' } });
+      put('sessions/s1/presidentialElections/current/ballots/u3', { type: 'presidential-election-ballot', sessionId: 's1', voterUid: 'u3', ballot: { presidentUid: 'u3' } });
+      const resolution = { sessionId: 's1', instanceId: 'gm-instance', requestId: 'resolve-election', expectedRevision: 1 };
+      const committed = await resolvePresidentialElection.run(request(resolution));
+      expect(committed).toMatchObject({ status: 'committed', state: 'resolved', presidentUid: 'u3' });
+      close();
+      const before = JSON.stringify([...mock.documents]);
+      mock.set.mockClear();
+      mock.update.mockClear();
+      await expect(resolvePresidentialElection.run(request(resolution))).resolves.toEqual(committed);
+      expect(mock.set).not.toHaveBeenCalled();
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(JSON.stringify([...mock.documents])).toBe(before);
+    });
 });
