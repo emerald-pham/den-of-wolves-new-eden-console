@@ -213,9 +213,10 @@ const AEGIS_R1_RECEIPT = { fleetDamage: [{ target: 'aegis', amount: 8, populatio
     { destroyed: false, recycled: false, casualty: true, card: { card: '8♥', systemId: 'storage' } },
   ] }] };
 const AEGIS_ALERT = { shipId: 'aegis', shipName: 'AEGIS', targetGmInstanceIds: ['gm-instance'], createdAt: '2026-12-06T22:10:00.000Z' };
+// AEGIS prints one population threshold, 0 (SHIP_POPULATION_TRACKS); emptying it lifts unrest to 8 or more.
 const alertDecision = (overrides) => preconditions.shipAlertRaisedByAttackReceipt?.({
   populationAlerts: { aegis: { ...AEGIS_ALERT, population: 0 } }, unrestAlerts: { aegis: AEGIS_ALERT },
-  receipt: AEGIS_R1_RECEIPT, shipId: 'aegis', ...overrides });
+  receipt: AEGIS_R1_RECEIPT, shipId: 'aegis', populationThresholds: [0], shipUnrest: 8, ...overrides });
 
 test('a ship alert the attack receipt\'s own casualties raised is a dice outcome', () => {
   assert.equal(alertDecision(), true);
@@ -236,6 +237,18 @@ test('a ship alert the attack receipt does not account for is no dice outcome', 
   const survivors = { fleetDamage: [{ ...AEGIS_R1_RECEIPT.fleetDamage[0], population: 1500 }] };
   assert.equal(alertDecision({ receipt: survivors, populationAlerts: {} }), false,
     'The attack raises an unrest alert only by emptying the ship.');
+});
+
+// #530 round 2 (review N1): the server raises a population alert only on a printed threshold and an
+// unrest alert only at unrest 8 or more, so an alert off those is no dice outcome.
+test('a ship alert off the printed population threshold, or an unrest alert below 8, is no dice outcome', () => {
+  const offTrack = { fleetDamage: [{ ...AEGIS_R1_RECEIPT.fleetDamage[0], population: 1500 }] };
+  assert.equal(alertDecision({ receipt: offTrack, populationAlerts: { aegis: { ...AEGIS_ALERT, population: 1500 } },
+    unrestAlerts: {} }), false, 'AEGIS prints no threshold at 1500.');
+  assert.equal(alertDecision({ populationAlerts: {}, shipUnrest: 7 }), false, 'An unrest alert needs unrest of 8 or more.');
+  assert.equal(alertDecision({ populationAlerts: {}, shipUnrest: undefined }), false, 'Unread unrest explains no alert.');
+  assert.equal(alertDecision({ unrestAlerts: {}, populationThresholds: undefined }), false,
+    'Unread thresholds explain no population alert.');
 });
 
 // #530 (0.5.99 PC09 aftermath r2): the Macaw and Boa start docked at the Capybara, and the attack
