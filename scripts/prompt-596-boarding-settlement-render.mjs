@@ -3,7 +3,11 @@
 // worktree's emulator row:
 //
 //   1. The facilitator's "Settle boarding at the table" form inside the Wolf attack hold, for a boarding held on a
-//      craft record no facilitator control corrects: one boarded ship (AEGIS) with two docked craft.
+//      craft record no facilitator control corrects: the AEGIS with two committed docked craft, each holder's
+//      counts, bounds and change, and the Dione, whose own record bounds nothing (round 2, review MF2 and MF3).
+//      Then the same hold in its danger-red ARE YOU SURE? state, which Escape cancels.
+//   1b. The facilitator's receipt of a stored table settlement, each holder's Security Teams before and after
+//      (round 2, review S2).
 //   2. The craft holder's "Boarding defence" notice on the shuttle console: the Executive Officer's Pallas
 //      (Chromium) with the longest resolved line, and the Dione Engineer's Philia (WebKit) with the settled line
 //      whose count could not be read.
@@ -18,14 +22,15 @@
 // Disclosed shortcuts:
 //   1. the local GM access grant (dev-only), through the app's own control;
 //   2. the driver's Team Phase clock acceleration per Coordination opening;
-//   3. the boarding hold is injected into that real attack document with the Admin SDK, at its own revision, with
-//      `airspaceLocked: false` so the server's attack reconcile never rewrites it. Its shape is the one the server
-//      writes (functions/src/index.ts, recordWolfAttackHold with a settlement);
+//   3. the boarding hold, and then a stored settlement, are injected into that real attack document with the Admin
+//      SDK, at its own revision, with `airspaceLocked: false` so the server's attack reconcile never rewrites it.
+//      Their shapes are the ones the server writes (functions/src/index.ts, recordWolfAttackHold with a settlement,
+//      and settleWolfBoarding's boardingSettlement);
 //   4. the craft notices, each craft's docking at the notice's ship and its holder are injected into the session
 //      document with the Admin SDK, in the shapes the server writes (wolfBoardingCraftNotice); the member
 //      projection is the server's own;
 //   5. viewport and text size change on a live page.
-// Settling is not clicked: the callable's behaviour is proven by functions/src/wolfBoardingCallable.test.ts.
+// Settling is not confirmed: the callable's behaviour is proven by functions/src/wolfBoardingCallable.test.ts.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6 on this machine), then
 // `node scripts/prompt-596-boarding-settlement-render.mjs`. WebKit uses PROMPT_596_WEBKIT_EXECUTABLE when set.
@@ -256,7 +261,16 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
           'attack. Otherwise resolve this boarding at the table and enter its result with Settle boarding; the ' +
           'attack goes on from that result.',
         recordedAt: new Date().toISOString(), cause: 'boarding-stored-record',
-        settlementTargets: [{ targetShipId: 'aegis', boardingParties: 22, craftIds: ['pallas', 'philia'] }] },
+        settlementTargets: [
+          { targetShipId: 'aegis', boardingParties: 22, craftIds: ['pallas', 'philia'], holders: [
+            { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 1, max: 4, allReturned: 4, bounded: true },
+            { kind: 'craft', id: 'pallas', teamsNow: 0, committed: 1, min: 0, max: 1, allReturned: 1, bounded: true },
+            { kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true },
+          ] },
+          { targetShipId: 'dione', boardingParties: 4, craftIds: [], holders: [
+            { kind: 'ship', id: 'dione', teamsNow: 2, committed: null, min: 2, max: 99, allReturned: null, bounded: false },
+          ] },
+        ] },
     });
     for (const engine of ['chromium', 'webkit']) {
       const page = gms[engine].page;
@@ -282,16 +296,38 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
         check(`settlementFieldsKeepHoldColumn-${engine}`, widths.field >= widths.column * 0.8, widths);
         await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
         await page.setViewportSize({ width: 1440, height: 900 });
+        // Each holder starts at every committed team back aboard; the Dione, which nothing bounds, starts blank.
+        check(`holdersPrefilled-${engine}`,
+          await page.getByLabel('AEGIS Security Teams after the boarding').inputValue() === '4' &&
+          await page.getByLabel('Philia Security Teams after the boarding').inputValue() === '3' &&
+          await page.getByLabel('Dione Security Teams after the boarding').inputValue() === '');
         // Fill the result through the keyboard and see the button enable; nothing is sent.
         await page.getByLabel('AEGIS surviving boarding parties').fill('3');
-        await page.getByLabel('AEGIS Security Teams after the boarding').fill('2');
-        await page.getByLabel('Philia Security Teams after the boarding').fill('1');
+        await page.getByLabel('AEGIS Security Teams after the boarding').fill('3');
+        await page.getByLabel('Philia Security Teams after the boarding').fill('2');
+        await page.getByLabel('Dione surviving boarding parties').fill('1');
+        await page.getByLabel('Dione Security Teams after the boarding').fill('2');
         await page.getByLabel('Settlement reason').fill('Resolved at the battle table.');
         check(`settleEnabledWhenFilled-${engine}`, await settle.isEnabled());
+        await page.getByLabel('Philia Security Teams after the boarding').fill('4');
+        check(`settleDisabledOutOfBounds-${engine}`, await settle.isDisabled());
+        await page.getByLabel('Philia Security Teams after the boarding').fill('2');
         await page.getByLabel('The Rosal Militia Leader died on the front line at the AEGIS').focus();
         await page.keyboard.press('Space');
         check(`militiaCheckboxByKeyboard-${engine}`,
           await page.getByLabel('The Rosal Militia Leader died on the front line at the AEGIS').isChecked());
+        // The first click asks ARE YOU SURE? with the damage and Security Team changes; Escape cancels it.
+        await settle.focus();
+        await page.keyboard.press('Enter');
+        const confirm = page.locator(HOLD).getByRole('button', { name: /^ARE YOU SURE\? \/\/ / });
+        if (check(`settleAsksAreYouSure-${engine}`, await soonOnPage(async () => (await confirm.count()) > 0, 10_000))) {
+          evidence.checks[`areYouSureText-${engine}`] = (await confirm.innerText()).replace(/\s+/g, ' ');
+          await sweep(page, { engine, view: 'gm-boarding-settlement-confirm', selector: HOLD });
+          // The sweep keeps focus on the button; a dismissed error notice would have moved it, which also cancels.
+          const stillAsking = await confirm.count() > 0;
+          if (stillAsking) { await confirm.focus(); await page.keyboard.press('Escape'); }
+          check(`areYouSureCancelledByEscape-${engine}`, stillAsking && await settle.isVisible() && await confirm.count() === 0);
+        }
         const back = page.getByRole('link', { name: 'Back to role selection' }).first();
         check(`gmRouteBackVisible-${engine}`, await back.isVisible());
       } else {
@@ -302,6 +338,47 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
     // innerText carries the CIC uppercase transform, so the copy checks ignore case.
     check('settlementNamesShipAndParties', /AEGIS \/\/ 22 boarding parties/i.test(holdText), holdText);
     check('settlementSaysNoDice', /no boarding dice are drawn/i.test(holdText), holdText);
+    check('settlementShowsHolderCounts', /Aboard now 2 \/\/ committed 2 \/\/ 4 before the boarding/i.test(holdText) &&
+      /Aboard now: record unreadable \/\/ committed 1 \/\/ 3 before the boarding/i.test(holdText) &&
+      /Allowed 2 to 99 \/\/ not bounded: its record cannot be read/i.test(holdText), holdText);
+    check('settlementDropsBlankNote', !/Leave a docked craft blank/i.test(holdText), holdText);
+    const confirmText = evidence.views.find((view) => view.view === 'gm-boarding-settlement-confirm')?.text ?? '';
+    check('areYouSureNamesChanges', /ARE YOU SURE\? \/\/ AEGIS: 3 damage, Security Teams 4 to 3/i.test(confirmText),
+      confirmText);
+
+    // ---- 1b. The facilitator's receipt of a stored table settlement. ----
+    const SETTLED = 'section[aria-label="Boarding settled at the table"]';
+    await driver.stateRef.update({ resolutionBlocker: null, boardingSettlement: {
+      type: 'wolf-boarding-settlement', attackId: real.attackId, turn: real.turn, requestId: randomUUID(),
+      actorUid: gms.chromium.uid ?? 'gm', reason: 'The Philia cargo record is unreadable, so the boarding was resolved ' +
+        'at the battle table.', holdMessage: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+      replacedHeldDraw: false, settledAt: new Date().toISOString(), revision: real.revision,
+      targets: [
+        { targetShipId: 'aegis', boardingParties: 22, commanderLed: true, survivingBoardingParties: 3,
+          boarderCasualties: 19, damage: 3, securityTeamsBefore: 2, securityTeamsCommitted: 2,
+          securityTeamsAllReturned: 4, securityTeamsMin: 1, securityTeamsMax: 4, securityTeamsBounded: true,
+          securityTeamsAfter: 3, militiaLeaderKilled: true, frontLineDice: 1, craft: [
+            { shuttleId: 'pallas', securityTeamsBefore: 0, securityTeamsCommitted: 1, securityTeamsAllReturned: 1,
+              securityTeamsMin: 0, securityTeamsMax: 1, securityTeamsBounded: true, securityTeamsAfter: 1 },
+            { shuttleId: 'philia', securityTeamsBefore: null, securityTeamsCommitted: 1, securityTeamsAllReturned: 3,
+              securityTeamsMin: 2, securityTeamsMax: 3, securityTeamsBounded: true, securityTeamsAfter: 2 }] },
+        { targetShipId: 'dione', boardingParties: 4, commanderLed: false, survivingBoardingParties: 1,
+          boarderCasualties: 3, damage: 1, securityTeamsBefore: 2, securityTeamsCommitted: null,
+          securityTeamsAllReturned: null, securityTeamsMin: 2, securityTeamsMax: 99, securityTeamsBounded: false,
+          securityTeamsAfter: 2, militiaLeaderKilled: false, frontLineDice: 0, craft: [] },
+      ] } });
+    for (const engine of ['chromium', 'webkit']) {
+      const page = gms[engine].page;
+      if (check(`settlementReceiptShown-${engine}`, await soonOnPage(async () => (await page.locator(SETTLED).count()) > 0))) {
+        await sweep(page, { engine, view: 'gm-boarding-settlement-receipt', selector: SETTLED });
+      } else {
+        await page.screenshot({ path: join(directory, `missed-gm-boarding-settlement-receipt-${engine}.png`) });
+      }
+    }
+    const receiptText = evidence.views.find((view) => view.view === 'gm-boarding-settlement-receipt')?.text ?? '';
+    check('receiptShowsHolders', /AEGIS Security Teams \/\/ 4 to 3 \/\/ 1 lost/i.test(receiptText) &&
+      /Philia Security Teams \/\/ 3 to 2 \/\/ 1 lost/i.test(receiptText) &&
+      /Dione Security Teams \/\/ 2 after \/\/ not bounded/i.test(receiptText), receiptText);
 
     // ---- 2. The craft holder's boarding defence notice on the shuttle console. ----
     const turn = (await f.session.get()).get('currentTurn');
