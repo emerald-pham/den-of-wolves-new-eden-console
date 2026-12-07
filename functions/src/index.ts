@@ -22535,8 +22535,9 @@ export const setPressEnabled = onCall<{
       admission: {
         action: 'setPressEnabled',
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
-        // Before the receipt, as before: no retry outside the gameplay phase.
-        authorize: () => requireActiveGameplayPhase(session),
+        // #660 (0.6.0, review N10): after the exact replay, so a change committed
+        // before a pursuit pause or the game's end still reads back.
+        preconditions: () => requireActiveGameplayPhase(session),
         denialWording: politicsActorWording('This GM instance is no longer active.'),
         revision: {
           current: currentRevision,
@@ -25728,9 +25729,6 @@ export const setEmergencyTimerPaused = onCall<{
       action: 'setEmergencyTimerPaused' as const,
       actor: { uid, player, facilitatorInstance: instance, now: new Date() },
       denialWording: LIVE_GM_INSTANCE_WORDING,
-      // The active-game check has always run before the receipt, so it
-      // refuses a replay too.
-      authorize: () => requireActiveGameplayPhase(session),
       wolfAttackException: emergencyTimerAttackRule(hasAttackIntervention),
     };
     if (hasAttackIntervention) {
@@ -25742,6 +25740,9 @@ export const setEmergencyTimerPaused = onCall<{
       const { reply } = await runCommandReceipt(tx, db, {
         admission: {
           ...admission,
+          // #660 (0.6.0, review N10): the active-game check runs after the exact
+          // replay, so an intervention committed before a pursuit pause reads back.
+          preconditions: () => requireActiveGameplayPhase(session),
           revision: {
             current: Number.isSafeInteger(declaredRevision) ? declaredRevision as number : -1,
             stale: () => {
@@ -25947,6 +25948,8 @@ export const setEmergencyTimerPaused = onCall<{
     const { reply } = await runCommandWithoutReceipt(tx, db, {
       admission: {
         ...admission,
+        // With no receipt there is nothing to replay: the active-game check keeps its place after the actor.
+        authorize: () => requireActiveGameplayPhase(session),
         preconditions: () => {
           if (currentTurn < 1) {
             throw commandError('failed-precondition', 'The emergency timer is unavailable during Cycle 0.', 'invalid-phase');
@@ -47152,9 +47155,11 @@ export const requestScout = onCall<{
       tx.get(wolfAttackStateDoc(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    // #660: the session gates run in the envelope's authorize step, after the
-    // caller is admitted, so a non-member learns nothing about the session's
-    // phase, and before the receipt, so a retry is refused too.
+    // #660: the session's data gates run in the envelope's authorize step, after
+    // the caller is admitted and its console's part of a split fleet is checked,
+    // so neither a non-member nor another part learns the session's phase. The
+    // lifecycle, phase and pursuit pause gates run in preconditions, after the
+    // exact replay (0.6.0, review N10), so a committed request still reads back.
     let rosters: ReturnType<typeof strictScoutRosters> | undefined;
     try {
       rosters = strictScoutRosters(session);
@@ -47197,16 +47202,21 @@ export const requestScout = onCall<{
       cadence: ReturnType<typeof parseScoutCadence>;
     }>;
     let gates: ScoutGates | undefined;
-    // The session gates, in the order they always ran; the cadence is read here.
-    const readScoutGates = async (): Promise<ScoutGates> => {
+    // The lifecycle, the action phase and the pursuit pause, for a new request only.
+    const requireScoutPhase = (): void => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
       }
       requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
+    };
+    // The cycle, the rosters and the cadence a replay is checked against.
+    const readScoutGates = async (): Promise<ScoutGates> => {
       const cycle = session.get('currentTurn');
       const turnPhase = session.get('turnPhase');
       if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
           turnPhase.turn !== cycle) {
+        // Nothing can replay without a cycle, so a closed session still gives its phase reason first.
+        requireScoutPhase();
         throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
       }
       const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
@@ -47238,11 +47248,16 @@ export const requestScout = onCall<{
         actor: { uid, player: actor, consoleHolderUid: entitlement || !rosters ? uid : undefined, now: new Date() },
         authorize: async () => {
           requirePlayerReplacementSettled(actor);
-          gates = await readScoutGates();
+          // With no readable roster no entitlement is known: the session gates refuse, as before.
+          if (!entitlement) {
+            requireScoutPhase();
+            strictScoutRosters(session);
+          }
           const fleetParts = await readFleetParts(tx, sessionId, session);
           // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
             FLEET_PART_CONSOLE_REFUSAL);
+          gates = await readScoutGates();
         },
         denialWording: {
           'missing-player': connected, 'kicked': connected, 'disconnected': connected,
@@ -47260,13 +47275,15 @@ export const requestScout = onCall<{
               'station-selection-required',
             );
           }
+          // #660: after the replay, so a request committed before the phase closed or
+          // the fleet paused still reads back.
+          requireScoutPhase();
           if (priorRequest.exists) {
             throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
           }
-          // #679: a new request closes with the Coordination deadline. The
-          // authorize gate above rechecks the airspace state before replay; the
-          // clock is checked here, after the receipt, so an exact replay of a
-          // request committed in time still replays.
+          // #679: a new request closes with the Coordination deadline, checked
+          // here, after the receipt, so an exact replay of a request committed in
+          // time still replays.
           requirePhaseBeforeCoordinationDeadline(turnPhaseForShips(session, wolfAttack, scoutShipIds()), 'scouting', Date.now());
         },
       },
@@ -48292,15 +48309,16 @@ export const setSmallShipDocking = onCall<{
     // GM authority is validated before replay, so a receipt cannot disclose
     // another session's result. A completed command remains replayable after
     // its docking window advances; phase validation belongs to fresh writes.
-    // The craft's mode, stored state and host run in authorize, after the
-    // caller is admitted, so a non-member learns none of them (#660).
+    // The craft's stored state and host run in authorize, after the caller is
+    // admitted, so a non-member learns none of them (#660). Its mode runs in
+    // preconditions, after the exact replay (0.6.0), so a committed docking
+    // still reads back once the mode changes.
     const { reply: result } = await runCommandReceipt(tx, db, {
       ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, () => ({ authorityHostId: authorityHost })),
       admission: {
         action: 'setSmallShipDocking',
         actor: facilitatorAdmissionActor(uid, command),
         authorize: async () => {
-          requireSmallShipMode(session, id);
           if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
             throw commandError('failed-precondition', 'The stored small-ship state is malformed. Refresh the session before operating it.', 'conflict');
           }
@@ -48312,6 +48330,7 @@ export const setSmallShipDocking = onCall<{
           fleetParts = await readFleetParts(tx, data.sessionId, session);
         },
         preconditions: () => {
+          requireSmallShipMode(session, id);
           requireMissionMovementAvailable(session, [id, authorityHost]);
           if (isSmallShipInMutiny(current)) {
             throw commandError(
