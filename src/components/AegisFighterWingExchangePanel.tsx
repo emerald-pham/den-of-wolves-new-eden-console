@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { FIGHTER_WING_IDS, fighterWingCallsign, otherFighterWing, type FighterWingId } from '@/data/aegisConsoles';
 import type { FighterWingExchangeResult } from '@/lib/sessionService';
 import {
@@ -51,6 +51,7 @@ export default function AegisFighterWingExchangePanel({ counts, capacity, blocke
   const sessionId = useSessionStore((state) => state.session?.id);
   const uid = useSessionStore((state) => state.me?.uid);
   const draftScope = exchangeDraftScope(sessionId, uid);
+  const guidanceId = useId();
   const [restored] = useState(() => readSessionDraft(draftScope, parseExchangeDraft));
   const [sourceWingId, setSourceWingIdState] = useState<FighterWingId>(restored?.sourceWingId ?? 'fighter-wing-alpha');
   const [amount, setAmountState] = useState(restored?.amount ?? 1);
@@ -118,11 +119,11 @@ export default function AegisFighterWingExchangePanel({ counts, capacity, blocke
           </select>
         </label>
         <button type="button" className="cic-action-button" disabled={Boolean(blocker) || pending || maximum < 1}
-          aria-busy={pending} onClick={submit}>
+          aria-busy={pending} aria-describedby={guidanceId} onClick={submit}>
           {`Move ${fighters(chosen)} from ${sourceName} to ${targetName}`}
         </button>
       </div>
-      <p className="aegis-wing-exchange__guidance">
+      <p className="aegis-wing-exchange__guidance" id={guidanceId}>
         {blocker ?? `Move up to ${fighters(maximum)} from ${sourceName} to ${targetName}. Each wing holds up to ${capacity} fighters.`}
       </p>
       {(pending || notice) && <p className="aegis-wing-exchange__result" role="status" aria-live="polite">
