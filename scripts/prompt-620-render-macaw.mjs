@@ -99,7 +99,7 @@ async function main() {
         const state = persistedState(now);
         await context.addInitScript(({ stored, timestamp, motionChoice }) => {
           localStorage.setItem('dow-new-eden-session', stored);
-          localStorage.setItem('dow-new-eden-session-waiver', String(timestamp));
+          localStorage.setItem('dow-new-eden-session-waiver', JSON.stringify({ acknowledgedAt: timestamp, termsVersion: 'code-of-conduct-v1' }));
           localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({
             acknowledgedAt: timestamp, choice: motionChoice,
           }));
