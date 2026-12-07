@@ -6731,7 +6731,7 @@ export interface WolfBoardingSettlementResult {
   readonly survivingBoardingParties: number;
   /** The ship's own Security Teams after the boarding. */
   readonly securityTeams: number;
-  /** Each named docked craft's Security Teams after the boarding; a craft left out is unchanged. */
+  /** Each offered craft's Security Teams after the boarding; the server requires every offered craft (#596 round 2). */
   readonly craftSecurityTeams: Readonly<Record<string, number>>;
   readonly militiaLeaderKilled: boolean;
 }
