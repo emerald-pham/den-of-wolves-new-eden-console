@@ -234,3 +234,21 @@ test('a ship alert the attack receipt does not account for is no dice outcome', 
   assert.equal(alertDecision({ receipt: survivors, populationAlerts: {} }), false,
     'The attack raises an unrest alert only by emptying the ship.');
 });
+
+// #530 (0.5.99 PC09 aftermath r2): the Macaw and Boa start docked at the Capybara, and the attack
+// left the Capybara the first qualifying scrap host, so the runner asked to fly the Macaw to the
+// ship it already docks at, which the server rightly refuses. The runner reads where a craft docks.
+const START_DOCKINGS = [{ shuttleId: 'macaw', shipId: 'capybara' }, { shuttleId: 'boa', shipId: 'capybara' },
+  { shuttleId: 'starlight', shipId: 'aegis' }];
+
+test('a craft docks at the one ship its single docking names', () => {
+  assert.equal(preconditions.shuttleDockedAt?.(START_DOCKINGS, 'macaw'), 'capybara');
+  assert.equal(preconditions.shuttleDockedAt?.(START_DOCKINGS, 'starlight'), 'aegis');
+});
+
+test('a craft with no docking, or more than one, docks at no ship the runner may skip a route to', () => {
+  assert.equal(preconditions.shuttleDockedAt?.(START_DOCKINGS, 'pallas'), null, 'In transit or not in the fleet.');
+  assert.equal(preconditions.shuttleDockedAt?.([...START_DOCKINGS, { shuttleId: 'macaw', shipId: 'dione' }], 'macaw'), null,
+    'Two dockings name no single dock.');
+  assert.equal(preconditions.shuttleDockedAt?.(undefined, 'macaw'), null, 'No dockings were read.');
+});
