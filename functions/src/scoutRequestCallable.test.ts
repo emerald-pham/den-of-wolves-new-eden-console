@@ -368,11 +368,16 @@ it('replays an identical caller-bound request without another write and rejects 
   expect(mock.create).toHaveBeenCalledTimes(3);
 });
 
-it('rechecks the active phase before replay and rejects ids already owned by another command', async () => {
+// #660 (0.6.0, 0.5.99 security review N10): the phase gate runs after the exact
+// replay, so a request committed in Coordination still reads back once the
+// airspace closes; a new request is refused.
+it('replays an exact retry after the airspace closes, refuses a new request, and rejects ids already owned by another command', async () => {
   const data = { sessionId: 's1', requestId: 'phase-replay', entitlementId: 'starlight', targetCoordinate: '5143' };
   await requestScout.run(request(data));
   mock.documents.get('sessions/s1')!.turnPhase = { turn: 2, airspace: { state: 'restricted' } };
-  await expect(requestScout.run(request(data))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(requestScout.run(request(data))).resolves.toMatchObject({ status: 'replayed' });
+  await expect(requestScout.run(request({ ...data, requestId: 'phase-new' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.create).toHaveBeenCalledTimes(3);
 
   resetFixture();
