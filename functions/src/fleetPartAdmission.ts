@@ -58,6 +58,15 @@ export const FLEET_PART_SHUTTLE_AWAY_REFUSAL =
   'Your shuttle is docked with another part of the fleet. Use it there once a scout taxi carries you across, or once the fleet rejoins.';
 
 /**
+ * The player-facing refusal for a scouting request whose shuttle is docked with a ship in another
+ * part of a split fleet (#660 round 2, review N1, under #645). The request belongs to the holder's
+ * console ship, which stays in the holder's part, so a taxi ride across does not help; the shuttle
+ * scouts again once it docks in the holder's part. It says nothing about the other part's ship.
+ */
+export const FLEET_PART_SHUTTLE_SCOUT_REFUSAL =
+  'Your shuttle is docked with another part of the fleet. It records scouting requests only while docked in your part of the fleet.';
+
+/**
  * The player-facing refusal for an Endeavour upgrade whose shuttle is docked with a ship in another
  * part (#645). The Shepherd Scientist console stays in the holder's part, so the upgrades wait.
  */

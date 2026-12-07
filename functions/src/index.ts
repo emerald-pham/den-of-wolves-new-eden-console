@@ -406,6 +406,7 @@ import {
   FLEET_PART_ACE_HOST_REFUSAL,
   FLEET_PART_FIGHTER_ACE_REFUSAL,
   FLEET_PART_SHUTTLE_AWAY_REFUSAL,
+  FLEET_PART_SHUTTLE_SCOUT_REFUSAL,
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
   FLEET_PART_SHUTTLE_UPGRADE_REFUSAL,
   FLEET_PART_TARGET_REFUSAL,
@@ -47203,6 +47204,7 @@ export const requestScout = onCall<{
       cadence: ReturnType<typeof parseScoutCadence>;
     }>;
     let gates: ScoutGates | undefined;
+    let fleetParts: Awaited<ReturnType<typeof readFleetParts>>;
     // The lifecycle, the action phase and the pursuit pause, for a new request only.
     const requireScoutPhase = (): void => {
       if (session.get('phase') !== 'active') {
@@ -47254,7 +47256,7 @@ export const requestScout = onCall<{
             requireScoutPhase();
             strictScoutRosters(session);
           }
-          const fleetParts = await readFleetParts(tx, sessionId, session);
+          fleetParts = await readFleetParts(tx, sessionId, session);
           // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
             FLEET_PART_CONSOLE_REFUSAL);
@@ -47275,6 +47277,16 @@ export const requestScout = onCall<{
               'That station is no longer available. Return to station select and reselect your role.',
               'station-selection-required',
             );
+          }
+          // #660 round 2 (review N1, under #645): a scout shuttle docked with a ship in
+          // another part of a split fleet records nothing for the holder's part. This
+          // runs after the replay, so a request committed before the split still reads
+          // back, and before the phase, attack and mutiny checks that read the docked
+          // ship, so the holder learns nothing about the other part.
+          if (entitlement!.source === 'craft' && !admitFleetPart(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), entitlement!.id) }).admitted) {
+            throw commandError('permission-denied', FLEET_PART_SHUTTLE_SCOUT_REFUSAL, 'unauthorized',
+              'fleet-part-shuttle-away');
           }
           // #660: after the replay, so a request committed before the phase closed or
           // the fleet paused still reads back.

@@ -215,6 +215,20 @@ function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
 const SHIP_IN_MUTINY = 'This ship is in mutiny. It can’t act until the facilitator installs a new captain.';
 const SCOUT_TARGET_UNAVAILABLE =
   'That system is out of this scout’s range, or its request for this cycle is already used.';
+/** #660 round 2 (review N1): a scout shuttle docked with another part of a split fleet; nothing about that ship. */
+const SCOUT_SHUTTLE_IN_OTHER_PART = 'Your shuttle is docked with another part of the fleet. ' +
+  'It records scouting requests only while docked in your part of the fleet.';
+
+/**
+ * Whether the server refused because gameplay is paused for the fleet (#655, #679). A server from
+ * before 0.6.0 checks the pause before its exact replay, so this refusal may answer the retry of a
+ * request it already recorded: a console keeps that request to retry (#660 round 2, review SF2).
+ */
+export function isFleetPauseRefusal(cause: unknown): boolean {
+  const reason = details(cause)?.reason;
+  return rawCode(cause) === 'failed-precondition' &&
+    (reason === 'pursuit-emergency-window' || reason === 'fleet-ruling-pause');
+}
 
 /**
  * The static line for a server refusal whose taxonomy reason names why, or undefined when it
@@ -223,8 +237,12 @@ const SCOUT_TARGET_UNAVAILABLE =
  */
 export function commandRefusalReasonLine(cause: unknown): string | undefined {
   if (rawCode(cause) !== 'failed-precondition') {
-    return rawCode(cause) === 'permission-denied' && details(cause)?.reason === GM_ACCESS_PASSWORD_REFUSED_REASON
-      ? GM_ACCESS_PASSWORD_REFUSED : undefined;
+    if (rawCode(cause) !== 'permission-denied') return undefined;
+    switch (details(cause)?.reason) {
+      case GM_ACCESS_PASSWORD_REFUSED_REASON: return GM_ACCESS_PASSWORD_REFUSED;
+      case 'fleet-part-shuttle-away': return SCOUT_SHUTTLE_IN_OTHER_PART;
+      default: return undefined;
+    }
   }
   switch (details(cause)?.reason) {
     case 'capybara-damage-deck-exhausted':
