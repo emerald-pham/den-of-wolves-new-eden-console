@@ -10,7 +10,7 @@ import { fleetPauseNotice } from '@/lib/fleetPause';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { commandRefusalReasonLine, isFleetPauseRefusal } from '@/lib/commandErrors';
+import { commandRefusalReasonLine, isFleetPauseRefusal, isShuttleInOtherPartRefusal } from '@/lib/commandErrors';
 import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
@@ -258,8 +258,9 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
     } catch (caught) {
       if (authorityEpoch.current !== attemptEpoch ||
           currentScoutAuthorityKey(entitlementId) !== attempt.authorityKey) return;
-      // #660: a refusal this console cannot foresee says why, and nothing was recorded.
-      const refusal = commandRefusalReasonLine(caught);
+      // #660: a refusal this console cannot foresee says why, and nothing was recorded. The shared
+      // line for a shuttle in another part names no action, so this console says its own (R2-N1).
+      const refusal = isShuttleInOtherPartRefusal(caught) ? SCOUT_CRAFT_IN_OTHER_PART : commandRefusalReasonLine(caught);
       if (refusal !== undefined && isFleetPauseRefusal(caught)) {
         // #660 round 2 (review SF2): a server from before 0.6.0 checks the pause before its
         // replay, so the request may be recorded already. Keep it to retry once the pause lifts.
