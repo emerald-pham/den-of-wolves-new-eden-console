@@ -41793,17 +41793,17 @@ export const popShipConfetti = onCall<{
         'disconnected': 'Join the session first.', 'stale-presence': 'Join the session first.',
         'not-verified-facilitator': 'Select this ship for GM write access first.',
       },
-      // Everything the dispenser checked before its Press receipt, in its order:
-      // a pending replacement, a GM's ship write grant, the live game, the
-      // ship, the Press holder or the console rule, a spent dispenser and the
-      // role's firing decision.
+      // What the dispenser checked before its Press receipt, in its order: a
+      // pending replacement, a GM's ship write grant, the ship and its part of
+      // the fleet, the Press holder or the console rule, and the role's firing
+      // decision. #660: the live game, pause and a spent dispenser follow the
+      // exact replay, in preconditions.
       authorize: () => {
         requirePlayerReplacementSettled(player);
         if (player.get('role') === 'gm' && (!activation.instanceId ||
             !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId))) {
           throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
         }
-        requireActiveGameplayPhase(session);
         if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
           throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
         }
@@ -41861,9 +41861,6 @@ export const popShipConfetti = onCall<{
         ) {
           throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
         }
-        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
-          throw new HttpsError('already-exists', 'That dispenser has already been used.');
-        }
         try {
           decision = confettiActivationDecision(
             shipId,
@@ -41878,6 +41875,12 @@ export const popShipConfetti = onCall<{
           );
         } catch {
           throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
+        }
+      },
+      preconditions: () => {
+        requireActiveGameplayPhase(session);
+        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
+          throw new HttpsError('already-exists', 'That dispenser has already been used.');
         }
       },
     };

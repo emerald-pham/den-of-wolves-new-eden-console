@@ -1741,8 +1741,9 @@ export const ACTION_ADMISSION = {
       'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.' +
       ' While the fleet is split (#647), a player may fire only a dispenser on a ship in their current part of the fleet; the Press shuttle and the GM path are unchanged.',
     handlerAuthorization: 'Before the Press receipt, as before: a pending replacement, a GM\'s ship ' +
-      'write grant, active gameplay, the ship, the Press holder or console rule, a spent dispenser ' +
-      'and the role\'s firing decision.',
+      'write grant, the ship and its part of the fleet, the Press holder or console rule and the ' +
+      'role\'s firing decision. Active gameplay, the pause and a spent dispenser are checked after the ' +
+      'exact replay (#660).',
   },
   proposePermissionedDismantling: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
