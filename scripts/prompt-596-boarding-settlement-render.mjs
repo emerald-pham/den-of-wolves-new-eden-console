@@ -6,8 +6,10 @@
 //      craft record no facilitator control corrects: the AEGIS with two committed docked craft, each holder's
 //      counts, bounds and change, and the Dione, whose own record bounds nothing (round 2, review MF2 and MF3).
 //      Then the same hold in its danger-red ARE YOU SURE? state, which Escape cancels.
+//   1a. The same hold for an AEGIS whose Militia front-line choice cannot be read: its top bound stands and the
+//      longest bounds line says only the bottom widens (round 3, re-check R2-N1).
 //   1b. The facilitator's receipt of a stored table settlement, each holder's Security Teams before and after
-//      (round 2, review S2).
+//      (round 2, review S2), and a holder that unreadable Militia choice left not bounded below (round 3).
 //   2. The craft holder's "Boarding defence" notice on the shuttle console: the Executive Officer's Pallas
 //      (Chromium) with the longest resolved line, and the Dione Engineer's Philia (WebKit) with the settled line
 //      whose count could not be read.
@@ -353,6 +355,24 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
     check('areYouSureNamesChanges', /ARE YOU SURE\? \/\/ AEGIS: 3 damage, Security Teams 4 to 3/i.test(confirmText),
       confirmText);
 
+    // ---- 1a. Round 3 (R2-N1): an AEGIS whose Militia choice cannot be read keeps its top bound; its long bounds
+    // line must read whole at every size. ----
+    await driver.stateRef.update({ 'resolutionBlocker.settlementTargets': [
+      { targetShipId: 'aegis', boardingParties: 22, craftIds: [], holders: [
+        { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 0, max: 4, allReturned: 4, bounded: false }] }] });
+    for (const engine of ['chromium', 'webkit']) {
+      const page = gms[engine].page;
+      if (check(`militiaBoundsShown-${engine}`, await soonOnPage(async () =>
+        /the Militia choice cannot be read/i.test(await page.locator(HOLD).innerText())))) {
+        await sweep(page, { engine, view: 'gm-boarding-settlement-militia', selector: HOLD });
+      } else {
+        await page.screenshot({ path: join(directory, `missed-gm-boarding-settlement-militia-${engine}.png`) });
+      }
+    }
+    const militiaText = evidence.views.find((view) => view.view === 'gm-boarding-settlement-militia')?.text ?? '';
+    check('militiaKeepsTopBound', /Allowed 0 to 4 \/\/ the Militia choice cannot be read, so the lowest count allows every loss on the front line/i
+      .test(militiaText) && !/its record cannot be read/i.test(militiaText), militiaText);
+
     // ---- 1b. The facilitator's receipt of a stored table settlement. ----
     const SETTLED = 'section[aria-label="Boarding settled at the table"]';
     await driver.stateRef.update({ resolutionBlocker: null, boardingSettlement: {
@@ -373,6 +393,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
           boarderCasualties: 3, damage: 1, securityTeamsBefore: 2, securityTeamsCommitted: null,
           securityTeamsAllReturned: null, securityTeamsMin: 2, securityTeamsMax: 99, securityTeamsBounded: false,
           securityTeamsAfter: 2, militiaLeaderKilled: false, frontLineDice: 0, craft: [] },
+        // Round 3: a stored holder the unreadable Militia choice left unbounded below.
+        { targetShipId: 'gorgoneion', boardingParties: 6, commanderLed: false, survivingBoardingParties: 2,
+          boarderCasualties: 4, damage: 2, securityTeamsBefore: 2, securityTeamsCommitted: 2,
+          securityTeamsAllReturned: 4, securityTeamsMin: 0, securityTeamsMax: 4, securityTeamsBounded: false,
+          securityTeamsAfter: 1, militiaLeaderKilled: false, frontLineDice: 0, craft: [] },
       ] } });
     for (const engine of ['chromium', 'webkit']) {
       const page = gms[engine].page;
@@ -386,6 +411,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
     check('receiptShowsHolders', /AEGIS Security Teams \/\/ 4 to 3 \/\/ 1 lost/i.test(receiptText) &&
       /Philia Security Teams \/\/ 3 to 2 \/\/ 1 lost/i.test(receiptText) &&
       /Dione Security Teams \/\/ 2 after \/\/ not bounded/i.test(receiptText), receiptText);
+    check('receiptMarksMilitiaUnbounded', /Gorgoneion Security Teams \/\/ 4 to 1 \/\/ 3 lost \/\/ not bounded below: the Militia choice could not be read/i
+      .test(receiptText) && !/AEGIS Security Teams \/\/ 4 to 3 \/\/ 1 lost \/\/ not bounded/i.test(receiptText), receiptText);
 
     // ---- 2. The craft holder's boarding defence notice on the shuttle console. ----
     const turn = (await f.session.get()).get('currentTurn');

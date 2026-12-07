@@ -3511,6 +3511,55 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       effect: 'F.S. Philia, docked at the AEGIS: 3 Security Teams after the boarding, settled at the table' }));
   });
 
+  // #596 round 3 (re-check R2-N2): an unreadable Militia choice widens only the AEGIS lower bound, by up to 3
+  // front-line dice, and keeps its top at every committed team back aboard (the reviewer's probe P12, lifted).
+  it('lets an unreadable Militia choice reach every AEGIS team kept aboard, keeps the AEGIS top bound and marks it unbounded', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    await militiaRisk(1);
+    const militia = fields(attackPath).boardingMilitiaChoices as Record<string, Fields>;
+    patch(attackPath, { boardingMilitiaChoices: { aegis: { ...militia.aegis, militiaFrontLineDice: 'one' } } });
+    unreadableTeams('philia');
+    await lifecycle();
+    expect((fields(attackPath).resolutionBlocker as Fields).settlementTargets).toMatchObject([{ holders: [
+      { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 0, max: 4, allReturned: 4, bounded: false },
+      { id: 'philia', bounded: true }] }]);
+    const before = snapshotDocs();
+
+    await expect(settle(settlementPayload([{ ...aegisResult, securityTeams: 5 }])))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/AEGIS[^.]*0 to 4 Security Teams/) });
+    expect([...testState.documents]).toEqual(before);
+    await settle(settlementPayload([{ ...aegisResult, securityTeams: 0 }]));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', boardingSettlement: { targets: [{
+      securityTeamsMin: 0, securityTeamsMax: 4, securityTeamsBounded: false, securityTeamsAfter: 0 }] } });
+    expect(shipTeams('aegis')).toBe(0);
+  });
+
+  // #596 round 3 (re-check R2-N2): teams added to the AEGIS after the commit stay out of the front line's reach.
+  it('keeps AEGIS teams added after the commit out of the Militia front line\'s reach', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ securityTeams: 3, craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    await militiaRisk(2);
+    aegisOwnTeams(3);
+    unreadableTeams('philia');
+    await lifecycle();
+    expect((fields(attackPath).resolutionBlocker as Fields).settlementTargets).toMatchObject([{ holders: [
+      { kind: 'ship', id: 'aegis', teamsNow: 3, committed: 3, min: 2, max: 6, bounded: true }, { id: 'philia' }] }]);
+    const before = snapshotDocs();
+
+    await expect(settle(settlementPayload([{ ...aegisResult, securityTeams: 1 }])))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/AEGIS[^.]*2 to 6 Security Teams/) });
+    expect([...testState.documents]).toEqual(before);
+    await settle(settlementPayload([{ ...aegisResult, securityTeams: 2 }]));
+
+    expect(shipTeams('aegis')).toBe(2);
+  });
+
   // #596 round 2 (review S3): the settlement's authority checks each have a row of their own. The first three are the
   // reviewer's probes P5, P7 and P6, lifted as rows.
   it('refuses a settlement at a stale or a future revision of the attack, and changes nothing', async () => {
