@@ -3090,8 +3090,9 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(reply).toMatchObject({ status: 'committed', type: 'wolf-boarding-settlement', sessionId: 's1',
       requestId: payload.requestId, attackId: 'wolf-attack-test-1', turn: 1, revision: (held.revision as number) + 1 });
     const state = fields(attackPath);
+    // Round 2 (review S2): the settled row counts the Security Teams the settlement lost, AEGIS 4 to 3 and Philia 3 to 2.
     expect(state).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ target: 'aegis',
-      boardingParties: 20, rolls: [], securityCasualties: 0, boarderCasualties: 18, survivingBoardingParties: 2,
+      boardingParties: 20, rolls: [], securityCasualties: 2, boarderCasualties: 18, survivingBoardingParties: 2,
       damage: 2, settledByFacilitator: true }] } });
     expect(state.boardingSettlement).toMatchObject({ type: 'wolf-boarding-settlement', requestId: payload.requestId,
       actorUid: 'gm-1', reason: tableReason,
@@ -3105,8 +3106,8 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       type: 'wolf-boarding-settled', actorUid: 'gm-1', reason: tableReason });
     expect(state.memberResults).toContainEqual(expect.objectContaining({ status: 'committed', range: 'boarding',
       sourceId: 'wolf-boarding', targetId: 'aegis',
-      effect: '2 surviving parties deal damage; the facilitator settled this boarding at the table',
-      outcome: { damage: 2, survivingBoardingParties: 2, boarderCasualties: 18 } }));
+      effect: '2 surviving parties deal damage; the facilitator settled this boarding at the table: 2 Security Teams lost',
+      outcome: { damage: 2, survivingBoardingParties: 2, securityCasualties: 2, boarderCasualties: 18 } }));
   });
 
   it('settles a boarding held while finishing a drawn result, replacing the held draw', async () => {
@@ -3432,6 +3433,82 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(fields(attackPath)).toMatchObject({ status: 'resolved', boardingSettlement: { targets: [recorded] } });
     expect(fields(`${attackPath}/audit/${payload.requestId as string}`)).toMatchObject({ targets: [recorded] });
     expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
+  });
+
+  // #596 round 2 (review S2): a settled boarding says what it did to each holder's Security Teams, on the receipt row
+  // and in the attack results every member reads, and names a Militia front-line death settled at the table.
+  const settledLines = () => (fields(attackPath).memberResults as Fields[])
+    .filter((line) => typeof line.sourceId === 'string' && (line.sourceId as string).startsWith('boarding-holder-'));
+
+  it('records each holder\'s settled Security Teams on the receipt row and tells the table what changed', async () => {
+    await philiaRecordHeldBeforeLock();
+
+    await settle(settlementPayload([aegisResult]));
+
+    expect(fields(attackPath).calculationReceipt).toMatchObject({ boarding: [{ target: 'aegis', securityTeams: 3,
+      securityCasualties: 2, frontLineDice: 0, militiaLeaderKilled: false, settledByFacilitator: true,
+      settledSecurityTeams: [{ holder: 'ship', committed: 2, before: 4, after: 3 },
+        { holder: 'philia', committed: 1, before: 3, after: 2 }] }] });
+    expect(settledLines()).toEqual([
+      expect.objectContaining({ sourceId: 'boarding-holder-aegis', targetId: 'aegis',
+        contactReference: 'AEGIS Security Teams', outcome: { securityCasualties: 1 },
+        effect: 'AEGIS: Security Teams 4 before the boarding, 3 after, settled at the table' }),
+      expect.objectContaining({ sourceId: 'boarding-holder-philia', targetId: 'aegis',
+        contactReference: 'F.S. Philia Security Teams', outcome: { securityCasualties: 1 },
+        effect: 'F.S. Philia, docked at the AEGIS: Security Teams 3 before the boarding, 2 after, settled at the table' }),
+    ]);
+  });
+
+  it('adds no holder line for a holder the settlement left as it was before the boarding', async () => {
+    await philiaRecordHeldBeforeLock();
+
+    await settle(settlementPayload([{ ...aegisResult, securityTeams: 4, craftSecurityTeams: { philia: 3 } }]));
+
+    expect(settledLines()).toEqual([]);
+    expect((fields(attackPath).memberResults as Fields[])).toContainEqual(expect.objectContaining({
+      sourceId: 'wolf-boarding', effect: '2 surviving parties deal damage; the facilitator settled this boarding at ' +
+        'the table: no Security Teams lost' }));
+  });
+
+  it('records the Militia Leader\'s front-line dice and death on a settled receipt row and in the attack results', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    await militiaRisk(1);
+    unreadableTeams('philia');
+    await lifecycle();
+
+    await settle(settlementPayload([{ ...aegisResult, securityTeams: 1, militiaLeaderKilled: true }]));
+
+    expect(fields(attackPath).calculationReceipt).toMatchObject({ boarding: [{ target: 'aegis', frontLineDice: 1,
+      militiaLeaderKilled: true, securityCasualties: 4,
+      settledSecurityTeams: [{ holder: 'ship', before: 4, after: 1 }, { holder: 'philia', before: 3, after: 2 }] }] });
+    expect(settledLines()).toContainEqual(expect.objectContaining({ sourceId: 'boarding-holder-front-line',
+      contactReference: 'Rosal Militia Leader',
+      effect: 'Rosal Militia Leader front line: 1 die, settled at the table; the Militia Leader died on the front line' }));
+  });
+
+  it('says a holder whose count before the boarding cannot be read ends with the count the table left it', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    const choices = fields(attackPath).boardingDefenceChoices as Record<string, Fields>;
+    patch(attackPath, { boardingDefenceChoices: { aegis: { ...choices.aegis, craftAvailableBefore: { philia: 'three' } } } });
+    unreadableTeams('philia');
+    await lifecycle();
+
+    await settle(settlementPayload([{ ...aegisResult, securityTeams: 4, craftSecurityTeams: { pallas: 0, philia: 3 } }]));
+
+    expect(fields(attackPath).calculationReceipt).toMatchObject({ boarding: [{ settledSecurityTeams: [
+      { holder: 'ship', committed: null, before: null, after: 4 }, { holder: 'pallas', committed: null, before: null, after: 0 },
+      { holder: 'philia', committed: null, before: null, after: 3 }] }] });
+    expect((fields(attackPath).memberResults as Fields[])).toContainEqual(expect.objectContaining({
+      sourceId: 'wolf-boarding', effect: '2 surviving parties deal damage; the facilitator settled this boarding at ' +
+        'the table and set each Security Team count the table reached',
+      outcome: { damage: 2, survivingBoardingParties: 2, boarderCasualties: 18 } }));
+    expect(settledLines()).toContainEqual(expect.objectContaining({ sourceId: 'boarding-holder-philia', outcome: {},
+      effect: 'F.S. Philia, docked at the AEGIS: 3 Security Teams after the boarding, settled at the table' }));
   });
 
   // #596 round 2 (review S3): the settlement's authority checks each have a row of their own. The first three are the
