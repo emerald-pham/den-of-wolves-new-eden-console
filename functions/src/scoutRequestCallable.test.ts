@@ -511,6 +511,64 @@ it.each([
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+// #660 (0.6.0): a member whose console stands in another part of a split fleet
+// hears the part refusal whatever the session's phase or pause; the phase and
+// pause gates run after it, so they say nothing about the other part.
+const PURSUIT_AWAITING_LINE = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+function pursuitWindow(status: 'awaiting-gm-decision' | 'offered' = 'awaiting-gm-decision'): Fields {
+  return { type: 'pursuit-emergency-window', status, cycle: 2, openedAt: '2026-09-06T12:00:00.000Z' };
+}
+it.each([
+  ['restricted airspace', (session: Fields) => { session.turnPhase = { turn: 2, airspace: { state: 'restricted' } }; }],
+  ['debrief', (session: Fields) => { session.phase = 'debrief'; }],
+  ['a pursuit emergency pause', (session: Fields) => { session.pursuitEmergencyWindow = pursuitWindow('offered'); }],
+] as const)('refuses a console in another part of a split fleet with the part refusal during %s (#660)', async (_label, mutate) => {
+  mock.documents.get('sessions/s1')!.fleetPartitionRevision = 1;
+  mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-2';
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'quellon'], memberUids: ['wing', 'comms'],
+    memberShipIds: { wing: 'aegis', comms: 'aegis' } });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['scientist', 'explorer'],
+    memberShipIds: { scientist: 'shepherd', explorer: 'shepherd' } });
+  mutate(mock.documents.get('sessions/s1')!);
+
+  await expect(requestScout.run(request({
+    sessionId: 's1', requestId: 'scout-cross-part-phase', entitlementId: 'hummingbird', targetCoordinate: '5143',
+  }, 'explorer'))).rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #660 (0.6.0, 0.5.99 security review N10): the pursuit emergency pause runs after
+// the exact replay, so a request committed before the window opened reads back.
+describe('requestScout pauses with the fleet for a pursuit emergency after its replay (#660)', () => {
+  const scout = { sessionId: 's1', requestId: 'paused-scout', entitlementId: 'starlight', targetCoordinate: '5143' };
+
+  it('replays a request committed before the pause opened exactly, writing nothing more', async () => {
+    await expect(requestScout.run(request(scout))).resolves.toMatchObject({ status: 'requested' });
+    const writes = mock.create.mock.calls.length + mock.set.mock.calls.length;
+    mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = pursuitWindow();
+    await expect(requestScout.run(request(scout))).resolves.toMatchObject({ status: 'replayed', requestId: 'paused-scout' });
+    expect(mock.create.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
+  });
+
+  it('refuses a new request with the pause line, writing nothing', async () => {
+    mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = pursuitWindow();
+    await expect(requestScout.run(request({ ...scout, requestId: 'paused-new' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: PURSUIT_AWAITING_LINE,
+    });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another role\'s entitlement during the pause, writing nothing', async () => {
+    mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = pursuitWindow();
+    await expect(requestScout.run(request({ ...scout, requestId: 'paused-foreign' }, 'explorer')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+});
+
 // #679 round 4: the stored airspace stays lifted after the Coordination deadline
 // until the facilitator advances the cycle, so the server clock closes a new scout
 // request. An exact replay of a request committed in time still replays.

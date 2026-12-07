@@ -1233,6 +1233,48 @@ describe('setSmallShipDocking refuses a non-member before the session\'s mode or
   });
 });
 
+// #660 (0.6.0): the craft's mode check runs after the exact replay, so a docking
+// committed under one mode still reads back; a new one is refused, and a member
+// who is not the facilitator is refused first, whatever the mode.
+describe('setSmallShipDocking checks the craft\'s mode after its replay (#660)', () => {
+  const dock = { ...dockingBase, smallShipId: 'capybara-small', requestId: 'dock-mode-replay' };
+  const disableBaseCapybara: ReadonlyArray<readonly [string, () => void]> = [
+    ['the expansion Capybara mode', () => { mock.session.expansion = 'capybara'; }],
+    ['a disabled base Capybara', () => { mock.session.capybaraEnabled = false; }],
+  ];
+
+  it.each(disableBaseCapybara)('replays a committed docking exactly during %s, writing nothing', async (_label, arrange) => {
+    await expect(setSmallShipDocking.run(request(dock))).resolves.toMatchObject({ status: 'committed', smallShipId: 'capybara-small' });
+    const receiptPath = 'sessions/s1/smallShipRequests/dock-mode-replay';
+    mock.receipts[receiptPath] = mock.set.mock.calls.find(([path]) => path === receiptPath)?.[1] as Record<string, unknown>;
+    mock.session.smallShipStates = { 'capybara-small': { ...emptySmallShipState('capybara-small', 'aegis'), dockingRevision: 1 } };
+    arrange();
+    mock.set.mockReset();
+    mock.update.mockReset();
+    await expect(setSmallShipDocking.run(request(dock))).resolves.toMatchObject({ status: 'replayed', smallShipId: 'capybara-small' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it.each(disableBaseCapybara)('refuses a new docking with the mode line during %s, writing nothing', async (_label, arrange) => {
+    arrange();
+    await expect(setSmallShipDocking.run(request({ ...dock, requestId: 'dock-mode-new' }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Base Capybara is unavailable when the expansion Capybara is selected or disabled.',
+    });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it.each(disableBaseCapybara)('refuses a player who is not the facilitator during %s, writing nothing', async (_label, arrange) => {
+    arrange();
+    mock.role = 'player';
+    await expect(setSmallShipDocking.run(request({ ...dock, requestId: 'dock-mode-player' })))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
 // #623: the vessel action revisions the committed session write leaves stored.
 function storedVesselRevisions(seed: Record<string, number>): Record<string, number> {
   const stored = { ...seed };
