@@ -197,3 +197,40 @@ test('a damaged system no step of the runner drew, or a draw the ship absorbed, 
   assert.equal(bayDecision({ shipDamage: { quellon: { destroyed: false, damagedSystemIds: [] } } }), false,
     'The session holds the system intact.');
 });
+
+// #530 (0.5.99 PC08 boarding r1): the first attack's casualty draws took the AEGIS from 2500
+// survivors to none, the server raised the AEGIS ship alert, and cycle 3 maintenance was refused
+// until a facilitator acknowledges it. That is a dice miss only when the attack's own receipt shows
+// the casualties that raise that alert.
+const AEGIS_R1_RECEIPT = { fleetDamage: [{ target: 'aegis', amount: 8, populationBefore: 2500, population: 0,
+  state: { destroyed: false, damagedSystemIds: ['fighter-bay-bravo', 'construction-bay', 'storage'] },
+  draws: [
+    { destroyed: false, recycled: false, casualty: true, card: { card: '2♥', systemId: 'fighter-bay-bravo' } },
+    { destroyed: false, recycled: false, casualty: true, card: { card: 'J♥', systemId: 'construction-bay' } },
+    { destroyed: false, recycled: false, casualty: true, card: { card: '8♥', systemId: 'storage' } },
+  ] }] };
+const AEGIS_ALERT = { shipId: 'aegis', shipName: 'AEGIS', targetGmInstanceIds: ['gm-instance'], createdAt: '2026-12-06T22:10:00.000Z' };
+const alertDecision = (overrides) => preconditions.shipAlertRaisedByAttackReceipt?.({
+  populationAlerts: { aegis: { ...AEGIS_ALERT, population: 0 } }, unrestAlerts: { aegis: AEGIS_ALERT },
+  receipt: AEGIS_R1_RECEIPT, shipId: 'aegis', ...overrides });
+
+test('a ship alert the attack receipt\'s own casualties raised is a dice outcome', () => {
+  assert.equal(alertDecision(), true);
+  assert.equal(alertDecision({ unrestAlerts: {} }), true, 'The population alert alone, at the receipt\'s population.');
+  assert.equal(alertDecision({ populationAlerts: {} }), true, 'The unrest alert alone, for a ship the attack emptied.');
+});
+
+test('a ship alert the attack receipt does not account for is no dice outcome', () => {
+  assert.equal(alertDecision({ populationAlerts: {}, unrestAlerts: {} }), false, 'No alert holds maintenance.');
+  assert.equal(alertDecision({ shipId: 'dione', populationAlerts: { dione: { ...AEGIS_ALERT, shipId: 'dione', population: 0 } } }),
+    false, 'The receipt holds no casualties for that ship.');
+  assert.equal(alertDecision({ receipt: undefined }), false, 'No receipt was read.');
+  const noCasualty = { fleetDamage: [{ ...AEGIS_R1_RECEIPT.fleetDamage[0], population: 2500,
+    draws: AEGIS_R1_RECEIPT.fleetDamage[0].draws.map((draw) => ({ ...draw, casualty: false })) }] };
+  assert.equal(alertDecision({ receipt: noCasualty }), false, 'The attack killed no one aboard.');
+  assert.equal(alertDecision({ populationAlerts: { aegis: { ...AEGIS_ALERT, population: 1200 } }, unrestAlerts: {} }), false,
+    'A population alert at another count came from elsewhere.');
+  const survivors = { fleetDamage: [{ ...AEGIS_R1_RECEIPT.fleetDamage[0], population: 1500 }] };
+  assert.equal(alertDecision({ receipt: survivors, populationAlerts: {} }), false,
+    'The attack raises an unrest alert only by emptying the ship.');
+});
