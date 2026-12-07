@@ -591,8 +591,9 @@ export const ACTION_ADMISSION = {
       'configured electorate (eligibleVoterUids); Team Phase within the configured open and close ' +
       'cycles; one ballot per voter; no GM path.',
     handlerAuthorization: 'Before the receipt: a pending replacement or escape state is refused as ' +
-      'permission-denied, and the caller must be in the configured electorate during its open Team ' +
-      'cycles, so a retry outside them is refused.',
+      'permission-denied, and the caller must be in the configured electorate and, while the fleet is ' +
+      'split, the Dione\'s part. The live game, pause and open Team cycles are checked after the exact ' +
+      'replay (#660).',
   },
   chooseBoaMissionReclamationOpportunity: {
     actor: [[]],
@@ -2348,8 +2349,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Facilitator-only; the close cycle\'s Team window must have ended.',
-    handlerAuthorization: 'Before the receipt: a valid configured election must exist and its close ' +
-      'cycle\'s Team window must have ended, so an early retry is refused.',
+    handlerAuthorization: 'Before the receipt: a valid configured election must exist. The live game, ' +
+      'pause and the end of its close cycle\'s Team window are checked after the exact replay (#660).',
   },
   resolveShipMutiny: {
     actor: [['active-player', 'verified-facilitator']],

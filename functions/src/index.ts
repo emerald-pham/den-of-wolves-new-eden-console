@@ -51329,17 +51329,24 @@ export const castPresidentialBallot = onCall<{
       admission: {
         action: 'castPresidentialBallot',
         actor: { uid, player, now: new Date() },
-        // A receipt proves the prior write, not current authority. Check the live
-        // game phase, election window and electorate before the receipt, while
-        // still allowing an authorized retry after another transaction advances
-        // the election revision.
+        // A receipt proves the prior write, not current authority. Check the
+        // electorate and the Dione's part before the receipt, while still allowing
+        // an authorized retry after another transaction advances the election
+        // revision. #660: the live game, pause and Team cycles follow the exact
+        // replay, in preconditions.
         authorize: () => {
           if (player.get('replacementStatus') != null || !playerRecordMeets(['not-escaping'], player, new Date())) {
             throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
           }
           if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
-          requireActiveGameplayPhase(session);
           if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
+          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
+        },
+        preconditions: () => {
+          if (!election) throw new Error('A secret ballot passed authorization without its election.');
+          requireActiveGameplayPhase(session);
           const cycle = sessionTurn(session.get('currentTurn'));
           const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
             session.get('currentTurn'), sessionTurnLimit(session));
@@ -51347,9 +51354,6 @@ export const castPresidentialBallot = onCall<{
               !['scheduled', 'open'].includes(election.state)) {
             throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
           }
-          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
-          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
-          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
         },
         denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
         revision: {
@@ -51436,11 +51440,16 @@ export const resolvePresidentialElection = onCall<{
       admission: {
         action: 'resolvePresidentialElection',
         actor: facilitatorAdmissionActor(uid, authority),
-        // Before the receipt, as before: the election must exist and its close window must have ended.
+        // Before the receipt, as before: the election must exist. #660: the live
+        // game, pause and the close window follow the exact replay.
         authorize: () => {
-          requireActiveGameplayPhase(session);
           if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
           if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (!election) throw new Error('An election resolution passed authorization without its election.');
+          requireActiveGameplayPhase(session);
           const currentCycle = sessionTurn(session.get('currentTurn'));
           if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
           if (currentCycle === election.policy.closeCycle) {
@@ -51450,10 +51459,7 @@ export const resolvePresidentialElection = onCall<{
               throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
             }
           }
-        },
-        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
-        preconditions: () => {
-          if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
+          if (!['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
         },
         revision: {
           current: election?.revision ?? -1,
