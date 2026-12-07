@@ -1235,8 +1235,27 @@ reaches, Close DRADIS, the DRADIS label and the galactic coordinates stack above
 the plot. The airspace clock and orientation compass stack below it. No reading
 lies over the globe or over another. On a phone the dialog scrolls as one and
 each perspective button takes the whole width it needs; in short landscape the
-plot's column scrolls beside the controls. The desktop layout keeps its overlay.
+plot's column scrolls beside the controls, and while it scrolls it is a named
+region with a Tab stop, so WebKit's keyboard reaches it and scrolls it. The
+desktop layout keeps its overlay.
+In the compact DRADIS the airspace clock shares the bottom edge with ZOOM and
+stops a gap short of it, so an emergency hold line wraps beside the button
+rather than under it; under 10rem across, ZOOM keeps only its 44px target and
+the clock drops its letter spacing, so FACILITATOR stays whole beside it.
 The dialog's backdrop is opaque, so no console text shows through its plot.
+A Fighter Wing card's live values keep 0.875rem; where the console workspace is
+under 12rem, which on a phone only enlarged text reaches, the craft grid and card
+insets drop to 8px so CONSTRUCTION, their longest word, stays whole. On the Hummingbird and
+Condor consoles the shuttle control, scouting request and harvest text, closed
+notices included, stops at 6vw on phones, where `Coordination.` fits with its
+stop, and the scouting request's insets stop at their default-text size. A
+closed notice is never under the 0.875rem System reference floor at default
+text, and the harvest panel follows the text size. The facilitator's failed-jump
+panel keeps one track no wider than its column: its fields wrap, its selects
+fill their field and wrap their chosen text, and its buttons keep 44px. An away
+mission's task select wraps its chosen task and grows to hold it, so WebKit
+never lays its unchosen tasks past the card. Every panel button, Jump Drive
+digit steppers and the scaled confetti cover included, keeps a 44px target.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column
 wherever its two columns' minimums, gap and padding no longer fit (the page is

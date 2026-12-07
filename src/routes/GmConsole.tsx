@@ -118,6 +118,7 @@ import { useMotionPreference } from '@/lib/motionPreference';
 import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { useScrollableTabStop } from '@/hooks/useScrollableTabStop';
 import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { fleetGroupPartName } from '@/lib/fleetPartName';
@@ -732,6 +733,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [dradisExpanded, setDradisExpanded] = useState(false);
   const dradisRef = useRef<HTMLElement>(null);
   const dradisDialogRef = useRef<HTMLElement>(null);
+  // #617: in short landscape at enlarged text the plot column scrolls beside the perspective
+  // controls; there it is a named region with a Tab stop, so WebKit's keyboard reaches and scrolls it.
+  const dradisPlotColumn = useScrollableTabStop<HTMLDivElement>();
   const dradisZoomRef = useRef<HTMLButtonElement>(null);
   const dradisPreviousBounds = useRef<DOMRect | null>(null);
   const dradisAnimation = useRef<Animation | null>(null);
@@ -5831,7 +5835,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             aria-label="Fleet DRADIS"
             data-expanded="true"
           >
-            <div className="gm-dradis-modal__plot">{renderGmDradis(true)}</div>
+            <div className="gm-dradis-modal__plot" ref={dradisPlotColumn.ref} tabIndex={dradisPlotColumn.tabIndex}
+              role={dradisPlotColumn.tabIndex === undefined ? undefined : 'region'}
+              aria-label={dradisPlotColumn.tabIndex === undefined ? undefined : 'Fleet DRADIS plot'}>
+              {renderGmDradis(true)}
+            </div>
             {renderDradisPerspectives(true)}
           </section>
         </>,

@@ -44,6 +44,15 @@
 }
 
 .away-mission-lifecycle :is(select, input) { width: 100%; }
+/* Ticket 617: a select wraps its chosen task at spaces and grows to hold it. WebKit otherwise lays
+   out the unchosen options on one unbroken line past the card (the longest task is a sentence), so
+   at 200% text on a phone the brief scrolled sideways, and the chosen task showed only its id. */
+.away-mission-lifecycle select {
+  height: auto;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: normal;
+}
 .away-mission-lifecycle button { white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
 .away-mission-lifecycle button:disabled { color: var(--cic-muted); cursor: not-allowed; }
 .away-mission-lifecycle :focus-visible { outline: 2px solid var(--cic-amber); outline-offset: 2px; }
@@ -54,6 +63,9 @@
 .away-mission-lifecycle__result { border-inline-start: min(0.25rem, 4px) solid var(--cic-amber); padding-inline-start: min(0.75rem, 12px); }
 
 @media (max-width: 640px) {
+  /* On a phone the select's text stops at 6vw and its insets at their default-text size, so each
+     word of a task (REFINERY, CONSOLE) fits its line at 200% text. Default text is unchanged. */
+  .away-mission-lifecycle select { padding: min(0.55rem, 8.8px) min(0.7rem, 11.2px); font-size: min(1em, 6vw); }
   .away-mission-lifecycle__actions { align-items: stretch; flex-direction: column; }
   .away-mission-lifecycle__actions > * { width: 100%; }
   .away-mission-lifecycle__actions > label { flex-basis: auto; }
