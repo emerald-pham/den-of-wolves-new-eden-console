@@ -77,7 +77,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true };
-    const parse = (value) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    // A colour as [r, g, b, a] on 0-255. Chromium reports a color-mix() ground, such as the Wolf attack hold's red, as
+    // `color(srgb r g b / a)` with channels from 0 to 1; reading those as 0-255 put a near-black ground under the
+    // hold's text (0.6.0 typography review S2).
+    const parse = (value) => {
+      const srgb = value.match(/^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)(?:\s*\/\s*([\d.e-]+))?\)$/);
+      if (srgb) return [...srgb.slice(1, 4).map((channel) => Number(channel) * 255), srgb[4] === undefined ? 1 : Number(srgb[4])];
+      return (value.match(/[\d.]+/g) ?? []).map(Number);
+    };
     const luminance = ([r, g, b]) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
       .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
     const background = (element) => {
@@ -106,7 +113,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
     }
     if (splitWords.length) problems.push(`words split across lines: ${splitWords.join(' ')}`);
     let minContrast = Infinity, minFontPx = Infinity, columnPx = Infinity;
-    for (const element of target.querySelectorAll('p, li')) {
+    // Legends and labels are text the facilitator reads too (0.6.0 typography review S2).
+    for (const element of target.querySelectorAll('p, li, legend, label')) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
       columnPx = Math.min(columnPx, Math.round(rect.width));
@@ -123,7 +131,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
       const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && rect.right > innerWidth + 1;
     }).length;
     if (small) problems.push(`${small} controls overflow the viewport`);
+    const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
     return { problems, splitWords, minContrast: Math.round(minContrast * 100) / 100, minFontPx, columnPx,
+      minFontRem: Math.round((minFontPx / rootPx) * 1000) / 1000,
       fontFamily: getComputedStyle(target.querySelector('li, p')).fontFamily, controls,
       text: target.innerText.replace(/\s+/g, ' ').trim() };
   }, selector);
@@ -414,6 +424,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
     check('receiptMarksMilitiaUnbounded', /Gorgoneion Security Teams \/\/ 4 to 1 \/\/ 3 lost \/\/ not bounded below: the Militia choice could not be read/i
       .test(receiptText) && !/AEGIS Security Teams \/\/ 4 to 3 \/\/ 1 lost \/\/ not bounded/i.test(receiptText), receiptText);
 
+    // The form's legends, labels and lines read at 4.5:1 or more on the hold's red ground (0.6.0 typography review S2).
+    const formViews = evidence.views.filter((view) => view.view.startsWith('gm-boarding-settlement') &&
+      view.view !== 'gm-boarding-settlement-receipt');
+    check('settlementTextContrastOnHoldGround', formViews.length > 0 && formViews.every((view) => view.minContrast >= 4.5),
+      formViews.map(({ view, engine, viewport, file, minContrast }) => ({ view, engine, viewport, file, minContrast })));
+
     // ---- 2. The craft holder's boarding defence notice on the shuttle console. ----
     const turn = (await f.session.get()).get('currentTurn');
     const updatedAt = new Date().toISOString();
@@ -456,6 +472,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
         const text = (await page.locator(NOTICE).first().innerText()).replace(/\s+/g, ' ').trim();
         check(`noticeCopy-${craftId}`, text.toLowerCase() === expected.toLowerCase(), text);
         await sweep(page, { engine: member.engine, view: `shuttle-notice-${craftId}`, selector: NOTICE });
+        // A sentence the holder must read takes the 0.78rem away-notice size, never the 0.62rem status caption
+        // (docs/AESTHETICS.md; 0.6.0 typography review S1).
+        const noticeViews = evidence.views.filter((view) => view.view === `shuttle-notice-${craftId}`);
+        check(`noticeReadsAtAwayNoticeSize-${craftId}`, noticeViews.length > 0 &&
+          noticeViews.every((view) => view.minFontRem >= 0.78),
+          noticeViews.map(({ engine, viewport, file, minFontPx, minFontRem }) => ({ engine, viewport, file, minFontPx, minFontRem })));
         const back = page.locator('.ship-console__back').first();
         check(`shuttleRouteBackVisible-${craftId}`, await back.isVisible(), await back.innerText().catch(() => ''));
         await back.focus();
