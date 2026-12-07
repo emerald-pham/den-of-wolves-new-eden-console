@@ -1243,8 +1243,9 @@ stops a gap short of it, so an emergency hold line wraps beside the button
 rather than under it; under 10rem across, ZOOM keeps only its 44px target and
 the clock drops its letter spacing, so FACILITATOR stays whole beside it.
 The dialog's backdrop is opaque, so no console text shows through its plot.
-A Fighter Wing card's live values stop where CONSTRUCTION, their longest word,
-still fits the value's row (an inline-size container). On the Hummingbird and
+A Fighter Wing card's live values keep 0.875rem; where the console workspace is
+under 12rem, which on a phone only enlarged text reaches, the craft grid and card
+insets drop to 8px so CONSTRUCTION, their longest word, stays whole. On the Hummingbird and
 Condor consoles the shuttle control, scouting request and harvest text, closed
 notices included, stops at 6vw on phones, where `Coordination.` fits with its
 stop, and the scouting request's insets stop at their default-text size. A

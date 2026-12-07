@@ -6770,12 +6770,6 @@ body {
 
 .aegis-system dl div,
 .aegis-craft dl div { min-width: 0; }
-/* Ticket 617: a craft card's live value never splits a word. Its size stops where the longest
-   value word (12 letters, CONSTRUCTION) still fits the value's row at the widest monospace
-   advance (0.64em). Only a narrow card with enlarged text reaches that cap; default text keeps
-   0.875rem. */
-.aegis-craft dl div { container-type: inline-size; }
-.aegis-craft dl dd { font-size: min(0.875rem, 100cqi / (12 * 0.64)); }
 .aegis-system dd,
 .aegis-craft dd { margin: 0.2rem 0 0; }
 .aegis-craft__state {
@@ -7169,6 +7163,14 @@ body {
 }
 @container console-workspace (width < 40rem) {
   .maintenance-systems { grid-template-columns: minmax(0, 1fr); }
+}
+/* Ticket 617: a craft card's live value keeps its 0.875rem and never splits a word. Under 12rem,
+   which on a phone only enlarged text reaches (a 320px phone's workspace is about 15.8rem at
+   default text), the craft grid and card insets drop to 8px, so CONSTRUCTION, the longest value
+   word, fits a 320px phone's card at 200% text in the widest monospace face. */
+@container console-workspace (width < 12rem) {
+  .console-workspace .aegis-craft-grid { padding-inline: 8px; }
+  .console-workspace .aegis-craft { padding-inline: 8px; }
 }
 
 /* Enlarged text on phones: nested console gutters and coordinate digits stop
