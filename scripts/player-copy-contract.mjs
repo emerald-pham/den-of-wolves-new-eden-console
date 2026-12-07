@@ -55,7 +55,48 @@ function literalText(node) {
   return undefined;
 }
 
-function sourceViolations(root, absolute, rules, developerOnlyFiles) {
+function normalizedCopy(text) {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** A shipped changelog entry carries its own version literal; the entry being written names APP_VERSION. */
+function insideShippedChangelogEntry(ancestors) {
+  return ancestors.some((node) => ts.isObjectLiteralExpression(node) && node.properties.some((property) =>
+    ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) && property.name.text === 'version' &&
+    ts.isStringLiteralLike(property.initializer)));
+}
+
+/**
+ * The facilitator-wording rule (#681): copy a player can read names the facilitator. A string that only
+ * the facilitator can see may keep "GM" once it is reviewed into the contract, file by file or string by
+ * string, so a new "GM" anywhere else fails until someone decides who reads it.
+ */
+function compileFacilitatorWording(wording) {
+  if (!wording?.pattern) return undefined;
+  const reviewed = new Map();
+  for (const entry of wording.facilitatorOnlyStrings ?? []) {
+    const strings = reviewed.get(entry.file) ?? new Set();
+    for (const text of entry.strings) strings.add(normalizedCopy(text));
+    reviewed.set(entry.file, strings);
+  }
+  return {
+    id: wording.id,
+    guidance: wording.guidance,
+    regex: new RegExp(wording.pattern, wording.flags ?? ''),
+    facilitatorOnlyFiles: new Set((wording.facilitatorOnlyFiles ?? []).map((entry) => entry.file)),
+    reviewed,
+    changelogFile: wording.shippedChangelog?.file,
+  };
+}
+
+function facilitatorWordingViolation(wording, relative, text, ancestors) {
+  if (!wording || wording.facilitatorOnlyFiles.has(relative)) return false;
+  if (!wording.regex.test(text)) return false;
+  if (wording.reviewed.get(relative)?.has(normalizedCopy(text))) return false;
+  return !(relative === wording.changelogFile && insideShippedChangelogEntry(ancestors));
+}
+
+function sourceViolations(root, absolute, rules, developerOnlyFiles, facilitatorWording) {
   const relative = posix(path.relative(root, absolute));
   if (developerOnlyFiles.has(relative)) return [];
   const source = fs.readFileSync(absolute, 'utf8');
@@ -76,6 +117,11 @@ function sourceViolations(root, absolute, rules, developerOnlyFiles) {
           violations.push({ file: relative, line, ruleId: rule.id, text: text.trim(), guidance: rule.guidance });
         }
         rule.regex.lastIndex = 0;
+      }
+      if (facilitatorWordingViolation(facilitatorWording, relative, text, ancestors)) {
+        const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+        violations.push({ file: relative, line, ruleId: facilitatorWording.id, text: text.trim(),
+          guidance: facilitatorWording.guidance });
       }
     }
     // One shared ancestor stack: copying it for every node made the scan quadratic in depth.
@@ -109,9 +155,10 @@ export function scanPlayerCopyContract({
     regex: new RegExp(rule.pattern, rule.flags),
   }));
   const developerOnlyFiles = new Set(contract.developerOnlyFiles);
+  const facilitatorWording = compileFacilitatorWording(contract.facilitatorWording);
   return [
     ...productionFiles(root, contract.sourceRoots).flatMap((file) =>
-      sourceViolations(root, file, rules, developerOnlyFiles)),
+      sourceViolations(root, file, rules, developerOnlyFiles, facilitatorWording)),
     ...contract.staticFiles.flatMap((file) => staticViolations(root, file, rules)),
   ].sort((left, right) => left.file.localeCompare(right.file) || left.line - right.line ||
     left.ruleId.localeCompare(right.ruleId));

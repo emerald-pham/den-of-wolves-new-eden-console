@@ -489,3 +489,26 @@ describe('the authority revision while the fleet is split (#623 risk review N4)'
       .resolves.toMatchObject({ role: 'captain', revision: 9 });
   });
 });
+
+describe('a Commissar held by an undismissed alert reads the facilitator, not "GM" (#681)', () => {
+  it('names the facilitator when a survivor population alert holds the purge', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    mock.documents.get(`sessions/${sessionId}`)!.populationAlerts = { icebreaker: { shipId: 'icebreaker' } };
+    await expect(applyCommissarPurge.run(request(purgeRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'The facilitator must dismiss the population alert first.',
+    });
+    expect(mock.documents.get(`sessions/${sessionId}`)).toMatchObject({
+      shipSurvivors: { icebreaker: 40000 }, shipUnrest: { icebreaker: 2 },
+    });
+  });
+  it('names the facilitator when a civil unrest alert holds the purge', async () => {
+    await consentCommissarPurge.run(request(consentRequest, captainUid));
+    mock.documents.get(`sessions/${sessionId}`)!.unrestAlerts = { icebreaker: { shipId: 'icebreaker' } };
+    await expect(applyCommissarPurge.run(request(purgeRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'The facilitator must dismiss the unrest alert first.',
+    });
+    expect(mock.documents.get(`sessions/${sessionId}`)).toMatchObject({
+      shipSurvivors: { icebreaker: 40000 }, shipUnrest: { icebreaker: 2 },
+    });
+  });
+});

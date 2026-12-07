@@ -2795,10 +2795,10 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Inline live-instance check (role gm plus isLiveSetupGm); active gameplay phase; a ' +
+    callSite: 'Inline live-instance check (role gm plus isLiveSetupGm); active gameplay phase, ' +
+      'checked after the exact replay (#660); a ' +
       'stale revision that already matches the requested value is accepted as a no-op instead of ' +
       'refused.',
-    handlerAuthorization: 'Before the receipt: the session must be in its gameplay phase.',
   },
   setReplacementEligibility: {
     actor: [['active-player', 'verified-facilitator']],

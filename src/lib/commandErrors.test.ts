@@ -204,3 +204,37 @@ describe('normalizeCommandError', () => {
     })).not.toHaveProperty('retryAfterSeconds');
   });
 });
+
+// #660 (0.6.0) refusal display audit: a refusal a console cannot foresee gets its
+// own true line from its taxonomy reason, never the server's text and never the
+// generic conflict line.
+describe('normalizeCommandError gives unforeseen console refusals their own line (#660)', () => {
+  it('says the acting ship is in mutiny', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    })).toMatchObject({
+      kind: 'conflict',
+      message: 'This ship is in mutiny. It can’t act until the facilitator installs a new captain.',
+    });
+  });
+
+  it('says the scout target is out of range or the cycle’s request is spent', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'conflict', reason: 'scout-target-unavailable' },
+    })).toMatchObject({
+      kind: 'conflict',
+      message: 'That system is out of this scout’s range, or its request for this cycle is already used.',
+    });
+  });
+
+  it('keeps a reason on another code generic', () => {
+    expect(normalizeCommandError({
+      code: 'functions/permission-denied',
+      details: { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    }).message).toBe('Another command won this update. Refresh the live state and retry.');
+  });
+});
