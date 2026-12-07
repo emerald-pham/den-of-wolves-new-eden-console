@@ -3510,6 +3510,8 @@ const launchPassClosed = (['pdf-escort-fighter-wing', 'maliades'] as const).flat
   ['a pursuit emergency pause', { pursuitEmergencyWindow: launchPassPause }],
   ['endgame evaluation', { phase: 'failure' }],
 ] as const).map(([label, fields]) => ({ sourceId, label, fields })));
+const launchPassLine = (label: string) => label === 'endgame evaluation'
+  ? /^Gameplay actions are unavailable during endgame evaluation/ : /^Gameplay is paused/;
 async function seatLaunchPassOwner(sourceId: 'pdf-escort-fighter-wing' | 'maliades') {
   const host = sourceId === 'maliades' ? 'dione' : 'refinery-124';
   if (sourceId === 'maliades') {
@@ -3532,14 +3534,28 @@ it.each(launchPassClosed)('refuses a $sourceId owner off its host for the berth 
   expect([...mock.documents]).toEqual(saved);
 });
 
-it.each(launchPassClosed)('replays a committed $sourceId pass during $label, and refuses a new one (#660)', async ({ sourceId, fields }) => {
+it.each(launchPassClosed)('replays a committed $sourceId pass during $label, and refuses a new one (#660)', async ({ sourceId, label, fields }) => {
   const { payload } = await seatLaunchPassOwner(sourceId);
   const committed = await passWolfFighterLaunchChoice.run(request(payload));
   expect(committed).toMatchObject({ status: 'committed', sourceId, choiceStatus: 'passed', revision: 2 });
   patchSession(fields);
   mock.set.mockClear();
   await expect(passWolfFighterLaunchChoice.run(request(payload))).resolves.toEqual({ ...committed, status: 'replayed' });
+  // #660 round 2 (review SF1): the gate refuses the new pass before its spent state does.
   await expect(passWolfFighterLaunchChoice.run(request({ ...payload, requestId: 'closed-pass-new', expectedRevision: 2 })))
-    .rejects.toMatchObject({ code: 'failed-precondition' });
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(launchPassLine(label)) });
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #660 round 2 (review SF1): a source not yet passed, so only the live-game and pause check
+// after the replay refuses its fresh pass, with its own line, for each owner's source.
+it.each(launchPassClosed)('refuses a fresh $sourceId pass, not yet passed, during $label, writing nothing (#660)', async ({ sourceId, label, fields }) => {
+  const { payload } = await seatLaunchPassOwner(sourceId);
+  patchSession(fields);
+  const saved = structuredClone([...mock.documents]);
+  mock.update.mockClear(); mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request(payload))).rejects.toMatchObject({
+    code: 'failed-precondition', message: expect.stringMatching(launchPassLine(label)),
+  });
+  expect([...mock.documents]).toEqual(saved);
 });
