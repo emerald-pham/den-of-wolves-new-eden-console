@@ -634,7 +634,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedCycle', 'expectedPausedAt'],
     callSite: 'Any active session member of any role may clear the held cycle briefing; the ' +
-      'current cycle and hold pausedAt must match.',
+      'current cycle and hold pausedAt must match. The live game and pause are checked after the ' +
+      'exact replay (#660).',
   },
   closeSession: {
     actor: [['active-player', 'verified-facilitator']],

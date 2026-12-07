@@ -76,16 +76,17 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
           action: 'clearTurnAdvanceInterstitial',
           actor: { uid, player, now: new Date() },
           denialWording: RECONNECT_WORDING,
-          // Before the receipt, as before: the game must be in play and the
-          // request must name the current cycle's held briefing, so a retry
-          // after the cycle moved on is refused rather than replayed. The
-          // declared revision below is therefore current whenever it is compared.
+          // Before the receipt, as before: the request must name the current
+          // cycle's held briefing, so a retry after the cycle moved on is refused
+          // rather than replayed. The declared revision below is therefore current
+          // whenever it is compared.
           authorize: () => {
-            deps.requireActiveGameplayPhase(session);
             if (session.get('currentTurn') !== cycle) briefingChanged();
             if (!phase || phase.turn !== cycle || !hold.exists || hold.get('cycle') !== cycle || hold.get('pausedAt') !== pausedAt)
               briefingChanged();
           },
+          // #660: the live game and pause follow the exact replay.
+          preconditions: () => { deps.requireActiveGameplayPhase(session); },
           revision: {
             current: session.get('currentTurn') as number,
             stale: briefingChanged,
