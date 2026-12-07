@@ -3,6 +3,7 @@
 // fails in the unit suite.
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {inertSessionStoreSource} from './proof-port-session-store.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 
@@ -24,8 +25,9 @@ export async function maintenanceSystemsBundle(){
     // ports are the action builders and the injected command client.
     builder.onResolve({filter:/^@\/(store\/useSessionStore|lib\/(maintenanceService|shipDamageService|consoleAccess|commandClientContext))$/},args=>
       ({path:args.path,namespace:'maintenance-port'}));
-    builder.onLoad({filter:/.*/,namespace:'maintenance-port'},args=>({contents:
-      args.path.includes('useSessionStore')?`const now=Date.now();const state={session:{id:'fixture-session',currentTurn:1,phase:'active',turnPhase:{turn:1,teamPhaseEndsAt:new Date(now+600000).toISOString(),openAirspaceEndsAt:new Date(now+1200000).toISOString(),airspace:{state:'restricted',tickerActive:true,pressAccess:false}}},me:{uid:'original-eo',role:'player'},connection:'live',sessionSnapshotFreshness:'server'};export const useSessionStore=Object.assign(selector=>selector(state),{getState:()=>state,subscribe:()=>()=>{}});export const selectHasLiveServerSnapshot=state=>state.connection==='live'&&state.sessionSnapshotFreshness==='server';`:
+    // #530: the fixture's turn 1 clock is the one the server starts, startTurnPhase(1).
+    builder.onLoad({filter:/.*/,namespace:'maintenance-port'},args=>({resolveDir:root,contents:
+      args.path.includes('useSessionStore')?`import {startTurnPhase} from ${JSON.stringify(resolve(root,'functions/src/turnZero.ts'))};const state={session:{id:'fixture-session',currentTurn:1,phase:'active',turnPhase:startTurnPhase(1)},me:{uid:'original-eo',role:'player'},connection:'live',sessionSnapshotFreshness:'server'};${inertSessionStoreSource('state')}`:
       args.path.includes('consoleAccess')?`export const useConsoleAccess=()=>({writable:true,roleId:'executive-officer'});`:
       args.path.includes('commandClientContext')?`export const useCommandClient=()=>({async send(spec){(window.__proofCalls??=[]).push(spec.payload);return {kind:'reply',reply:{}};}});`:
       args.path.includes('maintenanceService')?`export const maintenanceAction=(shipId,action,expectedRevision)=>({callable:'runMaintenance',payload:{shipId,action,expectedRevision}}),maintenanceRollbackAction=(shipId,expectedRevision)=>({callable:'rollbackMaintenance',payload:{shipId,expectedRevision}});`:
