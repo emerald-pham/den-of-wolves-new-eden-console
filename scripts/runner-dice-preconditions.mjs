@@ -44,6 +44,16 @@ export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId
 }
 
 /**
+ * The ship a craft docks at when exactly one docking names it, as the aftermath proof reads a
+ * unique dock; otherwise null (in transit, absent, or ambiguous), so no route is ever skipped
+ * on a guess.
+ */
+export function shuttleDockedAt(dockings, shuttleId) {
+  const matches = (dockings ?? []).filter((row) => row?.shuttleId === shuttleId);
+  return matches.length === 1 && typeof matches[0].shipId === 'string' ? matches[0].shipId : null;
+}
+
+/**
  * True only when the ship's alert, which holds its maintenance until a facilitator acknowledges it,
  * is the one the attack receipt's own casualty draws raise: a population alert at the receipt's
  * population, or an unrest alert for a ship the attack emptied. Any other alert is a failure.

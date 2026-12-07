@@ -8,6 +8,7 @@ import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs
 import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-aftermath-proof.mjs';
 import { DicePreconditionMiss, retryOnDicePreconditionMiss, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { shuttleDockedAt } from './runner-dice-preconditions.mjs';
 
 const evidencePath = process.env.PC09_AFTER_BRANCH_EVIDENCE_PATH ?? '/tmp/pc09-aftermath-row4.json';
 const aftermathDirectory = join(dirname(evidencePath), basename(evidencePath, '.json'));
@@ -263,6 +264,14 @@ async function completeBoarding() {
 }
 async function routeShuttle(actor, shuttleId, destinationShipId, cycle) {
   let current = (await f.session.get()).data();
+  // #530: the Macaw and Boa start docked at the Capybara, and the attack's dice can make the Capybara
+  // the chosen host. A craft already uniquely docked at that host needs no flight (the server refuses
+  // one), so the route is skipped and recorded; the proof still requires the unique dock it reads.
+  if (shuttleDockedAt(current.shuttleDockings, shuttleId) === destinationShipId) {
+    actions.push({ name: 'requestShuttleDeparture', status: 'skipped: already docked at the destination',
+      shuttleId, destinationShipId });
+    return undefined;
+  }
   const controlRevision = current.shuttleControl[shuttleId].revision;
   const departure = await command(actor, 'requestShuttleDeparture', { requestId: randomUUID(), shuttleId,
     destinationShipId, expectedControlRevision: controlRevision, expectedCycle: cycle });
