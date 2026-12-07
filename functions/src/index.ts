@@ -8985,6 +8985,24 @@ export const settleWolfBoarding = onCall<{
             refuse(`The ${craftLabelForRefusal(outside)} Security Teams were not part of the ${shipName} boarding ` +
               'defence, so a settlement cannot change them.');
           }
+          // #596 round 2 (review MF2): every offered holder is entered, within the bounds the server reads.
+          const missing = offered.find((craftId) => !craftIds.includes(craftId));
+          if (missing) {
+            refuse(`Enter the ${craftLabelForRefusal(missing)} Security Teams after the ${shipName} boarding.`);
+          }
+          const holders = wolfBoardingSettlementHolders(session, state, result.targetShipId);
+          const bounds = (holder: WolfBoardingSettlementHolder, after: number) => {
+            if (after < holder.min || after > holder.max) {
+              refuse(`The ${holder.kind === 'ship' ? shipName : craftLabelForRefusal(holder.id)} can end this ` +
+                `boarding with ${holder.min} to ${holder.max} Security Teams: a settlement creates no teams, and ` +
+                'only the Militia Leader\'s front-line dice reach teams kept aboard.');
+            }
+            return { securityTeamsCommitted: holder.committed, securityTeamsMin: holder.min,
+              securityTeamsMax: holder.max, securityTeamsBounded: holder.bounded };
+          };
+          const shipBounds = bounds(holders[0]!, result.securityTeams);
+          const craftBounds = new Map(holders.slice(1).map((holder) =>
+            [holder.id, bounds(holder, result.craftSecurityTeams[holder.id]!)]));
           if (result.militiaLeaderKilled) {
             // The front-line death the finalization records reads this exact committed choice.
             const choice = isRecord(militiaChoices) ? militiaChoices[result.targetShipId] : undefined;
@@ -9006,14 +9024,14 @@ export const settleWolfBoarding = onCall<{
               : undefined;
             sessionPatch[`shuttleCargo.${shuttleId}.securityTeams`] = result.craftSecurityTeams[shuttleId];
             return { shuttleId, securityTeamsBefore: wolfBoardingSettlementCount(hold?.securityTeams),
-              securityTeamsAfter: result.craftSecurityTeams[shuttleId]! };
+              ...craftBounds.get(shuttleId)!, securityTeamsAfter: result.craftSecurityTeams[shuttleId]! };
           });
           return {
             targetShipId: result.targetShipId, boardingParties, commanderLed: result.targetShipId === commanderTarget,
             survivingBoardingParties: result.survivingBoardingParties,
             boarderCasualties: boardingParties - result.survivingBoardingParties,
             damage: result.survivingBoardingParties,
-            securityTeamsBefore: wolfBoardingSettlementCount(inventory?.securityTeams),
+            securityTeamsBefore: wolfBoardingSettlementCount(inventory?.securityTeams), ...shipBounds,
             securityTeamsAfter: result.securityTeams, militiaLeaderKilled: result.militiaLeaderKilled, craft,
           };
         });
@@ -30623,7 +30641,8 @@ function recordWolfAttackHold(
     resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt,
       ...(hold.boardingRecord ? { cause: 'boarding-record', craftIds: [...hold.boardingRecord.craftIds] } : {}),
       ...(hold.settlement ? { cause: WOLF_BOARDING_STORED_RECORD_CAUSE,
-        settlementTargets: hold.settlement.targets.map((target) => ({ ...target, craftIds: [...target.craftIds] })) }
+        settlementTargets: hold.settlement.targets.map((target) => ({ ...target, craftIds: [...target.craftIds],
+          holders: target.holders.map((holder) => ({ ...holder })) })) }
         : {}) },
     updatedAt: FieldValue.serverTimestamp(),
   });
@@ -30653,6 +30672,25 @@ type WolfBoardingSettlementTarget = Readonly<{
   targetShipId: string;
   boardingParties: number;
   craftIds: readonly string[];
+  /** #596 round 2 (review MF2, MF3): each holder's teams now, its committed teams and its bounds. */
+  holders: readonly WolfBoardingSettlementHolder[];
+}>;
+
+/**
+ * #596 round 2 (review MF2): one holder a settlement changes, the boarded ship or a craft it offers, with the
+ * Security Teams after the table may reach. `teamsNow` and `committed` are null where they cannot be read; a holder
+ * whose committed teams or front-line dice cannot be read is not `bounded` above, and accepts up to 99.
+ */
+type WolfBoardingSettlementHolder = Readonly<{
+  kind: 'ship' | 'craft';
+  id: string;
+  teamsNow: number | null;
+  committed: number | null;
+  min: number;
+  max: number;
+  /** Every committed team back aboard and none lost, where that reads. */
+  allReturned: number | null;
+  bounded: boolean;
 }>;
 
 /**
@@ -30697,6 +30735,67 @@ function wolfBoardingSettlementCraftIds(session: DocumentSnapshot, state: Docume
   if (split === undefined) return [];
   return wolfBoardingDockedCraftIds(session, shipId)
     .filter((shuttleId) => (SHUTTLE_CARGO_TYPES[shuttleId] ?? []).includes('securityTeams'));
+}
+
+/**
+ * #596 round 2 (review MF2): the Rosal Militia Leader's front-line dice at a boarded ship, the only way a settlement
+ * may lose teams the ship kept aboard (596-A8). No choice is 0 dice; a choice that does not read is null.
+ */
+function wolfBoardingSettlementFrontLine(state: DocumentSnapshot, shipId: string): number | null {
+  const choices = state.get('boardingMilitiaChoices');
+  if (choices === undefined) return 0;
+  if (!isRecord(choices)) return null;
+  const choice = choices[shipId];
+  if (choice === undefined) return 0;
+  const dice = isRecord(choice) ? choice.militiaFrontLineDice : undefined;
+  if (!isRecord(choice) || choice.targetShipId !== shipId || choice.turn !== state.get('turn') ||
+      (choice.attackId !== undefined && choice.attackId !== state.get('attackId')) ||
+      !Number.isSafeInteger(dice) || (dice as number) < 0 || (dice as number) > 3) return null;
+  return dice as number;
+}
+
+/**
+ * #596 round 2 (review MF2): the bounds on one holder's Security Teams after a settlement. Its teams aboard are the
+ * ledger now or, where that does not read, the teams it kept at the commit. A settlement may return at most every
+ * committed team, and may take only the front-line dice's share of the teams kept aboard, so it never creates teams,
+ * moves them between holders, or loses a craft's kept-back teams. Where nothing reads, any count from 0 to 99.
+ */
+function wolfBoardingSettlementHolder(
+  kind: 'ship' | 'craft', id: string, teamsNow: number | null, committed: number | null, before: number | null,
+  frontLine: number | null,
+): WolfBoardingSettlementHolder {
+  const keptAtCommit = committed !== null && before !== null ? before - committed : null;
+  const aboard = teamsNow ?? keptAtCommit;
+  if (aboard === null) return { kind, id, teamsNow, committed, min: 0, max: 99, allReturned: null, bounded: false };
+  const keptBack = teamsNow !== null && keptAtCommit !== null ? Math.min(teamsNow, keptAtCommit) : aboard;
+  const min = Math.min(99, Math.max(0, aboard - Math.min(frontLine ?? 3, keptBack)));
+  const allReturned = committed !== null ? aboard + committed : null;
+  return { kind, id, teamsNow, committed, min, max: Math.max(min, Math.min(99, allReturned ?? 99)), allReturned,
+    bounded: allReturned !== null && frontLine !== null };
+}
+
+/** #596 round 2 (review MF2): the boarded ship and each craft a settlement of it may change, with their bounds. */
+function wolfBoardingSettlementHolders(
+  session: DocumentSnapshot, state: DocumentSnapshot, shipId: string,
+): WolfBoardingSettlementHolder[] {
+  const choices = state.get('boardingDefenceChoices');
+  const choice = isRecord(choices) && isRecord(choices[shipId]) ? choices[shipId] as Record<string, unknown>
+    : undefined;
+  const split = choice ? wolfBoardingHolderSplit(choice) : null;
+  const read = (reader: () => number): number | null => {
+    try { return reader(); } catch { return null; }
+  };
+  const whole = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  // A choice before #596 committed only the ship's own teams.
+  const legacy = split === undefined && whole(choice?.securityTeams) && whole(choice?.availableBefore) &&
+    choice.securityTeams <= choice.availableBefore ? choice : undefined;
+  const ship = wolfBoardingSettlementHolder('ship', shipId, read(() => wolfBoardingSecurityTeams(session, shipId)),
+    split ? split.shipSecurityTeams : legacy ? legacy.securityTeams as number : null,
+    split ? split.shipAvailableBefore : legacy ? legacy.availableBefore as number : null,
+    wolfBoardingSettlementFrontLine(state, shipId));
+  return [ship, ...wolfBoardingSettlementCraftIds(session, state, shipId).map((shuttleId) =>
+    wolfBoardingSettlementHolder('craft', shuttleId, read(() => wolfBoardingCraftSecurityTeams(session, shuttleId)),
+      split?.craftSecurityTeams[shuttleId] ?? null, split?.craftAvailableBefore[shuttleId] ?? null, 0))];
 }
 
 /** #596 round 3 (review N2): the remedy for a boarding hold on a ship's Security Teams, which the facilitator sets. */
@@ -30865,7 +30964,8 @@ async function reconcileWolfAttackBoardingSteps(
   // boarded ship.
   const settlementFrame = (remedy: string) => remedy === WOLF_BOARDING_RECORD_REMEDY ? { settlement: {
     targets: protocol.attackedTargets.map(({ target, boardingParties }) => ({ targetShipId: target, boardingParties,
-      craftIds: wolfBoardingSettlementCraftIds(session, state, target) })) } } : {};
+      craftIds: wolfBoardingSettlementCraftIds(session, state, target),
+      holders: wolfBoardingSettlementHolders(session, state, target) })) } } : {};
   const currentTurn = inputs.turn;
   const currentRevision = inputs.revision;
   // #596 (596-A3, review S1): a choice skipped because its holder's presence lapsed is recorded in
