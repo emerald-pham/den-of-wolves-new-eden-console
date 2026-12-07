@@ -3247,4 +3247,60 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
 
     expect([...testState.documents]).toEqual(before);
   });
+
+  // #596 (risk review S4b): the craft's holder is told when the host crew commits its teams to a boarding defence,
+  // and how many came back, on the craft's own record, which reaches whoever reads the craft.
+  const boardingNotice = (shuttleId: string) =>
+    ((fields(sessionPath).shuttleBoardingDefence ?? {}) as Record<string, Fields>)[shuttleId];
+
+  it('tells the craft\'s holder its teams went to the boarded ship\'s defence, then how many came back', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload(), 'xo-1'));
+
+    expect(boardingNotice('philia')).toMatchObject({ attackId: 'wolf-attack-test-1', turn: 1, shipId: 'aegis',
+      committed: 2, status: 'committed' });
+    expect(boardingNotice('pallas')).toBeUndefined();
+
+    // Defence dice in team order: the AEGIS's two teams, then the Philia's two. The Philia's first team rolls a 1.
+    nextDice(6, 6, 1, 6);
+    await lifecycle();
+    await passBoardingRerolls();
+    await lifecycle();
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    expect(boardingNotice('philia')).toMatchObject({ attackId: 'wolf-attack-test-1', turn: 1, shipId: 'aegis',
+      committed: 2, status: 'resolved', lost: 1, returned: 1, securityTeamsAfter: 2 });
+  });
+
+  it('tells no craft\'s holder anything when the crew commits none of its teams', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: {} }), 'xo-1'));
+
+    expect(fields(sessionPath)).not.toHaveProperty('shuttleBoardingDefence');
+  });
+
+  it('tells the craft\'s holder its teams defended when the whole crew lost their fleet link', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    patch(`${sessionPath}/players/xo-1`, { connected: false });
+    testState.documents.set(`${sessionPath}/seats/executive-officer`,
+      { roleId: 'executive-officer', status: 'open', holderUid: null, claimedAt: null });
+
+    await lifecycle();
+
+    expect(boardingNotice('philia')).toMatchObject({ attackId: 'wolf-attack-test-1', turn: 1, shipId: 'aegis',
+      committed: 3, status: 'committed' });
+  });
+
+  it('tells the craft\'s holder the facilitator settled the boarding at the table, and its teams after', async () => {
+    await philiaRecordHeldBeforeLock();
+
+    await settle(settlementPayload([aegisResult]));
+
+    expect(boardingNotice('philia')).toMatchObject({ attackId: 'wolf-attack-test-1', turn: 1, shipId: 'aegis',
+      committed: 1, status: 'settled', securityTeamsAfter: 1 });
+  });
 });
