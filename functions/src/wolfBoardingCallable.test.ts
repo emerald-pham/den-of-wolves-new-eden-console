@@ -3029,8 +3029,9 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expectedRevision: fields(attackPath).revision, reason: tableReason, targets, ...extra });
   const settle = (payload: Fields, uid = 'gm-1') =>
     settleWolfBoarding.run(request(payload, uid) as Parameters<typeof settleWolfBoarding.run>[0]);
+  // The Philia committed 1 of its 3 teams and kept 2 aboard, so the table can leave it with 2 or 3 (round 2, MF2).
   const aegisResult: Fields = { targetShipId: 'aegis', survivingBoardingParties: 2, securityTeams: 3,
-    craftSecurityTeams: { philia: 1 } };
+    craftSecurityTeams: { philia: 2 } };
   /** The crew commits 2 AEGIS and 1 Philia teams; the Philia cargo record then cannot be read before the lock. */
   async function philiaRecordHeldBeforeLock(): Promise<Fields> {
     dockedCraftFixture();
@@ -3097,9 +3098,9 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       holdMessage: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
       targets: [{ targetShipId: 'aegis', boardingParties: 20, survivingBoardingParties: 2, boarderCasualties: 18,
         damage: 2, securityTeamsBefore: 2, securityTeamsAfter: 3, militiaLeaderKilled: false,
-        craft: [{ shuttleId: 'philia', securityTeamsBefore: null, securityTeamsAfter: 1 }] }] });
+        craft: [{ shuttleId: 'philia', securityTeamsBefore: null, securityTeamsAfter: 2 }] }] });
     expect(shipTeams('aegis')).toBe(3);
-    expect(cargo('philia')).toEqual({ securityTeams: 1, food: 1 });
+    expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
     expect(fields(`${attackPath}/audit/${payload.requestId as string}`)).toMatchObject({
       type: 'wolf-boarding-settled', actorUid: 'gm-1', reason: tableReason });
     expect(state.memberResults).toContainEqual(expect.objectContaining({ status: 'committed', range: 'boarding',
@@ -3301,6 +3302,6 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     await settle(settlementPayload([aegisResult]));
 
     expect(boardingNotice('philia')).toMatchObject({ attackId: 'wolf-attack-test-1', turn: 1, shipId: 'aegis',
-      committed: 1, status: 'settled', securityTeamsAfter: 1 });
+      committed: 1, status: 'settled', securityTeamsAfter: 2 });
   });
 });
