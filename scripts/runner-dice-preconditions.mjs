@@ -67,17 +67,23 @@ export function shuttleDockedAt(dockings, shuttleId) {
 /**
  * True only when the ship's alert, which holds its maintenance until a facilitator acknowledges it,
  * is the one the attack receipt's own casualty draws raise: a population alert at the receipt's
- * population, or an unrest alert for a ship the attack emptied. Any other alert is a failure.
+ * population on one of the ship's printed thresholds, or an unrest alert at unrest 8 or more for a
+ * ship the attack emptied. Any other alert is a failure.
  */
-export function shipAlertRaisedByAttackReceipt({ populationAlerts, unrestAlerts, receipt, shipId }) {
+export function shipAlertRaisedByAttackReceipt({ populationAlerts, unrestAlerts, receipt, shipId,
+  populationThresholds, shipUnrest }) {
   const entry = (receipt?.fleetDamage ?? []).find((result) => result?.target === shipId);
   if (!entry || !(entry.draws ?? []).some((draw) => draw?.casualty === true) ||
       !(Number.isSafeInteger(entry.populationBefore) && Number.isSafeInteger(entry.population) &&
         entry.population < entry.populationBefore)) return false;
   const populationAlert = populationAlerts?.[shipId];
   const unrestAlert = unrestAlerts?.[shipId];
-  return (populationAlert != null && populationAlert.population === entry.population) ||
-    (unrestAlert != null && entry.populationBefore > 0 && entry.population === 0);
+  // #530 round 2: the server raises a population alert only on a printed threshold, and an unrest
+  // alert only once unrest reaches 8.
+  return (populationAlert != null && populationAlert.population === entry.population &&
+      Array.isArray(populationThresholds) && populationThresholds.includes(entry.population)) ||
+    (unrestAlert != null && entry.populationBefore > 0 && entry.population === 0 &&
+      Number.isSafeInteger(shipUnrest) && shipUnrest >= 8);
 }
 
 /**
