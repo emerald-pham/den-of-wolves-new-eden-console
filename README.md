@@ -181,6 +181,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
+- A periodic heartbeat sent from a recovering view applies its station-loss answer to that
+  unverified view only when the same session and member are still shown, no session snapshot
+  was accepted after it was sent, and the browser is online; an answer sent before an accepted
+  snapshot is dropped (#530).
 - Presence heartbeats refresh every 10 seconds; the server expires a device
   after 45 seconds and releases only a seat still owned by that stale UID,
   keeping the player's seat pointer.

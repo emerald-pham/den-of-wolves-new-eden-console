@@ -40,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
 import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
-import { systemDamagedByMaintenanceDraw } from './runner-dice-preconditions.mjs';
+import { maintenanceDrawDamagingSystem, systemDamagedByMaintenanceDraw } from './runner-dice-preconditions.mjs';
 
 const script = 'node scripts/test-pc10-split-wolf-attack.emulator.mjs';
 const OTHER_PART = ['dione', 'refinery-124', 'quellon'];
@@ -52,6 +52,9 @@ const DENIALS = ['FAILED_PRECONDITION', 'PERMISSION_DENIED', 'INVALID_ARGUMENT']
 // emulator, the parent runs the whole proof as fresh child processes, each in a new session, at most
 // this many times; an attempt whose dice damage the bay is recorded as "precondition not met", and
 // every claim is asserted only on the attempt that meets it. No attempt meeting it fails the run.
+// Each attempt rewrites evidence.json, so a missed attempt's full evidence survives only as
+// attempt-N-precondition-not-met/evidence.attempt-N.precondition-not-met.json beside the parent's
+// dice-precondition-attempts.json.
 const SPLIT_WOLF_ATTEMPTS = 8;
 if (process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
   await retryInFreshProcesses({ label: 'PC10 split Wolf attack', maxAttempts: SPLIT_WOLF_ATTEMPTS,
@@ -106,13 +109,17 @@ if (process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
         const damageDraws = (await db.collection(`sessions/${sessionId}/damageDraws`).where('shipId', '==', 'quellon').get())
           .docs.map((doc) => doc.data());
         assert.ok(systemDamagedByMaintenanceDraw({ shipDamage, damageDraws, shipId: 'quellon', systemId: 'shuttle-bay',
-          requestIds: quellonSteps }), "Quellon's Shuttle Bay is damaged, but no draw of its own maintenance dealt it.");
+          steps: quellonSteps }),
+        "Quellon's Shuttle Bay is damaged, but no draw of its own begin hazard or riot dealt it.");
+        const draw = maintenanceDrawDamagingSystem({ damageDraws, shipId: 'quellon', systemId: 'shuttle-bay', steps: quellonSteps });
         throw new DicePreconditionMiss("Quellon's Shuttle Bay survives its cycle 2 maintenance (the Hummingbird refuels there)",
           { attempt: freshProcessAttempt(), quellonDamage: shipDamage.quellon,
+            draw: { card: draw.card, requestId: draw.requestId,
+              step: quellonSteps.find((step) => step.requestId === draw.requestId)?.action ?? null },
             results: (await sessionData()).maintenanceCycles?.quellon?.results ?? null });
       }
       const requestId = randomUUID();
-      quellonSteps.push(requestId);
+      quellonSteps.push({ action, requestId });
       const result = await driver.command(f.byRole('quellon-captain'), 'runMaintenance', { shipId: 'quellon', action,
         expectedRevision: quellonRevision, requestId,
         ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}), ...(action === 'reactor' ? { consoles: [] } : {}),

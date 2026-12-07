@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -10,6 +11,7 @@ import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, 
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
 import { shipAlertRaisedByAttackReceipt } from './runner-dice-preconditions.mjs';
 
+const { SHIP_POPULATION_TRACKS } = createRequire(import.meta.url)('../functions/lib/shipPopulation.js');
 const evidencePath = process.env.PC08_BOARDING_CARRYOVER_EVIDENCE_PATH;
 assert.ok(evidencePath, 'An external evidence path is required.');
 // #530: the first attack's casualty draws can raise the AEGIS ship alert, which holds its cycle 3
@@ -121,11 +123,12 @@ async function maintenance(cycle, { attackReceipt } = {}) {
   const alerts = (await session.get()).data();
   if (alerts.populationAlerts?.aegis || alerts.unrestAlerts?.aegis) {
     assert.ok(attackReceipt && shipAlertRaisedByAttackReceipt({ populationAlerts: alerts.populationAlerts,
-      unrestAlerts: alerts.unrestAlerts, receipt: attackReceipt, shipId: 'aegis' }),
+      unrestAlerts: alerts.unrestAlerts, receipt: attackReceipt, shipId: 'aegis',
+      populationThresholds: SHIP_POPULATION_TRACKS.aegis?.thresholds, shipUnrest: alerts.shipUnrest?.aegis }),
     `The AEGIS ship alert holds cycle ${cycle} maintenance, but no attack casualty this runner saw raised it.`);
     throw new DicePreconditionMiss(`the first attack's casualties leave the AEGIS without a ship alert before cycle ${cycle} maintenance`,
       { attempt: freshProcessAttempt(), populationAlert: alerts.populationAlerts?.aegis ?? null,
-        unrestAlert: alerts.unrestAlerts?.aegis ?? null,
+        unrestAlert: alerts.unrestAlerts?.aegis ?? null, unrest: alerts.shipUnrest?.aegis ?? null,
         aegisDamage: attackReceipt.fleetDamage.find((result) => result.target === 'aegis') });
   }
   let revision = (await session.get()).get('maintenanceCycles')?.aegis?.revision ?? 0;

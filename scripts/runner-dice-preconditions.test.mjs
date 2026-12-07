@@ -160,13 +160,13 @@ const ICEBREAKER_RIOT_DRAWS = [
 
 test('a ship destroyed by the maintenance step just sent is out between steps', () => {
   assert.equal(preconditions.shipDestroyedByMaintenanceStep?.({ shipDamage: { icebreaker: { destroyed: true, damagedSystemIds: [] } },
-    damageDraws: ICEBREAKER_RIOT_DRAWS, shipId: 'icebreaker', requestId: RIOT_REQUEST }), true);
+    damageDraws: ICEBREAKER_RIOT_DRAWS, shipId: 'icebreaker', requestId: RIOT_REQUEST, action: 'riot' }), true);
 });
 
 test('a destroyed ship whose destruction the step just sent did not draw is no dice outcome', () => {
   const decide = (overrides) => preconditions.shipDestroyedByMaintenanceStep?.({
     shipDamage: { icebreaker: { destroyed: true, damagedSystemIds: [] } }, damageDraws: ICEBREAKER_RIOT_DRAWS,
-    shipId: 'icebreaker', requestId: RIOT_REQUEST, ...overrides });
+    shipId: 'icebreaker', requestId: RIOT_REQUEST, action: 'riot', ...overrides });
   assert.equal(decide({ requestId: '0e8f6a7d-3c2b-4a19-8f5e-7d6c5b4a3921' }), false, 'That step drew ordinary damage, not the loss.');
   assert.equal(decide({ damageDraws: [ICEBREAKER_RIOT_DRAWS[0]] }), false, 'No step recorded the destruction.');
   assert.equal(decide({ damageDraws: [{ ...ICEBREAKER_RIOT_DRAWS[1], shipId: 'dione' }] }), false, 'The draw destroyed another ship.');
@@ -183,7 +183,7 @@ const QUELLON_DRAWS = [{ shipId: 'quellon', requestId: QUELLON_STEPS[0], type: '
   systemId: 'shuttle-bay', systemName: 'Shuttle Bay', recycled: false }];
 const bayDecision = (overrides) => preconditions.systemDamagedByMaintenanceDraw?.({ shipDamage: { quellon: { destroyed: false,
   damagedSystemIds: ['shuttle-bay'] } }, damageDraws: QUELLON_DRAWS, shipId: 'quellon', systemId: 'shuttle-bay',
-requestIds: QUELLON_STEPS, ...overrides });
+steps: [{ action: 'begin', requestId: QUELLON_STEPS[0] }, { action: 'riot', requestId: QUELLON_STEPS[1] }], ...overrides });
 
 test('a system the damage draw of a maintenance step the runner sent dealt is lost to the dice', () => {
   assert.equal(bayDecision(), true);
@@ -193,12 +193,25 @@ test('a damaged system no step of the runner drew, or a draw the ship absorbed, 
   assert.equal(bayDecision({ damageDraws: [] }), false, 'No draw dealt it: the damage came another way.');
   assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], requestId: undefined }] }), false,
     'A draw no maintenance step recorded (a facilitator or attack draw) is not this maintenance.');
-  assert.equal(bayDecision({ requestIds: [QUELLON_STEPS[1]] }), false, 'Another step drew it.');
+  assert.equal(bayDecision({ steps: [{ action: 'riot', requestId: QUELLON_STEPS[1] }] }), false, 'Another step drew it.');
   assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], recycled: true }] }), false, 'The draw was absorbed.');
   assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], shipId: 'dione' }] }), false, 'The draw hit another ship.');
   assert.equal(bayDecision({ damageDraws: [{ ...QUELLON_DRAWS[0], systemId: 'hydroponics' }] }), false, 'The draw hit another system.');
   assert.equal(bayDecision({ shipDamage: { quellon: { destroyed: false, damagedSystemIds: [] } } }), false,
     'The session holds the system intact.');
+});
+
+// #530 round 2 (review N3): only the begin (hazard) and riot maintenance steps draw ship damage, so
+// a destruction or a damaged system recorded for any other step is a product failure, not dice.
+test('a loss recorded for a maintenance step that draws no damage is no dice outcome', () => {
+  assert.equal(preconditions.shipDestroyedByMaintenanceStep?.({ shipDamage: { icebreaker: { destroyed: true, damagedSystemIds: [] } },
+    damageDraws: ICEBREAKER_RIOT_DRAWS, shipId: 'icebreaker', requestId: RIOT_REQUEST, action: 'storage' }), false,
+  'Storage draws no damage.');
+  assert.equal(preconditions.shipDestroyedByMaintenanceStep?.({ shipDamage: { icebreaker: { destroyed: true, damagedSystemIds: [] } },
+    damageDraws: ICEBREAKER_RIOT_DRAWS, shipId: 'icebreaker', requestId: RIOT_REQUEST }), false, 'An unnamed step explains nothing.');
+  assert.equal(bayDecision({ steps: [{ action: 'storage', requestId: QUELLON_STEPS[0] }] }), false,
+    'A Shuttle Bay draw recorded for storage is not the dice.');
+  assert.equal(bayDecision({ steps: [{ action: 'begin', requestId: QUELLON_STEPS[0] }] }), true, 'The begin hazard draws.');
 });
 
 // #530 (0.5.99 PC08 boarding r1): the first attack's casualty draws took the AEGIS from 2500
@@ -213,9 +226,10 @@ const AEGIS_R1_RECEIPT = { fleetDamage: [{ target: 'aegis', amount: 8, populatio
     { destroyed: false, recycled: false, casualty: true, card: { card: '8♥', systemId: 'storage' } },
   ] }] };
 const AEGIS_ALERT = { shipId: 'aegis', shipName: 'AEGIS', targetGmInstanceIds: ['gm-instance'], createdAt: '2026-12-06T22:10:00.000Z' };
+// AEGIS prints one population threshold, 0 (SHIP_POPULATION_TRACKS); emptying it lifts unrest to 8 or more.
 const alertDecision = (overrides) => preconditions.shipAlertRaisedByAttackReceipt?.({
   populationAlerts: { aegis: { ...AEGIS_ALERT, population: 0 } }, unrestAlerts: { aegis: AEGIS_ALERT },
-  receipt: AEGIS_R1_RECEIPT, shipId: 'aegis', ...overrides });
+  receipt: AEGIS_R1_RECEIPT, shipId: 'aegis', populationThresholds: [0], shipUnrest: 8, ...overrides });
 
 test('a ship alert the attack receipt\'s own casualties raised is a dice outcome', () => {
   assert.equal(alertDecision(), true);
@@ -236,6 +250,18 @@ test('a ship alert the attack receipt does not account for is no dice outcome', 
   const survivors = { fleetDamage: [{ ...AEGIS_R1_RECEIPT.fleetDamage[0], population: 1500 }] };
   assert.equal(alertDecision({ receipt: survivors, populationAlerts: {} }), false,
     'The attack raises an unrest alert only by emptying the ship.');
+});
+
+// #530 round 2 (review N1): the server raises a population alert only on a printed threshold and an
+// unrest alert only at unrest 8 or more, so an alert off those is no dice outcome.
+test('a ship alert off the printed population threshold, or an unrest alert below 8, is no dice outcome', () => {
+  const offTrack = { fleetDamage: [{ ...AEGIS_R1_RECEIPT.fleetDamage[0], population: 1500 }] };
+  assert.equal(alertDecision({ receipt: offTrack, populationAlerts: { aegis: { ...AEGIS_ALERT, population: 1500 } },
+    unrestAlerts: {} }), false, 'AEGIS prints no threshold at 1500.');
+  assert.equal(alertDecision({ populationAlerts: {}, shipUnrest: 7 }), false, 'An unrest alert needs unrest of 8 or more.');
+  assert.equal(alertDecision({ populationAlerts: {}, shipUnrest: undefined }), false, 'Unread unrest explains no alert.');
+  assert.equal(alertDecision({ unrestAlerts: {}, populationThresholds: undefined }), false,
+    'Unread thresholds explain no population alert.');
 });
 
 // #530 (0.5.99 PC09 aftermath r2): the Macaw and Boa start docked at the Capybara, and the attack
