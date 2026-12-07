@@ -181,6 +181,15 @@ describe('requireConsoleAuthority admits the role and part before the mutiny (un
     await expect(unlock('gm', 'bridge')).rejects.toMatchObject(MUTINY);
     expect(mock.write).not.toHaveBeenCalled();
   });
+
+  // #660 round 3 (re-check R2-SF1): the shared-console exit, where another AEGIS
+  // role runs the Admiral console while the Admiral is away, still ends with the mutiny.
+  it('still refuses a Wing Commander running the Admiral console while the Admiral is away with the mutiny', async () => {
+    mock.documents.delete('sessions/s1/players/admiral');
+    crew('wing', 'wing-commander');
+    await expect(unlock('wing')).rejects.toMatchObject(MUTINY);
+    expect(mock.write).not.toHaveBeenCalled();
+  });
 });
 
 describe('requireShipCrewAuthority admits the role and part before the mutiny (setShipConsoleLock, #660 N2)', () => {
