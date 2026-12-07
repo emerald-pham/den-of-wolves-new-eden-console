@@ -26,7 +26,8 @@ function shuttleBoardingDefenceCopy(notice: Notice): string {
 }
 
 export default function ShuttleBoardingDefenceNotice({ notice }: { readonly notice: Notice }) {
-  return <div className="console-workspace__status" role="status" aria-label="Boarding defence">
+  return <div className="console-workspace__status console-workspace__status--boarding-defence" role="status"
+    aria-label="Boarding defence">
     <p>{shuttleBoardingDefenceCopy(notice)}</p>
   </div>;
 }
