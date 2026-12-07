@@ -3322,6 +3322,118 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       settlementTargets: [{ targetShipId: 'aegis', craftIds: ['pallas', 'philia'] }] });
   });
 
+  // #596 round 2 (review MF2): a settlement never creates Security Teams, moves them between holders or loses teams a
+  // holder kept back, except the ship's own to the Militia Leader's front-line dice. Each holder is bounded by what
+  // the server reads: its teams now, the teams it committed and, for the ship, the front-line dice. Only a holder
+  // nothing bounds accepts any count, and the settlement and its audit mark it unbounded.
+  it('shows the facilitator each holder\'s teams now, its committed teams and its bounds with the settlement offer', async () => {
+    const held = await philiaRecordHeldBeforeLock();
+
+    expect((held.resolutionBlocker as Fields).settlementTargets).toEqual([{ targetShipId: 'aegis', boardingParties: 20,
+      craftIds: ['philia'], holders: [
+        { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 2, max: 4, allReturned: 4, bounded: true },
+        { kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true },
+      ] }]);
+  });
+
+  it('refuses Security Teams after that create teams, lose teams kept aboard or leave a committed craft out, names the holder and its range, and changes nothing', async () => {
+    await philiaRecordHeldBeforeLock();
+    const before = snapshotDocs();
+
+    for (const [result, refusal] of [
+      [{ ...aegisResult, securityTeams: 50, craftSecurityTeams: { philia: 99 } }, /AEGIS[^.]*2 to 4 Security Teams/],
+      [{ ...aegisResult, securityTeams: 5 }, /AEGIS[^.]*2 to 4 Security Teams/],
+      [{ ...aegisResult, securityTeams: 1 }, /AEGIS[^.]*2 to 4 Security Teams/],
+      [{ ...aegisResult, craftSecurityTeams: { philia: 4 } }, /Philia[^.]*2 to 3 Security Teams/],
+      [{ ...aegisResult, craftSecurityTeams: { philia: 1 } }, /Philia[^.]*2 to 3 Security Teams/],
+      [{ targetShipId: 'aegis', survivingBoardingParties: 2, securityTeams: 3 }, /Philia/],
+    ] as const) {
+      await expect(settle(settlementPayload([result]))).rejects.toMatchObject({ code: 'failed-precondition',
+        message: expect.stringMatching(refusal) });
+    }
+
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('accepts the top of the AEGIS bounds and the bottom of the Philia\'s, and records each holder\'s bounds in the settlement and its audit', async () => {
+    await philiaRecordHeldBeforeLock();
+    const payload = settlementPayload([{ ...aegisResult, securityTeams: 4, craftSecurityTeams: { philia: 2 } }]);
+
+    await expect(settle(payload)).resolves.toMatchObject({ status: 'committed' });
+
+    const recorded = { targetShipId: 'aegis', securityTeamsBefore: 2, securityTeamsCommitted: 2, securityTeamsMin: 2,
+      securityTeamsMax: 4, securityTeamsBounded: true, securityTeamsAfter: 4,
+      craft: [{ shuttleId: 'philia', securityTeamsBefore: null, securityTeamsCommitted: 1, securityTeamsMin: 2,
+        securityTeamsMax: 3, securityTeamsBounded: true, securityTeamsAfter: 2 }] };
+    expect(fields(attackPath).boardingSettlement).toMatchObject({ targets: [recorded] });
+    expect(fields(`${attackPath}/audit/${payload.requestId as string}`)).toMatchObject({ targets: [recorded] });
+    expect(shipTeams('aegis')).toBe(4);
+    expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
+  });
+
+  it('accepts the bottom of the AEGIS bounds and the top of the Philia\'s, every committed Philia team back aboard', async () => {
+    await philiaRecordHeldBeforeLock();
+
+    await expect(settle(settlementPayload([{ ...aegisResult, securityTeams: 2, craftSecurityTeams: { philia: 3 } }])))
+      .resolves.toMatchObject({ status: 'committed' });
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    expect(shipTeams('aegis')).toBe(2);
+    expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
+  });
+
+  it('lets a settlement lose the AEGIS teams kept aboard only to the Militia Leader\'s front-line dice', async () => {
+    dockedCraftFixture();
+    militiaAboard();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    await militiaRisk(1);
+    unreadableTeams('philia');
+    await lifecycle();
+    expect((fields(attackPath).resolutionBlocker as Fields).settlementTargets).toMatchObject([{ holders: [
+      { kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 1, max: 4, bounded: true }, { id: 'philia' }] }]);
+    const before = snapshotDocs();
+
+    await expect(settle(settlementPayload([{ ...aegisResult, securityTeams: 0 }])))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/AEGIS[^.]*1 to 4 Security Teams/) });
+    expect([...testState.documents]).toEqual(before);
+
+    await settle(settlementPayload([{ ...aegisResult, securityTeams: 1, militiaLeaderKilled: true }]));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    expect(shipTeams('aegis')).toBe(1);
+  });
+
+  it('accepts any count for a holder nothing bounds, keeps the teams aboard it can read, and marks it unbounded in the settlement and its audit', async () => {
+    dockedCraftFixture();
+    await skipCommanderAndRelocation();
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    const choices = fields(attackPath).boardingDefenceChoices as Record<string, Fields>;
+    patch(attackPath, { boardingDefenceChoices: { aegis: { ...choices.aegis, craftAvailableBefore: { philia: 'three' } } } });
+    unreadableTeams('philia');
+    await lifecycle();
+    expect((fields(attackPath).resolutionBlocker as Fields).settlementTargets).toEqual([{ targetShipId: 'aegis',
+      boardingParties: 20, craftIds: ['pallas', 'philia'], holders: [
+        { kind: 'ship', id: 'aegis', teamsNow: 2, committed: null, min: 2, max: 99, allReturned: null, bounded: false },
+        { kind: 'craft', id: 'pallas', teamsNow: 0, committed: null, min: 0, max: 99, allReturned: null, bounded: false },
+        { kind: 'craft', id: 'philia', teamsNow: null, committed: null, min: 0, max: 99, allReturned: null, bounded: false },
+      ] }]);
+    const before = snapshotDocs();
+    await expect(settle(settlementPayload([{ ...aegisResult, securityTeams: 1, craftSecurityTeams: { pallas: 0, philia: 3 } }])))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/AEGIS[^.]*2 to 99 Security Teams/) });
+    expect([...testState.documents]).toEqual(before);
+    const payload = settlementPayload([{ ...aegisResult, securityTeams: 4, craftSecurityTeams: { pallas: 0, philia: 3 } }]);
+
+    await settle(payload);
+
+    const recorded = { securityTeamsBounded: false, securityTeamsMin: 2, securityTeamsMax: 99, securityTeamsAfter: 4,
+      craft: [{ shuttleId: 'pallas', securityTeamsBounded: false, securityTeamsAfter: 0 },
+        { shuttleId: 'philia', securityTeamsBounded: false, securityTeamsMin: 0, securityTeamsMax: 99, securityTeamsAfter: 3 }] };
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', boardingSettlement: { targets: [recorded] } });
+    expect(fields(`${attackPath}/audit/${payload.requestId as string}`)).toMatchObject({ targets: [recorded] });
+    expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
+  });
+
   // #596 (risk review S4b): the craft's holder is told when the host crew commits its teams to a boarding defence,
   // and how many came back, on the craft's own record, which reaches whoever reads the craft.
   const boardingNotice = (shuttleId: string) =>
