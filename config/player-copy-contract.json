@@ -1,7 +1,12 @@
 {
   "version": 1,
-  "sourceRoots": ["src"],
-  "staticFiles": ["index.html", "public/manifest.webmanifest"],
+  "sourceRoots": [
+    "src"
+  ],
+  "staticFiles": [
+    "index.html",
+    "public/manifest.webmanifest"
+  ],
   "developerOnlyFiles": [
     "src/lib/firebase.ts",
     "src/lib/firebaseConfig.ts"
@@ -61,12 +66,406 @@
     },
     {
       "scope": "developer-only integration diagnostics",
-      "files": ["src/lib/firebase.ts", "src/lib/firebaseConfig.ts"],
+      "files": [
+        "src/lib/firebase.ts",
+        "src/lib/firebaseConfig.ts"
+      ],
       "reason": "These configuration failures are developer diagnostics. Reachable command failures are normalized by src/lib/commandErrors.ts before display."
     },
     {
       "scope": "ordinary non-clock verb usage",
       "reason": "The guard still rejects the standalone word turn in rendered copy. Rephrase controls with enable or disable so the exception never weakens the player-facing rule."
     }
-  ]
+  ],
+  "facilitatorWording": {
+    "id": "player-read-gm",
+    "pattern": "(?<![\"“])\\bGMs?\\b|\\bGMs?\\b(?![\"”])",
+    "flags": "",
+    "guidance": "Copy a player can read names the facilitator (docs/PLAYER_COPY_LEXICON.md). If only the facilitator can see this string, review it into facilitatorWording in config/player-copy-contract.json with the reason.",
+    "shippedChangelog": {
+      "file": "src/changelog.ts",
+      "reason": "Entries frozen under their own version are shipped release notes and stay as published. The entry being written for this release (version APP_VERSION) is checked."
+    },
+    "facilitatorOnlyFiles": [
+      {
+        "file": "src/routes/GmConsole.tsx",
+        "reason": "The GM console. It sends any device without a GM instance back to the stations; its connection-recovery line shows only on the GM device that is reclaiming its instance."
+      },
+      {
+        "file": "src/routes/RoleSelect.tsx",
+        "reason": "The GM join screen. It sends a device without GM access and a GM join intent back to the stations."
+      },
+      {
+        "file": "src/components/LocalGmAccess.tsx",
+        "reason": "Local emulator development only; production builds never show it."
+      },
+      {
+        "file": "src/casting/adapter.ts",
+        "reason": "The facilitator casting tool's server adapter: the casting GM's own display names and its authority error."
+      },
+      {
+        "file": "src/PC01ReviewScene.tsx",
+        "reason": "Checkpoint review scene, not a player route (the lexicon lets review scenes keep GM)."
+      },
+      {
+        "file": "src/PC02ReviewScene.tsx",
+        "reason": "Checkpoint review scene, not a player route (the lexicon lets review scenes keep GM)."
+      },
+      {
+        "file": "src/PC04ReviewScene.tsx",
+        "reason": "Checkpoint review scene, not a player route (the lexicon lets review scenes keep GM)."
+      },
+      {
+        "file": "src/PC07AttackChoicesReview.tsx",
+        "reason": "Checkpoint review scene, not a player route (the lexicon lets review scenes keep GM)."
+      },
+      {
+        "file": "src/PC07ReviewParts.tsx",
+        "reason": "Checkpoint review scene parts, not a player route (the lexicon lets review scenes keep GM)."
+      },
+      {
+        "file": "src/PC09ReviewScene.tsx",
+        "reason": "Checkpoint review scene, not a player route (the lexicon lets review scenes keep GM)."
+      }
+    ],
+    "facilitatorOnlyStrings": [
+      {
+        "file": "src/App.tsx",
+        "reason": "The loading line of the /gm route, which only the GM console card and GM links open.",
+        "strings": [
+          "Opening GM console…"
+        ]
+      },
+      {
+        "file": "src/components/AppHeader.tsx",
+        "reason": "The GM access and Release GM role controls the lexicon names, and the rank badge shown only with a GM instance.",
+        "strings": [
+          "GM",
+          "GM access",
+          "To run a game as GM, email",
+          "to request the access password. Include proof that you have access to an original Den of Wolves: New Eden product. This keeps GM secrets from being spoiled and helps prevent unauthorized use.",
+          "🔓 GM access remains authorized on this device for seven days.",
+          "Revoke GM access",
+          "GM access password",
+          "Authorize GM access",
+          "Release GM role"
+        ]
+      },
+      {
+        "file": "src/components/BoardingSecurityTeamPanel.tsx",
+        "reason": "The facilitator-only Security Team location projection: rendered in the GM console and its PC06 review entry.",
+        "strings": [
+          "Waiting for a live, server-backed active GM session before showing locations."
+        ]
+      },
+      {
+        "file": "src/components/CandidatePreparationPanel.tsx",
+        "reason": "The far-side sabotage choice is offered only to a GM actor (the server sets canSabotage only for a GM, and the client keeps it only for one); the private calculations render only when isGm.",
+        "strings": [
+          "Opposite-side GM choice. Ships still awaiting passage will remain behind:",
+          "Private GM candidate calculations"
+        ]
+      },
+      {
+        "file": "src/components/CivilUnrestGrievancePanel.tsx",
+        "reason": "The private grievance records region renders only when the viewer's role is gm.",
+        "strings": [
+          "GM private grievance records",
+          "Private team grievances // GM view"
+        ]
+      },
+      {
+        "file": "src/components/CycleBriefingGmAccess.tsx",
+        "reason": "The GM access control on the cycle briefing, which the lexicon lets keep GM.",
+        "strings": [
+          "GM access authorized. This device holds a station, so it cannot clear the briefing: clear it from a facilitator device.",
+          "Facilitator GM access",
+          "GM access password",
+          "Authorize GM access"
+        ]
+      },
+      {
+        "file": "src/components/DradisEffectControls.tsx",
+        "reason": "Returns nothing unless the viewer is the GM.",
+        "strings": [
+          "GM DRADIS effects"
+        ]
+      },
+      {
+        "file": "src/components/EmergencyTimerPauseControl.tsx",
+        "reason": "Rendered only inside the GM console (src/routes/GmConsole.tsx), which sends any device without a GM instance back to the stations.",
+        "strings": [
+          "Emergency timer paused // GM resume required",
+          "Unavailable // live GM timer link required"
+        ]
+      },
+      {
+        "file": "src/components/EndgameDialog.tsx",
+        "reason": "\"(GM only)\" marks debrief entries whose audience is gm, which only the facilitator receives; the failure line follows Freeze and Close, which only a live GM instance can press.",
+        "strings": [
+          "(GM only)",
+          "The server did not commit this debrief action. Check the GM connection and retry."
+        ]
+      },
+      {
+        "file": "src/components/GmStarmapModule.tsx",
+        "reason": "Rendered only inside the GM console (src/routes/GmConsole.tsx), which sends any device without a GM instance back to the stations.",
+        "strings": [
+          "Movement rejected // review the GM uplink and current chart fix.",
+          "GM starmap",
+          "GM ship movement controls",
+          "GM fleet group status"
+        ]
+      },
+      {
+        "file": "src/components/GmVipHostVisitControl.tsx",
+        "reason": "Rendered only inside the GM console (src/routes/GmConsole.tsx), which sends any device without a GM instance back to the stations.",
+        "strings": [
+          "Checking the current GM attestation authority…"
+        ]
+      },
+      {
+        "file": "src/components/MaintenanceSystems.tsx",
+        "reason": "The damage controls render only when the viewer's role is gm.",
+        "strings": [
+          "GM damage controls"
+        ]
+      },
+      {
+        "file": "src/components/PopulationAlert.tsx",
+        "reason": "Shown only to the GM instances the population alert targets.",
+        "strings": [
+          ". A census threshold requires GM attention."
+        ]
+      },
+      {
+        "file": "src/components/ScoutResultPanels.tsx",
+        "reason": "GmScoutRevealPanel and GmScoutResolutionLog, the GM console's scouting queue and log.",
+        "strings": [
+          "GM scout reveals",
+          "GM scouting result log",
+          "GM recovery"
+        ]
+      },
+      {
+        "file": "src/components/SmallShipOperations.tsx",
+        "reason": "Rendered only inside the GM console (src/routes/GmConsole.tsx), which sends any device without a GM instance back to the stations.",
+        "strings": [
+          "No live docked state // GM admission required.",
+          "GM docks each small ship with an active fleet host. Team maintenance borrows only that host’s food and water; a failed population / riot roll never draws ship damage."
+        ]
+      },
+      {
+        "file": "src/components/Voyage33MaintenancePanel.tsx",
+        "reason": "Rendered only by Voyage33MovementWorkspace, inside the GM console.",
+        "strings": [
+          "Wait for the live GM session, active host, and current server projection before maintenance.",
+          "UNCERTAIN // reconciliation did not match this original request and live GM context.",
+          "UNCERTAIN // the maintenance response did not match this request. Retry only the exact action after confirming the same live GM context.",
+          "UNCERTAIN // the GM session changed while maintenance was pending. Restore the same live GM instance and retry only this request.",
+          "Retry only this exact request while the same live GM instance and docked host remain current.",
+          "The current GM instance or live maintenance projection changed. Refresh before sending another command.",
+          "The original GM instance, docked host, or current cycle context changed. Keep this request unresolved and restore its exact live context before retrying.",
+          "Restore the same live GM instance and a later current cycle before reconciling this request."
+        ]
+      },
+      {
+        "file": "src/components/Voyage33MovementWorkspace.tsx",
+        "reason": "Rendered only inside the GM console (src/routes/GmConsole.tsx), which sends any device without a GM instance back to the stations.",
+        "strings": [
+          "The current GM instance changed. Reopen the facilitator console before controlling Voyage 33-0."
+        ]
+      },
+      {
+        "file": "src/lib/boardingSecurityTeamService.ts",
+        "reason": "Guards of the facilitator-only Security Team location read; they fire only for a GM caller.",
+        "strings": [
+          "An active GM instance is required to inspect security-team locations.",
+          "The current live GM identity changed. Reconnect and refresh."
+        ]
+      },
+      {
+        "file": "src/lib/candidateService.ts",
+        "reason": "Thrown only for a GM actor: the GM connection check and the N/O rules edition choice.",
+        "strings": [
+          "A current GM connection is required.",
+          "Only the current GM can select the N/O rules edition."
+        ]
+      },
+      {
+        "file": "src/lib/commandErrors.ts",
+        "reason": "The GM access password refusal, part of the GM access control.",
+        "strings": [
+          "GM access password not accepted. Check the password and try again."
+        ]
+      },
+      {
+        "file": "src/lib/facilitatorFeed.ts",
+        "reason": "The GM console's live feed errors; only the GM console uses this module.",
+        "strings": [
+          "The live GM instance manifest could not be refreshed.",
+          "The live GM event log could not be refreshed."
+        ]
+      },
+      {
+        "file": "src/lib/facilitatorQueue.ts",
+        "reason": "The GM console's facilitator queue; only the GM console uses this module.",
+        "strings": [
+          "The server will validate the live roster, seats, loyalty, vessels, and GM staffing.",
+          "The current shared phase is paused by an authoritative GM hold."
+        ]
+      },
+      {
+        "file": "src/lib/firestore.ts",
+        "reason": "The timer-pause event actor fallback, shown only in the GM console's event log (and the stored record keeps its name).",
+        "strings": [
+          "GM"
+        ]
+      },
+      {
+        "file": "src/lib/maintenanceService.ts",
+        "reason": "The maintenance rollback guard, a GM-only action.",
+        "strings": [
+          "A connected GM instance is required to roll back maintenance."
+        ]
+      },
+      {
+        "file": "src/lib/scoutResultService.ts",
+        "reason": "The GM scouting queue read; a player never requests it.",
+        "strings": [
+          "The server returned an invalid GM scout queue."
+        ]
+      },
+      {
+        "file": "src/lib/sessionService.ts",
+        "reason": "Guards of GM-only commands (every caller is in the GM console, a GM-only panel or the GM access flow), the labels of GM-only queued commands, and the GM access login.",
+        "strings": [
+          "GM claim",
+          "GM device removal",
+          "GM release",
+          "GM access logout",
+          "GM controls lock",
+          "An active GM instance is required.",
+          "Claim GM before confirming setup.",
+          "Claim GM before changing facilitator responsibilities.",
+          "An active GM census is required before saving a note.",
+          "An active GM census and target are required before calculating the arrest posse.",
+          "An active GM census is required before delivering Wolf Cult intelligence.",
+          "An active GM instance is required before recording a rule call.",
+          "An active GM instance is required before recording the candidate plan checkpoint.",
+          "Claim GM before advancing a crisis.",
+          "Claim GM before assigning a role.",
+          "Claim GM before releasing a role.",
+          "Claim GM before adjudicating a replacement.",
+          "Claim GM before assigning a replacement.",
+          "Reconnect before logging in to GM access.",
+          "The server did not confirm GM access.",
+          "GM access password refused.",
+          "Join a session before claiming GM.",
+          "Join a session before listing GM instances.",
+          "An active GM instance is required for ship-console write access.",
+          "The GM ship-console authority changed before confirmation.",
+          "The GM recovery response was malformed or belonged to another actor.",
+          "Claim GM before kicking an instance.",
+          "Claim GM before kicking a player.",
+          "Claim GM before changing ship availability.",
+          "Claim GM before changing Press availability.",
+          "Claim GM before scavenging a destroyed ship.",
+          "Claim GM before moving a ship.",
+          "Claim GM before reviewing failed jumps.",
+          "Claim GM before adjudicating a failed jump.",
+          "Claim GM before changing the GM registration lock.",
+          "Claim GM before changing debrief mode.",
+          "Claim GM before changing the session debrief.",
+          "Claim GM before opening mission discards.",
+          "Claim GM before starting the game.",
+          "Claim GM before advancing the cycle.",
+          "Claim GM before replaying a cycle transmission.",
+          "Reconnect and claim GM before extending airspace time.",
+          "Reconnect and claim GM before changing the emergency timer.",
+          "An active GM session is required before observing a console visit.",
+          "An active GM session is required before resolving console sabotage.",
+          "Claim GM before marking the Wolf-attack timing window.",
+          "An active GM instance is required to read Wolf threat choices.",
+          "Claim GM before staging a private Wolf attack preparation.",
+          "Claim GM before declaring the Wolf attack.",
+          "Claim GM before advancing the Wolf attack.",
+          "Claim GM before re-checking the Wolf attack.",
+          "Claim GM before releasing a Wolf range.",
+          "Claim GM before triggering a DRADIS contact.",
+          "Claim GM before changing role availability.",
+          "Claim GM before applying a role preset.",
+          "Claim GM before confirming a role configuration.",
+          "An active GM census is required before authoring a call."
+        ]
+      },
+      {
+        "file": "src/lib/shipDamageService.ts",
+        "reason": "The damage assignment guard, a GM-only action.",
+        "strings": [
+          "A connected GM instance is required to assign damage."
+        ]
+      },
+      {
+        "file": "src/lib/smallShipJumpService.ts",
+        "reason": "Thrown only on the GM branch of the small-craft Jump Drive read.",
+        "strings": [
+          "An active GM instance is required for small-craft movement diagnostics."
+        ]
+      },
+      {
+        "file": "src/lib/smallShipService.ts",
+        "reason": "The small-ship docking guard, a GM-only action.",
+        "strings": [
+          "An active GM instance is required to dock a small ship."
+        ]
+      },
+      {
+        "file": "src/lib/vipHostService.ts",
+        "reason": "The VIP Host visit attestation, a GM-only action.",
+        "strings": [
+          "A connected current GM instance is required to attest the VIP Host visit.",
+          "The current GM authority changed before the visit was recorded."
+        ]
+      },
+      {
+        "file": "src/lib/voyage33MovementService.ts",
+        "reason": "Used only by Voyage33MovementWorkspace, inside the GM console.",
+        "strings": [
+          "The Voyage 33-0 result is uncertain. Retry the exact action while the same GM instance and live session context remain active.",
+          "Only the current authenticated GM instance may control Voyage 33-0 movement.",
+          "A current GM session is required.",
+          "The GM instance or live session context changed while the request was pending. Restore the same context and retry the exact action.",
+          "The server outcome is unconfirmed; retry the exact action while the same GM instance remains active."
+        ]
+      },
+      {
+        "file": "src/routes/SessionMode.tsx",
+        "reason": "The GM join link (shown only with GM access), the GM Console card (shown only to the GM) and the gm mode label (no route mounts that mode).",
+        "strings": [
+          "GM",
+          "GM join",
+          "GM Console"
+        ]
+      },
+      {
+        "file": "src/routes/ShipConsole.tsx",
+        "reason": "The observer view's GM write access controls; the observer route sends any non-GM device back to the stations.",
+        "strings": [
+          "GM ship console access",
+          "GM ship console access //",
+          "GM ship console read write access",
+          "GM ship console read write access //",
+          "Enable scoped GM ship console write access for this ship? The grant is server-authorized and will be revoked when you leave this view or change ships."
+        ]
+      },
+      {
+        "file": "src/routes/ShipRoleSelect.tsx",
+        "reason": "The View ship consoles card, shown only to the GM.",
+        "strings": [
+          "Quiet GM ship view // read only"
+        ]
+      }
+    ]
+  }
 }
