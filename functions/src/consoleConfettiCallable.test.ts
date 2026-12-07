@@ -52,9 +52,12 @@ it('denies forging a captain console while the full crew is connected', async ()
 
 it('freezes ship confetti during endgame evaluation', async () => {
   mock.phase = 'debrief';
+  // #660: a console that may fire it (a short crew's captain relief), since a
+  // read-only console is refused for the console before the game's phase.
+  mock.full = false;
 
   await expect(popShipConfetti.run(callableRequest(data, 'u1')))
-    .rejects.toMatchObject({ code: 'failed-precondition' });
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/endgame evaluation/) });
   expect(mock.set).not.toHaveBeenCalled();
 });
 it('permits captain console relief while short staffed but never from another ship', async () => {
