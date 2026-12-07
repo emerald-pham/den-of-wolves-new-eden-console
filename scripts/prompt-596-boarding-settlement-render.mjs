@@ -370,7 +370,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-settlement-rend
       }
     }
     const militiaText = evidence.views.find((view) => view.view === 'gm-boarding-settlement-militia')?.text ?? '';
-    check('militiaKeepsTopBound', /Allowed 0 to 4 \/\/ the Militia choice cannot be read, so the lowest count allows every front-line loss/i
+    check('militiaKeepsTopBound', /Allowed 0 to 4 \/\/ the Militia choice cannot be read, so the lowest count allows every loss on the front line/i
       .test(militiaText) && !/its record cannot be read/i.test(militiaText), militiaText);
 
     // ---- 1b. The facilitator's receipt of a stored table settlement. ----

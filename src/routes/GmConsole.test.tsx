@@ -5086,7 +5086,7 @@ it('#596 says an AEGIS whose Militia choice cannot be read keeps its top bound',
     .getByRole('group', { name: 'Settle boarding at the table' });
   const aegis = within(settlement).getByRole('group', { name: 'AEGIS Security Teams' });
   expect(within(aegis).getByText('Allowed 0 to 4 // the Militia choice cannot be read, so the lowest count allows ' +
-    'every front-line loss')).toBeVisible();
+    'every loss on the front line')).toBeVisible();
   expect(within(aegis).queryByText(/its record cannot be read/)).toBeNull();
 });
 
