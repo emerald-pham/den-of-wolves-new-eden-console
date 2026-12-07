@@ -33,13 +33,18 @@ export function hostDestroyedByAttackReceipt(shipDamage, receipt, shipId) {
     (receipt?.fleetDamage ?? []).some((entry) => entry?.target === shipId && entry?.state?.destroyed === true);
 }
 
+/** The maintenance steps whose server dice draw ship damage: the begin hazard and the riot (#530 round 2). */
+export const DAMAGE_DRAWING_MAINTENANCE_STEPS = Object.freeze(['begin', 'riot']);
+const drawsDamage = (action) => DAMAGE_DRAWING_MAINTENANCE_STEPS.includes(action);
+
 /**
  * A maintenance step (a hazard at begin, or a riot) can draw a ship's destruction. True only
- * when the session records the ship destroyed and the step with this request id recorded that
- * destruction draw; a ship marked destroyed any other way is a failure for the runner to report.
+ * when the session records the ship destroyed, the step is one that draws damage, and the step
+ * with this request id recorded that destruction draw; a ship marked destroyed any other way is a
+ * failure for the runner to report.
  */
-export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId, requestId }) {
-  return shipDamage?.[shipId]?.destroyed === true && (damageDraws ?? []).some((draw) =>
+export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId, requestId, action }) {
+  return drawsDamage(action) && shipDamage?.[shipId]?.destroyed === true && (damageDraws ?? []).some((draw) =>
     draw?.shipId === shipId && draw.requestId === requestId && draw.type === 'ship-destroyed');
 }
 
@@ -87,15 +92,25 @@ export function shipAlertRaisedByAttackReceipt({ populationAlerts, unrestAlerts,
 }
 
 /**
- * True only when the session records the system damaged and the server's damage draw for one of
- * the maintenance steps the runner sent (`requestIds`) dealt it and was not absorbed. Damage no
- * such draw dealt (a facilitator's, an attack's, or none recorded) is a failure, never a miss.
+ * The server's unabsorbed damage draw on the system for one of the damage-drawing maintenance
+ * steps the runner sent (`steps`: each `{ action, requestId }`), or undefined.
  */
-export function systemDamagedByMaintenanceDraw({ shipDamage, damageDraws, shipId, systemId, requestIds }) {
-  const sent = new Set(requestIds ?? []);
-  return shipDamage?.[shipId]?.damagedSystemIds?.includes(systemId) === true && (damageDraws ?? []).some((draw) =>
+export function maintenanceDrawDamagingSystem({ damageDraws, shipId, systemId, steps }) {
+  const sent = new Set((steps ?? []).filter((step) => drawsDamage(step?.action)).map((step) => step.requestId));
+  return (damageDraws ?? []).find((draw) =>
     draw?.shipId === shipId && draw.type === 'ship-damage' && draw.systemId === systemId && draw.recycled !== true &&
     typeof draw.requestId === 'string' && sent.has(draw.requestId));
+}
+
+/**
+ * True only when the session records the system damaged and the server's damage draw for one of
+ * the begin or riot maintenance steps the runner sent dealt it and was not absorbed. Damage no
+ * such draw dealt (a facilitator's, an attack's, another step's, or none recorded) is a failure,
+ * never a miss.
+ */
+export function systemDamagedByMaintenanceDraw({ shipDamage, damageDraws, shipId, systemId, steps }) {
+  return shipDamage?.[shipId]?.damagedSystemIds?.includes(systemId) === true &&
+    maintenanceDrawDamagingSystem({ damageDraws, shipId, systemId, steps }) !== undefined;
 }
 
 /**

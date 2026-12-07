@@ -390,8 +390,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
           const damageDraws = (await db.collection(`sessions/${sessionId}/damageDraws`).where('shipId', '==', shipId).get())
             .docs.map((doc) => doc.data());
           const state = await now();
-          assert.ok(shipDestroyedByMaintenanceStep({ shipDamage: state.shipDamage, damageDraws, shipId, requestId }),
-            `${shipId} is out (${out}) after its cycle ${cycle} ${action} step, but that step drew no destruction.`);
+          assert.ok(shipDestroyedByMaintenanceStep({ shipDamage: state.shipDamage, damageDraws, shipId, requestId, action }),
+            `${shipId} is out (${out}) after its cycle ${cycle} ${action} step, but that step drew no destruction ` +
+            '(only the begin hazard and the riot draw damage).');
           // Every later stage needs the Capybara: its loss to the dice is a miss for a fresh attempt.
           if (shipId === 'capybara') {
             throw new DicePreconditionMiss(`the Capybara survives its cycle ${cycle} maintenance`, { cycle, action,
