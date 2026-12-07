@@ -112,7 +112,7 @@ export function createCandidateAttempt(choice: Omit<CandidateAttempt, 'sessionId
   // unless that group was merged away.
   if (recoverCandidateAttempt(choice.expectedGroupId) ||
       (saved && c.role === 'gm' && saved.instanceId === c.instanceId && !savedGroupGone(saved))) {
-    throw new ClientGuardError('Recover the original candidate request in its fleet group and GM connection before making a new choice.');
+    throw new ClientGuardError('Recover the original candidate request in its fleet group before making a new choice.');
   }
   // A player's request saved for another fleet group, one from another GM slot, or one whose group was merged
   // away can never be recovered here (follow-up review 5). Its outcome stays on the server: another group's
@@ -211,7 +211,7 @@ export async function executeCandidateAttempt(attempt: CandidateAttempt): Promis
   requireFreshSessionAuthority('Reconnect to retry the original candidate request.');
   const c = context(attempt.expectedGroupId);
   if (c.sessionId !== attempt.sessionId || (attempt.instanceId && attempt.instanceId !== c.instanceId)) {
-    throw new ClientGuardError('This candidate request belongs to the original session and GM connection.');
+    throw new ClientGuardError('This candidate request belongs to its original session and connection.');
   }
   const key = pendingKey(c.sessionId, c.uid);
   const saved = savedCandidateAttempt(c);
