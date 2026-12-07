@@ -2851,8 +2851,9 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
   });
 
-  // #596 round 3 (review N2): no callable settles or cancels a held boarding, so each boarding hold's remedy names
-  // what the facilitator does in the app, and never promises the app moves on after a table settlement.
+  // #596 round 3 (review N2): each boarding hold's remedy names what the facilitator does in the app. A ship record
+  // the resource controls set never offers a settlement; since 0.6.0 (596-A9) a record no control corrects names
+  // Settle boarding, the facilitator's table settlement.
   const unreadableTeams = (holder: 'aegis' | 'philia') => holder === 'aegis'
     ? patch(sessionPath, { shipResources: { ...fields(sessionPath).shipResources as Fields, aegis: { securityTeams: 'three' } } })
     : patch(sessionPath, { shuttleCargo: { philia: { securityTeams: 'two', food: 1 } } });
@@ -2899,7 +2900,7 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       message: expect.stringContaining('The Philia Security Teams record cannot be read'),
       remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
     expect((held.resolutionBlocker as Fields).remedy).toContain('Re-check attack');
-    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+    expect((held.resolutionBlocker as Fields).remedy).toContain('Settle boarding');
   });
 
   it('holds on an unreadable Philia cargo record while finishing a held boarding, names the craft, and keeps the dice drawn', async () => {
@@ -2927,7 +2928,7 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
       message: expect.stringContaining('The Philia Security Teams record cannot be read'),
       remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
-    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+    expect((held.resolutionBlocker as Fields).remedy).toContain('Settle boarding');
     expect(entropy.randomInt.mock.calls.length).toBe(draws);
   });
 
@@ -2948,7 +2949,7 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(held).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding',
       message: expect.stringContaining('The AEGIS boarding defence record does not add up'),
       remedy: expect.stringContaining('No facilitator control in the app corrects this record') } });
-    expect((held.resolutionBlocker as Fields).remedy).not.toMatch(/settle/i);
+    expect((held.resolutionBlocker as Fields).remedy).toContain('Settle boarding');
   });
 
   // #596 round 4 (review R3-S1), from the reviewer's R3-UI-LOCK and R3-UI-FINAL rows: the ship-record remedy, driven
