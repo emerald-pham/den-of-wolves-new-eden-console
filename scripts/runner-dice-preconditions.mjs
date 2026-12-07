@@ -44,6 +44,17 @@ export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId
 }
 
 /**
+ * A launch refused exactly as a stale view (`stale-revision`) after the attack moved past the
+ * revision the view showed, as when the server's own lifecycle step commits while the launch is in
+ * flight. A player refreshes and launches again; any other refusal, or a stale refusal the attack
+ * revision does not explain, is a failure.
+ */
+export function launchViewSuperseded({ reply, viewRevision, attackRevision }) {
+  return reply?.status === 400 && reply.error?.details?.commandError === 'stale-revision' &&
+    Number.isSafeInteger(viewRevision) && Number.isSafeInteger(attackRevision) && attackRevision > viewRevision;
+}
+
+/**
  * The ship a craft docks at when exactly one docking names it, as the aftermath proof reads a
  * unique dock; otherwise null (in transit, absent, or ambiguous), so no route is ever skipped
  * on a guess.
