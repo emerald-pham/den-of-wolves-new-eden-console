@@ -638,6 +638,25 @@ it('keeps a new scouting request open while the member scope names its shuttle i
   expect(controls).not.toHaveTextContent(/another part of the fleet|Gameplay is paused/);
 });
 
+// #660 round 2 (review N4): the part line needs a split fleet and a scout craft. An unsplit fleet's
+// member scope that leaves a craft out (an ended role) and the Comms Officer, who has no craft,
+// keep a new request open.
+it.each([
+  ['a whole fleet whose member scope leaves the shuttle out', 'hummingbird', 'Hummingbird',
+    { memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'quellon', 'shepherd'], craftIds: [] } }],
+  ['the Comms Officer, who has no craft, on a split fleet', 'comms-officer', 'Comms Officer', splitPart([])],
+] as const)('keeps a new scouting request open for %s (#660)', async (_label, entitlementId, label, fields) => {
+  const user = userEvent.setup();
+  setOwner(entitlementId);
+  holdFleet(fields);
+  render(<ScoutRequestControls entitlementId={entitlementId} />);
+
+  const controls = screen.getByRole('region', { name: `${label} scouting request` });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+  expect(controls).not.toHaveTextContent(/another part of the fleet/);
+});
+
 it.each([
   ['a pursuit emergency pause', pursuitPause, PAUSE_AWAITING],
   ['its shuttle docked with another part of a split fleet', splitPart([]), SCOUT_CRAFT_AWAY],
