@@ -43599,7 +43599,6 @@ async function requireShipCounterAuthority(
     }
     return;
   }
-  if (!allowMutinyResolution) requireUsableShip(session, shipId);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
   if (!replacementAuthorityAllowsRole(
@@ -43613,6 +43612,9 @@ async function requireShipCounterAuthority(
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
   await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
+  // #660 round 2 (review N2): the ship's mutiny and closures only after the role
+  // and part admit the caller, so no other member learns them from the refusal.
+  if (!allowMutinyResolution) requireUsableShip(session, shipId);
 }
 
 function hasGmShipConsoleWriteGrant(
@@ -43635,10 +43637,13 @@ async function requireConsoleAuthority(
 ): Promise<void> {
   const session = await tx.get(db.doc(`sessions/${sessionId}`));
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!allowMutinyResolution) {
+  // #660 round 2 (review N2): the target ship's mutiny and closures only after the
+  // caller is admitted to its console, so no other member learns them from the refusal.
+  const requireTargetShipUsable = (): void => {
+    if (allowMutinyResolution) return;
     const targetShipId = shipForRole(targetRole);
     if (targetShipId) requireUsableShip(session, targetShipId);
-  }
+  };
   const activeRoleIds = configuredRoleIds(session);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
@@ -43665,6 +43670,7 @@ async function requireConsoleAuthority(
         !hasGmShipConsoleWriteGrant(grant, sessionId, instanceId, player.id, targetShip)) {
       throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
     }
+    requireTargetShipUsable();
     return;
   }
   if (player.get('role') !== 'gm' &&
@@ -43674,7 +43680,10 @@ async function requireConsoleAuthority(
   }
   const consoleShipId = shipForRole(targetRole);
   if (consoleShipId) await requireConsoleShipInFleetPart(tx, sessionId, session, player.id, consoleShipId);
-  if (ownRole === targetRole && shipForRole(targetRole)) return;
+  if (ownRole === targetRole && shipForRole(targetRole)) {
+    requireTargetShipUsable();
+    return;
+  }
   if (!shipForRole(targetRole) || shipForRole(ownRole) !== shipForRole(targetRole)) {
     throw new HttpsError('permission-denied', 'A role aboard this ship is required.');
   }
@@ -43686,6 +43695,7 @@ async function requireConsoleAuthority(
   if (!canOperateRole(ownRole, targetRole, roles, activeRoleIds)) {
     throw new HttpsError('permission-denied', 'This console is read only while the full crew is connected.');
   }
+  requireTargetShipUsable();
 }
 
 /**
@@ -44089,7 +44099,6 @@ async function requireShipCrewAuthority(
     return;
   }
   requirePlayerReplacementSettled(player);
-  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
   const ownRole = player.get('activeConsoleRoleId');
   if (!replacementAuthorityAllowsRole(
     player.get('replacementRoleId'), String(ownRole ?? ''), player.get('replacementStatus'),
@@ -44101,6 +44110,9 @@ async function requireShipCrewAuthority(
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
   await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
+  // #660 round 2 (review N2): the ship's mutiny and closures only after the role
+  // and part admit the caller, so no other member learns them from the refusal.
+  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
 }
 
 /**
