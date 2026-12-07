@@ -96,7 +96,7 @@ function splitWithAdmiralTaxiedToDione(): void {
   session.fleetPartitionRevision = 1;
   mock.documents.get('sessions/s1/players/admiral')!.fleetGroupId = 'fleet-2';
   put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: vesselIds.filter((id) => id !== 'dione'),
-    memberUids: ['captain'], memberShipIds: { captain: 'dione' } });
+    memberUids: ['captain'], memberShipIds: { captain: 'aegis' } });
   put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['dione'],
     memberUids: ['admiral'], memberShipIds: { admiral: 'dione' } });
 }
