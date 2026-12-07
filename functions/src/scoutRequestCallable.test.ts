@@ -643,3 +643,41 @@ it('tells the Explorer a mutinous home ship stays out of use until the facilitat
     message: 'This ship is in mutiny and stays out of use until the facilitator installs a new captain.' });
   expect(mock.documents.has('sessions/s1/scoutRequests/scout-mutiny-copy')).toBe(false);
 });
+
+// #660 (0.6.0) refusal display audit: the scout console cannot tell before it
+// sends that its home ship is in mutiny, or that a target is out of range or its
+// cycle's request is spent. Each refusal carries a taxonomy reason, so the
+// console shows its own line and never the server's text.
+describe('requestScout marks the refusals its console cannot foresee with a taxonomy reason (#660)', () => {
+  it('marks a mutinous home ship', async () => {
+    mock.documents.get('sessions/s1')!.shipUnrest = { quellon: 8 };
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'scout-mutiny-reason', entitlementId: 'hummingbird', targetCoordinate: '5143',
+    }, 'explorer'))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    });
+    expect(mock.create).not.toHaveBeenCalled();
+  });
+
+  it('marks a target out of the scout\'s range', async () => {
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'scout-range-reason', entitlementId: 'comms-officer', targetCoordinate: '4888',
+    }, 'comms'))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'scout-target-unavailable' },
+    });
+    expect(mock.create).not.toHaveBeenCalled();
+  });
+
+  it('marks a second request once the cycle\'s request is spent', async () => {
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'scout-spent-1', entitlementId: 'endeavour', targetCoordinate: '5143',
+    }, 'scientist'))).resolves.toMatchObject({ status: 'requested' });
+    const writes = mock.create.mock.calls.length + mock.set.mock.calls.length;
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'scout-spent-2', entitlementId: 'endeavour', targetCoordinate: '1413',
+    }, 'scientist'))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'scout-target-unavailable' },
+    });
+    expect(mock.create.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
+  });
+});
