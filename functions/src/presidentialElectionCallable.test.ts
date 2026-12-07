@@ -766,10 +766,9 @@ describe('election callables admit the voter, part and facilitator before the pa
 
   // #660 round 2 (review SF1): after the close cycle's Team window, with ballots cast, only the
   // live-game and pause check refuses the facilitator's fresh resolution, with its own line.
-  it.each([
-    ['a pursuit emergency pause', closed[0][1], /^Gameplay is paused/],
-    ['endgame evaluation', closed[2][1], /^Gameplay actions are unavailable during endgame evaluation/],
-  ] as const)('refuses the facilitator\'s fresh resolution during %s, writing nothing', async (_label, close, line) => {
+  it.each(closed.filter(([label]) => label !== 'Coordination Phase').map(([label, close]) => [label, close,
+    label === 'endgame evaluation' ? /^Gameplay actions are unavailable during endgame evaluation/ : /^Gameplay is paused/,
+  ] as const))('refuses the facilitator\'s fresh resolution during %s, writing nothing', async (_label, close, line) => {
     const session = mock.documents.get('sessions/s1')!;
     const turnPhase = session.turnPhase as Fields;
     Object.assign(turnPhase.airspace as Fields, { state: 'lifted', pressAccess: true });
