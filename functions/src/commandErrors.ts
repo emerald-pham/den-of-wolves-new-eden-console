@@ -23,7 +23,7 @@ export const REQUEST_RECOVERY_GUIDANCE =
  * (#660). The client never shows the server's text, so without one the player
  * reads only the generic line of the refusal's kind.
  */
-export type CommandRefusalReason = 'ship-in-mutiny' | 'scout-target-unavailable';
+export type CommandRefusalReason = 'ship-in-mutiny' | 'scout-target-unavailable' | 'fleet-part-shuttle-away';
 
 /**
  * Attach a non-secret, machine-readable taxonomy discriminant to a callable

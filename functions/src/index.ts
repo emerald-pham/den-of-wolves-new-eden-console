@@ -406,6 +406,7 @@ import {
   FLEET_PART_ACE_HOST_REFUSAL,
   FLEET_PART_FIGHTER_ACE_REFUSAL,
   FLEET_PART_SHUTTLE_AWAY_REFUSAL,
+  FLEET_PART_SHUTTLE_SCOUT_REFUSAL,
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
   FLEET_PART_SHUTTLE_UPGRADE_REFUSAL,
   FLEET_PART_TARGET_REFUSAL,
@@ -43598,7 +43599,6 @@ async function requireShipCounterAuthority(
     }
     return;
   }
-  if (!allowMutinyResolution) requireUsableShip(session, shipId);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
   if (!replacementAuthorityAllowsRole(
@@ -43612,6 +43612,9 @@ async function requireShipCounterAuthority(
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
   await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
+  // #660 round 2 (review N2): the ship's mutiny and closures only after the role
+  // and part admit the caller, so no other member learns them from the refusal.
+  if (!allowMutinyResolution) requireUsableShip(session, shipId);
 }
 
 function hasGmShipConsoleWriteGrant(
@@ -43634,10 +43637,13 @@ async function requireConsoleAuthority(
 ): Promise<void> {
   const session = await tx.get(db.doc(`sessions/${sessionId}`));
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!allowMutinyResolution) {
+  // #660 round 2 (review N2): the target ship's mutiny and closures only after the
+  // caller is admitted to its console, so no other member learns them from the refusal.
+  const requireTargetShipUsable = (): void => {
+    if (allowMutinyResolution) return;
     const targetShipId = shipForRole(targetRole);
     if (targetShipId) requireUsableShip(session, targetShipId);
-  }
+  };
   const activeRoleIds = configuredRoleIds(session);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
@@ -43664,6 +43670,7 @@ async function requireConsoleAuthority(
         !hasGmShipConsoleWriteGrant(grant, sessionId, instanceId, player.id, targetShip)) {
       throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
     }
+    requireTargetShipUsable();
     return;
   }
   if (player.get('role') !== 'gm' &&
@@ -43673,7 +43680,10 @@ async function requireConsoleAuthority(
   }
   const consoleShipId = shipForRole(targetRole);
   if (consoleShipId) await requireConsoleShipInFleetPart(tx, sessionId, session, player.id, consoleShipId);
-  if (ownRole === targetRole && shipForRole(targetRole)) return;
+  if (ownRole === targetRole && shipForRole(targetRole)) {
+    requireTargetShipUsable();
+    return;
+  }
   if (!shipForRole(targetRole) || shipForRole(ownRole) !== shipForRole(targetRole)) {
     throw new HttpsError('permission-denied', 'A role aboard this ship is required.');
   }
@@ -43685,6 +43695,7 @@ async function requireConsoleAuthority(
   if (!canOperateRole(ownRole, targetRole, roles, activeRoleIds)) {
     throw new HttpsError('permission-denied', 'This console is read only while the full crew is connected.');
   }
+  requireTargetShipUsable();
 }
 
 /**
@@ -44088,7 +44099,6 @@ async function requireShipCrewAuthority(
     return;
   }
   requirePlayerReplacementSettled(player);
-  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
   const ownRole = player.get('activeConsoleRoleId');
   if (!replacementAuthorityAllowsRole(
     player.get('replacementRoleId'), String(ownRole ?? ''), player.get('replacementStatus'),
@@ -44100,6 +44110,9 @@ async function requireShipCrewAuthority(
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
   await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
+  // #660 round 2 (review N2): the ship's mutiny and closures only after the role
+  // and part admit the caller, so no other member learns them from the refusal.
+  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
 }
 
 /**
@@ -47203,6 +47216,7 @@ export const requestScout = onCall<{
       cadence: ReturnType<typeof parseScoutCadence>;
     }>;
     let gates: ScoutGates | undefined;
+    let fleetParts: Awaited<ReturnType<typeof readFleetParts>>;
     // The lifecycle, the action phase and the pursuit pause, for a new request only.
     const requireScoutPhase = (): void => {
       if (session.get('phase') !== 'active') {
@@ -47254,7 +47268,7 @@ export const requestScout = onCall<{
             requireScoutPhase();
             strictScoutRosters(session);
           }
-          const fleetParts = await readFleetParts(tx, sessionId, session);
+          fleetParts = await readFleetParts(tx, sessionId, session);
           // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
             FLEET_PART_CONSOLE_REFUSAL);
@@ -47275,6 +47289,16 @@ export const requestScout = onCall<{
               'That station is no longer available. Return to station select and reselect your role.',
               'station-selection-required',
             );
+          }
+          // #660 round 2 (review N1, under #645): a scout shuttle docked with a ship in
+          // another part of a split fleet records nothing for the holder's part. This
+          // runs after the replay, so a request committed before the split still reads
+          // back, and before the phase, attack and mutiny checks that read the docked
+          // ship, so the holder learns nothing about the other part.
+          if (entitlement!.source === 'craft' && !admitFleetPart(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), entitlement!.id) }).admitted) {
+            throw commandError('permission-denied', FLEET_PART_SHUTTLE_SCOUT_REFUSAL, 'unauthorized',
+              'fleet-part-shuttle-away');
           }
           // #660: after the replay, so a request committed before the phase closed or
           // the fleet paused still reads back.

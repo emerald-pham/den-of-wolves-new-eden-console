@@ -231,6 +231,20 @@ describe('normalizeCommandError gives unforeseen console refusals their own line
     });
   });
 
+  // #660 round 2 (review N1): a scout shuttle docked with another part of a split fleet.
+  it('says the shuttle is docked with another part of the fleet, never the mutiny line', () => {
+    const normalized = normalizeCommandError({
+      code: 'functions/permission-denied',
+      message: 'private server text',
+      details: { commandError: 'unauthorized', reason: 'fleet-part-shuttle-away' },
+    });
+    expect(normalized).toMatchObject({
+      kind: 'unauthorized',
+      message: 'Your shuttle is docked with another part of the fleet. It records scouting requests only while docked in your part of the fleet.',
+    });
+    expect(normalized.message).not.toMatch(/mutiny/);
+  });
+
   it('keeps a reason on another code generic', () => {
     expect(normalizeCommandError({
       code: 'functions/permission-denied',
