@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { WolfBoardingSettlementHolder } from '@/types/game';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -4892,7 +4893,7 @@ const settleableHolders = [
   { kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true },
 ] as const;
 function streamSettleableBoardingHold(cause: 'boarding-stored-record' | undefined,
-  holders: readonly Record<string, unknown>[] = settleableHolders) {
+  holders: readonly WolfBoardingSettlementHolder[] = settleableHolders) {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
   useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
@@ -4908,7 +4909,7 @@ function streamSettleableBoardingHold(cause: 'boarding-stored-record' | undefine
         message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
         remedy: 'No facilitator control in the app corrects this record.',
         ...(cause ? { cause, settlementTargets: [{ targetShipId: 'aegis', boardingParties: 20,
-          craftIds: holders.filter((holder) => holder.kind === 'craft').map((holder) => holder.id as string),
+          craftIds: holders.filter((holder) => holder.kind === 'craft').map((holder) => holder.id),
           holders }] } : {}) },
     });
     return vi.fn();
