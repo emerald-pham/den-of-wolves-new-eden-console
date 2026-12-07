@@ -2442,8 +2442,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller must be the sole visibleToUids holder of their ' +
       'Android loyalty secret.',
     openQuestion: 'No escape-state check on this player path.',
-    handlerAuthorization: 'Before the receipt: no pending replacement, an active gameplay phase and ' +
-      'sole possession of a canonical Android loyalty secret, so a retry is refused once any is lost.',
+    handlerAuthorization: 'Before the receipt: no pending replacement and sole possession of a canonical ' +
+      'Android loyalty secret, so a retry is refused once either is lost. The live game and pause are ' +
+      'checked after the exact replay (#660).',
   },
   revokePermissionedDismantlingConsent: {
     actor: [[]],

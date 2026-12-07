@@ -19572,10 +19572,10 @@ export const revealAndroidProof = onCall<{
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notAndroidHolder),
         // Before the receipt, as before: only the settled holder of the private
-        // Android proof may disclose it or read back a disclosure.
+        // Android proof may disclose it or read back a disclosure. The live game
+        // and pause are checked after the exact replay (#660).
         authorize: () => {
     if (player.get('replacementStatus') != null) throw new HttpsError('permission-denied', notAndroidHolder);
-    requireActiveGameplayPhase(session);
     if (!secret.exists) throw new HttpsError('permission-denied', 'No private Android proof is assigned to this identity.');
     const visibleToUids = secret.get('visibleToUids');
     if (!Array.isArray(visibleToUids) || visibleToUids.length !== 1 || visibleToUids[0] !== uid) {
@@ -19585,6 +19585,7 @@ export const revealAndroidProof = onCall<{
       throw new HttpsError('permission-denied', 'Only the Android holder may disclose Android proof.');
     }
         },
+        preconditions: () => requireActiveGameplayPhase(session),
       },
       fingerprint,
       label: 'Android disclosure',
