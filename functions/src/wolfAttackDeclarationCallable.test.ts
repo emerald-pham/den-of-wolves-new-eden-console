@@ -3502,3 +3502,44 @@ it('records no audience part for an attack on an unsplit fleet (#648)', async ()
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).not.toHaveProperty('audienceGroupId');
   expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')).not.toHaveProperty('audienceGroupId');
 });
+
+// #660: the berth and console are admitted before the live game, pause and host
+// ship, and an exact retry replays before any of them.
+const launchPassPause = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z' };
+const launchPassClosed = (['pdf-escort-fighter-wing', 'maliades'] as const).flatMap(sourceId => ([
+  ['a pursuit emergency pause', { pursuitEmergencyWindow: launchPassPause }],
+  ['endgame evaluation', { phase: 'failure' }],
+] as const).map(([label, fields]) => ({ sourceId, label, fields })));
+async function seatLaunchPassOwner(sourceId: 'pdf-escort-fighter-wing' | 'maliades') {
+  const host = sourceId === 'maliades' ? 'dione' : 'refinery-124';
+  if (sourceId === 'maliades') {
+    await declareThenSeatDioneEngineer();
+    fleetGroup('fleet-1', { memberShipIds: { u1: host } });
+  } else await declareThenSeatPdfColonel();
+  return { host, payload: { sessionId: 's1', requestId: `closed-pass-${sourceId}`, sourceId,
+    expectedTurn: 1, expectedRevision: 1, ...(sourceId === 'maliades' ? {} : { expectedWingRevision: 0 }) } };
+}
+
+it.each(launchPassClosed)('refuses a $sourceId owner off its host for the berth during $label (#660)', async ({ sourceId, fields }) => {
+  const { host } = await seatLaunchPassOwner(sourceId);
+  fleetGroup('fleet-1', { memberShipIds: { u1: host === 'dione' ? 'refinery-124' : 'dione' } });
+  patchSession(fields);
+  const saved = structuredClone([...mock.documents]);
+  mock.update.mockClear(); mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request({ sessionId: 's1', requestId: 'closed-pass-berth', sourceId,
+    expectedTurn: 1, expectedRevision: 1, ...(sourceId === 'maliades' ? {} : { expectedWingRevision: 0 }) })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'The fighter launch owner must be aboard the current host ship.' });
+  expect([...mock.documents]).toEqual(saved);
+});
+
+it.each(launchPassClosed)('replays a committed $sourceId pass during $label, and refuses a new one (#660)', async ({ sourceId, fields }) => {
+  const { payload } = await seatLaunchPassOwner(sourceId);
+  const committed = await passWolfFighterLaunchChoice.run(request(payload));
+  expect(committed).toMatchObject({ status: 'committed', sourceId, choiceStatus: 'passed', revision: 2 });
+  patchSession(fields);
+  mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request(payload))).resolves.toEqual({ ...committed, status: 'replayed' });
+  await expect(passWolfFighterLaunchChoice.run(request({ ...payload, requestId: 'closed-pass-new', expectedRevision: 2 })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.set).not.toHaveBeenCalled();
+});
