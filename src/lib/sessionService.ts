@@ -640,9 +640,10 @@ function canApplyGmClaimAfterServerHydration(
 }
 
 /**
- * #530 (PC10.3 T2.1): a heartbeat sent while a resume is outstanding can be the server's first
- * answer that this member's station is gone, and it can land before the resume makes the view
- * live and server fresh. The answer is server authority about this member, so it applies to the
+ * #530 (PC10.3 T2.1): a periodic heartbeat sent from a recovering view (a resume outstanding, or a
+ * session shown without a live server snapshot; App passes both as `resumeOutstanding`) can be the
+ * server's first answer that this member's station is gone, and it can land before the view is live
+ * and server fresh again. The answer is server authority about this member, so it applies to the
  * unverified view, but only while nothing newer was accepted since it was sent: the same session,
  * member, authority cursor and version, with the browser online.
  */
