@@ -1135,6 +1135,36 @@ it('retains only the current in-transit craft’s local history without inventin
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+it('#596 (596-A10): a member reads the boarding defence notice of a craft docked in their part, never another part’s', async () => {
+  const roles = [...recommendedRoleIds(18)];
+  const vessels = activeVesselIdsForRoles(roles);
+  const notice = { attackId: 'wolf-attack-3', turn: 2, shipId: 'aegis', committed: 3, status: 'resolved', lost: 2,
+    returned: 1, securityTeamsAfter: 12, updatedAt: '2026-12-06T12:00:00.000Z' };
+  const fields = { name: 'Table one', joinCode: '482109', phase: 'active', currentTurn: 2,
+    playerCount: 18, chartId: 'A', expansion: 'base', turnLimit: 8,
+    activeRoleIds: roles, activeVesselIds: vessels,
+    shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-12-06T11:00:00.000Z' },
+      { shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: '2026-12-06T11:00:00.000Z' }],
+    shuttleBoardingDefence: { starlight: notice, endeavour: { ...notice, shipId: 'shepherd' } },
+  };
+  mock.get.mockImplementation(({ path }: { path: string }) => {
+    if (path === 'sessions/s1') return snapshot(fields);
+    if (path === 'sessions/s1/players/u1') return snapshot({ connected: true, role: 'player',
+      fleetGroupId: 'fleet-2', activeConsoleRoleId: 'wing-commander' });
+    if (path === 'sessions/s1/fleetGroups') return { docs: [
+      snapshot({ id: 'fleet-1', vesselIds: vessels.filter(id => id !== 'aegis'), memberUids: ['foreign'] }),
+      snapshot({ id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'] }),
+    ] };
+    if (path === 'sessions/s1/shuttleDepartures') return { docs: [] };
+    if (path === 'sessions/s1/serverState/candidates') return snapshot({}, false);
+    throw new Error(`Unexpected read: ${path}`);
+  });
+  const response = await getCurrentMemberSession.run({ auth: { uid: 'u1' }, data: { sessionId: 's1' } } as CallableRequest<{ sessionId: string }>) as { session: Record<string, unknown> };
+  expect(response.session.shuttleBoardingDefence).toEqual({ starlight: notice });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('projects carried attack Scrap pickups to the damaged ship’s fleet group only', async () => {
   const roles = [...recommendedRoleIds(18)];
   const vessels = activeVesselIdsForRoles(roles);
