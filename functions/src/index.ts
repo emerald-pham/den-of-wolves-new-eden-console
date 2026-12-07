@@ -8979,6 +8979,12 @@ export const settleWolfBoarding = onCall<{
           const craftIds = Object.keys(result.craftSecurityTeams);
           const elsewhere = craftIds.find((craftId) => !docked.includes(craftId));
           if (elsewhere) refuse(`The ${craftLabelForRefusal(elsewhere)} is not docked at the ${shipName}.`);
+          const offered = wolfBoardingSettlementCraftIds(session, state, result.targetShipId);
+          const outside = craftIds.find((craftId) => !offered.includes(craftId));
+          if (outside) {
+            refuse(`The ${craftLabelForRefusal(outside)} Security Teams were not part of the ${shipName} boarding ` +
+              'defence, so a settlement cannot change them.');
+          }
           if (result.militiaLeaderKilled) {
             // The front-line death the finalization records reads this exact committed choice.
             const choice = isRecord(militiaChoices) ? militiaChoices[result.targetShipId] : undefined;
@@ -30677,6 +30683,22 @@ function wolfBoardingDockedCraftIds(session: DocumentSnapshot, shipId: string): 
     docking.shipId === shipId && typeof docking.shuttleId === 'string' ? [docking.shuttleId] : []))].sort() : [];
 }
 
+/**
+ * #596 round 2 (0.6.0 review MF1): the craft a table settlement of one boarded ship may change: the craft whose teams
+ * the committed defence took, or, when that split cannot be read, the craft docked at the ship whose printed cargo
+ * carries Security Teams. No other craft can hold teams this boarding changed, and a Security Teams entry on a craft
+ * that cannot carry them would leave the fleet's Security Team authority unreadable.
+ */
+function wolfBoardingSettlementCraftIds(session: DocumentSnapshot, state: DocumentSnapshot, shipId: string): string[] {
+  const choices = state.get('boardingDefenceChoices');
+  const choice = isRecord(choices) ? choices[shipId] : undefined;
+  const split = isRecord(choice) ? wolfBoardingHolderSplit(choice) : null;
+  if (split) return Object.keys(split.craftSecurityTeams).sort();
+  if (split === undefined) return [];
+  return wolfBoardingDockedCraftIds(session, shipId)
+    .filter((shuttleId) => (SHUTTLE_CARGO_TYPES[shuttleId] ?? []).includes('securityTeams'));
+}
+
 /** #596 round 3 (review N2): the remedy for a boarding hold on a ship's Security Teams, which the facilitator sets. */
 function wolfBoardingShipTeamsRemedy(shipName: string): string {
   return `Set the ${shipName}'s Security Teams with the facilitator resource controls, then use Re-check attack.`;
@@ -30843,7 +30865,7 @@ async function reconcileWolfAttackBoardingSteps(
   // boarded ship.
   const settlementFrame = (remedy: string) => remedy === WOLF_BOARDING_RECORD_REMEDY ? { settlement: {
     targets: protocol.attackedTargets.map(({ target, boardingParties }) => ({ targetShipId: target, boardingParties,
-      craftIds: wolfBoardingDockedCraftIds(session, target) })) } } : {};
+      craftIds: wolfBoardingSettlementCraftIds(session, state, target) })) } } : {};
   const currentTurn = inputs.turn;
   const currentRevision = inputs.revision;
   // #596 (596-A3, review S1): a choice skipped because its holder's presence lapsed is recorded in
