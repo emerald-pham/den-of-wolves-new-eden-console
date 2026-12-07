@@ -327,7 +327,8 @@ it('resolves a shared top candidate from the distinct VP-ballot runner-up and pr
   const session = mock.documents.get('sessions/s1')!;
   session.phase = 'success';
   const beforeTerminalReplay = JSON.stringify([...mock.documents]);
-  await expect(resolvePresidentialElection.run(request(resolution))).rejects.toMatchObject({ code: 'failed-precondition' });
+  // #660: the exact retry replays after the game ends and outside the close window, writing nothing.
+  await expect(resolvePresidentialElection.run(request(resolution))).resolves.toEqual(result);
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(beforeTerminalReplay);
 
@@ -336,7 +337,7 @@ it('resolves a shared top candidate from the distinct VP-ballot runner-up and pr
   session.turnState = { ...(session.turnState as Fields), currentTurn: 1, phase: 'team' };
   session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
   const beforeWrongCycleReplay = JSON.stringify([...mock.documents]);
-  await expect(resolvePresidentialElection.run(request(resolution))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(resolvePresidentialElection.run(request(resolution))).resolves.toEqual(result);
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(beforeWrongCycleReplay);
 });
