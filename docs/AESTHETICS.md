@@ -1254,7 +1254,12 @@ text, and the harvest panel follows the text size. The facilitator's failed-jump
 panel keeps one track no wider than its column: its fields wrap, its selects
 fill their field and wrap their chosen text, and its buttons keep 44px. An away
 mission's task select wraps its chosen task and grows to hold it, so WebKit
-never lays its unchosen tasks past the card. Every panel button, Jump Drive
+never lays its unchosen tasks past the card. On a phone an away-mission card's insets
+stop at their default-text size and its field labels and the panel's buttons at
+6vw, so OPPORTUNITY and ASSIGNMENTS stay whole. A Captain's brief does the same
+for its vessel procedure cards, whose names and lines stop at 6vw (AUTHORITATIVE,
+COORDINATION). In a narrow jump drive the power reading takes its own line when
+it no longer fits beside POWER THE JUMP DRIVE, so the label wraps at its spaces. Every panel button, Jump Drive
 digit steppers and the scaled confetti cover included, keeps a 44px target.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column

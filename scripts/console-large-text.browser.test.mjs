@@ -8251,3 +8251,125 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.6.0 follow-ups): words still split mid-word at 320 px with 200% text on screens outside the
+// 0.5.99 review's listed items. Each is opened as a player reaches it, in the real app shell.
+// - The away-mission card's per-card label ("Opportunity for A♥") split "Opportun / ity" on the Warrior
+//   Captain's brief, whose command channel and Submit button split too.
+// - The Vulcan Captain's brief: its command channel ("Additiona / l", "Coordinati / on",
+//   "authoritat / ive", "independen / tly"), above the Additional Labour panel.
+// - The Gorgoneion Captain's brief: its command channel ("Coordinati / on", "authoritat / ive").
+// - The AEGIS Jump Drive's power label while a jump's outcome is unconfirmed and its exact retry is
+//   offered, at 100% power ("Pow / er jum / p dri / ve").
+// On a 320 px phone with 200% text every word in each brief, and in the AEGIS console, stays whole,
+// in Chromium and in WebKit.
+const smallShipBrief = (roleId, roleName, vesselName, session) => {
+  const state = preparedSession(null);
+  Object.assign(state.session, {activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'], ...session});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: null, replacementRoleId: roleId,
+    replacementStatus: null, fleetGroupId: 'fleet-1'});
+  return {name: `${roleId}-brief`, route: '/console', ready: '.app-header', state,
+    live: {roleBrief: {assignmentUid: UID, roleId, roleName, vesselName, text: `Command the ${vesselName}.`,
+      commonRules: 'Keep this brief private.', ownedCraftIds: [], setupRevision: 1}}};
+};
+const VULCAN_BRIEF = smallShipBrief('vulcan-captain', 'Vulcan Captain', 'Vulcan', {
+  smallShipStates: {vulcan: {id: 'vulcan', hostShipId: 'aegis', dockingRevision: 1, population: 15_000, unrest: 0,
+    cycle: {step: 5, revision: 3, turn: 3, results: {}, charges: ['additional-labour-1']}}},
+  maintenanceCycles: {dione: {step: 0, revision: 0, results: {}, charges: [], refuelled: []}},
+  shipDamage: {dione: {damagedSystemIds: [], destroyed: false}}});
+const GORGONEION_BRIEF = smallShipBrief('gorgoneion-captain', 'Gorgoneion Captain', 'Gorgoneion', {
+  smallShipStates: {gorgoneion: {id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 2, population: 1000, unrest: 0,
+    cycle: {step: 0, revision: 8, results: {}, charges: ['jump-drive'], turn: 3, chargingSkipped: false, startedAt: ''}}}});
+
+const AEGIS_JUMP_RETRY = {...AEGIS_CONSOLE, name: 'aegis-jump-retry', state: (() => {
+  const state = preparedSession('admiral');
+  Object.assign(state.session, {activeVesselIds: ['aegis'], activeRoleIds: ['admiral'],
+    shipGalacticCoordinates: {aegis: '0000'},
+    shipResources: {aegis: {ore: 6, fuel: 5, food: 10, water: 8, materials: 4, securityTeams: 2}},
+    maintenanceCycles: {aegis: {step: 0, revision: 4, turn: 3, results: {7: 'Maintenance cycle complete.'},
+      charges: ['jump-drive'], refuelled: [], completedAt: STAMP}},
+    shipDamage: {aegis: {damagedSystemIds: [], destroyed: false}},
+    shipJumpStates: {aegis: {revision: 2, emergencyJumpUsed: false, lastFailureRequestId: 'failed-jump'}}});
+  return state;
+})()};
+
+// As the 0.5.99 review reached it: the destination is locked and the drive powered to 100% in an open
+// Coordination window, the jump's outcome is unconfirmed, so its exact retry is offered, and then the
+// window closes. Offline, the console refuses to send a jump at all, so the unconfirmed attempt and
+// its notice go into the Jump Drive's own state (named hooks, checked against its hook layout).
+const JUMP_DRIVE_HOOKS = {match: ['Retry jump confirmation', 'JUMP STATUS UNCONFIRMED'], layout: [['destination', 'string'],
+  ['blindMode', 'boolean'], ['scrambledDigits', 'string'], ['reducedMotion', 'boolean'], ['locked', 'boolean'],
+  ['power', 'number'], ['pending', 'boolean'], ['notice', 'string'], ['localLockoutUntil', 'undefined|string'],
+  ['attempt', 'null|object']]};
+const UNCONFIRMED_JUMP = [
+  {...JUMP_DRIVE_HOOKS, name: 'attempt', value: {sessionId: 'console-text', shipId: 'aegis', destination: '1000', requestId: 'jump-retry-617'}},
+  {...JUMP_DRIVE_HOOKS, name: 'notice', value: 'JUMP STATUS UNCONFIRMED // RETRY TO CHECK THE SAME REQUEST'},
+];
+async function openJumpRetry(page) {
+  const now = Date.now();
+  await applyLiveState(page, {session: {...AEGIS_JUMP_RETRY.state.session, turnPhase: {turn: 3,
+    teamPhaseEndsAt: new Date(now - 1_800_000).toISOString(), openAirspaceEndsAt: new Date(now + 3_600_000).toISOString(),
+    airspace: {state: 'lifted', tickerActive: true, pressAccess: false}}}});
+  const region = page.getByRole('region', {name: 'AEGIS Jump Drive control', exact: true});
+  await region.getByRole('button', {name: 'Increase coordinate digit 1'}).click();
+  await region.getByRole('button', {name: /lock destination coordinates/i}).click();
+  await region.getByRole('slider', {name: /jump drive power/i}).evaluate((element) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, '100');
+    element.dispatchEvent(new Event('input', {bubbles: true}));
+    element.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+  await region.getByRole('button', {name: /^Jump to 1000/}).waitFor({state: 'visible', timeout: 15_000});
+  await applyLiveState(page, {session: {...AEGIS_JUMP_RETRY.state.session, turnPhase: phaseClock('coordination-closed')},
+    states: UNCONFIRMED_JUMP});
+  await region.getByRole('button', {name: 'Retry jump confirmation'}).waitFor({state: 'visible', timeout: 15_000});
+  await region.getByText('100%', {exact: true}).waitFor({state: 'visible', timeout: 15_000});
+  return region;
+}
+
+const WORD_SPLIT_SCENES = [
+  {target: WARRIOR_BRIEF, within: '.role-brief', claim: 'the Warrior Captain\'s brief with a site F away-mission card open (Opportunity for A♥)',
+    open: async (page) => {
+      await openBrief(page, WARRIOR_BRIEF);
+      await applyLiveState(page, {...WARRIOR_BRIEF.live, states: [{match: ['Away mission workspace',
+        'Reconnect to refresh the current mission state'], index: 0,
+      value: {status: 'ready', missions: [SITE_F_MISSION], projectionMissing: false}}]});
+      await page.getByText('Opportunity for A♥').first().waitFor({state: 'visible', timeout: 15_000});
+      return '.away-mission-lifecycle__card';
+    }},
+  {target: VULCAN_BRIEF, within: '.role-brief', claim: 'the Vulcan Captain\'s brief and its Additional Labour panel',
+    open: async (page) => {
+      await openBrief(page, VULCAN_BRIEF);
+      await page.locator('.extra-ship-workspace').waitFor({state: 'visible', timeout: 15_000});
+      await page.locator('.vulcan-labour-panel select').first().waitFor({state: 'visible', timeout: 15_000});
+      return '.extra-ship-workspace__actions';
+    }},
+  {target: GORGONEION_BRIEF, within: '.role-brief', claim: 'the Gorgoneion Captain\'s brief',
+    open: async (page) => {
+      await openBrief(page, GORGONEION_BRIEF);
+      await page.locator('.extra-ship-workspace__actions').waitFor({state: 'visible', timeout: 15_000});
+      return '.extra-ship-workspace__actions';
+    }},
+  {target: AEGIS_JUMP_RETRY, within: '.console-workspace', claim: 'the AEGIS Jump Drive with an unconfirmed jump\'s retry offered (its power label)',
+    open: async (page) => {
+      await openJumpRetry(page);
+      return '.jump-drive__power-module';
+    }},
+];
+
+for (const engineName of ['chromium', 'webkit']) {
+  for (const {target, within, claim, open} of WORD_SPLIT_SCENES) {
+    engineTest(engineName, `in ${engineName} on a 320 px phone with 200% text, ${claim} keeps every word whole (#617)`,
+      async () => {
+        const problems = [];
+        await withConsolePage(target, NARROW_PHONE, async (page) => {
+          const shown = await open(page);
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await page.locator(shown).first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/word-splits-${target.name}-${engineName}-320-root32.png`});
+          await page.screenshot({path: `${EVIDENCE}/word-splits-${target.name}-${engineName}-320-root32-full.png`, fullPage: true});
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, within)).map(shownSplit));
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+        assert.deepEqual(problems, [], problems.join('\n'));
+      });
+  }
+}
