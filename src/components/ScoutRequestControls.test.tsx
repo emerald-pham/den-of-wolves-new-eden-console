@@ -521,6 +521,34 @@ it.each([
   expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
 });
 
+// #660 round 2 (review N1): a scout shuttle docked with a ship in another part of
+// a split fleet records nothing. The console says so in its own words and never
+// says anything about that ship, such as a mutiny; nothing was recorded, so the
+// player may send a new request once the shuttle docks in their part.
+it('says the shuttle is docked with another part of the fleet, not that a ship is in mutiny (#660)', async () => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('private server text'), {
+      code: 'functions/permission-denied',
+      details: { commandError: 'unauthorized', reason: 'fleet-part-shuttle-away' },
+    });
+  });
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  const coordinate = within(controls).getByLabelText('Printed system coordinate');
+  await user.type(coordinate, '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(
+    'Your shuttle is docked with another part of the fleet. It records scouting requests only while docked in your part of the fleet.',
+  );
+  expect(controls).not.toHaveTextContent(/mutiny|not confirmed|private server text/);
+  expect(coordinate).toBeEnabled();
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+});
+
 // #660 round 2 (review SF2): a server from before 0.6.0 checks the fleet's pause
 // before its exact replay, so after a Functions-only rollback a pause refusal
 // can answer the retry of a request that was already recorded. The console says
