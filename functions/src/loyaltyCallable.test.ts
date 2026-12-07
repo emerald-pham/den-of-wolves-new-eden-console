@@ -1037,4 +1037,19 @@ describe('Android proof admits its holder before the pause or phase, and replays
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
   });
+
+  // #660 round 2 (review SF1): the holder's proof is not yet disclosed, so only the live-game and
+  // pause check after the replay refuses this fresh disclosure, with its own line.
+  it.each([
+    ['a pursuit emergency pause', { phase: 'active', pursuitEmergencyWindow: pause }, /^Gameplay is paused/],
+    ['endgame evaluation', { phase: 'failure' }, /^Gameplay actions are unavailable during endgame evaluation/],
+  ] as const)('refuses the holder\'s fresh disclosure of an undisclosed proof during %s, writing nothing', async (_label, fields, line) => {
+    mock.session = { ...mock.session, ...fields };
+    mock.loyaltySecrets = [{ id: 'loyalty-u2', fields: { visibleToUids: ['u2'], payload: android } }];
+    await expect(revealAndroidProof.run(request({ sessionId: 's1', requestId: 'android-fresh' }, 'u2'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(line),
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
 });
