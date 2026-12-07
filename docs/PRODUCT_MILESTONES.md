@@ -2040,8 +2040,10 @@ record. The S9 reruns were for dice outcomes, an unclean tree, and one
 intermittent PC10.3 station-loss miss that did not recur. Three render
 runners were waived as stale on `main`. The independent release security review
 (Opus max) is APPROVED WITH NOTES on `3528502644`, with no must-fix; its S1
-deploy and rollback item is carried in the record. The release typography
-review is pending. Deploy between games, reload every open console once
+deploy and rollback item is carried in the record, and its re-check of the
+release delta holds on `e7a208ec2`. The independent release typography review
+(Opus xhigh) is APPROVED WITH NOTES on `e7a208ec2`, with no must-fix; its
+should-fix items go to 0.6.0. Deploy between games, reload every open console once
 Hosting lands, and roll forward rather than back: 0.5.98 Functions refuse
 records 0.5.99 writes. Per-lane heads, the deploy and rollback notes (#679,
 #681, #596 and the #645 Wolf Cult), the test history and the native

@@ -273,8 +273,8 @@ The integration merge resolutions:
 | Tooling hygiene (`review-0599-tooling-hygiene.md`) | `aefe22d56` | **NOT A WEAKENING WITH NOTES**; N1–N5 | round 3, the reuse fixture and the PC07 origin coordinator-checked |
 | PC08 runners (`review-0599-pc08-runners.md`) | `7efcc4ef2`, `17a56f2ac`, `a394e0abc`, `8ce64884b`, `26176909f` | **NOT A WEAKENING WITH NOTES**; N1 (should-fix), N3–N5 | repairs `f9d281999` coordinator-checked |
 | #617 large-text runners (`review-617-large-text-runners.md`) | `c5c233fdb`, round 3 to `da0873f7d` | **NOT A WEAKENING WITH NOTES**; N1–N5 | N3 (host select clip) fixed in round 5; N5: local WebKit is `webkit-2336` |
-| Independent release security review, Opus max (`release-security-review-0599.md`, `origin/main..` the candidate) | `3528502644` | **APPROVED WITH NOTES**; no must-fix; S1 (the record item, carried in [Deploy and rollback](#deploy-and-rollback)); N1–N10 in the review file | S1 carried here; N5 (the fingerprint repin) is `8c76ea8c7`; the bounded re-check of the release-branch delta is pending |
-| Independent release typography review (built candidate against live 0.5.98) | the release head | pending | pending |
+| Independent release security review, Opus max (`release-security-review-0599.md`, `origin/main..` the candidate) | `3528502644` | **APPROVED WITH NOTES**; no must-fix; S1 (the record item, carried in [Deploy and rollback](#deploy-and-rollback)); N1–N10 in the review file | S1 carried here; N5 (the fingerprint repin) is `8c76ea8c7`; the bounded re-check of the release-branch delta `3528502644..e7a208ec2` holds **APPROVED WITH NOTES** on `e7a208ec2` (S1 and N5 resolved; RC-N1 and RC-N2 are optional wording, RC-N2 taken below) |
+| Independent release typography review, Opus xhigh (`release-typography-review-0599.md`, the built release head against live 0.5.98, real shell, Chromium and WebKit) | `e7a208ec2` | **APPROVED WITH NOTES**; no must-fix; S1–S5, N1–N11 | S1 and S2 are new in 0.5.99 and S3 is new text in an existing pattern: all three go to 0.6.0 (#617, #679); S4 and S5 are already in 0.5.98 and go to 0.6.0 (#617); see [Follow-ups](#follow-ups) |
 
 **Coordinator checks.** No independent review was needed for these, because
 they change client display, CSS, copy or tests only:
@@ -463,9 +463,11 @@ symmetric.
 - **Functions strings that changed with player copy:**
   `FLEET_TICKER_COPY.emergency`, the eight player-read refusals that now say
   "facilitator" and the candidate path `nextActor`. Fleet ticker entries
-  stored before the deploy keep their earlier text. Players never see refusal
-  text directly: the command client shows its generic line for a refused
-  command.
+  stored before the deploy keep their earlier text. The eight are worded for a
+  player reader, but today no console prints them: `normalizeCommandError`
+  replaces a callable's refusal text with the command client's own guidance,
+  so a refused command shows that generic line (release security review
+  RC-N2).
 - **Web only:** #617 timer floor (rounds 1–3 and 6–7), #645 raw values, #682,
   #617 large text, Macaw rounds 1–4 and 6 CSS and display, and the GM DRADIS.
   The timer floor's client gates go with #679.
@@ -841,6 +843,24 @@ Not built here; each is folded into its ticket.
     waiver as a bare timestamp rather than the `termsVersion` record;
   - from the not-a-weakening review: one shared inert proof-bundle store stub,
     and the PC10 base fixture could call `startTurnPhase(1)`.
+- **Release typography review** (`release-typography-review-0599.md`, for
+  0.6.0; none blocks 0.5.99):
+  - S1 (new): on the player DRADIS timer during a hold at 844x390, "required"
+    in "Facilitator resume required" sits under the ZOOM button; at 320 px
+    with 200% text both releases hide a word under it;
+  - S2 (new): the Wing Commander craft cards split "Constructio/n" at 320 px
+    with 200% text (28 px values in a 201 px column); the gate's fixture shows
+    only awaiting values;
+  - S3 (new text, existing pattern): the #679 closed notices split words on
+    Hummingbird and Condor, as 0.5.98 already does elsewhere;
+  - S4 (existing): the facilitator's failed-jump panel overflows its column
+    (selects off-screen on desktop; 498 px sideways scroll in WebKit on a
+    phone), though its selects now keep 44 px;
+  - S5 (existing): `.hummingbird-harvest` is a fixed 14 px and ignores larger
+    text;
+  - N2 to N4: the 13.6–14 px notices inherit their panel's size, the missing
+    `aria-describedby` is an existing pattern, and the WebKit Warrior plot
+    scroll was already in 0.5.98.
 - **Release:** the next release is 0.6.0 (the patch limit is 99).
 
 **Owner decisions** (recorded, not built):
