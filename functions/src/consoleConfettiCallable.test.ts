@@ -314,3 +314,77 @@ it('refuses a ship dispenser in another part of a split fleet (#647)', async () 
     .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+// #660: a dispenser admits its console and part of the fleet before the live
+// game and pause, and the Press dispenser's exact retry replays before them.
+const confettiClosed: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+  ['a pursuit emergency pause', { pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z' } }],
+  ['endgame evaluation', { phase: 'debrief' }],
+];
+function closeConfettiSession(fields: Record<string, unknown>, split = false): void {
+  const open = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: string | { path: string }) => {
+    const path = typeof ref === 'string' ? ref : ref.path;
+    if (split && path === 'sessions/s1/fleetGroups') {
+      return { docs: [
+        { id: 'fleet-1', vesselIds: ['dione'], memberUids: ['crew-d'] },
+        { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['u1'] },
+      ].map(group => ({ id: group.id, exists: true, data: () => group, get: (key: string) => (group as Record<string, unknown>)[key] })) };
+    }
+    const snapshot = await open(ref);
+    if (path !== 'sessions/s1') return snapshot;
+    const extra: Record<string, unknown> = { ...fields, ...(split ? { fleetPartitionRevision: 1 } : {}) };
+    return { ...snapshot, get: (key: string) => key in extra ? extra[key] : snapshot.get(key) };
+  });
+}
+
+it.each(confettiClosed)('refuses a ship dispenser in another part of a split fleet for the part during %s (#660)', async (_label, fields) => {
+  mock.full = false;
+  closeConfettiSession(fields, true);
+  await expect(popShipConfetti.run(callableRequest(data, 'u1')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/) });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it.each(confettiClosed)('refuses a read-only crew console for the console during %s (#660)', async (_label, fields) => {
+  closeConfettiSession(fields);
+  await expect(popShipConfetti.run(callableRequest(data, 'u1')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'This console is read only with the current crew.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it.each(confettiClosed)('replays a committed Press dispenser request during %s, and refuses a new one (#660)', async (_label, fields) => {
+  mock.post = 'press-officer';
+  mock.full = false;
+  const receipts = new Map<string, Record<string, unknown>>();
+  const get = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref) => {
+    const path = typeof ref === 'string' ? ref : ref.path;
+    if (path.endsWith('/players')) return { docs: [] };
+    if (path.includes('/commandReceipts/')) {
+      const value = receipts.get(path);
+      return { exists: Boolean(value), get: (key: string) => value?.[key] };
+    }
+    if (path !== 'sessions/s1' && !path.includes('/players/') && !path.includes('/shipConfetti')) {
+      return { exists: false, get: () => undefined };
+    }
+    return get(ref);
+  });
+  mock.set.mockImplementation((path, value) => {
+    if (String(path).includes('/commandReceipts/')) receipts.set(String(path), value);
+  });
+  const press = { sessionId: 's1', shipId: 'snn-press-shuttle', roleId: 'press-officer', requestId: 'press-closed-1' };
+  const first = await popShipConfetti.run(callableRequest(press, 'u1'));
+  expect(first).toEqual({ shipId: 'snn-press-shuttle', status: 'fired' });
+  closeConfettiSession(fields);
+  const writes = mock.set.mock.calls.length;
+  const updates = mock.update.mock.calls.length;
+  await expect(popShipConfetti.run(callableRequest(press, 'u1'))).resolves.toEqual(first);
+  await expect(popShipConfetti.run(callableRequest({ ...press, requestId: 'press-closed-2' }, 'u1')))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.set).toHaveBeenCalledTimes(writes);
+  expect(mock.update).toHaveBeenCalledTimes(updates);
+});
