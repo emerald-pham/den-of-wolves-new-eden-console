@@ -271,3 +271,27 @@ test('every runner that reads a destroyed host as a dice miss checks the attack 
   }
   assert.deepEqual(unguarded, []);
 });
+
+// #530 (0.5.99 PC09 aftermath r1): the server's asynchronous attack lifecycle step committed while
+// the Wing Commander's first launch was in flight, so the launch was refused as a stale view. A
+// player reads the refusal, refreshes and launches again; the runner may do the same only when the
+// refusal is exactly a stale view and the attack has since moved past the revision it showed.
+const STALE_LAUNCH = { status: 400, error: { status: 'FAILED_PRECONDITION',
+  message: 'The AEGIS Fighter Wing launch view is stale. Refresh the current Wolf attack.',
+  details: { commandError: 'stale-revision' } } };
+
+test('a launch refused as stale after the attack moved past the view it showed may be read again', () => {
+  assert.equal(preconditions.launchViewSuperseded?.({ reply: STALE_LAUNCH, viewRevision: 7, attackRevision: 8 }), true);
+});
+
+test('any other launch refusal, or a stale refusal the attack revision does not explain, is a failure', () => {
+  const decide = (overrides) => preconditions.launchViewSuperseded?.({ reply: STALE_LAUNCH, viewRevision: 7,
+    attackRevision: 8, ...overrides });
+  assert.equal(decide({ attackRevision: 7 }), false, 'The attack has not moved: the view was not superseded.');
+  assert.equal(decide({ attackRevision: undefined }), false, 'An unread attack explains nothing.');
+  assert.equal(decide({ reply: { status: 200, result: { status: 'launched' } } }), false, 'The launch was accepted.');
+  assert.equal(decide({ reply: { ...STALE_LAUNCH, error: { ...STALE_LAUNCH.error, details: { commandError: 'not-authorized' } } } }),
+    false, 'Another refusal.');
+  assert.equal(decide({ reply: { status: 403, error: { status: 'PERMISSION_DENIED', message: 'The active AEGIS Wing Commander console is required.' } } }),
+    false, 'A denial is never a stale view.');
+});
