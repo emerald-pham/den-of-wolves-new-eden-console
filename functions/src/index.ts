@@ -39426,24 +39426,25 @@ export const passWolfFighterLaunchChoice = onCall<{
           : sourceId === 'pdf-escort-fighter-wing'
             ? 'The active P.D.F. Colonel console is required.'
             : 'The active Dione Engineer console is required.'),
-        // The berth, phase, host and launch view stay before the receipt, so a replay is refused as before.
+        // The berth stays before the receipt, so a replay is refused once it is lost.
         authorize: async () => {
           requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          if (aegisWing) requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
+          else requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
+        },
+        // #660: the live game, pause, host ship and launch view run after the exact
+        // replay, in their order before it, so a committed pass reads back.
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
           if (aegisWing) {
-            requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
-            requireActiveGameplayPhase(session);
             requireUsableShip(session, 'aegis');
             launchView = aegisFighterWingLaunchView(sessionId, session, attack, sourceId);
           } else if (sourceId === 'pdf-escort-fighter-wing') {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
-            requireActiveGameplayPhase(session);
             requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
             requireUsableShip(session, 'refinery-124');
             launchView = pdfEscortWingLaunchView(sessionId, session, attack, pdfWing);
           } else {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
-            requireActiveGameplayPhase(session);
             requireUsableShip(session, 'dione');
             launchView = dioneMaliadesLaunchView(sessionId, session, attack);
           }

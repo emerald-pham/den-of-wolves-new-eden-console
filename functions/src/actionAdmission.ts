@@ -1721,7 +1721,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'This pass checks no Maliades custody, while the escort range choices do.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the source owner must be ' +
-      'aboard its host ship; the gameplay phase, host and launch view are checked before a replay too.',
+      'aboard its host ship. The gameplay phase and pause, host and launch view are checked after the ' +
+      'exact replay (#660).',
   },
   popShipConfetti: {
     // The firing console is the named role or a short crew's crewmate role
