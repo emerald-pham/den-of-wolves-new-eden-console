@@ -18480,20 +18480,11 @@ export const submitCivilUnrestGrievance = onCall<{
         action: 'submitCivilUnrestGrievance',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notActivePlayer),
-        // Before the receipt, as before: the Team Phase window, the crisis and the
-        // caller's current team, so a retry is refused once any of them has
-        // changed; the declared crisis revision is compared before it too.
+        // Before the receipt: the caller's current team and its part of the fleet
+        // (#649), then the crisis, so a retry is refused once any of them has
+        // changed; the declared crisis revision is compared before it too. The
+        // game, pause and Team Phase gates run after the exact replay (#660).
         authorize: () => {
-    requireActiveGameplayPhase(session);
-    if (!civilUnrestTeamPhase(session)) {
-      throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
-    }
-    if (!crisis.exists || crisis.get('type') !== 'crisis-state' || crisis.get('crisisKind') !== 'civil-unrest' ||
-        crisis.get('crisisId') !== grievance.crisisId ||
-        !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
-        !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
-      throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
-    }
     if (entitledShips.length === 0) {
       throw commandError('permission-denied', 'Your current role is not assigned to an affected team.', 'unauthorized');
     }
@@ -18502,8 +18493,18 @@ export const submitCivilUnrestGrievance = onCall<{
     }
     // #649: a team speaks for its ship only from that ship's part of a split fleet.
     requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [shipId] });
+    if (!crisis.exists || crisis.get('type') !== 'crisis-state' || crisis.get('crisisKind') !== 'civil-unrest' ||
+        crisis.get('crisisId') !== grievance.crisisId ||
+        !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
+        !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
+      throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
+    }
         },
         preconditions: () => {
+    requireActiveGameplayPhase(session);
+    if (!civilUnrestTeamPhase(session)) {
+      throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
+    }
     if (current?.exists && (
       current.get('type') !== 'civil-unrest-grievance' || current.get('sessionId') !== grievance.sessionId ||
       current.get('crisisId') !== grievance.crisisId || current.get('shipId') !== shipId ||
