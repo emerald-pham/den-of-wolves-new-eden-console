@@ -210,11 +210,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       for (const airspace of ['lifted', 'restricted']) {
         await session.update({ turnPhase: phase(airspace) });
         for (const [callable, request, first, status] of retries) {
-          if (airspace === 'restricted' && callable === requestScout) {
-            // A scout replay rechecks the live Coordination window: it is refused, never re-recorded.
-            await assert.rejects(callable.run(call(scientist, request)), denied('failed-precondition'));
-            continue;
-          }
           const retried = await callable.run(call(scientist, request));
           assert.equal(retried.status, status, `${request.requestId} while ${airspace}`);
           assert.deepEqual(without(retried, 'status'), without(first, 'status'), `${request.requestId} while ${airspace}`);
