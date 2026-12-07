@@ -44,6 +44,22 @@ export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId
 }
 
 /**
+ * True only when the ship's alert, which holds its maintenance until a facilitator acknowledges it,
+ * is the one the attack receipt's own casualty draws raise: a population alert at the receipt's
+ * population, or an unrest alert for a ship the attack emptied. Any other alert is a failure.
+ */
+export function shipAlertRaisedByAttackReceipt({ populationAlerts, unrestAlerts, receipt, shipId }) {
+  const entry = (receipt?.fleetDamage ?? []).find((result) => result?.target === shipId);
+  if (!entry || !(entry.draws ?? []).some((draw) => draw?.casualty === true) ||
+      !(Number.isSafeInteger(entry.populationBefore) && Number.isSafeInteger(entry.population) &&
+        entry.population < entry.populationBefore)) return false;
+  const populationAlert = populationAlerts?.[shipId];
+  const unrestAlert = unrestAlerts?.[shipId];
+  return (populationAlert != null && populationAlert.population === entry.population) ||
+    (unrestAlert != null && entry.populationBefore > 0 && entry.population === 0);
+}
+
+/**
  * True only when the session records the system damaged and the server's damage draw for one of
  * the maintenance steps the runner sent (`requestIds`) dealt it and was not absorbed. Damage no
  * such draw dealt (a facilitator's, an attack's, or none recorded) is a failure, never a miss.
