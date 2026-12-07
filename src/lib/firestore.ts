@@ -93,6 +93,8 @@ import type {
   WolfAttackPreparationTargetAssignment,
   WolfAttackDeclarationState,
   WolfAttackResolutionBlocker,
+  WolfBoardingSettlementTarget,
+  ShuttleBoardingDefenceNotice,
   WolfAttackRange,
   WolfRangeAssignedSupportSourceId,
   WolfAttackAftermathLedger,
@@ -2081,13 +2083,33 @@ function wolfAttackResolutionBlocker(value: unknown): WolfAttackResolutionBlocke
   const raw = value as Record<string, unknown>;
   if (!Number.isSafeInteger(raw.revision) || !Number.isSafeInteger(raw.turn) ||
       typeof raw.message !== 'string' || !raw.message) return undefined;
+  const settlementTargets = wolfBoardingSettlementTargets(raw.settlementTargets);
   return {
     revision: raw.revision as number,
     turn: raw.turn as number,
     ...(raw.step === 'targeting' || raw.step === 'boarding' ? { step: raw.step } : {}),
     message: raw.message,
     ...(typeof raw.remedy === 'string' && raw.remedy ? { remedy: raw.remedy } : {}),
+    ...(raw.cause === 'boarding-stored-record' && settlementTargets ? { cause: raw.cause, settlementTargets } : {}),
   };
+}
+
+/** #596 (596-A9): the boarded ships a settleable boarding hold names, or undefined when they do not read. */
+function wolfBoardingSettlementTargets(value: unknown): WolfBoardingSettlementTarget[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) return undefined;
+  const targets: WolfBoardingSettlementTarget[] = [];
+  for (const entry of value) {
+    const raw = recordValue(entry);
+    const shipId = raw ? parseEntityId('vessel', raw.targetShipId) : undefined;
+    if (!raw || !shipId || !VESSEL_CATALOG_IDS.has(shipId) || !Number.isSafeInteger(raw.boardingParties) ||
+        (raw.boardingParties as number) < 1 || (raw.boardingParties as number) > 99 ||
+        !Array.isArray(raw.craftIds) || raw.craftIds.some((id) => typeof id !== 'string' || !SHUTTLE_CATALOG_IDS.has(id))) {
+      return undefined;
+    }
+    targets.push({ targetShipId: shipId, boardingParties: raw.boardingParties as number,
+      craftIds: [...raw.craftIds as string[]] });
+  }
+  return targets;
 }
 
 function parseWolfForceFieldPrivateStatus(
@@ -2895,6 +2917,35 @@ function shuttleEvacuations(value: unknown): NonNullable<GameSession['shuttleEva
         !Number.isSafeInteger(raw.revision) || (raw.revision as number) < 0) return [];
     return [[shuttleId, {
       cycle: raw.cycle as number, moved: raw.moved as number, revision: raw.revision as number,
+    }]];
+  }));
+}
+
+/** #596 (risk review S4b): only canonical craft boarding defence notices. */
+function shuttleBoardingDefence(value: unknown): NonNullable<GameSession['shuttleBoardingDefence']> {
+  const stored = recordValue(value);
+  if (!stored) return {};
+  const count = (entry: unknown) => Number.isSafeInteger(entry) && (entry as number) >= 0 && (entry as number) <= 999;
+  const allowed = ['attackId', 'turn', 'shipId', 'committed', 'status', 'lost', 'returned', 'securityTeamsAfter',
+    'updatedAt'];
+  return Object.fromEntries(Object.entries(stored).flatMap<[string, ShuttleBoardingDefenceNotice]>(([shuttleId, entry]) => {
+    const raw = recordValue(entry);
+    const shipId = raw ? parseEntityId('vessel', raw.shipId) : undefined;
+    if (!SHUTTLE_CATALOG_IDS.has(shuttleId) || !raw || !shipId || !VESSEL_CATALOG_IDS.has(shipId) ||
+        Object.keys(raw).some((key) => !allowed.includes(key)) ||
+        typeof raw.attackId !== 'string' || !raw.attackId || raw.attackId.length > 160 ||
+        !Number.isSafeInteger(raw.turn) || (raw.turn as number) < 0 || !count(raw.committed) ||
+        (raw.status !== 'committed' && raw.status !== 'resolved' && raw.status !== 'settled') ||
+        (raw.lost !== undefined && !count(raw.lost)) || (raw.returned !== undefined && !count(raw.returned)) ||
+        (raw.securityTeamsAfter !== undefined && raw.securityTeamsAfter !== null && !count(raw.securityTeamsAfter)) ||
+        typeof raw.updatedAt !== 'string') return [];
+    return [[shuttleId, {
+      attackId: raw.attackId, turn: raw.turn as number, shipId, committed: raw.committed as number,
+      status: raw.status,
+      ...(raw.lost !== undefined ? { lost: raw.lost as number } : {}),
+      ...(raw.returned !== undefined ? { returned: raw.returned as number } : {}),
+      ...(raw.securityTeamsAfter !== undefined ? { securityTeamsAfter: raw.securityTeamsAfter as number | null } : {}),
+      updatedAt: raw.updatedAt,
     }]];
   }));
 }
@@ -3845,6 +3896,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     shuttleControl: shuttleControl(data.shuttleControl),
     shuttleEvacuations: shuttleEvacuations(data.shuttleEvacuations),
     serviceShuttleRecharges: serviceShuttleRecharges(data.serviceShuttleRecharges),
+    ...(Object.keys(shuttleBoardingDefence(data.shuttleBoardingDefence)).length > 0
+      ? { shuttleBoardingDefence: shuttleBoardingDefence(data.shuttleBoardingDefence) } : {}),
     ...(currentBlacksmithRepairs ? { blacksmithRepairs: currentBlacksmithRepairs } : {}),
     ...(currentPhiliaRepairs ? { philiaRepairs: currentPhiliaRepairs } : {}),
     ...(currentMacawRepairs ? { macawRepairs: currentMacawRepairs } : {}),

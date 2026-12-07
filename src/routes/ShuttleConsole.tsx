@@ -123,6 +123,8 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     }
   }
 
+  // #596 (risk review S4b): only this cycle's boarding defence reaches the craft's console.
+  const boardingNotice = session.shuttleBoardingDefence?.[shuttle.id];
   const activeShips = activeFleetShipIds(activeRoles, session.activeVesselIds);
   const ownerShipAvailable = captainRole && activeShips.includes(captainRole.shipId) &&
     (captainRole.shipId !== 'dione' || session.dioneEnabled !== false) &&
@@ -158,5 +160,6 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     : undefined;
   return <ShuttleConsoleTemplate shuttle={shuttle} captainName={captainRole?.name ?? 'Captain'}
     canLeave={isGm} docking={docking} fuelled={session.shuttleFuelled?.[shuttle.id] === true} away={away}
-    returnTo={returnTo} release={release} control={control} permissionedDismantling={permissionedDismantling} />;
+    returnTo={returnTo} release={release} control={control} permissionedDismantling={permissionedDismantling}
+    boardingNotice={boardingNotice?.turn === session.currentTurn ? boardingNotice : undefined} />;
 }

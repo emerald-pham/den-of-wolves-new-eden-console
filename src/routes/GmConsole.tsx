@@ -1,3 +1,4 @@
+import WolfBoardingSettlementForm from '@/components/WolfBoardingSettlementForm';
 import WolfBoardingSpecialChoicePanel from '@/components/WolfBoardingSpecialChoicePanel';
 import CandidatePreparationPanel from '@/components/CandidatePreparationPanel';
 import DiseaseOutbreakFields from '../components/DiseaseOutbreakFields';
@@ -98,6 +99,8 @@ import {
   advanceWolfAttackToLongRange as advanceWolfAttackToLongRangeCommand,
   recheckWolfAttackHold as recheckWolfAttackHoldCommand,
   releaseWolfRangeLock as releaseWolfRangeLockCommand,
+  settleWolfBoarding as settleWolfBoardingCommand,
+  type WolfBoardingSettlementResult,
   startWolfConsoleVisit,
   resolveWolfConsoleSabotage,
   replayTurnStartAnnouncement,
@@ -588,6 +591,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [wolfStageAdvanceMutation, setWolfStageAdvanceMutation] = useState(false);
   const [wolfRecheckMutation, setWolfRecheckMutation] = useState(false);
   const [wolfRecheckMessage, setWolfRecheckMessage] = useState<string | null>(null);
+  const [wolfSettlementMutation, setWolfSettlementMutation] = useState(false);
+  const [wolfSettlementMessage, setWolfSettlementMessage] = useState<string | null>(null);
   const [wolfRangeReleaseMutation, setWolfRangeReleaseMutation] = useState(false);
   const [wolfRangeReleaseMessage, setWolfRangeReleaseMessage] = useState<string | null>(null);
   const [wolfStageAdvanceMessage, setWolfStageAdvanceMessage] = useState<string | null>(null);
@@ -2445,6 +2450,23 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  // #596 (596-A9): settle a boarding held on a record no facilitator control corrects, from the table result.
+  async function settleWolfBoarding(
+    revision: number, reason: string, results: readonly WolfBoardingSettlementResult[],
+  ): Promise<void> {
+    if (wolfSettlementMutation) return;
+    setWolfSettlementMutation(true);
+    setWolfSettlementMessage(null);
+    try {
+      await settleWolfBoardingCommand(revision, reason, results);
+      setWolfSettlementMessage('Boarding settled // the attack resolves from the table result.');
+    } catch {
+      setWolfSettlementMessage('Settlement failed // refresh the live GM state and retry.');
+    } finally {
+      setWolfSettlementMutation(false);
+    }
+  }
+
   // #635: release a range whose locked dice belong to a former Battle Sheet operator.
   async function releaseWolfRange(range: WolfAttackRange, turn: number, revision: number): Promise<void> {
     if (wolfRangeReleaseMutation) return;
@@ -3281,6 +3303,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     </button>
                   </div>
                   {wolfRecheckMessage && <p role="status">{wolfRecheckMessage}</p>}
+                  {wolfAttackState.resolutionBlocker.cause === 'boarding-stored-record' &&
+                    wolfAttackState.resolutionBlocker.settlementTargets && <WolfBoardingSettlementForm
+                    key={wolfAttackState.resolutionBlocker.revision}
+                    targets={wolfAttackState.resolutionBlocker.settlementTargets}
+                    disabled={wolfSettlementMutation || !local || connection !== 'live'}
+                    onSettle={(reason, results) => settleWolfBoarding(wolfAttackState.revision, reason, results)} />}
+                  {wolfSettlementMessage && <p role="status">{wolfSettlementMessage}</p>}
                 </section>
               )}
               {wolfAttackState?.status === 'declared' &&

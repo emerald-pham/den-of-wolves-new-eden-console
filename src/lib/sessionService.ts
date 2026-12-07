@@ -6725,6 +6725,61 @@ export async function recheckWolfAttackHold(expectedRevision: number): Promise<W
   }
 }
 
+/** #596 (596-A9): one boarded ship's result as the facilitator settled it at the table. */
+export interface WolfBoardingSettlementResult {
+  readonly targetShipId: string;
+  readonly survivingBoardingParties: number;
+  /** The ship's own Security Teams after the boarding. */
+  readonly securityTeams: number;
+  /** Each named docked craft's Security Teams after the boarding; a craft left out is unchanged. */
+  readonly craftSecurityTeams: Readonly<Record<string, number>>;
+  readonly militiaLeaderKilled: boolean;
+}
+
+export interface WolfBoardingSettlementReceipt {
+  readonly status: 'committed';
+  readonly type: 'wolf-boarding-settlement';
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly attackId: string;
+  readonly turn: number;
+  readonly revision: number;
+}
+
+/**
+ * #596 (596-A9): settle a boarding held on a record no facilitator control corrects, from the result the
+ * table reached, at the hold's revision. The attack then resolves from that result.
+ */
+export async function settleWolfBoarding(
+  expectedRevision: number, reason: string, targets: readonly WolfBoardingSettlementResult[],
+): Promise<WolfBoardingSettlementReceipt> {
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 1 || cleanReason.length > 300) {
+    throw new ClientGuardError('Give a settlement reason of at most 300 characters.');
+  }
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before settling a boarding.');
+  requireFreshSessionAuthority('Reconnect before settling a boarding.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const requestId = commandId();
+  const payload = { sessionId, instanceId: store.gmInstance.id, requestId, expectedRevision, reason: cleanReason,
+    targets: targets.map((target) => ({ ...target, craftSecurityTeams: { ...target.craftSecurityTeams } })) };
+  const call = commandCallable<typeof payload, unknown>('settleWolfBoarding');
+  try {
+    const data = (await call(payload)).data as Partial<WolfBoardingSettlementReceipt> | null;
+    if (!data || data.status !== 'committed' || data.type !== 'wolf-boarding-settlement' ||
+        data.sessionId !== sessionId || data.requestId !== requestId || data.revision !== expectedRevision + 1 ||
+        typeof data.attackId !== 'string' || !Number.isSafeInteger(data.turn)) {
+      throw new ClientGuardError('The server returned an invalid boarding settlement receipt.');
+    }
+    return data as WolfBoardingSettlementReceipt;
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
 /** Read the active Dione Engineer's server-filtered Maliades launch state. */
 export async function getDioneMaliadesLaunch(): Promise<DioneMaliadesLaunchView> {
   const store = useSessionStore.getState();

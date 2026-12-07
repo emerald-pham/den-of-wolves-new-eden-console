@@ -716,6 +716,33 @@ export interface WolfAttackResolutionBlocker {
   readonly step?: 'targeting' | 'boarding';
   readonly message: string;
   readonly remedy?: string;
+  /** #596 (596-A9): a boarding hold the facilitator may settle at the table. */
+  readonly cause?: 'boarding-stored-record';
+  /** #596 (596-A9): every boarded ship the settlement gives a result for, with the craft docked at it. */
+  readonly settlementTargets?: readonly WolfBoardingSettlementTarget[];
+}
+
+/** #596 (596-A9): one boarded ship of a settleable boarding hold. */
+export interface WolfBoardingSettlementTarget {
+  readonly targetShipId: string;
+  /** The parties that boarded it, the Wolf Commander's two included. */
+  readonly boardingParties: number;
+  readonly craftIds: readonly string[];
+}
+
+/** #596 (risk review S4b): a craft's Security Teams in the current Wolf attack's boarding defence. */
+export interface ShuttleBoardingDefenceNotice {
+  readonly attackId: string;
+  readonly turn: number;
+  /** The boarded ship the craft was docked at. */
+  readonly shipId: string;
+  readonly committed: number;
+  readonly status: 'committed' | 'resolved' | 'settled';
+  readonly lost?: number;
+  readonly returned?: number;
+  /** The craft's Security Teams after the boarding; null when they could not be read. */
+  readonly securityTeamsAfter?: number | null;
+  readonly updatedAt: string;
 }
 
 export interface WolfForceFieldPrivateStatus {
@@ -1876,6 +1903,8 @@ export interface GameSession {
   readonly shuttleControl?: Readonly<Record<string, ShuttleControlEntry>>;
   readonly shuttleEvacuations?: Readonly<Record<string, ShuttleEvacuationLedgerEntry>>;
   readonly serviceShuttleRecharges?: Readonly<Record<string, ServiceShuttleRechargeEntry | RedactedCraftUse>>;
+  /** #596 (risk review S4b): each craft's latest boarding defence, for whoever reads the craft. */
+  readonly shuttleBoardingDefence?: Readonly<Record<string, ShuttleBoardingDefenceNotice>>;
   readonly blacksmithRepairs?: BlacksmithRepairLedger;
   readonly philiaRepairs?: PhiliaRepairLedger;
   readonly macawRepairs?: MacawRepairLedger;
