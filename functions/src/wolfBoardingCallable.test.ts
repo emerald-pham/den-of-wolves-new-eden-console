@@ -3434,6 +3434,71 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(cargo('philia')).toEqual({ securityTeams: 3, food: 1 });
   });
 
+  // #596 round 2 (review S3): the settlement's authority checks each have a row of their own. The first three are the
+  // reviewer's probes P5, P7 and P6, lifted as rows.
+  it('refuses a settlement at a stale or a future revision of the attack, and changes nothing', async () => {
+    const held = await philiaRecordHeldBeforeLock();
+    const before = snapshotDocs();
+
+    for (const expectedRevision of [(held.revision as number) - 1, (held.revision as number) + 1]) {
+      await expect(settle(settlementPayload([aegisResult], { expectedRevision })))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+    }
+
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('refuses a settlement once the held record reads again and the boarding moved on past the hold, and changes nothing', async () => {
+    const held = await philiaRecordHeldBeforeLock();
+    patch(sessionPath, { shuttleCargo: { philia: { securityTeams: 2, food: 1 } } });
+    await recheck(held.revision as number);
+    const moved = fields(attackPath);
+    expect(moved.status).toBe('declared');
+    expect(moved.resolutionBlocker).toMatchObject({ cause: 'boarding-stored-record' });
+    expect((moved.resolutionBlocker as Fields).revision).toBeLessThan(moved.revision as number);
+    const before = snapshotDocs();
+
+    await expect(settle(settlementPayload([aegisResult]))).rejects.toMatchObject({ code: 'failed-precondition' });
+
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('offers and accepts the Wolf Commander\'s 2 extra parties in a Commander-led boarding, and refuses one more', async () => {
+    dockedCraftFixture();
+    await special('commander-1', { kind: 'commander', targetShipId: 'aegis' }, 'settle-commander');
+    const view = await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1'));
+    if (view.type !== 'wolf-boarding-special-choice-view' || view.choice.kind !== 'relocation') throw new Error('Expected relocation');
+    await special('xo-1', { kind: 'relocation', craftId: 'pallas', targetShipId: null,
+      expectedControlRevision: view.choice.controlRevision }, 'settle-no-relocation');
+    await commitWolfBoardingDefenceChoice.run(request(defencePayload({ craftSecurityTeams: { philia: 1 } }), 'xo-1'));
+    unreadableTeams('philia');
+    await lifecycle();
+    expect(fields(attackPath).resolutionBlocker).toMatchObject({ cause: 'boarding-stored-record',
+      settlementTargets: [{ targetShipId: 'aegis', boardingParties: 22 }] });
+    const before = snapshotDocs();
+
+    await expect(settle(settlementPayload([{ ...aegisResult, survivingBoardingParties: 23 }])))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(before);
+    await settle(settlementPayload([{ ...aegisResult, survivingBoardingParties: 22 }]));
+
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ target: 'aegis',
+      boardingParties: 22, survivingBoardingParties: 22, damage: 22, settledByFacilitator: true }] } });
+  });
+
+  it('advances the AEGIS action revision with the settlement, so a resource step sent before it is refused', async () => {
+    await philiaRecordHeldBeforeLock();
+    const revisionBefore = ((fields(sessionPath).vesselActionRevisions as Fields | undefined)?.aegis as number | undefined) ?? 0;
+
+    await settle(settlementPayload([aegisResult]));
+
+    expect(((fields(sessionPath).vesselActionRevisions as Fields).aegis as number)).toBeGreaterThan(revisionBefore);
+    await expect(adjustShipResource.run(request({ sessionId: 's1', instanceId: 'gm-instance', shipId: 'aegis',
+      resourceId: 'securityTeams', delta: 1, requestId: 'settle-stale-resource-step', expectedRevision: revisionBefore },
+    'gm-1') as Parameters<typeof adjustShipResource.run>[0])).resolves.toMatchObject({ status: 'stale' });
+    expect(shipTeams('aegis')).toBe(3);
+  });
+
   // #596 (risk review S4b): the craft's holder is told when the host crew commits its teams to a boarding defence,
   // and how many came back, on the craft's own record, which reaches whoever reads the craft.
   const boardingNotice = (shuttleId: string) =>
