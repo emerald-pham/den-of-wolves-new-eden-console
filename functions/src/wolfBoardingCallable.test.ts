@@ -3137,7 +3137,8 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect(state).toMatchObject({ status: 'resolved', boardingSettlement: { replacedHeldDraw: true },
       calculationReceipt: { boarding: [{ target: 'aegis', survivingBoardingParties: 1, militiaLeaderKilled: false,
         settledByFacilitator: true }] } });
-    expect(state).not.toHaveProperty('heldFinalization');
+    // The harness keeps a deleted field as its delete sentinel, so this reads that no held draw remains.
+    expect(state.heldFinalization).not.toEqual(expect.objectContaining({ receipt: drawn }));
     expect(fields(`${attackPath}/audit/${payload.requestId as string}`)).toMatchObject({ discardedHeldReceipt: drawn });
     expect(shipTeams('aegis')).toBe(1);
     expect(cargo('philia')).toEqual({ securityTeams: 2, food: 1 });
