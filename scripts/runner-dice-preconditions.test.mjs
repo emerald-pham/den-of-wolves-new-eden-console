@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack, hostDestroyedByAttackReceipt,
-  secondJumpBlockedByCombatAlone } from './runner-dice-preconditions.mjs';
+import * as preconditions from './runner-dice-preconditions.mjs';
+
+const { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack, hostDestroyedByAttackReceipt,
+  secondJumpBlockedByCombatAlone } = preconditions;
 
 // #530 review F1: the native runners' miss-or-failure decisions, as pure functions.
 
@@ -142,4 +144,30 @@ test('a locked Short Range 2 costs a fighter and a 3 does not', () => {
     stored: { 'fighter-wing-alpha': { count: 3 }, 'fighter-wing-bravo': { count: 4 } } }), []);
   assert.equal(fighterCountDrift({ launched, ranges,
     stored: { 'fighter-wing-alpha': { count: 4 }, 'fighter-wing-bravo': { count: 4 } } }).length, 1);
+});
+
+// #530 (0.5.99 Capybara default r1): the Icebreaker's cycle 2 riot step destroyed it after five
+// committed maintenance steps, and the runner sent a sixth. A ship is out between steps only when
+// the session records it destroyed and the step the runner just sent drew that destruction.
+const RIOT_REQUEST = '6b1f0c2e-1d0a-4c3e-9a51-2f0d8f4b7c11';
+const ICEBREAKER_RIOT_DRAWS = [
+  { shipId: 'icebreaker', requestId: '0e8f6a7d-3c2b-4a19-8f5e-7d6c5b4a3921', type: 'ship-damage', systemId: 'hydroponics', recycled: false },
+  { shipId: 'icebreaker', requestId: RIOT_REQUEST, type: 'ship-destroyed' },
+];
+
+test('a ship destroyed by the maintenance step just sent is out between steps', () => {
+  assert.equal(preconditions.shipDestroyedByMaintenanceStep?.({ shipDamage: { icebreaker: { destroyed: true, damagedSystemIds: [] } },
+    damageDraws: ICEBREAKER_RIOT_DRAWS, shipId: 'icebreaker', requestId: RIOT_REQUEST }), true);
+});
+
+test('a destroyed ship whose destruction the step just sent did not draw is no dice outcome', () => {
+  const decide = (overrides) => preconditions.shipDestroyedByMaintenanceStep?.({
+    shipDamage: { icebreaker: { destroyed: true, damagedSystemIds: [] } }, damageDraws: ICEBREAKER_RIOT_DRAWS,
+    shipId: 'icebreaker', requestId: RIOT_REQUEST, ...overrides });
+  assert.equal(decide({ requestId: '0e8f6a7d-3c2b-4a19-8f5e-7d6c5b4a3921' }), false, 'That step drew ordinary damage, not the loss.');
+  assert.equal(decide({ damageDraws: [ICEBREAKER_RIOT_DRAWS[0]] }), false, 'No step recorded the destruction.');
+  assert.equal(decide({ damageDraws: [{ ...ICEBREAKER_RIOT_DRAWS[1], shipId: 'dione' }] }), false, 'The draw destroyed another ship.');
+  assert.equal(decide({ shipDamage: { icebreaker: { destroyed: false, damagedSystemIds: [] } } }), false,
+    'The session still records the ship intact.');
+  assert.equal(decide({ shipDamage: undefined }), false, 'An unread ship is not a miss.');
 });
