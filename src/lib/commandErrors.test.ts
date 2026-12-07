@@ -232,6 +232,8 @@ describe('normalizeCommandError gives unforeseen console refusals their own line
   });
 
   // #660 round 2 (review N1): a scout shuttle docked with another part of a split fleet.
+  // 0.6.0 (review R2-N1): every console normalises this reason, so its shared line names no
+  // action; the scout console keeps its own scouting line.
   it('says the shuttle is docked with another part of the fleet, never the mutiny line', () => {
     const normalized = normalizeCommandError({
       code: 'functions/permission-denied',
@@ -240,9 +242,9 @@ describe('normalizeCommandError gives unforeseen console refusals their own line
     });
     expect(normalized).toMatchObject({
       kind: 'unauthorized',
-      message: 'Your shuttle is docked with another part of the fleet. It records scouting requests only while docked in your part of the fleet.',
+      message: 'Your shuttle is docked with another part of the fleet. It can’t act until it docks in your part of the fleet.',
     });
-    expect(normalized.message).not.toMatch(/mutiny/);
+    expect(normalized.message).not.toMatch(/mutiny|scouting/);
   });
 
   it('keeps a reason on another code generic', () => {
