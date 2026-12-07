@@ -7,7 +7,7 @@ import {
 } from '@/lib/scoutRequestAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { commandRefusalReasonLine } from '@/lib/commandErrors';
+import { commandRefusalReasonLine, isFleetPauseRefusal } from '@/lib/commandErrors';
 import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
@@ -228,7 +228,11 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
           currentScoutAuthorityKey(entitlementId) !== attempt.authorityKey) return;
       // #660: a refusal this console cannot foresee says why, and nothing was recorded.
       const refusal = commandRefusalReasonLine(caught);
-      if (isDefinitiveInvalidArgument(caught) || refusal !== undefined) {
+      if (refusal !== undefined && isFleetPauseRefusal(caught)) {
+        // #660 round 2 (review SF2): a server from before 0.6.0 checks the pause before its
+        // replay, so the request may be recorded already. Keep it to retry once the pause lifts.
+        setError(refusal);
+      } else if (isDefinitiveInvalidArgument(caught) || refusal !== undefined) {
         setRetryAttempt((current) => current?.requestId === attempt.requestId &&
           current.authorityKey === attempt.authorityKey ? null : current);
         setError(refusal ?? 'The server rejected this request. Check the printed coordinate, then submit again.');

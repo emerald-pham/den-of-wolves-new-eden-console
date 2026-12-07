@@ -467,6 +467,7 @@ import { initialShuttleDockingsForRoles } from './shuttlecraft';
 import { roleOwnedCraftForRoles } from './craftOwnership';
 import { emptySmallShipState } from './smallShip';
 import { SHIP_DAMAGE_DECKS } from './shipDamage';
+import { PURSUIT_EMERGENCY_AWAITING_LINE } from './testing/pursuitEmergencyPauseCases';
 
 let advanceRequestSequence = 0;
 
@@ -4742,6 +4743,41 @@ it('denies stale, expired, Turn 0, and non-GM emergency timer requests without w
   await expect(setEmergencyTimerPaused.run(clockRequest({
     sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, paused: true,
   }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #660 SF1: the plain emergency timer (no request id, so no receipt) keeps its
+// gameplay gate. The endgame evaluation and a pursuit emergency window each
+// refuse the facilitator's pause with nothing written.
+it('denies a plain emergency timer request during the endgame evaluation or a pursuit emergency window without writing', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:02:00.000Z'));
+  mock.currentTurn = 2;
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+
+  mock.phase = 'debrief';
+  await expect(setEmergencyTimerPaused.run(clockRequest({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, paused: true,
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Gameplay actions are unavailable during endgame evaluation.',
+  });
+
+  mock.phase = 'active';
+  mock.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2,
+    openedAt: '2026-09-06T12:00:00.000Z',
+  };
+  await expect(setEmergencyTimerPaused.run(clockRequest({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, paused: true,
+  }))).rejects.toMatchObject({ code: 'failed-precondition', message: PURSUIT_EMERGENCY_AWAITING_LINE });
+
+  expect(storedTurnPhase().airspace.state).toBe('restricted');
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });

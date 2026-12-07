@@ -681,3 +681,89 @@ describe('requestScout marks the refusals its console cannot foresee with a taxo
     expect(mock.create.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
   });
 });
+
+// #660 round 2 (review N1, under #645): a scout shuttle docked with a ship in the
+// other part of a split fleet records no request for its holder's part. The
+// part refusal comes before any mutiny, phase or attack check on the other
+// part's ship, so the holder learns nothing about that ship's state. An exact
+// retry of a request committed before the split still replays.
+describe('requestScout refuses a shuttle docked with another part of a split fleet before reading that ship (#660 N1)', () => {
+  const SHUTTLE_SCOUT_AWAY =
+    'Your shuttle is docked with another part of the fleet. It records scouting requests only while docked in your part of the fleet.';
+
+  function splitWithStarlightParkedAtShepherd(): void {
+    const session = mock.documents.get('sessions/s1')!;
+    session.fleetPartitionRevision = 1;
+    session.shuttleDockings = [
+      { shuttleId: 'starlight', shipId: 'shepherd', dockedAt: 'now' },
+      { shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'now' },
+      { shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: 'now' },
+    ];
+    mock.documents.get('sessions/s1/players/wing')!.fleetGroupId = 'fleet-1';
+    mock.documents.get('sessions/s1/players/comms')!.fleetGroupId = 'fleet-1';
+    mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
+    mock.documents.get('sessions/s1/players/scientist')!.fleetGroupId = 'fleet-2';
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'quellon'], memberUids: ['wing', 'comms', 'explorer'],
+      memberShipIds: { wing: 'aegis', comms: 'aegis', explorer: 'quellon' } });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['scientist'],
+      memberShipIds: { scientist: 'shepherd' } });
+  }
+
+  const partRefusal = {
+    code: 'permission-denied', message: SHUTTLE_SCOUT_AWAY,
+    details: { commandError: 'unauthorized', reason: 'fleet-part-shuttle-away' },
+  };
+
+  it('refuses while the other part\'s ship is calm, writing nothing', async () => {
+    splitWithStarlightParkedAtShepherd();
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'n1-calm', entitlementId: 'starlight', targetCoordinate: '5143',
+    }))).rejects.toMatchObject(partRefusal);
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses with the part refusal, not the mutiny line, while the other part\'s ship is in mutiny', async () => {
+    splitWithStarlightParkedAtShepherd();
+    mock.documents.get('sessions/s1')!.shipUnrest = { shepherd: 8 };
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'n1-mutiny', entitlementId: 'starlight', targetCoordinate: '5143',
+    }))).rejects.toMatchObject(partRefusal);
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses with the part refusal, not the phase line, while a Wolf attack holds the other part', async () => {
+    splitWithStarlightParkedAtShepherd();
+    declareSplitAttack(['shepherd']);
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'n1-attack', entitlementId: 'starlight', targetCoordinate: '5143',
+    }))).rejects.toMatchObject(partRefusal);
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  });
+
+  it('still records a request from a shuttle docked in the holder\'s own part', async () => {
+    splitWithStarlightParkedAtShepherd();
+    const session = mock.documents.get('sessions/s1')!;
+    session.shuttleDockings = (session.shuttleDockings as { shuttleId: string; shipId: string }[])
+      .map(entry => entry.shuttleId === 'starlight' ? { ...entry, shipId: 'quellon' } : entry);
+    await expect(requestScout.run(request({
+      sessionId: 's1', requestId: 'n1-own-part', entitlementId: 'starlight', targetCoordinate: '5143',
+    }))).resolves.toMatchObject({ status: 'requested', anchorShipId: 'aegis', receivingShipId: 'quellon' });
+  });
+
+  it('replays a request committed before the split exactly, and refuses a new one', async () => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.shuttleDockings = (session.shuttleDockings as { shuttleId: string; shipId: string }[])
+      .map(entry => entry.shuttleId === 'starlight' ? { ...entry, shipId: 'shepherd' } : entry);
+    const data = { sessionId: 's1', requestId: 'n1-before-split', entitlementId: 'starlight', targetCoordinate: '5143' };
+    await expect(requestScout.run(request(data))).resolves.toMatchObject({ status: 'requested', receivingShipId: 'shepherd' });
+    splitWithStarlightParkedAtShepherd();
+    const writes = mock.create.mock.calls.length + mock.set.mock.calls.length;
+    await expect(requestScout.run(request(data))).resolves.toMatchObject({ status: 'replayed', receivingShipId: 'shepherd' });
+    await expect(requestScout.run(request({ ...data, requestId: 'n1-after-split', targetCoordinate: '1413' })))
+      .rejects.toMatchObject(partRefusal);
+    expect(mock.create.mock.calls.length + mock.set.mock.calls.length).toBe(writes);
+  });
+});
