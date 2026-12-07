@@ -9009,6 +9009,23 @@ export const settleWolfBoarding = onCall<{
             securityTeamsAfter: result.securityTeams, militiaLeaderKilled: result.militiaLeaderKilled, craft,
           };
         });
+        // #596 (risk review S4b): a craft whose teams this boarding took, or that the settlement names, is told the
+        // facilitator settled the boarding, with its Security Teams after when they read.
+        for (const result of targets) {
+          const craftIds = new Set([...Object.keys(result.craftSecurityTeams),
+            ...wolfBoardingDockedCraftIds(session, result.targetShipId).filter((shuttleId) =>
+              wolfBoardingCraftNoticeFor(session, shuttleId, inputs.attackId) !== undefined)]);
+          for (const shuttleId of [...craftIds].sort()) {
+            const prior = wolfBoardingCraftNoticeFor(session, shuttleId, inputs.attackId);
+            const hold = isRecord(cargo) && isRecord(cargo[shuttleId]) ? cargo[shuttleId] as Record<string, unknown>
+              : undefined;
+            sessionPatch[`shuttleBoardingDefence.${shuttleId}`] = wolfBoardingCraftNotice({
+              attackId: inputs.attackId, turn: inputs.turn, shipId: result.targetShipId,
+              committed: wolfBoardingSettlementCount(prior?.committed) ?? 0, status: 'settled',
+              securityTeamsAfter: result.craftSecurityTeams[shuttleId] ?? wolfBoardingSettlementCount(hold?.securityTeams),
+              updatedAt: new Date().toISOString() });
+          }
+        }
         const blocker = state.get('resolutionBlocker') as Record<string, unknown>;
         const held = state.get('heldFinalization');
         const discardedHeldReceipt = isRecord(held) && held.attackId === inputs.attackId && isRecord(held.receipt)
@@ -30623,6 +30640,27 @@ type WolfBoardingSettlementTarget = Readonly<{
   craftIds: readonly string[];
 }>;
 
+/**
+ * #596 (risk review S4b): the notice on a craft's own record that the host crew committed its Security Teams to a
+ * boarding defence, and later how many came back. It reaches whoever reads the craft, as its cargo does, so a holder
+ * in another part of a split fleet reads it once the craft is in their part again.
+ */
+function wolfBoardingCraftNotice(notice: Readonly<{
+  attackId: string; turn: number; shipId: string; committed: number;
+  status: 'committed' | 'resolved' | 'settled';
+  lost?: number; returned?: number; securityTeamsAfter?: number | null; updatedAt: string;
+}>): Record<string, unknown> {
+  return { ...notice };
+}
+
+/** #596 (risk review S4b): the boarding notice a craft carries for this attack, or undefined. */
+function wolfBoardingCraftNoticeFor(session: DocumentSnapshot, shuttleId: string, attackId: string):
+Record<string, unknown> | undefined {
+  const notices = session.get('shuttleBoardingDefence');
+  const notice = isRecord(notices) ? notices[shuttleId] : undefined;
+  return isRecord(notice) && notice.attackId === attackId ? notice : undefined;
+}
+
 /** #596 (596-A9): the craft the docking ledger shows docked at a ship, sorted. */
 function wolfBoardingDockedCraftIds(session: DocumentSnapshot, shipId: string): string[] {
   const dockings = session.get('shuttleDockings');
@@ -30898,6 +30936,10 @@ async function reconcileWolfAttackBoardingSteps(
       tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
         [`shipResources.${stage.target}.securityTeams`]: 0,
         ...Object.fromEntries(offeredCraft.map((craft) => [`shuttleCargo.${craft.shuttleId}.securityTeams`, 0])),
+        // #596 (risk review S4b): each defending craft's holder is told on the craft's own record.
+        ...Object.fromEntries(offeredCraft.map((craft) => [`shuttleBoardingDefence.${craft.shuttleId}`,
+          wolfBoardingCraftNotice({ attackId: inputs.attackId, turn: currentTurn, shipId: stage.target,
+            committed: craft.securityTeams, status: 'committed', updatedAt: committedAt })])),
         updatedAt: FieldValue.serverTimestamp() }));
       tx.update(stateRef, {
         revision: nextRevision,
@@ -31158,6 +31200,7 @@ async function reconcileWolfAttackBoardingSteps(
   const currentResources = session.get('shipResources');
   const boardingByTarget = new Map(receipt.boarding.map((entry) => [entry.target, entry]));
   const nextCraftTeams: Record<string, number> = {};
+  const craftNotices: Record<string, Readonly<{ shipId: string; committed: number; lost: number }>> = {};
   const boardingTeamHolders: Record<string, { dice: string[]; losses: Record<string, number> }> = {};
   const holderLines: Array<Readonly<{ target: string; holder: string; lost: number; effect: string }>> = [];
   // #596 review M1 and M2: a boarding whose losses cannot be taken from the current ledgers shows the
@@ -31234,6 +31277,8 @@ async function reconcileWolfAttackBoardingSteps(
       nextResources[target] = (available as number) + split.shipSecurityTeams - losses.ship!;
       for (const [shuttleId, committed] of Object.entries(split.craftSecurityTeams)) {
         nextCraftTeams[shuttleId] = craftLedgers[shuttleId]! + committed - losses[shuttleId]!;
+        // #596 (risk review S4b): the holder reads how many of its committed teams came back.
+        if (committed > 0) craftNotices[shuttleId] = { shipId: target, committed, lost: losses[shuttleId]! };
       }
       // #596 round 2 (review S4a): with craft teams in the defence, the table reads each holder's dice and losses.
       if (Object.keys(split.craftSecurityTeams).length > 0) {
@@ -31574,6 +31619,11 @@ async function reconcileWolfAttackBoardingSteps(
   }
   for (const [shuttleId, securityTeams] of Object.entries(nextCraftTeams)) {
     sessionPatch[`shuttleCargo.${shuttleId}.securityTeams`] = securityTeams;
+  }
+  for (const [shuttleId, notice] of Object.entries(craftNotices)) {
+    sessionPatch[`shuttleBoardingDefence.${shuttleId}`] = wolfBoardingCraftNotice({ attackId, turn: currentTurn,
+      ...notice, status: 'resolved', returned: notice.committed - notice.lost,
+      securityTeamsAfter: nextCraftTeams[shuttleId]!, updatedAt: committedAt });
   }
   if (shuttleTransitions.length > 0) {
     sessionPatch.shuttleDockings = shuttleDockings;
@@ -38254,6 +38304,11 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           ...Object.fromEntries(Object.entries(craftSecurityTeams).map(([shuttleId, teams]) => [
             `shuttleCargo.${shuttleId}.securityTeams`, offeredCraft.find((craft) => craft.shuttleId === shuttleId)!
               .securityTeams - teams])),
+          // #596 (risk review S4b): each committing craft's holder is told on the craft's own record.
+          ...Object.fromEntries(Object.entries(craftSecurityTeams).filter(([, teams]) => teams > 0)
+            .map(([shuttleId, teams]) => [`shuttleBoardingDefence.${shuttleId}`, wolfBoardingCraftNotice({
+              attackId: inputs.attackId, turn: inputs.turn, shipId: targetShipId, committed: teams,
+              status: 'committed', updatedAt: committedAt })])),
           updatedAt: FieldValue.serverTimestamp() }));
         writes.update(stateRef, {
           revision: nextRevision,
