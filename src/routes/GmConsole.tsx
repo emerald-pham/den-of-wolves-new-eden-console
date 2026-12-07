@@ -3312,6 +3312,35 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {wolfSettlementMessage && <p role="status">{wolfSettlementMessage}</p>}
                 </section>
               )}
+              {wolfAttackState?.boardingSettlement && wolfAttackState.boardingSettlement.attackId === wolfAttackState.attackId && (
+                // #596 round 2 (review S2): the stored table settlement, each holder's Security Teams before and after.
+                <section className="gm-event-alert gm-wolf-boarding-settled" aria-label="Boarding settled at the table">
+                  <p>Boarding settled at the table // Cycle {wolfAttackState.boardingSettlement.turn}
+                    {wolfAttackState.boardingSettlement.replacedHeldDraw ? ' // replaced the held dice draw' : ''}</p>
+                  <p>{`Reason // ${wolfAttackState.boardingSettlement.reason}`}</p>
+                  {wolfAttackState.boardingSettlement.targets.map((target) => <div key={target.targetShipId}>
+                    <p>{`${vesselName(target.targetShipId)} // ${target.boardingParties} boarding parties // ${
+                      target.survivingBoardingParties} survived // ${target.damage} damage${
+                      target.militiaLeaderKilled ? ' // the Rosal Militia Leader died on the front line' : ''}`}</p>
+                    <ul>
+                      {target.holders.map((holder) => {
+                        const name = holder.kind === 'ship' ? vesselName(holder.id)
+                          : SHUTTLECRAFT.find((craft) => craft.id === holder.id)?.shortName ?? vesselName(holder.id);
+                        return <li key={holder.id}>{`${name} Security Teams // ${holder.before === null
+                          ? `${holder.after} after // not bounded: its record could not be read`
+                          : `${holder.before} to ${holder.after} // ${holder.before === holder.after ? 'none'
+                            : holder.before - holder.after} lost`}`}</li>;
+                      })}
+                    </ul>
+                  </div>)}
+                  <DecisionAttribution
+                    source="Facilitator table settlement"
+                    actorUid={wolfAttackState.boardingSettlement.actorUid}
+                    actorName={facilitatorName(wolfAttackState.boardingSettlement.actorUid)}
+                    recordedAt={wolfAttackState.boardingSettlement.settledAt}
+                  />
+                </section>
+              )}
               {wolfAttackState?.status === 'declared' &&
                 wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
                 wolfAttackState.decisionSummary.range.reason === 'lock-holder-not-operator' && (

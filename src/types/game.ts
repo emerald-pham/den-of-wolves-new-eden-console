@@ -688,6 +688,8 @@ export interface WolfAttackDeclarationState {
   readonly decisionSummary?: WolfAttackDecisionSummary;
   /** #611: why an automatic attack step is held, while it is the current revision. */
   readonly resolutionBlocker?: WolfAttackResolutionBlocker;
+  /** #596 round 2 (review S2): the facilitator's table settlement of this attack's boarding. */
+  readonly boardingSettlement?: WolfBoardingSettlementRecord;
   /**
    * #596 (range-wait review N3): committed support at the current range whose
    * hits the Battle Sheet operator assigns, because it has no fixed target.
@@ -728,6 +730,46 @@ export interface WolfBoardingSettlementTarget {
   /** The parties that boarded it, the Wolf Commander's two included. */
   readonly boardingParties: number;
   readonly craftIds: readonly string[];
+  /** #596 round 2 (review MF2, MF3): the ship, then each offered craft, with its counts and bounds. */
+  readonly holders: readonly WolfBoardingSettlementHolder[];
+}
+
+/**
+ * #596 round 2 (review MF2, MF3): one holder a settlement sets: its teams aboard now and committed (null where the
+ * record cannot be read), the Security Teams after the server accepts, and every committed team back aboard.
+ */
+export interface WolfBoardingSettlementHolder {
+  readonly kind: 'ship' | 'craft';
+  readonly id: string;
+  readonly teamsNow: number | null;
+  readonly committed: number | null;
+  readonly min: number;
+  readonly max: number;
+  readonly allReturned: number | null;
+  /** False where a record the bounds need cannot be read, so the server accepts up to 99. */
+  readonly bounded: boolean;
+}
+
+/** #596 round 2 (review S2): the facilitator's stored table settlement, for the facilitator's receipt. */
+export interface WolfBoardingSettlementRecord {
+  readonly attackId: string;
+  readonly turn: number;
+  readonly actorUid: string;
+  readonly reason: string;
+  readonly settledAt: string;
+  readonly replacedHeldDraw: boolean;
+  readonly targets: readonly Readonly<{
+    targetShipId: string;
+    boardingParties: number;
+    survivingBoardingParties: number;
+    damage: number;
+    militiaLeaderKilled: boolean;
+    /** Each holder's Security Teams: `before` is every committed team back aboard, null where it cannot be read. */
+    holders: readonly Readonly<{
+      kind: 'ship' | 'craft'; id: string; committed: number | null; before: number | null; after: number;
+      bounded: boolean;
+    }>[];
+  }>[];
 }
 
 /** #596 (risk review S4b): a craft's Security Teams in the current Wolf attack's boarding defence. */

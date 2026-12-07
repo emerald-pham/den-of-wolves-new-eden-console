@@ -2883,9 +2883,21 @@ body {
   border-width: 1px 0 0;
 }
 
-.gm-wolf-boarding-settlement__craft {
+/* Ticket 596 round 2: each holder's counts, its after field, its bounds and its change sit together, marked by a
+   left rule, so the facilitator reads the change beside the number they enter. */
+.gm-wolf-boarding-settlement__holder {
   display: grid;
   gap: 0.35rem;
+  margin-block: 0.45rem;
+  padding-inline-start: 0.45rem;
+  border-inline-start: 1px solid var(--cic-rule);
+}
+
+.gm-wolf-boarding-settlement__holder p { margin: 0; }
+
+.gm-wolf-boarding-settled ul {
+  margin: 0;
+  padding-inline-start: 1.1rem;
 }
 .gm-wolf-preparation__field select { padding: 0.45rem; }
 
