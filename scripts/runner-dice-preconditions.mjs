@@ -34,6 +34,65 @@ export function hostDestroyedByAttackReceipt(shipDamage, receipt, shipId) {
 }
 
 /**
+ * A maintenance step (a hazard at begin, or a riot) can draw a ship's destruction. True only
+ * when the session records the ship destroyed and the step with this request id recorded that
+ * destruction draw; a ship marked destroyed any other way is a failure for the runner to report.
+ */
+export function shipDestroyedByMaintenanceStep({ shipDamage, damageDraws, shipId, requestId }) {
+  return shipDamage?.[shipId]?.destroyed === true && (damageDraws ?? []).some((draw) =>
+    draw?.shipId === shipId && draw.requestId === requestId && draw.type === 'ship-destroyed');
+}
+
+/**
+ * A launch refused exactly as a stale view (`stale-revision`) after the attack moved past the
+ * revision the view showed, as when the server's own lifecycle step commits while the launch is in
+ * flight. A player refreshes and launches again; any other refusal, or a stale refusal the attack
+ * revision does not explain, is a failure.
+ */
+export function launchViewSuperseded({ reply, viewRevision, attackRevision }) {
+  return reply?.status === 400 && reply.error?.details?.commandError === 'stale-revision' &&
+    Number.isSafeInteger(viewRevision) && Number.isSafeInteger(attackRevision) && attackRevision > viewRevision;
+}
+
+/**
+ * The ship a craft docks at when exactly one docking names it, as the aftermath proof reads a
+ * unique dock; otherwise null (in transit, absent, or ambiguous), so no route is ever skipped
+ * on a guess.
+ */
+export function shuttleDockedAt(dockings, shuttleId) {
+  const matches = (dockings ?? []).filter((row) => row?.shuttleId === shuttleId);
+  return matches.length === 1 && typeof matches[0].shipId === 'string' ? matches[0].shipId : null;
+}
+
+/**
+ * True only when the ship's alert, which holds its maintenance until a facilitator acknowledges it,
+ * is the one the attack receipt's own casualty draws raise: a population alert at the receipt's
+ * population, or an unrest alert for a ship the attack emptied. Any other alert is a failure.
+ */
+export function shipAlertRaisedByAttackReceipt({ populationAlerts, unrestAlerts, receipt, shipId }) {
+  const entry = (receipt?.fleetDamage ?? []).find((result) => result?.target === shipId);
+  if (!entry || !(entry.draws ?? []).some((draw) => draw?.casualty === true) ||
+      !(Number.isSafeInteger(entry.populationBefore) && Number.isSafeInteger(entry.population) &&
+        entry.population < entry.populationBefore)) return false;
+  const populationAlert = populationAlerts?.[shipId];
+  const unrestAlert = unrestAlerts?.[shipId];
+  return (populationAlert != null && populationAlert.population === entry.population) ||
+    (unrestAlert != null && entry.populationBefore > 0 && entry.population === 0);
+}
+
+/**
+ * True only when the session records the system damaged and the server's damage draw for one of
+ * the maintenance steps the runner sent (`requestIds`) dealt it and was not absorbed. Damage no
+ * such draw dealt (a facilitator's, an attack's, or none recorded) is a failure, never a miss.
+ */
+export function systemDamagedByMaintenanceDraw({ shipDamage, damageDraws, shipId, systemId, requestIds }) {
+  const sent = new Set(requestIds ?? []);
+  return shipDamage?.[shipId]?.damagedSystemIds?.includes(systemId) === true && (damageDraws ?? []).some((draw) =>
+    draw?.shipId === shipId && draw.type === 'ship-damage' && draw.systemId === systemId && draw.recycled !== true &&
+    typeof draw.requestId === 'string' && sent.has(draw.requestId));
+}
+
+/**
  * Maintenance halves a ship's stores (rounding the loss down) when its Storage is
  * damaged. True only when the stores would cover the printed rations but the
  * halving a Storage damage card dealt leaves too little; a shortfall without
