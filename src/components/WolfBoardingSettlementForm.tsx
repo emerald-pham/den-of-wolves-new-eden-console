@@ -50,7 +50,7 @@ export default function WolfBoardingSettlementForm({ targets, disabled, onSettle
       craftSecurityTeams: Object.fromEntries(craft), militiaLeaderKilled: entry.militia };
   });
   const ready = results.every((result) => result !== null) && reason.trim().length > 0 && reason.trim().length <= 300;
-  return <fieldset className="gm-wolf-preparation__field" aria-label="Settle boarding at the table">
+  return <fieldset className="gm-wolf-preparation__field gm-wolf-boarding-settlement" aria-label="Settle boarding at the table">
     <legend>Settle boarding at the table</legend>
     <p>Resolve this boarding at the battle table, then enter its result. The attack resolves from it; no boarding
       dice are drawn.</p>
@@ -58,7 +58,8 @@ export default function WolfBoardingSettlementForm({ targets, disabled, onSettle
       const ship = vesselName(target.targetShipId);
       const entry = draft(target.targetShipId);
       const id = `wolf-boarding-settlement-${target.targetShipId}`;
-      return <fieldset key={target.targetShipId} className="gm-wolf-preparation__field">
+      return <fieldset key={target.targetShipId}
+        className="gm-wolf-preparation__field gm-wolf-boarding-settlement__ship">
         <legend>{ship} // {target.boardingParties} boarding parties</legend>
         <label htmlFor={`${id}-survivors`}>{ship} surviving boarding parties</label>
         <input id={`${id}-survivors`} type="number" inputMode="numeric" min={0} max={target.boardingParties} step={1}
@@ -68,7 +69,7 @@ export default function WolfBoardingSettlementForm({ targets, disabled, onSettle
         <input id={`${id}-teams`} type="number" inputMode="numeric" min={0} max={99} step={1}
           value={entry.teams} disabled={disabled}
           onChange={(event) => update(target.targetShipId, { teams: event.target.value })} />
-        {target.craftIds.map((craftId) => <div key={craftId}>
+        {target.craftIds.map((craftId) => <div key={craftId} className="gm-wolf-boarding-settlement__craft">
           <label htmlFor={`${id}-${craftId}`}>{craftName(craftId)} Security Teams after the boarding</label>
           <input id={`${id}-${craftId}`} type="number" inputMode="numeric" min={0} max={99} step={1}
             value={entry.craft[craftId] ?? ''} disabled={disabled} aria-describedby={`${id}-craft-note`}

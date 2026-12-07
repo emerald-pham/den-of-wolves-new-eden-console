@@ -2867,6 +2867,26 @@ body {
 }
 
 .gm-wolf-preparation__field input { padding: 0.45rem; }
+
+/* Ticket 596: the table settlement sits inside the Wolf attack hold. Its nested fieldsets keep the hold's column on a
+   narrow phone with large text: one slim frame for the form, and each ship marked by a top rule only. */
+.gm-wolf-boarding-settlement,
+.gm-wolf-boarding-settlement__ship {
+  min-width: 0;
+  margin: 0;
+  padding: 0.55rem 0.35rem;
+  border: 1px solid var(--cic-rule);
+}
+
+.gm-wolf-boarding-settlement__ship {
+  padding-inline: 0;
+  border-width: 1px 0 0;
+}
+
+.gm-wolf-boarding-settlement__craft {
+  display: grid;
+  gap: 0.35rem;
+}
 .gm-wolf-preparation__field select { padding: 0.45rem; }
 
 .gm-wolf-preparation__field input:focus-visible,
