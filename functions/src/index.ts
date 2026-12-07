@@ -8690,6 +8690,28 @@ function heldWolfBoardingDefence(state: DocumentSnapshot): readonly WolfBoarding
   }
 }
 
+/**
+ * #596 (596-A9): the boarding defence of the facilitator's table settlement of the current attack, or undefined
+ * when none is stored or it cannot be read. While it stands, boarding is closed and resolves from it alone.
+ */
+function wolfBoardingSettlementDefence(state: DocumentSnapshot): readonly WolfBoardingDefence[] | undefined {
+  const settlement = state.exists ? state.get('boardingSettlement') : undefined;
+  if (!isRecord(settlement) || settlement.type !== 'wolf-boarding-settlement' ||
+      settlement.attackId !== state.get('attackId') || settlement.turn !== state.get('turn') ||
+      !Array.isArray(settlement.targets) || settlement.targets.length < 1) return undefined;
+  const defence: WolfBoardingDefence[] = [];
+  for (const target of settlement.targets as unknown[]) {
+    if (!isRecord(target) || typeof target.targetShipId !== 'string' ||
+        !Number.isSafeInteger(target.survivingBoardingParties) || (target.survivingBoardingParties as number) < 0 ||
+        typeof target.militiaLeaderKilled !== 'boolean' || typeof target.commanderLed !== 'boolean') return undefined;
+    defence.push({ target: target.targetShipId as WolfFleetTargetId, securityTeams: 0,
+      ...(target.commanderLed ? { commanderLed: true } : {}),
+      settled: { survivingBoardingParties: target.survivingBoardingParties as number,
+        militiaLeaderKilled: target.militiaLeaderKilled } });
+  }
+  return defence;
+}
+
 /** #624: the craft a boarding-record hold names, whose facilitator handoff it admits. */
 function craftNamedByWolfBoardingHold(state: DocumentSnapshot): ReadonlySet<string> {
   const blocker = state.get('resolutionBlocker');
@@ -8782,6 +8804,242 @@ export const recheckWolfAttackHold = onCall<{
   const held = after.exists && after.get('status') === 'declared' && isRecord(blocker) &&
     blocker.revision === after.get('revision');
   return { status: held ? 'held' : 'released', sessionId, revision: after.get('revision') ?? null };
+});
+
+/** #596 (596-A9): one boarded ship's result as the facilitator settled it at the table. */
+type WolfBoardingSettlementRequestTarget = Readonly<{
+  targetShipId: string;
+  survivingBoardingParties: number;
+  /** The ship's own Security Teams after the boarding. */
+  securityTeams: number;
+  /** Each named docked craft's Security Teams after the boarding; a craft not named is unchanged. */
+  craftSecurityTeams: Readonly<Record<string, number>>;
+  militiaLeaderKilled: boolean;
+}>;
+
+type WolfBoardingSettlementReply = Readonly<{
+  status: 'committed';
+  type: 'wolf-boarding-settlement';
+  sessionId: string;
+  requestId: string;
+  attackId: string;
+  turn: number;
+  revision: number;
+}>;
+
+function isWolfBoardingSettlementReply(value: unknown): value is WolfBoardingSettlementReply {
+  return isRecord(value) && value.status === 'committed' && value.type === 'wolf-boarding-settlement' &&
+    typeof value.sessionId === 'string' && typeof value.requestId === 'string' &&
+    typeof value.attackId === 'string' && Number.isSafeInteger(value.turn) && Number.isSafeInteger(value.revision);
+}
+
+const WOLF_BOARDING_SETTLEMENT_SHAPE = 'A boarding settlement gives each boarded ship its surviving boarding ' +
+  'parties and Security Teams, as whole numbers from 0 to 99, and a reason of at most 300 characters.';
+
+/** #596 (596-A9): the settlement's per-ship results, in a stable order, or invalid-argument. */
+function wolfBoardingSettlementRequestTargets(value: unknown): WolfBoardingSettlementRequestTarget[] {
+  const count = (entry: unknown): entry is number => Number.isSafeInteger(entry) &&
+    (entry as number) >= 0 && (entry as number) <= 99;
+  const allowed = new Set(['targetShipId', 'survivingBoardingParties', 'securityTeams', 'craftSecurityTeams',
+    'militiaLeaderKilled']);
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) {
+    throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+  }
+  const targets = value.map((entry: unknown): WolfBoardingSettlementRequestTarget => {
+    if (!isRecord(entry) || Object.keys(entry).some((key) => !allowed.has(key)) ||
+        !isCanonicalRequestId(entry.targetShipId) || !count(entry.survivingBoardingParties) ||
+        !count(entry.securityTeams) ||
+        (entry.militiaLeaderKilled !== undefined && typeof entry.militiaLeaderKilled !== 'boolean') ||
+        (entry.craftSecurityTeams !== undefined && (!isRecord(entry.craftSecurityTeams) ||
+          Object.keys(entry.craftSecurityTeams).length > 8 ||
+          Object.entries(entry.craftSecurityTeams).some(([craftId, teams]) =>
+            !isCanonicalRequestId(craftId) || !count(teams))))) {
+      throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+    }
+    const craft = (entry.craftSecurityTeams ?? {}) as Record<string, number>;
+    return {
+      targetShipId: entry.targetShipId as string,
+      survivingBoardingParties: entry.survivingBoardingParties as number,
+      securityTeams: entry.securityTeams as number,
+      craftSecurityTeams: Object.fromEntries(Object.keys(craft).sort().map((craftId) => [craftId, craft[craftId]!])),
+      militiaLeaderKilled: entry.militiaLeaderKilled === true,
+    };
+  }).sort((left, right) => left.targetShipId.localeCompare(right.targetShipId));
+  if (new Set(targets.map(({ targetShipId }) => targetShipId)).size !== targets.length) {
+    throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+  }
+  return targets;
+}
+
+/** A ledger count that reads as a whole number of teams, else null. */
+function wolfBoardingSettlementCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+}
+
+/**
+ * #596 (596-A9): the facilitator's table settlement of a Wolf boarding held on a stored record no facilitator
+ * control corrects (a craft's cargo count, the committed defence, the locked dice). A verified facilitator, while
+ * that hold stands at the revision they saw, enters the result the table reached for every boarded ship: its
+ * surviving boarding parties, and each holder's Security Teams after the boarding. One transaction sets those
+ * ledgers and stores the settlement; the attack then resolves from it, drawing no boarding dice. A boarding
+ * draw the hold kept is discarded, and the audit keeps it.
+ */
+export const settleWolfBoarding = onCall<{
+  sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown;
+  reason?: unknown; targets?: unknown;
+}>(async (request) => {
+  const uid = commandCallerUid(request.auth);
+  const raw = request.data;
+  const allowed = new Set(['sessionId', 'instanceId', 'requestId', 'expectedRevision', 'reason', 'targets']);
+  if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
+    throw new HttpsError('invalid-argument', 'A boarding settlement accepts only its current request.');
+  }
+  const { sessionId } = requireSessionRequest(raw);
+  if (!isCanonicalRequestId(raw.requestId) || !isCanonicalRequestId(raw.instanceId) ||
+      !Number.isSafeInteger(raw.expectedRevision) || (raw.expectedRevision as number) < 1) {
+    throw new HttpsError('invalid-argument', 'instanceId, requestId, and expectedRevision are required.');
+  }
+  const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+  if (reason.length < 1 || reason.length > 300) {
+    throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+  }
+  const targets = wolfBoardingSettlementRequestTargets(raw.targets);
+  const requestId = raw.requestId as string;
+  const instanceId = raw.instanceId as string;
+  const expectedRevision = raw.expectedRevision as number;
+  const sessionRef = db.doc(`sessions/${sessionId}`);
+  const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+  const auditRef = db.doc(`${stateRef.path}/audit/${requestId}`);
+  const fingerprint: CommandFingerprint = {
+    action: 'settle-wolf-boarding', sessionId, requestId, actorUid: uid, instanceId, expectedRevision,
+    payload: { reason, targets: JSON.stringify(targets) },
+  };
+  const reply = await db.runTransaction(async (tx: Transaction): Promise<WolfBoardingSettlementReply> => {
+    const [session, player, instance, state, players] = await Promise.all([
+      tx.get(sessionRef), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+      tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)), tx.get(stateRef),
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const stale = (): never => {
+      throw commandError('failed-precondition',
+        'The Wolf attack has moved on. Refresh the current facilitator view before settling the boarding.',
+        'stale-revision');
+    };
+    const refuse = (message: string): never => { throw commandError('failed-precondition', message, 'conflict'); };
+    const { reply: committed } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'settleWolfBoarding',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(session),
+        // A declared attack held at boarding, at its current revision, on a stored record no control corrects.
+        wolfAttackException: () => {
+          const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
+          if (!state.exists || state.get('status') !== 'declared' || !isRecord(blocker) ||
+              blocker.revision !== state.get('revision') || blocker.step !== 'boarding' ||
+              blocker.cause !== WOLF_BOARDING_STORED_RECORD_CAUSE) {
+            refuse('No boarding hold is waiting for a table settlement.');
+          }
+        },
+        revision: { current: state.get('revision') as number, stale },
+      },
+      fingerprint,
+      label: 'boarding settlement',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfBoardingSettlementReply,
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<WolfBoardingSettlementReply> => {
+        const inputs = wolfBoardingDefenceInputs(session, state);
+        const commanderChoice = state.get('boardingCommanderChoice');
+        const commanderTarget = isRecord(commanderChoice) && typeof commanderChoice.targetShipId === 'string'
+          ? commanderChoice.targetShipId : null;
+        const boarded = inputs.targetRing.flatMap((target) => inputs.boardingParties[target] > 0
+          ? [{ target, boardingParties: inputs.boardingParties[target] + (target === commanderTarget ? 2 : 0) }]
+          : []);
+        const boardedNames = boarded.map(({ target }) => wolfBoardingShipName(target)).join(', ');
+        if (boarded.length !== targets.length ||
+            boarded.some(({ target }) => !targets.some(({ targetShipId }) => targetShipId === target))) {
+          refuse(`A boarding settlement gives a result for exactly the boarded ships: ${boardedNames}.`);
+        }
+        const militiaChoices = state.get('boardingMilitiaChoices');
+        const resources = session.get('shipResources');
+        const cargo = session.get('shuttleCargo');
+        const sessionPatch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+        const deaths = new Set<string>();
+        const settled = targets.map((result) => {
+          const { boardingParties } = boarded.find(({ target }) => target === result.targetShipId)!;
+          const shipName = wolfBoardingShipName(result.targetShipId);
+          if (result.survivingBoardingParties > boardingParties) {
+            refuse(`The ${shipName} was boarded by ${boardingParties} parties, so no more than that can survive.`);
+          }
+          const docked = wolfBoardingDockedCraftIds(session, result.targetShipId);
+          const craftIds = Object.keys(result.craftSecurityTeams);
+          const elsewhere = craftIds.find((craftId) => !docked.includes(craftId));
+          if (elsewhere) refuse(`The ${craftLabelForRefusal(elsewhere)} is not docked at the ${shipName}.`);
+          if (result.militiaLeaderKilled) {
+            // The front-line death the finalization records reads this exact committed choice.
+            const choice = isRecord(militiaChoices) ? militiaChoices[result.targetShipId] : undefined;
+            const actor = isRecord(choice) ? players.docs.find((entry) => entry.id === choice.actorUid) : undefined;
+            if (!isRecord(choice) || choice.turn !== inputs.turn || !isCanonicalRequestId(choice.requestId) ||
+                !actor || (choice.attackId !== undefined && choice.attackId !== inputs.attackId) ||
+                !Number.isSafeInteger(choice.militiaFrontLineDice) || (choice.militiaFrontLineDice as number) < 1 ||
+                deaths.has(actor.id)) {
+              refuse(`The Rosal Militia Leader did not risk front-line dice at the ${shipName}, so they cannot ` +
+                'die on the front line in this boarding.');
+            }
+            deaths.add(actor!.id);
+          }
+          const inventory = isRecord(resources) && isRecord(resources[result.targetShipId])
+            ? resources[result.targetShipId] as Record<string, unknown> : undefined;
+          sessionPatch[`shipResources.${result.targetShipId}.securityTeams`] = result.securityTeams;
+          const craft = craftIds.map((shuttleId) => {
+            const hold = isRecord(cargo) && isRecord(cargo[shuttleId]) ? cargo[shuttleId] as Record<string, unknown>
+              : undefined;
+            sessionPatch[`shuttleCargo.${shuttleId}.securityTeams`] = result.craftSecurityTeams[shuttleId];
+            return { shuttleId, securityTeamsBefore: wolfBoardingSettlementCount(hold?.securityTeams),
+              securityTeamsAfter: result.craftSecurityTeams[shuttleId]! };
+          });
+          return {
+            targetShipId: result.targetShipId, boardingParties, commanderLed: result.targetShipId === commanderTarget,
+            survivingBoardingParties: result.survivingBoardingParties,
+            boarderCasualties: boardingParties - result.survivingBoardingParties,
+            damage: result.survivingBoardingParties,
+            securityTeamsBefore: wolfBoardingSettlementCount(inventory?.securityTeams),
+            securityTeamsAfter: result.securityTeams, militiaLeaderKilled: result.militiaLeaderKilled, craft,
+          };
+        });
+        const blocker = state.get('resolutionBlocker') as Record<string, unknown>;
+        const held = state.get('heldFinalization');
+        const discardedHeldReceipt = isRecord(held) && held.attackId === inputs.attackId && isRecord(held.receipt)
+          ? held.receipt : undefined;
+        const nextRevision = inputs.revision + 1;
+        const settledAt = new Date().toISOString();
+        const boardingSettlement = {
+          type: 'wolf-boarding-settlement', attackId: inputs.attackId, turn: inputs.turn, requestId, actorUid: uid,
+          reason, holdMessage: typeof blocker.message === 'string' ? blocker.message : null,
+          replacedHeldDraw: discardedHeldReceipt !== undefined, settledAt, revision: nextRevision, targets: settled,
+        };
+        return {
+          kind: 'commit',
+          reply: { status: 'committed', type: 'wolf-boarding-settlement', sessionId, requestId,
+            attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision },
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, sessionPatch) },
+            { kind: 'update', reference: stateRef, fields: { revision: nextRevision, boardingSettlement,
+              heldFinalization: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() } },
+            { kind: 'set', reference: auditRef, fields: { ...boardingSettlement, type: 'wolf-boarding-settled',
+              ...(discardedHeldReceipt ? { discardedHeldReceipt } : {}), createdAt: FieldValue.serverTimestamp() } },
+          ],
+        };
+      },
+    });
+    return committed;
+  });
+  // The settlement is committed; the lifecycle resolves the attack from it. A failure here leaves the settled
+  // attack for the next attack or player change.
+  await recheckHeldWolfAttack(sessionId);
+  return reply;
 });
 
 /** A stored reply's binding: it committed the revision right after the one its command expected. */
@@ -30310,6 +30568,11 @@ function recordWolfAttackHold(
      * facilitator handoff the hold admits.
      */
     boardingRecord?: Readonly<{ craftIds: readonly string[] }>;
+    /**
+     * #596 (596-A9): a boarding hold on a stored record no facilitator control corrects. It offers the facilitator
+     * a table settlement of the boarded ships it names, with the craft docked at each.
+     */
+    settlement?: Readonly<{ targets: readonly WolfBoardingSettlementTarget[] }>;
   }>,
 ): void {
   const revision = state.get('revision');
@@ -30326,7 +30589,10 @@ function recordWolfAttackHold(
     ...hold.keep,
     revision: blockerRevision,
     resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt,
-      ...(hold.boardingRecord ? { cause: 'boarding-record', craftIds: [...hold.boardingRecord.craftIds] } : {}) },
+      ...(hold.boardingRecord ? { cause: 'boarding-record', craftIds: [...hold.boardingRecord.craftIds] } : {}),
+      ...(hold.settlement ? { cause: WOLF_BOARDING_STORED_RECORD_CAUSE,
+        settlementTargets: hold.settlement.targets.map((target) => ({ ...target, craftIds: [...target.craftIds] })) }
+        : {}) },
     updatedAt: FieldValue.serverTimestamp(),
   });
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-attack-held-${hold.step}-${turn}-${blockerRevision}`), {
@@ -30340,11 +30606,29 @@ const WOLF_BOARDING_CHOICES_UNREADABLE =
   'The committed boarding choices cannot be read as one defence, so boarding cannot continue.';
 /**
  * #596 round 3 (review N2): the remedy for a boarding hold on a stored record no facilitator control can correct
- * (a craft's cargo count, the committed defence, the locked dice). No callable settles or cancels a held boarding,
- * so the remedy says the attack stays held rather than promising the app moves on after a table settlement.
+ * (a craft's cargo count, the committed defence, the locked dice). Since 0.6.0 (596-A9) the facilitator settles
+ * such a boarding at the table and enters its result with Settle boarding, so the attack never stays held there.
  */
-const WOLF_BOARDING_RECORD_REMEDY = 'No facilitator control in the app corrects this record, so this attack stays ' +
-  'held at boarding until the record named above is repaired; then use Re-check attack.';
+const WOLF_BOARDING_RECORD_REMEDY = 'No facilitator control in the app corrects this record. If the record is ' +
+  'repaired, use Re-check attack. Otherwise resolve this boarding at the table and enter its result with Settle ' +
+  'boarding; the attack goes on from that result.';
+
+/** #596 (596-A9): the cause a boarding hold carries when the facilitator may settle it at the table. */
+const WOLF_BOARDING_STORED_RECORD_CAUSE = 'boarding-stored-record';
+
+/** #596 (596-A9): one boarded ship a table settlement must give a result for, with the craft docked at it. */
+type WolfBoardingSettlementTarget = Readonly<{
+  targetShipId: string;
+  boardingParties: number;
+  craftIds: readonly string[];
+}>;
+
+/** #596 (596-A9): the craft the docking ledger shows docked at a ship, sorted. */
+function wolfBoardingDockedCraftIds(session: DocumentSnapshot, shipId: string): string[] {
+  const dockings = session.get('shuttleDockings');
+  return Array.isArray(dockings) ? [...new Set(dockings.flatMap((docking) => isRecord(docking) &&
+    docking.shipId === shipId && typeof docking.shuttleId === 'string' ? [docking.shuttleId] : []))].sort() : [];
+}
 
 /** #596 round 3 (review N2): the remedy for a boarding hold on a ship's Security Teams, which the facilitator sets. */
 function wolfBoardingShipTeamsRemedy(shipName: string): string {
@@ -30508,6 +30792,11 @@ async function reconcileWolfAttackBoardingSteps(
   }
   const { inputs, protocol, stage, supportCraft } = boardingSnapshot;
   const { targetRing, receipt: targeting, roster } = inputs;
+  // #596 (596-A9): a hold on a stored record no facilitator control corrects offers a table settlement of every
+  // boarded ship.
+  const settlementFrame = (remedy: string) => remedy === WOLF_BOARDING_RECORD_REMEDY ? { settlement: {
+    targets: protocol.attackedTargets.map(({ target, boardingParties }) => ({ targetShipId: target, boardingParties,
+      craftIds: wolfBoardingDockedCraftIds(session, target) })) } } : {};
   const currentTurn = inputs.turn;
   const currentRevision = inputs.revision;
   // #596 (596-A3, review S1): a choice skipped because its holder's presence lapsed is recorded in
@@ -30669,8 +30958,9 @@ async function reconcileWolfAttackBoardingSteps(
         (upperBound) => randomInt(0, upperBound));
     } catch (error) {
       // #596 review M2: a boarding that cannot lock its dice shows the facilitator why.
+      const remedy = wolfBoardingHoldRemedy(error);
       recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
-        remedy: wolfBoardingHoldRemedy(error) });
+        remedy, ...settlementFrame(remedy) });
       return;
     }
     const nextRevision = currentRevision + 1;
@@ -30686,9 +30976,11 @@ async function reconcileWolfAttackBoardingSteps(
     return;
   }
   if (stage.kind !== 'complete') return;
+  // #596 (596-A9): a boarding the facilitator settled at the table resolves from that result alone.
+  const settledBoarding = wolfBoardingSettlementDefence(state);
   // A held draw keeps the boarding defence it was made with (b2fix5 R2), so a
   // custody remedy (a new support-craft holder) never changes it.
-  const heldBoardingDefence = heldWolfBoardingDefence(state);
+  const heldBoardingDefence = settledBoarding ?? heldWolfBoardingDefence(state);
   let boardingDefence: readonly WolfBoardingDefence[];
   let boardingResolution: ReturnType<typeof resolveWolfBoarding>;
   try {
@@ -30703,8 +30995,9 @@ async function reconcileWolfAttackBoardingSteps(
     });
   } catch (error) {
     // #596 review M2: a boarding that cannot be resolved from its locked dice shows the facilitator why.
+    const remedy = wolfBoardingHoldRemedy(error);
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
-      remedy: wolfBoardingHoldRemedy(error) });
+      remedy, ...settledBoarding ? {} : settlementFrame(remedy) });
     return;
   }
   if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
@@ -30871,12 +31164,13 @@ async function reconcileWolfAttackBoardingSteps(
   // facilitator why, keeping the damage already drawn, instead of returning silently.
   const drawnReceipt = receipt;
   const holdLedgers = (error: unknown, remedy: string) => recordWolfAttackHold(tx, sessionId, state, {
-    step: 'boarding', error, remedy,
+    step: 'boarding', error, remedy, ...settlementFrame(remedy),
     ...(heldFinalization ? {} : {
       keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt: drawnReceipt } },
     }),
   });
-  for (const target of targetRing) {
+  // #596 (596-A9): a table settlement already set every holder's Security Teams.
+  for (const target of settledBoarding ? [] : targetRing) {
     const boardChoice = choices[target];
     if (isRecord(boardChoice)) {
       const inventory = isRecord(currentResources) && isRecord(currentResources[target])
@@ -31098,8 +31392,15 @@ async function reconcileWolfAttackBoardingSteps(
     memberResults.push({
       status: 'committed', range: 'boarding', sourceId: 'wolf-boarding', targetId: boarding.target,
       bearing: null, contactReference: `${boarding.target} boarding parties`,
-      effect: `${boarding.survivingBoardingParties} surviving parties deal damage after defence`,
-      outcome: {
+      // #596 (596-A9): a settled boarding names the table settlement and states no Security Team losses.
+      effect: boarding.settledByFacilitator
+        ? `${boarding.survivingBoardingParties} surviving parties deal damage; the facilitator settled this ` +
+          'boarding at the table'
+        : `${boarding.survivingBoardingParties} surviving parties deal damage after defence`,
+      outcome: boarding.settledByFacilitator ? {
+        damage: boarding.damage, survivingBoardingParties: boarding.survivingBoardingParties,
+        boarderCasualties: boarding.boarderCasualties,
+      } : {
         damage: boarding.damage, survivingBoardingParties: boarding.survivingBoardingParties,
         securityCasualties: boarding.securityCasualties, boarderCasualties: boarding.boarderCasualties,
       }, serverTime: committedAt,
@@ -37491,7 +37792,8 @@ function wolfBoardingProtocolSnapshot(
     } } : {}),
   };
   // A held Wolf draw closes boarding (b2fix5 R2): no stage re-opens while it stands.
-  const held = heldWolfBoardingDefence(state);
+  // #596 (596-A9): so does a table settlement, which replaces every boarding choice still open.
+  const held = heldWolfBoardingDefence(state) ?? wolfBoardingSettlementDefence(state);
   const stage: WolfBoardingProtocolStage = held ? { kind: 'complete' } : nextWolfBoardingStage(protocol);
   // #596 (596-A3, review S1): the choices boarding moves past only because their holder's presence
   // lapsed. Reconcile records them, so a return cannot reopen them after a later step acted.
