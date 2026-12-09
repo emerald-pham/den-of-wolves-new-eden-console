@@ -1224,8 +1224,8 @@ describe('attemptNebulaJump closes an ordinary player attempt with the Coordinat
     expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
   });
 
-  // attemptNebulaJump declares its crew rule after the receipt, so its phase
-  // preconditions answer first, as they already do for a Team Phase attempt.
+  // #660 census 1: the crew rule still runs after the receipt, so a crew member who lost the
+  // ship reads back their attempt, but a new command meets it before the phase and deadline.
   it('refuses another ship\'s crew inside the window and after the deadline without a roll or write', async () => {
     readyToReach();
     clockAt('2026-09-06T12:19:59.999Z');
@@ -1233,7 +1233,7 @@ describe('attemptNebulaJump closes an ordinary player attempt with the Coordinat
     await expect(attempt('dione-1')).rejects.toMatchObject({ code: 'permission-denied' });
     clockAt('2026-09-06T12:25:00.000Z');
     await expect(attempt('dione-1', { requestId: 'dione-late-nebula' })).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      code: 'permission-denied', message: 'An active role aboard this ship is required.',
     });
     expect(mock.randomInt).not.toHaveBeenCalled();
     expect(session().shipJumpStates).toEqual(before.shipJumpStates);
