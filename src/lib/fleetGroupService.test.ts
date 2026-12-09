@@ -173,3 +173,21 @@ it('words a member\'s unavailable notes and share guard without a bare group', a
   await expect(malformed.read()).rejects.toThrow(/^Fleet notes are unavailable\.$/);
   await expect(malformed.share('14', 'all')).rejects.toThrow(/^Choose a known system and one or more ships travelling with you\.$/);
 });
+
+// #666 (tab-return review follow-up): once the server commits a group note, the note is sent. A client guard
+// that fails in the same moment (the view stopped being live, or the member moved) says nothing about the
+// note, so it must not report it as failed: a kept draft invites a second press and a duplicate note.
+it.each([
+  ['the view stops being live', { live: false }],
+  ['the member moves to another part of the fleet', { groupId: 'fleet-2' }],
+])('treats a group note the server committed as sent when %s as its reply lands', async (_moment, change) => {
+  context = { ...context, groupId: 'fleet-1', live: true, role: undefined } as typeof context;
+  let finish!: (value: unknown) => void;
+  const transport = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const actions = createFleetGroupActions(() => context, transport, () => 'request-7');
+  const sending = actions.send('Hold position.');
+  context = { ...context, ...change };
+  finish({ status: 'committed', groupId: 'fleet-1', messageId: 'request-7' });
+  await expect(sending).resolves.toEqual({ status: 'committed', groupId: 'fleet-1', messageId: 'request-7' });
+  context = { ...context, groupId: 'fleet-1', live: true };
+});
