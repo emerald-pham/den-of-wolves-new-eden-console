@@ -341,6 +341,16 @@ remaining gaps in the handback. TDD protects the paths its tests actually
 exercise; a final-state fixture or helper assertion cannot prove a consumer
 transition, emitted build or pixel contract.
 
+A rendered contrast check reads computed colours in the page as strings and
+hands them to `scripts/render-contrast.mjs` (#686). It reads `rgb()`, `rgba()`,
+`color(srgb …)` with or without alpha, and hex tokens, and throws on any other
+syntax. It composites translucent text and background layers over the nearest
+opaque ground and returns the WCAG ratio. A check never parses a colour or
+computes luminance itself: `src/renderContrastGuard.test.ts` fails on an inline
+colour regex or luminance function anywhere in `scripts/`. In 0.6.0 a
+digit-scraping parser read a `color(srgb …)` ground as near-black and passed
+6.34:1 for a real 4.39:1.
+
 ## Browser tooling for UI proof
 
 For browser UI work, first inspect the browser tools and documentation actually
