@@ -4717,6 +4717,45 @@ it('tells the facilitator a support-only range waits for the operator to aim the
       reason: 'automatic-progress-pending', actors: [{ uid: 'xo-1', connected: false }] } },
     decisionSummaryRangeReason: { range: 'short-range', reason: 'support-targets-pending' } });
 });
+// #596 (0.6.1): a support-only range that waits for a support holder, not the Battle Sheet operator, names
+// that holder and their craft beside the summary instead of reading as automatic progress.
+it('names the support holder a support-only range waits for (#596)', async () => {
+  admitRangeSupportChoices();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { ...session.maintenanceCycles as Fields,
+    aegis: { turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' }, charges: [], refuelled: [] } } });
+  // The Miner and the Gorgoneion Captain choose; the Recycler has not chosen for the Boa yet.
+  for (const [sourceId, uid] of [['highwall', 'miner-1'], ['gorgoneion-missile-array', 'gorg-captain-1']] as const) {
+    const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId,
+      range: 'short-range' }, uid));
+    await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId,
+      range: 'short-range', requestId: `wait-${sourceId}`, expectedTurn: 1,
+      expectedRevision: view.revision, use: true }, uid));
+  }
+  put('sessions/s1/players/recycler-1', { ...testState.documents.get('sessions/s1/players/recycler-1')!, connected: false });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummary: { range: { range: 'short-range', status: 'pending', actionCount: 0,
+      reason: 'automatic-progress-pending' } },
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'recycler-1', connected: false, sourceId: 'boa' }] } });
+});
+
+// #596 (0.6.1): a support choice record the server cannot read holds the range; the facilitator is told so
+// beside the summary, instead of the summary reading automatic progress while nothing moves.
+it('tells the facilitator a range is held on a support choice record it cannot read (#596)', async () => {
+  await useSupportWeaponsAtShortRange();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack,
+    rangeSupportChoices: { ...(attack.rangeSupportChoices as Fields), 'short-range': 'not a choice map' } });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-record-unreadable' } });
+});
 it('goes on past a support-only range once the server opened the seat of the operator whose lease lapsed (#596 review N3)', async () => {
   await useSupportWeaponsAtShortRange();
   put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
