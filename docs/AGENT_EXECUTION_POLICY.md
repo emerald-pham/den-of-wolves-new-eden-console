@@ -568,6 +568,38 @@ they read.
 
 Implementers put the list in their evidence file; the owner decides reruns.
 
+### Heavy runs share a local limit
+
+Parallel lanes on one machine time each other out when they all start heavy
+suites at once. A heavy run is a full `npm test`, `test:functions`,
+`test:rules`, a browser gate or render check, or a native runner; focused
+Vitest runs of a few files are not. Start each heavy run through the one
+committed command, in a single call:
+
+```bash
+node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
+```
+
+- **What it does.** It takes a free slot (two by default), waits while the
+  one-minute load is 8 or more, runs the command under `nice -n 19`, and
+  removes its own slot when the command passes, fails or cannot start, or
+  when it is interrupted (SIGINT, SIGTERM or SIGHUP). It exits with the
+  command's own code, or 128 plus the signal number. Don't poll `uptime` or
+  `sleep` by hand.
+- **Where the slots live.** By default in `heavy-slots` inside the
+  repository's common Git folder, which every worktree shares. A release that
+  keeps its slots elsewhere sets `DOW_HEAVY_SLOTS_DIR` (or `--slots-dir`) for
+  every lane, so every lane counts against the same limit. `--slots`,
+  `--max-load` and `--poll-seconds` (or `DOW_HEAVY_SLOTS` and
+  `DOW_HEAVY_MAX_LOAD`) change the defaults.
+- **Long runs.** In an agent tool with a command time limit, run the whole
+  command in the background and wait for it to finish; never split taking
+  and releasing a slot across calls.
+- **Other lanes' slots.** The command never removes one. Only a killed
+  process (SIGKILL) leaves a slot behind; its `owner` file names the label,
+  start time and process. Report a slot held far longer than its run could
+  take to the coordinator rather than removing it.
+
 ## Acceptance-loop recovery
 
 When acceptance or capture fails repeatedly without new discriminating evidence,
