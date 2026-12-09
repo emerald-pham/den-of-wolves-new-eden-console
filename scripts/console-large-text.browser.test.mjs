@@ -14,6 +14,7 @@ import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
 import {withViteCacheServer} from './vite-cache-server.mjs';
 import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
+import {contrastRatio, groundBehind, parseColour} from './render-contrast.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -1221,14 +1222,10 @@ function decodePng(png) {
   return pixels;
 }
 
-const luminance = ([r, g, b]) => [r, g, b]
-  .map((value) => value / 255)
-  .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
-  .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-const contrast = (one, two) => {
-  const [light, dark] = [luminance(one), luminance(two)].sort((a, b) => b - a);
-  return (light + 0.05) / (dark + 0.05);
-};
+// Colours are read and measured by scripts/render-contrast.mjs (#686); a screenshot pixel from
+// decodePng is an opaque [r, g, b].
+const pixelColour = ([r, g, b]) => ({r, g, b, alpha: 1});
+const pixelContrast = (colour, pixel) => contrastRatio(colour, pixelColour(pixel));
 
 test('the Roles screen fleet-card nation lines have readable contrast against their panels (#612)', async () => {
   const failures = [];
@@ -1250,11 +1247,9 @@ test('the Roles screen fleet-card nation lines have readable contrast against th
       }));
     for (const line of lines) {
       checked += 1;
-      // Computed colours are rgb() channels, or color(srgb …) fractions for a color-mix().
-      const scale = line.color.startsWith('color(srgb') ? 255 : 1;
-      const [r, g, b] = line.color.replace(/^color\(srgb/, '').match(/[\d.]+/g).slice(0, 3).map((value) => Number(value) * scale);
+      const ink = parseColour(line.color);
       const strip = await page.screenshot({clip: line.strip, fullPage: true});
-      const lowest = Math.min(...decodePng(strip).map((pixel) => contrast([r, g, b], pixel)));
+      const lowest = Math.min(...decodePng(strip).map((pixel) => pixelContrast(ink, pixel)));
       if (lowest < MIN_TEXT_CONTRAST) {
         failures.push(`"${line.text}" in ${line.color} reaches only ${lowest.toFixed(2)}:1 against its panel`);
       }
@@ -1324,15 +1319,16 @@ test('at 390x844 with 200% text, the Icebreaker ship route has no horizontal ove
 // holds (#612). Blue text is any text or glyph whose colour is blue-dominant;
 // its background is the same box screenshotted with that text hidden, so the
 // panel, its tint and the flag art behind it count.
+const blue = (color) => {
+  const {r, g, b, alpha} = parseColour(color);
+  return alpha > 0.5 && b >= 160 && b - Math.max(r, g) >= 90 ? [r, g, b] : null;
+};
+
 async function measureBlueTextContrast(page, within) {
-  const probes = await page.evaluate((within) => {
-    const blue = (color) => {
-      const scale = color.startsWith('color(srgb') ? 255 : 1;
-      const [r, g, b, alpha = 1] = color.replace(/^color\(srgb/, '').match(/[\d.]+/g).map(Number)
-        .map((value, index) => (index < 3 ? value * scale : value));
-      return alpha > 0.5 && b >= 160 && b - Math.max(r, g) >= 90 ? [r, g, b] : null;
-    };
+  // Every visible text part's computed colour; the blue ones are picked in Node by the shared parser (#686).
+  const parts = await page.evaluate((within) => {
     const found = [];
+    let elements = 0;
     for (const element of document.querySelector(within).querySelectorAll('*')) {
       const style = getComputedStyle(element);
       const box = element.getBoundingClientRect();
@@ -1343,22 +1339,30 @@ async function measureBlueTextContrast(page, within) {
           const pseudoStyle = getComputedStyle(element, pseudo);
           return /^["']./.test(pseudoStyle.content) ? [pseudoStyle.color, pseudo] : null;
         })].filter(Boolean);
+      if (parts.length) element.dataset.colourProbe = String(elements);
       for (const [color, part] of parts) {
-        const rgb = blue(color);
-        if (!rgb) continue;
-        element.dataset.blueProbe = String(found.length);
-        found.push({index: found.length, rgb, part,
+        found.push({element: elements, color, part,
           label: `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}${part === 'text' ? '' : part}` +
             ` "${(part === 'text' ? element.textContent : getComputedStyle(element, part).content).trim().slice(0, 30)}"`});
       }
+      if (parts.length) elements += 1;
     }
+    return found;
+  }, within);
+  const chosen = parts.map((part) => ({...part, rgb: blue(part.color)})).filter(({rgb}) => rgb);
+  const probes = chosen.map(({element, color, rgb, part, label}, index) => ({index, element, ink: parseColour(color), rgb, part, label}));
+  await page.evaluate((probes) => {
+    for (const {index, element} of probes) {
+      // An element's last part wins its probe index, as before the shared parser.
+      document.querySelectorAll(`[data-colour-probe="${element}"]`).forEach((node) => { node.dataset.blueProbe = String(index); });
+    }
+    document.querySelectorAll('[data-colour-probe]').forEach((node) => { delete node.dataset.colourProbe; });
     const hide = document.createElement('style');
     hide.dataset.blueProbeHide = '';
     hide.textContent = '[data-blue-probe], [data-blue-probe]::before, [data-blue-probe]::after, [data-blue-probe] * ' +
       '{ color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }';
     document.head.append(hide);
-    return found;
-  }, within);
+  }, probes);
   const results = [];
   for (const probe of probes) {
     // Scrolled into view, then only the part the viewport and every clipping or
@@ -1382,7 +1386,7 @@ async function measureBlueTextContrast(page, within) {
     }, probe.index);
     if (!box) continue;
     const shot = await page.screenshot({clip: box});
-    const lowest = Math.min(...decodePng(shot).map((pixel) => contrast(probe.rgb, pixel)));
+    const lowest = Math.min(...decodePng(shot).map((pixel) => pixelContrast(probe.ink, pixel)));
     results.push({...probe, lowest});
   }
   await page.evaluate(() => document.querySelector('[data-blue-probe-hide]')?.remove());
@@ -4541,12 +4545,11 @@ async function labelContrasts(page, selector) {
     }), selector);
   const results = [];
   for (const label of labels) {
-    const [r, g, b] = label.color.replace(/^color\(srgb/, '').match(/[\d.]+/g).slice(0, 3)
-      .map((value) => Number(value) * (label.color.startsWith('color(srgb') ? 255 : 1));
+    const ink = parseColour(label.color);
     await page.evaluate((index) => { document.querySelector(`[data-contrast-probe="${index}"]`).style.color = 'transparent'; }, label.index);
     const pixels = decodePng(await page.screenshot({clip: label.clip, fullPage: true}));
     await page.evaluate((index) => { document.querySelector(`[data-contrast-probe="${index}"]`).style.color = ''; }, label.index);
-    results.push({text: label.text, color: label.color, lowest: Math.min(...pixels.map((pixel) => contrast([r, g, b], pixel)))});
+    results.push({text: label.text, color: label.color, lowest: Math.min(...pixels.map((pixel) => pixelContrast(ink, pixel)))});
   }
   return results;
 }
@@ -4790,23 +4793,15 @@ const HELD_PLAYER = (() => {
 const SETTINGS_PLAYER = {name: 'settings-player', route: '/console', state: preparedSession('admiral'),
   ready: '.app-header'};
 
+// The sign-in form's computed colours as the engine reports them; signInFacts reads them with the
+// shared parser (#686).
 const SIGN_IN_FACTS = `(() => {
-  const parse = (value) => {
-    const rgb = value.match(/^rgba?\\(([^)]+)\\)/);
-    if (rgb) { const p = rgb[1].split(/[ ,/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p[3] ?? 1]; }
-    const srgb = value.match(/^color\\(srgb ([^)]+)\\)/);
-    if (srgb) { const p = srgb[1].split(/[ /]+/).filter(Boolean).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p[3] ?? 1]; }
-    return null;
+  const layers = (element) => {
+    const found = [];
+    for (let node = element; node; node = node.parentElement) found.push(getComputedStyle(node).backgroundColor);
+    return found;
   };
-  const ground = (element) => {
-    for (let node = element; node; node = node.parentElement) {
-      const colour = parse(getComputedStyle(node).backgroundColor);
-      if (colour && colour[3] >= 1) return colour;
-    }
-    return [0, 0, 0, 1];
-  };
-  const amber = parse(getComputedStyle(document.documentElement).getPropertyValue('--cic-amber').trim()
-    .replace(/^#(..)(..)(..)$/, (_, r, g, b) => 'rgb(' + [r, g, b].map((x) => parseInt(x, 16)).join(',') + ')'));
+  const amber = getComputedStyle(document.documentElement).getPropertyValue('--cic-amber').trim();
   return (formSelector) => {
     const form = document.querySelector(formSelector);
     const label = form.querySelector('label');
@@ -4814,15 +4809,20 @@ const SIGN_IN_FACTS = `(() => {
     const style = getComputedStyle(input);
     return {
       amber,
-      label: {colour: parse(getComputedStyle(label).color), transform: getComputedStyle(label).textTransform},
+      label: {colour: getComputedStyle(label).color, transform: getComputedStyle(label).textTransform},
       padding: parseFloat(style.paddingLeft),
-      border: parse(style.borderTopColor),
-      panel: ground(input.parentElement),
+      border: style.borderTopColor,
+      panel: layers(input.parentElement),
       radius: style.borderTopLeftRadius,
     };
   };
 })()`;
-const sameColour = (one, two) => one && two && [0, 1, 2].every((index) => Math.abs(one[index] - two[index]) < 2);
+const signInFacts = async (page, formSelector) => {
+  const facts = await page.evaluate(`${SIGN_IN_FACTS}('${formSelector}')`);
+  return {...facts, amber: parseColour(facts.amber), label: {...facts.label, colour: parseColour(facts.label.colour)},
+    border: parseColour(facts.border), panel: groundBehind(facts.panel)};
+};
+const sameColour = (one, two) => one && two && ['r', 'g', 'b'].every((channel) => Math.abs(one[channel] - two[channel]) < 2);
 
 for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName}, the held GM access sign-in matches the Settings sign-in (#666)`, async () => {
@@ -4840,7 +4840,7 @@ for (const engineName of ['chromium', 'webkit']) {
         await refusal.waitFor({state: 'visible', timeout: 10_000});
         await password.focus();
         await page.screenshot({path: `${EVIDENCE}/held-gm-access-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
-        const facts = await page.evaluate(`${SIGN_IN_FACTS}('.turn-interstitial-gm-access form')`);
+        const facts = await signInFacts(page, '.turn-interstitial-gm-access form');
         const focus = await password.evaluate((input) => {
           const style = getComputedStyle(input);
           return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
@@ -4861,10 +4861,10 @@ for (const engineName of ['chromium', 'webkit']) {
         }
         if (facts.padding < 8) problems.push(`${at}: hold field has ${facts.padding}px inner padding`);
         if (facts.radius !== '0px') problems.push(`${at}: hold field corner radius is ${facts.radius}`);
-        const border = contrast(facts.border, facts.panel);
+        const border = contrastRatio(facts.border, facts.panel);
         if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel`);
         if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
-            !sameColour(focus.colour.match(/\d+(\.\d+)?/g)?.map(Number), facts.amber)) {
+            !sameColour(parseColour(focus.colour), facts.amber)) {
           problems.push(`${at}: hold field focus outline is ${JSON.stringify(focus)}`);
         }
         if (prose.length < 2) problems.push(`${at}: the hold shows ${prose.length} prose lines, not the notice and the refusal`);
@@ -4877,16 +4877,16 @@ for (const engineName of ['chromium', 'webkit']) {
         await password.waitFor({state: 'visible'});
         await password.focus();
         await page.screenshot({path: `${EVIDENCE}/settings-gm-access-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
-        const facts = await page.evaluate(`${SIGN_IN_FACTS}('.settings-dialog__gm-access-form')`);
+        const facts = await signInFacts(page, '.settings-dialog__gm-access-form');
         const focus = await password.evaluate((input) => {
           const style = getComputedStyle(input);
           return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
             colour: style.outlineColor};
         });
-        const border = contrast(facts.border, facts.panel);
+        const border = contrastRatio(facts.border, facts.panel);
         if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel`);
         if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
-            !sameColour(focus.colour.match(/\d+(\.\d+)?/g)?.map(Number), facts.amber)) {
+            !sameColour(parseColour(focus.colour), facts.amber)) {
           problems.push(`${at}: Settings field focus outline is ${JSON.stringify(focus)}`);
         }
       }, {rootFontSize, engine});
@@ -5287,14 +5287,7 @@ for (const engineName of ['chromium', 'webkit']) {
             const labels = await page.evaluate(() => [...document.querySelectorAll('.aegis-system__damaged-rule dt')]
               .filter((label) => label.getBoundingClientRect().width > 2).map((label, index) => {
                 label.dataset.damagedProbe = String(index);
-                // Any colour format the engine reports, as the engine paints it.
-                const canvas = document.createElement('canvas');
-                canvas.width = 1;
-                canvas.height = 1;
-                const context = canvas.getContext('2d');
-                context.fillStyle = getComputedStyle(label).color;
-                context.fillRect(0, 0, 1, 1);
-                return {index, color: [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)], raw: getComputedStyle(label).color};
+                return {index, raw: getComputedStyle(label).color};
               }));
             for (const label of labels) {
               const box = await page.evaluate((index) => {
@@ -5304,7 +5297,8 @@ for (const engineName of ['chromium', 'webkit']) {
                 const rect = element.getBoundingClientRect();
                 return {x: rect.left, y: rect.top, width: Math.max(1, rect.width), height: Math.max(1, rect.height)};
               }, label.index);
-              const lowest = Math.min(...decodePng(await page.screenshot({clip: box})).map((pixel) => contrast(label.color, pixel)));
+              const ink = parseColour(label.raw);
+              const lowest = Math.min(...decodePng(await page.screenshot({clip: box})).map((pixel) => pixelContrast(ink, pixel)));
               await page.evaluate((index) => { document.querySelector(`[data-damaged-probe="${index}"]`).style.color = ''; }, label.index);
               checked += 1;
               if (lowest < MIN_TEXT_CONTRAST) {
