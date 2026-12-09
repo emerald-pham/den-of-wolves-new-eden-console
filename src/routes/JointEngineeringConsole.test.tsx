@@ -225,3 +225,30 @@ it('tells the union engineer a ship in another part is unavailable instead of re
   expect(screen.getByText('The Refinery 124 is in another part of the fleet, so its position, fuel and damage are '
     + 'unavailable here.')).toBeVisible();
 });
+
+// #645 (0.6.1, real-shell render): the session the client stores holds no discovery projection for the union engineer;
+// their part is the split fleet's broadcast audience and member session scope.
+it('tells the union engineer a ship in another part is unavailable from the member header alone', async () => {
+  const state = useSessionStore.getState();
+  const session = state.session;
+  const me = state.me;
+  if (!session || !me) throw new Error('Expected the test session.');
+  state.setSession({ ...session, phase: 'active', currentTurn: 4, fleetPartitionRevision: 2,
+    activeVesselIds: ['aegis', 'quellon', 'refinery-124'], broadcastAudience: { vesselIds: ['quellon', 'aegis'] },
+    memberSessionScope: { groupId: 'fleet-1', vesselIds: ['quellon', 'aegis'], craftIds: [] } });
+  state.setMe({ ...me, fleetGroupId: 'fleet-1', assignedRoleId: 'joint-engineering-quellon-refinery',
+    seatId: 'joint-engineering-quellon-refinery', activeConsoleRoleId: 'joint-engineering-quellon-refinery',
+    replacementStatus: null });
+
+  render(
+    <MemoryRouter initialEntries={['/union/roles/joint-engineering-quellon-refinery']}>
+      <Routes><Route path="/union/roles/:roleId" element={<JointEngineeringConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Refinery 124' }));
+
+  const reading = (term: string) => screen.getByText(term, { selector: 'dt' }).nextElementSibling;
+  expect(reading('Galactic coordinates')).toHaveTextContent(/^Unavailable$/);
+  expect(screen.getByText('The Refinery 124 is in another part of the fleet, so its position, fuel and damage are '
+    + 'unavailable here.')).toBeVisible();
+});
