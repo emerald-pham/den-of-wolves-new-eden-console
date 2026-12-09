@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -387,4 +387,64 @@ it('counts every contributing ship\'s people as surviving when the Station activ
 
   expect(mock.documents.get('sessions/s1')).toMatchObject({ phase: 'debrief', survivorOutcome: {
     survivingShipIds: ['aegis', 'dione', 'icebreaker', 'refinery-124', 'shepherd'], lostOrDestroyedShipIds: ['quellon'] } });
+});
+
+// #660 census 2: the Station's part answers first. A crew member whose ship is outside the
+// liberating part of the fleet, or whose part has no liberated Station, hears the same line
+// whatever the phase, the pause, the ship's state, the Wolf attack or whether another part
+// liberated the Station, as the Station view gives them the same unavailable view.
+describe('contributeAncientStationReactor refuses outside the Station\'s part before anything else (#660)', () => {
+  const stationPart = { code: 'permission-denied',
+    message: 'Only the current crew of a ship in the Station\'s fleet group may commit its Reactor.' };
+  const outsider = { ...command, requestId: 'reactor-refinery-1', shipId: 'refinery-124' };
+  const patch = (fields: Fields) => put('sessions/s1', { ...mock.documents.get('sessions/s1')!, ...fields });
+
+  const conditions: Array<[string, () => void]> = [
+    ['active gameplay', () => undefined],
+    ['the debrief', () => patch({ phase: 'debrief' })],
+    ['a pursuit emergency pause', () => patch({ pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-12-01T12:00:00.000Z' } })],
+    ['its ship in mutiny', () => patch({ shipUnrest: { 'refinery-124': 8 } })],
+    ['its ship out of play', () => patch({
+      shipActionClosures: { 'refinery-124': { reason: 'reached-new-eden', via: 'ring', cycle: 2 } } })],
+    ['a declared Wolf attack', () => put('sessions/s1/wolfAttackState/current', {
+      type: 'wolf-attack-state', status: 'declared', currentStep: 'targeting', airspaceLocked: true, turn: 2,
+      revision: 1, attackId: 'wolf-attack-660' })],
+    ['no Station liberated anywhere', () => mock.documents.delete(stationPath)],
+  ];
+
+  it.each(conditions)('refuses a ship outside the liberating part for the Station\'s part during %s, changing nothing', async (_label, arrange) => {
+    crew('refinery-crew', 'refinery-124-engineer', { fleetGroupId: 'fleet-2' });
+    arrange();
+    const before = structuredClone([...mock.documents.entries()]);
+    await expect(contribute().run(request(outsider, 'refinery-crew'))).rejects.toMatchObject(stationPart);
+    expect([...mock.documents.entries()]).toEqual(before);
+  });
+
+  it('refuses the liberating part\'s own crew with the same line before any Station is liberated', async () => {
+    mock.documents.delete(stationPath);
+    patch({ pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-12-01T12:00:00.000Z' } });
+    const before = structuredClone([...mock.documents.entries()]);
+    await expect(contribute().run(request(command))).rejects.toMatchObject(stationPart);
+    expect([...mock.documents.entries()]).toEqual(before);
+  });
+
+  it.each<[string, () => void]>([
+    ['the debrief', () => patch({ phase: 'debrief' })],
+    ['a pursuit emergency pause', () => patch({ pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-12-01T12:00:00.000Z' } })],
+    ['the Dione in mutiny', () => patch({ shipUnrest: { dione: 8 } })],
+    ['a declared Wolf attack', () => put('sessions/s1/wolfAttackState/current', {
+      type: 'wolf-attack-state', status: 'declared', currentStep: 'targeting', airspaceLocked: true, turn: 2,
+      revision: 1, attackId: 'wolf-attack-660' })],
+  ])('replays the crew\'s exact retry of a committed contribution during %s', async (_label, arrange) => {
+    const reply = await contribute().run(request(command));
+    arrange();
+    mock.set.mockClear();
+    mock.update.mockClear();
+    await expect(contribute().run(request(command))).resolves.toEqual({ ...reply, status: 'replayed' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
 });
