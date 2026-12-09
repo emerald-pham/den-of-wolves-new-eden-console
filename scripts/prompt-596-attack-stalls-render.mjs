@@ -310,7 +310,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
       decisionSummaryRangeReason: { range: 'short-range', reason: 'support-record-unreadable' },
     });
     const heldText = await viewOn('gm-support-record-held', HELD, async (page) => (await page.locator(HELD).count()) > 0);
-    check('heldSaysWhy', heldText.includes('Range held // short range') && heldText.includes('A support choice recorded for ' +
+    // The heading is uppercased by CSS, and innerText reports it so.
+    check('heldSaysWhy', heldText.toLowerCase().includes('range held // short range') && heldText.includes('A support choice recorded for ' +
       'this range cannot be read, so the server cannot resolve the range and the attack stays here.') &&
       heldText.includes('No facilitator control in the app corrects this record.'), heldText);
     const rowHeld = await gms.chromium.page.locator(SUMMARY_ROW).innerText().catch(() => '');
