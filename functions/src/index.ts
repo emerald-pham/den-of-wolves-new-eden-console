@@ -29623,7 +29623,12 @@ type WolfFighterRangeBundle = Readonly<{
   actionTargets?: Readonly<Record<string, string>>;
   shortFighterIndexesByWing?: Readonly<Partial<Record<FighterWingId, readonly number[]>>>;
   shifts?: readonly WolfRangeTargetShiftChoice[];
+  /** #596: the holders the range waits for, when `status` is 'waiting'. */
+  waitingFor?: readonly WolfRangeWaitingHolder[];
 }>;
+
+/** #596: a holder whose own range choice a range waits for, and the craft or weapon it is for. */
+type WolfRangeWaitingHolder = Readonly<{ sourceId: string; uid: string }>;
 
 type WolfRangeSupportSourceId = 'highwall' | 'gorgoneion-missile-array' | 'boa';
 type WolfRangeSupportChoiceRecord = Readonly<{
@@ -29648,6 +29653,8 @@ type WolfRangeSupportBundle = Readonly<{
   automaticSourceIds: readonly WolfRangeSupportSourceId[];
   sourceIds: readonly WolfRangeSupportSourceId[];
   unavailableSourceIds: readonly WolfRangeSupportSourceId[];
+  /** #596: the holders the range waits for, when `status` is 'waiting'. */
+  waitingFor?: readonly WolfRangeWaitingHolder[];
 }>;
 
 function wolfRangeSupportSourceId(value: unknown): WolfRangeSupportSourceId | null {
@@ -29824,7 +29831,7 @@ function collectWolfEscortRangeChoices(input: Readonly<{
   session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
   players: readonly DocumentSnapshot[]; fleetGroups: readonly DocumentSnapshot[];
   range: unknown; turn: number; inputs: ReturnType<typeof requireWolfRangeState>;
-}>): WolfEscortRangeBundle {
+}>): WolfEscortRangeBundle & { waitingFor?: readonly WolfRangeWaitingHolder[] } {
   if (input.range !== 'medium-range' && input.range !== 'short-range') return { status: 'not-applicable' };
   const attackId = input.attack.get('attackId');
   if (typeof attackId !== 'string' || !attackId) return { status: 'unsupported' };
@@ -29841,13 +29848,18 @@ function collectWolfEscortRangeChoices(input: Readonly<{
   const engineers = currentWolfRoleOwners(input.players, input.fleetGroups, 'dione-engineer', 'dione', input.attack);
   const control = parseShuttleControl(input.session.get('shuttleControl'));
   if (colonels.length > 1 || engineers.length > 1 || (maliadesActive && !control?.maliades)) return { status: 'unsupported' };
-  return collectWolfEscortRange({ attackId, turn: input.turn, range: input.range,
+  const escorts = collectWolfEscortRange({ attackId, turn: input.turn, range: input.range,
     roster: input.inputs.roster, ring: input.inputs.receipt.ring,
     pdf, maliades, choices: input.attack.get('escortRangeChoices'),
     reservedPdfFighterIndex: fighterAceReservedIndex(input.attack, 'pdf-escort-fighter-wing', input.range),
     owners: { 'pdf-escort-fighter-wing': colonels.length === 1,
       maliades: engineers.length === 1 && control?.maliades?.holderUid === engineers[0]?.id },
   });
+  // #596: name the holder the range waits for (the owners above are each the one current role holder).
+  const waitingOwner = escorts.waitingSourceId === 'maliades' ? engineers[0]
+    : escorts.waitingSourceId === 'pdf-escort-fighter-wing' ? colonels[0] : undefined;
+  return waitingOwner && escorts.waitingSourceId
+    ? { ...escorts, waitingFor: [{ sourceId: escorts.waitingSourceId, uid: waitingOwner.id }] } : escorts;
 }
 
 function collectWolfRangeSupportChoices(input: Readonly<{
@@ -29870,7 +29882,7 @@ function collectWolfRangeSupportChoices(input: Readonly<{
   const automaticSourceIds: WolfRangeSupportSourceId[] = [];
   const unavailableSourceIds: WolfRangeSupportSourceId[] = [];
   const sourceIds: WolfRangeSupportSourceId[] = [];
-  let waiting = false;
+  const waitingFor: WolfRangeWaitingHolder[] = [];
   for (const sourceId of ['highwall', 'gorgoneion-missile-array', 'boa'] as const) {
     let available: WolfRangeSupportAvailability;
     try {
@@ -29912,26 +29924,29 @@ function collectWolfRangeSupportChoices(input: Readonly<{
       }
       continue;
     }
-    if (available.actionAvailable && available.ownerUid) waiting = true;
+    if (available.actionAvailable && available.ownerUid) waitingFor.push({ sourceId, uid: available.ownerUid });
     else {
       unavailableSourceIds.push(sourceId);
       if (available.actionAvailable) automaticSourceIds.push(sourceId);
     }
   }
-  return { status: waiting ? 'waiting' : sourceIds.length > 0 ? 'ready' : 'not-applicable',
-    actions, actionTargets, automaticSourceIds, sourceIds, unavailableSourceIds };
+  return { status: waitingFor.length > 0 ? 'waiting' : sourceIds.length > 0 ? 'ready' : 'not-applicable',
+    actions, actionTargets, automaticSourceIds, sourceIds, unavailableSourceIds,
+    ...(waitingFor.length > 0 ? { waitingFor } : {}) };
 }
 
 type WolfRangeChoiceBundles = Readonly<{
   status: WolfFighterRangeBundle['status'];
   fighters: WolfFighterRangeBundle;
-  escorts: WolfEscortRangeBundle;
+  escorts: WolfEscortRangeBundle & { waitingFor?: readonly WolfRangeWaitingHolder[] };
   support: WolfRangeSupportBundle;
   actions: readonly WolfRangeAction[];
   actionTargets: Readonly<Record<string, string>>;
   shifts: readonly WolfRangeTargetShiftChoice[];
   automaticSourceIds: readonly (WolfFighterRangeSourceId | WolfEscortSourceId | WolfRangeSupportSourceId)[];
   unavailableSourceIds: readonly WolfRangeSupportSourceId[];
+  /** #596: every holder whose own choice the range waits for. */
+  waitingFor: readonly WolfRangeWaitingHolder[];
 }>;
 
 /** Join independent fighter and escort choices before the single range dice lock. */
@@ -29954,6 +29969,7 @@ function collectWolfRangeChoiceBundles(input: Readonly<{
     shifts: [...(fighters.shifts ?? []), ...(escorts.shifts ?? [])],
     automaticSourceIds: [...(fighters.automaticSourceIds ?? []), ...(escorts.automaticSourceIds ?? []), ...support.automaticSourceIds],
     unavailableSourceIds: support.unavailableSourceIds,
+    waitingFor: [...(fighters.waitingFor ?? []), ...(escorts.waitingFor ?? []), ...(support.waitingFor ?? [])],
   };
 }
 
@@ -30126,7 +30142,7 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
     if (choice === undefined) {
       // Disconnected assigned holders remain in owners and keep the choice
       // pending. Only a genuinely absent/ineligible holder is unavailable.
-      if (owners.length > 0) return { status: 'waiting' };
+      if (owners.length > 0) return { status: 'waiting', waitingFor: owners.map((owner) => ({ sourceId: wingId, uid: owner.id })) };
       automaticSourceIds.push(wingId);
     } else {
       if (!isRecord(choice) || choice.type !== 'wolf-fighter-range-action-choice' ||
@@ -30351,17 +30367,35 @@ function applyLockedWolfFighterShortLosses(
  */
 function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined): {
   decisionSummary: Record<string, unknown> | undefined;
-  decisionSummaryRangeReason: Readonly<{ range: string; reason: 'support-targets-pending' }> | null;
+  decisionSummaryRangeReason: Readonly<{ range: string; reason: WolfRangeSummaryNoteReason;
+    holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: string }>[] }> | null;
 } {
   const range = summary && isRecord(summary.range) ? summary.range : undefined;
-  if (!summary || !range || range.reason !== 'support-targets-pending') {
+  // #596 (0.6.1): a support wait or an unreadable support record travels in the note the same way. The note
+  // field is never stored on the summary itself, so the summary keeps only what every GM tab parses.
+  const note = range && isRecord(range.supportNote) ? range.supportNote as Readonly<{
+    reason: 'support-choices-pending' | 'support-record-unreadable';
+    holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: string }>[];
+  }> : undefined;
+  if (!summary || !range || (range.reason !== 'support-targets-pending' && !note)) {
     return { decisionSummary: summary, decisionSummaryRangeReason: null };
   }
+  const storedRange = Object.fromEntries(Object.entries(range).filter(([key]) => key !== 'supportNote'));
+  if (note) {
+    return {
+      decisionSummary: { ...summary, range: storedRange },
+      decisionSummaryRangeReason: { range: String(range.range), reason: note.reason,
+        ...(note.holders ? { holders: note.holders } : {}) },
+    };
+  }
   return {
-    decisionSummary: { ...summary, range: { ...range, reason: 'automatic-progress-pending' } },
+    decisionSummary: { ...summary, range: { ...storedRange, reason: 'automatic-progress-pending' } },
     decisionSummaryRangeReason: { range: String(range.range), reason: 'support-targets-pending' },
   };
 }
+
+/** #596: the range reasons that travel beside the stored summary (see `storedWolfDecisionSummary`). */
+type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-pending' | 'support-record-unreadable';
 
 function wolfAttackDecisionSummary(
   session: DocumentSnapshot,
@@ -30535,7 +30569,11 @@ function wolfAttackDecisionSummary(
       if (Array.isArray(rawDecision.actionIds)) selectedActionCount = rawDecision.actionIds.length;
     }
     let actionCount: number | undefined;
-    try { actionCount = requireWolfRangeState(session, state, currentStep).actions.length; } catch { /* malformed or held state stays pending */ }
+    let rangeInputs: ReturnType<typeof requireWolfRangeState> | undefined;
+    try {
+      rangeInputs = requireWolfRangeState(session, state, currentStep);
+      actionCount = rangeInputs.actions.length;
+    } catch { /* malformed or held state stays pending */ }
     // #635 (635-A2): dice locked by a former operator wait on the facilitator's
     // release only while nobody is entitled to operate the Battle Sheet; a
     // seated operator away from the console (Release role) can still return
@@ -30555,14 +30593,26 @@ function wolfAttackDecisionSummary(
     // #596 (range-wait review N3): with no AEGIS weapon action, the range still waits for the operator at
     // the console to aim the support weapons their holders used (reconcile's needsExecutiveAssignments).
     let supportTargetsPending = false;
-    if (status === 'pending' && actionCount === 0 && pdfWing && rangeOperators.length > 0) {
+    // #596 (0.6.1): what else the range waits for, beside the stored summary. Support choices a holder other
+    // than the operator still has to make (named), or a support record the range cannot read (it holds).
+    let supportNote: Record<string, unknown> | undefined;
+    if (status === 'pending' && rangeInputs && pdfWing) {
+      let bundles: WolfRangeChoiceBundles | undefined;
       try {
-        const inputs = requireWolfRangeState(session, state, currentStep);
-        const bundles = collectWolfRangeChoiceBundles({ session, attack: state, pdfWing, players,
-          fleetGroups: fleetGroupSnapshots, range: currentStep, turn: inputs.turn, inputs });
+        bundles = collectWolfRangeChoiceBundles({ session, attack: state, pdfWing, players,
+          fleetGroups: fleetGroupSnapshots, range: currentStep, turn: rangeInputs.turn, inputs: rangeInputs });
+      } catch { bundles = undefined; }
+      if (!bundles || bundles.status === 'unsupported') {
+        supportNote = { reason: 'support-record-unreadable' };
+      } else if (actionCount === 0 && bundles.status === 'waiting' && bundles.waitingFor.length > 0) {
+        supportNote = { reason: 'support-choices-pending', holders: bundles.waitingFor.map(({ sourceId, uid }) => {
+          const holder = players.find((player) => player.id === uid);
+          return { uid, connected: holder ? isActiveSessionMember(holder) : false, sourceId };
+        }) };
+      } else if (actionCount === 0 && rangeOperators.length > 0) {
         supportTargetsPending = bundles.status === 'ready' &&
-          bundles.actions.some(({ actionId }) => !bundles.actionTargets[actionId]);
-      } catch { /* malformed support state keeps the general reason */ }
+          bundles.actions.some(({ actionId }) => !bundles!.actionTargets[actionId]);
+      }
     }
     range = {
       range: currentStep, status,
@@ -30575,6 +30625,7 @@ function wolfAttackDecisionSummary(
         ? { reason: executiveOfficerRoleConfigured ? noCurrentOperator : noConfiguredOperator } : {}),
       ...(lockHolderGone ? { reason: 'lock-holder-not-operator' } : {}),
       ...(lockHolderAway ? { reason: 'lock-holder-away' } : {}),
+      ...(supportNote ? { supportNote } : {}),
     };
   }
 
