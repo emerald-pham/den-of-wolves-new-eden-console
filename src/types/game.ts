@@ -804,6 +804,10 @@ export interface WolfForceFieldPrivateStatus {
   readonly determinedAt?: string;
 }
 
+/** #596 (0.6.1): a craft or weapon whose holder a Wolf range can wait for. */
+export type WolfRangeWaitingSourceId = 'highwall' | 'gorgoneion-missile-array' | 'boa' | 'fighter-wing-alpha' |
+  'fighter-wing-bravo' | 'pdf-escort-fighter-wing' | 'maliades';
+
 export interface WolfAttackDecisionSummary {
   /**
    * #628: who operates the AEGIS Battle Sheet: the seated Executive Officer,
@@ -850,7 +854,13 @@ export interface WolfAttackDecisionSummary {
       /** #635 (R3-S1): a seated operator who is away or offline still holds the locked dice. */
       'lock-holder-away' |
       /** #596: a range with no AEGIS dice waits for the operator to aim the support weapons. */
-      'support-targets-pending';
+      'support-targets-pending' |
+      /** #596 (0.6.1): a range with no AEGIS dice waits for support holders to make their own choices. */
+      'support-choices-pending' |
+      /** #596 (0.6.1): a support choice record the server cannot read holds the range. */
+      'support-record-unreadable';
+    /** #596 (0.6.1): with 'support-choices-pending', each holder the range waits for and their craft or weapon. */
+    supportHolders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: WolfRangeWaitingSourceId }>[];
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
