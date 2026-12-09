@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composite, contrastRatio, groundBehind, parseColour, textContrast } from '../scripts/render-contrast.mjs';
+import { composite, contrastRatio, groundBehind, parseColour, textContrast, withLowestContrast } from '../scripts/render-contrast.mjs';
 
 // #686: the one colour parser every render and typography contrast check uses. Expected ratios
 // are worked by hand from the WCAG 2 relative luminance formula, not by this module.
@@ -61,5 +61,20 @@ describe('contrast against the ground behind text (#686)', () => {
   it('refuses a ground with no opaque layer, and a translucent ground', () => {
     expect(() => groundBehind(['rgba(0, 0, 0, 0)', 'rgba(255, 255, 255, 0.5)'])).toThrow(/opaque/);
     expect(() => contrastRatio('rgb(0, 0, 0)', 'rgba(255, 255, 255, 0.5)')).toThrow(/opaque/);
+  });
+});
+
+describe('a render check\'s page measurement (#686)', () => {
+  it('reduces its contrast samples to the lowest ratio, to two decimals, and the sample that gave it', () => {
+    expect(withLowestContrast({ problems: [], contrastSamples: [
+      { color: 'rgb(255, 255, 255)', grounds: ['rgb(0, 0, 0)'] },
+      { color: '#777777', grounds: ['rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)'] },
+    ] })).toEqual({ problems: [], minContrast: 4.48,
+      minContrastSample: { color: '#777777', ground: { r: 255, g: 255, b: 255, alpha: 1 } } });
+  });
+
+  it('reads no text as no contrast failure, and passes a missing view through', () => {
+    expect(withLowestContrast({ problems: [], contrastSamples: [] })).toEqual({ problems: [], minContrast: Infinity });
+    expect(withLowestContrast({ missing: true })).toEqual({ missing: true });
   });
 });
