@@ -6546,8 +6546,8 @@ describe('GM claim interrupted by a reload', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('restores the GM claim the server committed when the page reloads before its reply is applied', async () => {
-    const claim = Object.assign(vi.fn((_payload: { instanceId: string }) => new Promise<never>(() => undefined)),
-      { stream: vi.fn() });
+    const claim = Object.assign(vi.fn<(payload: { instanceId: string }) => Promise<never>>(
+      () => new Promise<never>(() => undefined)), { stream: vi.fn() });
     vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'claimGmInstance'
       ? claim as never : callableRejecting(new Error(`Unexpected callable ${name}`)));
     void claimGmInstance('Bridge laptop');
@@ -6580,8 +6580,8 @@ describe('GM claim interrupted by a reload', () => {
   // Guard, not red: the reconnect adopts only the instance under this browser's own id. Another device's
   // claim for the same member is never taken over, and an id the server does not list is forgotten.
   it('adopts no other GM instance and forgets the id when the server lists none under it', async () => {
-    const claim = Object.assign(vi.fn((_payload: { instanceId: string }) => new Promise<never>(() => undefined)),
-      { stream: vi.fn() });
+    const claim = Object.assign(vi.fn<(payload: { instanceId: string }) => Promise<never>>(
+      () => new Promise<never>(() => undefined)), { stream: vi.fn() });
     vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'claimGmInstance'
       ? claim as never : callableRejecting(new Error(`Unexpected callable ${name}`)));
     void claimGmInstance('Bridge laptop');
