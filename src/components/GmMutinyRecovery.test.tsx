@@ -61,3 +61,16 @@ it('records explicit Voyage 33-0 crew replacement without selecting or granting 
   await userEvent.click(screen.getByRole('button', { name: 'Confirm crew captain replacement' }));
   expect(resolve).toHaveBeenCalledWith('voyage-33-0', null, 2, 3, 'crew-attestation');
 });
+
+// #645 (0.6.1): the facilitator reads the current captain and each officer by name and printed role, never a role id.
+it('names the current captain and each officer by name and printed role', () => {
+  render(<GmMutinyRecovery shipId="gorgoneion" shipName="Gorgoneion" unrest={8}
+    mode="replacement-transfer"
+    currentCaptain={{ uid: 'old', displayName: 'Old Captain', roleId: 'gorgoneion-captain' }}
+    mutiny={{ status: 'active', revision: 2, triggerUnrest: 8, triggeredAt: 'now' }}
+    candidates={replacementCandidates} expectedRevision={2} writable />);
+
+  expect(screen.getByText('Current captain // Old Captain // Gorgoneion Captain')).toBeVisible();
+  expect(screen.getByRole('option', { name: 'Engineer // Dione Engineer' })).toBeInTheDocument();
+  expect(screen.queryByText(/gorgoneion-captain|dione-engineer/)).not.toBeInTheDocument();
+});
