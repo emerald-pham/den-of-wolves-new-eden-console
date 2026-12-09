@@ -197,3 +197,31 @@ it('gives the alternate Union engineer only Shepherd, Icebreaker, and Ally', asy
   expect(screen.getByRole('heading', { name: 'Mining Drone Control' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /quellon|refinery 124/i })).not.toBeInTheDocument();
 });
+
+// #645 (0.6.1): the union engineer stands aboard no ship of their own, so the server names no berth. While the fleet
+// is split, one of their two ships can be in another part; its console read 0000 and its printed fuel.
+it('tells the union engineer a ship in another part is unavailable instead of reading 0000', async () => {
+  const state = useSessionStore.getState();
+  const session = state.session;
+  const me = state.me;
+  if (!session || !me) throw new Error('Expected the test session.');
+  state.setSession({ ...session, phase: 'active', currentTurn: 4, fleetPartitionRevision: 2,
+    playerDiscovery: { groupId: 'fleet-1', fleetGroupVesselIds: ['quellon', 'aegis'], knownCoordinates: ['0000'],
+      knownSystems: {}, pursuitDistance: 0, pursuitValue: 3, navigationLogs: [], revision: 4 } });
+  state.setMe({ ...me, fleetGroupId: 'fleet-1', assignedRoleId: 'joint-engineering-quellon-refinery',
+    seatId: 'joint-engineering-quellon-refinery', activeConsoleRoleId: 'joint-engineering-quellon-refinery',
+    replacementStatus: null });
+
+  render(
+    <MemoryRouter initialEntries={['/union/roles/joint-engineering-quellon-refinery']}>
+      <Routes><Route path="/union/roles/:roleId" element={<JointEngineeringConsole />} /></Routes>
+    </MemoryRouter>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Refinery 124' }));
+
+  const reading = (term: string) => screen.getByText(term, { selector: 'dt' }).nextElementSibling;
+  expect(reading('Galactic coordinates')).toHaveTextContent(/^Unavailable$/);
+  expect(reading('Fuel in stores')).toHaveTextContent(/^Unavailable$/);
+  expect(screen.getByText('The Refinery 124 is in another part of the fleet, so its position, fuel and damage are '
+    + 'unavailable here.')).toBeVisible();
+});
