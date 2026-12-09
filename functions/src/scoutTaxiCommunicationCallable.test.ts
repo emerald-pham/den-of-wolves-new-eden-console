@@ -856,3 +856,32 @@ it.each(closedGame)('replays an exact retry of a committed share during %s, and 
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
+
+// #660 census 4: an exact retry of a committed courier reads back its stored reply after the
+// scouting window, the pause, a Wolf attack or an endpoint's state moved on; only its own saved
+// visit is checked. A new courier is still refused, and another member or a member who left the
+// original part still reads nothing back.
+it.each<[string, () => void]>([
+  ['the airspace closed', () => { (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace = { state: 'restricted' }; }],
+  ['the Coordination deadline passed', () => {
+    (mock.documents.get('sessions/s1')!.turnPhase as Fields).openAirspaceEndsAt = '2026-01-01T00:10:00Z';
+  }],
+  ['a pursuit emergency pause', () => { mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: '2026-01-01T00:00:00Z' }; }],
+  ['the game in debrief', () => { mock.documents.get('sessions/s1')!.phase = 'debrief'; }],
+  ['a declared Wolf attack', () => put('sessions/s1/wolfAttackState/current', { type: 'wolf-attack-state',
+    status: 'declared', attackId: 'attack-660', turn: 3, airspaceLocked: true })],
+  ['its target ship destroyed', () => {
+    mock.documents.get('sessions/s1')!.shipDamage = { aegis: { destroyed: true, damagedSystemIds: [] } };
+  }],
+])('replays the exact courier after %s, and refuses a new one, with no write (#660)', async (_label, arrange) => {
+  const committed = await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
+  arrange();
+  expect(await calls.sendScoutTaxiCourier.run(request())).toEqual({ ...(committed as Fields), status: 'replayed' });
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId: 'taxi-660-new' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(calls.sendScoutTaxiCourier.run(request(data, 'wing'))).rejects.toThrow();
+  mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toThrow();
+  expect(mock.writes).not.toHaveBeenCalled();
+});
