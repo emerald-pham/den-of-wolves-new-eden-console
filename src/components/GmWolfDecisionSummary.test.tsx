@@ -179,6 +179,29 @@ it('names the absent seated operator who still holds a range\'s locked dice', ()
 
 // #596: a range with no AEGIS dice waits only for the operator to aim the support weapons;
 // the GM reads that wait as its own reason rather than as automatic progress.
+// #596 (0.6.1): a support-only range waiting on support holders names them and their craft, and a range held
+// on a support record it cannot read says so, instead of reading as automatic progress.
+it('names the support holders a support-only range waits for, and a range held on a support record', () => {
+  const { rerender } = render(<GmWolfDecisionSummary summary={{ ...pending,
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }],
+      actionCount: 0, reason: 'support-choices-pending', supportHolders: [
+        { uid: 'private-eo-uid', connected: false, sourceId: 'boa' },
+        { uid: 'unknown-uid', connected: true, sourceId: 'pdf-escort-fighter-wing' }] },
+  }} currentStep="short-range" players={players} available />);
+  const row = screen.getByRole('group', { name: 'Short Range decisions' });
+  expect(row).toHaveTextContent('Waiting for support choices from their holders');
+  expect(row).toHaveTextContent('Mira // Boa // Reconnect pending');
+  expect(row).toHaveTextContent('Assigned player // P.D.F. Escort Fighter Wing // Connected at last server update');
+  expect(row).not.toHaveTextContent('The server is committing legal progress');
+
+  rerender(<GmWolfDecisionSummary summary={{ ...pending,
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }],
+      actionCount: 0, reason: 'support-record-unreadable' },
+  }} currentStep="short-range" players={players} available />);
+  expect(screen.getByRole('group', { name: 'Short Range decisions' }))
+    .toHaveTextContent('A support choice record for this range cannot be read // the range is held');
+});
+
 it('names a support-only range that waits for the operator to aim the support weapons', () => {
   render(<GmWolfDecisionSummary summary={{ ...pending,
     range: { range: 'short-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }],

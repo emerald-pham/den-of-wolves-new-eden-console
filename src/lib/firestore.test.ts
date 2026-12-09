@@ -7594,6 +7594,55 @@ it('keeps every other stored range reason whatever note travels beside the summa
   expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
 });
 
+// #596 (0.6.1): the note also names the support holders a support-only range waits for, and says when a
+// support record holds a pending range. A malformed note, or one for another range, changes nothing.
+it('reads the support holders a range waits for and a support record that holds it, from the note (#596)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-support', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const support = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: true }], actionCount: 0,
+      reason: 'automatic-progress-pending' } };
+  const weapons = { ...support, range: { range: 'short-range', status: 'pending',
+    actors: [{ uid: 'xo-1', connected: true }], actionCount: 1 } };
+  const deliver = (summary: unknown, note: unknown) => callbacks[0]?.({ metadata: { fromCache: false },
+    exists: () => true, data: () => ({ ...state, decisionSummary: summary, decisionSummaryRangeReason: note }) });
+  const holders = [{ uid: 'recycler-1', connected: false, sourceId: 'boa' },
+    { uid: 'wing-1', connected: true, sourceId: 'fighter-wing-alpha' }];
+
+  deliver(support, { range: 'short-range', reason: 'support-choices-pending', holders });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: { ...support,
+    range: { ...support.range, reason: 'support-choices-pending', supportHolders: holders } } }));
+  deliver(weapons, { range: 'short-range', reason: 'support-record-unreadable' });
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: { ...weapons,
+    range: { ...weapons.range, reason: 'support-record-unreadable' } } }));
+  for (const note of [
+    { range: 'short-range', reason: 'support-choices-pending', holders: [] },
+    { range: 'short-range', reason: 'support-choices-pending', holders: [{ uid: 'recycler-1', connected: false, sourceId: 'ram' }] },
+    { range: 'short-range', reason: 'support-choices-pending' },
+    { range: 'medium-range', reason: 'support-record-unreadable' },
+  ]) {
+    deliver(support, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: support }));
+  }
+});
+
 // While the fleet is split, the member projection names the reader's part (ticket 644).
 it('hydrates the ships a split fleet part reaches, and nothing for a whole fleet or malformed value', () => {
   expect(sessionFrom('split', { ...sessionData(12), broadcastAudience: { vesselIds: ['aegis', 'dione'] } })
