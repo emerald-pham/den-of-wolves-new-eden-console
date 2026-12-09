@@ -17,7 +17,7 @@ export function EndeavourEcmDeviceView({
   onActivate?: () => void;
   recentSuccess?: Readonly<{ pursuitBefore: number; pursuitAfter: number }>;
 }>) {
-  const groupLabel = 'Shepherd group';
+  const groupLabel = 'Shepherd';
 
   return (
     <section className="console-workspace__section cic-frame endeavour-ecm-device"
