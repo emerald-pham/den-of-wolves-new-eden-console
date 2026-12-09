@@ -507,8 +507,10 @@ export const ACTION_ADMISSION = {
       'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.' +
       ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     actorAfterReceipt: 'An active configured role aboard the named ship (pending or historical replacement ' +
-      'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
-      'who later lost the ship still reads back their own committed attempt.',
+      'refused), or for a facilitator the scoped GM ship console write grant for that ship, with the ship in the ' +
+      'player\'s current part of a split fleet; a crew member who later lost the ship still reads back their own ' +
+      'committed attempt. A new command meets this rule first, before its phase, deadline, pause, ship state ' +
+      'and Wolf attack hold (#660).',
   },
   beginSessionDebrief: {
     actor: [['active-player', 'verified-facilitator']],

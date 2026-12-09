@@ -24432,15 +24432,25 @@ export const attemptNebulaJump = onCall<{
       tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
     ]);
     const currentRevision = vesselActionRevision(session, shipId);
+    // #660 census 1: the crew and part admission is settled here, with its reads, and its refusal
+    // is kept rather than thrown. A new command meets it first, before the phase, deadline, pause,
+    // ship state or Wolf hold, so a caller outside the crew or the part learns none of them. An
+    // exact retry replays before it, so a crew member who later lost the ship still reads back
+    // their own committed attempt.
+    const crewRefusal = await requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
+      instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden', 'lost-in-nebula'],
+    }).then(() => undefined, (refusal: unknown) => ({ refusal }));
+    const requireCrewAdmitted = (): void => {
+      if (crewRefusal) throw crewRefusal.refusal;
+    };
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'attemptNebulaJump',
         actor: facilitatorAdmissionActor(uid, actor),
-        authorizeAfterReceipt: () => requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
-          instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden', 'lost-in-nebula'],
-        }),
+        authorizeAfterReceipt: requireCrewAdmitted,
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
+          requireCrewAdmitted();
           const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
           requireActionPhase(session, 'jump', actorScope);
           // #679: the stored airspace stays lifted past the deadline until the cycle advances.
