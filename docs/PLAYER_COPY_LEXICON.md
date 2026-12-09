@@ -26,9 +26,16 @@ such as `currentTurn` remain compatible; this is a product-copy convention.
 Name the person running the game the **facilitator** in every line a player can
 read: notices, blockers, next-actor lines, the fleet ticker, the debrief, and
 server refusals that reach a player. A control only the facilitator can reach
-may keep `GM`. The copy guard cannot enforce this rule: it scans by file, and
-whether a line is player-read depends on the role that renders it at run time,
-often in the same file as a facilitator-only control. Review it by hand.
+may keep `GM`. Whether a line is player-read depends on who can see the screen
+at run time, often in the same file as a facilitator-only control, so the copy
+guard fails on every `GM` it finds unless the string, or its whole file, is
+reviewed as facilitator-only under `facilitatorWording` in
+`config/player-copy-contract.json`, with the reason. A new `GM` therefore fails
+until someone decides who reads it: reword it for a player, or review it in
+with the guard that keeps players out. A quoted mention ("GM") is not a use, and
+release notes frozen under their own version stay as published; the entry being
+written for the current release is checked. The guard reads `src/` only, so
+server refusals in `functions/src/` that reach a player are still reviewed by hand.
 
 ATC, Press, Aegis, DRADIS, CIC, fleet, ship, station, role, phase, session,
 cycle, and console are established terms. Player-visible errors state what the

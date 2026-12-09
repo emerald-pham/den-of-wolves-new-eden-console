@@ -263,8 +263,11 @@ function clearPrivateStationState(): void {
   useSessionStore.getState().setPrivateLoyalty(null);
 }
 
-function requireStationReselection(checkpoint: SessionAuthorityCheckpoint | undefined): boolean {
-  if (!authorityCheckpointIsCurrent(checkpoint)) return false;
+function requireStationReselection(
+  checkpoint: SessionAuthorityCheckpoint | undefined,
+  isCurrent: (checkpoint: SessionAuthorityCheckpoint | undefined) => boolean = authorityCheckpointIsCurrent,
+): boolean {
+  if (!isCurrent(checkpoint)) return false;
   const store = useSessionStore.getState();
   if (!store.session || !store.me) return false;
   store.setMe({ ...store.me, activeConsoleRoleId: null });
@@ -634,6 +637,25 @@ function canApplyGmClaimAfterServerHydration(
     typeof instance.deviceLabel === 'string' && instance.deviceLabel.trim().length > 0 &&
     typeof instance.claimedAt === 'string' && Number.isFinite(Date.parse(instance.claimedAt)) &&
     new Date(instance.claimedAt).toISOString() === instance.claimedAt;
+}
+
+/**
+ * #530 (PC10.3 T2.1): a periodic heartbeat sent from a recovering view (a resume outstanding, or a
+ * session shown without a live server snapshot; App passes both as `resumeOutstanding`) can be the
+ * server's first answer that this member's station is gone, and it can land before the view is live
+ * and server fresh again. The answer is server authority about this member, so it applies to the
+ * unverified view, but only while nothing newer was accepted since it was sent: the same session,
+ * member, authority cursor and version, with the browser online.
+ */
+function heartbeatAnswerIsCurrent(checkpoint: SessionAuthorityCheckpoint | undefined): boolean {
+  const store = useSessionStore.getState();
+  return checkpoint !== undefined &&
+    store.session?.id === checkpoint.sessionId &&
+    store.me?.sessionId === checkpoint.sessionId &&
+    store.me?.uid === checkpoint.uid &&
+    sessionSnapshotAuthorityFor(checkpoint.sessionId, checkpoint.uid) === checkpoint.authority &&
+    sessionSnapshotAuthorityVersion(checkpoint.authority) === checkpoint.version &&
+    window.navigator.onLine;
 }
 
 /** Partial callable replies must not patch over a newer accepted snapshot. */
@@ -3436,7 +3458,8 @@ export async function refreshPresence(
   reportServerReachability(true);
   const stationSelectionRequired = reply.data.stationSelectionRequired === true;
   if (stationSelectionRequired && useSessionStore.getState().session?.id === session.id) {
-    requireStationReselection(checkpoint);
+    requireStationReselection(checkpoint,
+      activeConsoleRoleId === undefined && resumeOutstanding ? heartbeatAnswerIsCurrent : undefined);
   }
   // An accepted Press claim may have dealt a brief this holder missed at the start (#671).
   if (activeConsoleRoleId === 'press-officer') reopenRoleBriefAfterPressClaim();
@@ -6719,6 +6742,61 @@ export async function recheckWolfAttackHold(expectedRevision: number): Promise<W
       throw new ClientGuardError('The server returned an invalid Wolf attack re-check.');
     }
     return { status: data.status, sessionId, revision: typeof data.revision === 'number' ? data.revision : null };
+  } catch (cause) {
+    useSessionStore.getState().setCommunicationError(interception(cause));
+    throw cause;
+  }
+}
+
+/** #596 (596-A9): one boarded ship's result as the facilitator settled it at the table. */
+export interface WolfBoardingSettlementResult {
+  readonly targetShipId: string;
+  readonly survivingBoardingParties: number;
+  /** The ship's own Security Teams after the boarding. */
+  readonly securityTeams: number;
+  /** Each offered craft's Security Teams after the boarding; the server requires every offered craft (#596 round 2). */
+  readonly craftSecurityTeams: Readonly<Record<string, number>>;
+  readonly militiaLeaderKilled: boolean;
+}
+
+export interface WolfBoardingSettlementReceipt {
+  readonly status: 'committed';
+  readonly type: 'wolf-boarding-settlement';
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly attackId: string;
+  readonly turn: number;
+  readonly revision: number;
+}
+
+/**
+ * #596 (596-A9): settle a boarding held on a record no facilitator control corrects, from the result the
+ * table reached, at the hold's revision. The attack then resolves from that result.
+ */
+export async function settleWolfBoarding(
+  expectedRevision: number, reason: string, targets: readonly WolfBoardingSettlementResult[],
+): Promise<WolfBoardingSettlementReceipt> {
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 1 || cleanReason.length > 300) {
+    throw new ClientGuardError('Give a settlement reason of at most 300 characters.');
+  }
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before settling a boarding.');
+  requireFreshSessionAuthority('Reconnect before settling a boarding.');
+  const sessionId = store.session.id;
+  await ensureSignedIn();
+  const requestId = commandId();
+  const payload = { sessionId, instanceId: store.gmInstance.id, requestId, expectedRevision, reason: cleanReason,
+    targets: targets.map((target) => ({ ...target, craftSecurityTeams: { ...target.craftSecurityTeams } })) };
+  const call = commandCallable<typeof payload, unknown>('settleWolfBoarding');
+  try {
+    const data = (await call(payload)).data as Partial<WolfBoardingSettlementReceipt> | null;
+    if (!data || data.status !== 'committed' || data.type !== 'wolf-boarding-settlement' ||
+        data.sessionId !== sessionId || data.requestId !== requestId || data.revision !== expectedRevision + 1 ||
+        typeof data.attackId !== 'string' || !Number.isSafeInteger(data.turn)) {
+      throw new ClientGuardError('The server returned an invalid boarding settlement receipt.');
+    }
+    return data as WolfBoardingSettlementReceipt;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;

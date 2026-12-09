@@ -3,10 +3,14 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   isScoutEntitlementHolder,
   isScoutingRequestPhaseAvailable,
+  scoutEntitlementDefinition,
   type ScoutEntitlementId,
 } from '@/lib/scoutRequestAuthority';
+import { fleetPauseNotice } from '@/lib/fleetPause';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { commandRefusalReasonLine, isFleetPauseRefusal, isShuttleInOtherPartRefusal } from '@/lib/commandErrors';
 import { phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
@@ -34,6 +38,31 @@ const PROCEDURE_GUIDANCE: Readonly<Record<ScoutEntitlementId, string>> = {
     'Hummingbird allows one request per cycle.',
   ].join(' '),
 };
+
+/** #660: the server's own part refusal for a scout craft docked with another part of a split fleet. */
+const SCOUT_CRAFT_IN_OTHER_PART = 'Your shuttle is docked with another part of the fleet. ' +
+  'It records scouting requests only while docked in your part of the fleet.';
+
+/**
+ * #660 round 2 (review N4): the closed line ahead of time. The member scope leaves out a craft docked
+ * with another part and one in flight for another part's departure alike, so it names neither.
+ */
+const SCOUT_CRAFT_WITH_OTHER_PART = 'Your shuttle is with another part of the fleet. ' +
+  'It records scouting requests only while it is with your part of the fleet.';
+
+/**
+ * #660 (0.6.0 census): whether the member scope shows this scout craft outside the reader's part of
+ * a split fleet, as ShuttleConsole reads it. The server refuses a new request from that craft after
+ * its exact replay, so only a new request closes. A replacement role's scout has no craft.
+ */
+function scoutCraftInOtherPart(
+  entitlementId: ScoutEntitlementId,
+  session: ReturnType<typeof useSessionStore.getState>['session'],
+): boolean {
+  const scope = session?.memberSessionScope;
+  return scoutEntitlementDefinition(entitlementId)?.source === 'craft' && scope !== undefined &&
+    readerFleetPartShipIds(session) !== undefined && !scope.craftIds.includes(entitlementId);
+}
 
 interface RetryAttempt {
   readonly entitlementId: ScoutEntitlementId;
@@ -176,7 +205,18 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
   // #679 round 4: a new request closes with the Coordination deadline on the server clock, though
   // the airspace stays lifted until the cycle advances. The exact retry keeps its timing.
   const coordinationClosed = usePhaseWindowClosed(session?.turnPhase, 'open', phaseAvailable);
-  const newRequestClosed = coordinationClosed && retry === null;
+  // #660: a pursuit pause (679-A7) and a craft in another part close a new request ahead of the
+  // server's refusal, each with its line beside the control; the exact retry replays first.
+  const pauseLine = fleetPauseNotice(session);
+  const craftInOtherPart = scoutCraftInOtherPart(entitlementId, session);
+  const fleetPause = retry === null ? pauseLine : undefined;
+  const craftAway = retry === null && craftInOtherPart;
+  const newRequestClosed = (coordinationClosed || fleetPause !== undefined || craftAway) && retry === null;
+  const closedNoticeIds = [
+    coordinationClosed && retry === null ? `${id}-closed` : undefined,
+    fleetPause !== undefined ? `${id}-paused` : undefined,
+    craftAway ? `${id}-away` : undefined,
+  ].filter((noticeId): noticeId is string => noticeId !== undefined);
 
   useLayoutEffect(() => {
     if (previousAuthority.current.authorityKey === authorityKey &&
@@ -225,10 +265,17 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
     } catch (caught) {
       if (authorityEpoch.current !== attemptEpoch ||
           currentScoutAuthorityKey(entitlementId) !== attempt.authorityKey) return;
-      if (isDefinitiveInvalidArgument(caught)) {
+      // #660: a refusal this console cannot foresee says why, and nothing was recorded. The shared
+      // line for a shuttle in another part names no action, so this console says its own (R2-N1).
+      const refusal = isShuttleInOtherPartRefusal(caught) ? SCOUT_CRAFT_IN_OTHER_PART : commandRefusalReasonLine(caught);
+      if (refusal !== undefined && isFleetPauseRefusal(caught)) {
+        // #660 round 2 (review SF2): a server from before 0.6.0 checks the pause before its
+        // replay, so the request may be recorded already. Keep it to retry once the pause lifts.
+        setError(refusal);
+      } else if (isDefinitiveInvalidArgument(caught) || refusal !== undefined) {
         setRetryAttempt((current) => current?.requestId === attempt.requestId &&
           current.authorityKey === attempt.authorityKey ? null : current);
-        setError('The server rejected this request. Check the printed coordinate, then submit again.');
+        setError(refusal ?? 'The server rejected this request. Check the printed coordinate, then submit again.');
       } else {
         setError('The request was not confirmed. Retry the same request to preserve its identity.');
       }
@@ -264,11 +311,19 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
           {procedureGuidance}
         </p>
       )}
-      {phaseAvailable && !coordinationClosed && <p className="scout-request__phase">Coordination phase available.</p>}
-      {newRequestClosed && (
+      {phaseAvailable && !coordinationClosed && pauseLine === undefined && !craftInOtherPart && (
+        <p className="scout-request__phase">Coordination phase available.</p>
+      )}
+      {coordinationClosed && retry === null && (
         <p className="scout-request__notice" id={`${id}-closed`} role="note">
           {phaseWindowClosedNotice('open', 'Scouting requests are')}
         </p>
+      )}
+      {fleetPause !== undefined && (
+        <p className="scout-request__notice" id={`${id}-paused`} role="note">{fleetPause}</p>
+      )}
+      {craftAway && (
+        <p className="scout-request__notice" id={`${id}-away`} role="note">{SCOUT_CRAFT_WITH_OTHER_PART}</p>
       )}
 
       {!phaseAvailable && (
@@ -303,7 +358,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
         </label>
         <button className="cic-action-button scout-request__submit" type="submit"
           disabled={!canSubmit}
-          aria-describedby={`${newRequestClosed ? `${id}-closed ` : ''}${id}-procedure ${id}-help`}>
+          aria-describedby={[...closedNoticeIds, `${id}-procedure`, `${id}-help`].join(' ')}>
           {busy ? 'Recording request…' : retrying ? 'Retry same request' : 'Record request'}
         </button>
         <p className="scout-request__help decision-guidance" id={`${id}-help`}>

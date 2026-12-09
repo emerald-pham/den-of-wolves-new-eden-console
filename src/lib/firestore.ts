@@ -93,6 +93,10 @@ import type {
   WolfAttackPreparationTargetAssignment,
   WolfAttackDeclarationState,
   WolfAttackResolutionBlocker,
+  WolfBoardingSettlementTarget,
+  WolfBoardingSettlementHolder,
+  WolfBoardingSettlementRecord,
+  ShuttleBoardingDefenceNotice,
   WolfAttackRange,
   WolfRangeAssignedSupportSourceId,
   WolfAttackAftermathLedger,
@@ -1904,6 +1908,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ? { ...parsedDecisionSummary, range: { ...parsedDecisionSummary.range, reason: 'support-targets-pending' as const } }
     : parsedDecisionSummary;
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
+  const boardingSettlement = wolfBoardingSettlementRecord(state.boardingSettlement, state.attackId);
   const supportAssignments = rangeSupportAssignments(state);
   const weaponsFired = aegisWeaponsFired(state.rangeDecisions);
   const pendingAegisReroll = pendingAegisBoardingReroll(state);
@@ -1982,6 +1987,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ...(forceFieldChoice ? { forceFieldChoice } : {}),
     ...(decisionSummary ? { decisionSummary } : {}),
     ...(resolutionBlocker ? { resolutionBlocker } : {}),
+    ...(boardingSettlement ? { boardingSettlement } : {}),
     ...(supportAssignments ? { rangeSupportAssignments: supportAssignments } : {}),
     ...(weaponsFired ? { aegisWeaponsFired: weaponsFired } : {}),
     memberResults: memberResults as readonly unknown[],
@@ -2081,13 +2087,94 @@ function wolfAttackResolutionBlocker(value: unknown): WolfAttackResolutionBlocke
   const raw = value as Record<string, unknown>;
   if (!Number.isSafeInteger(raw.revision) || !Number.isSafeInteger(raw.turn) ||
       typeof raw.message !== 'string' || !raw.message) return undefined;
+  const settlementTargets = wolfBoardingSettlementTargets(raw.settlementTargets);
   return {
     revision: raw.revision as number,
     turn: raw.turn as number,
     ...(raw.step === 'targeting' || raw.step === 'boarding' ? { step: raw.step } : {}),
     message: raw.message,
     ...(typeof raw.remedy === 'string' && raw.remedy ? { remedy: raw.remedy } : {}),
+    ...(raw.cause === 'boarding-stored-record' && settlementTargets ? { cause: raw.cause, settlementTargets } : {}),
   };
+}
+
+/** #596 (596-A9): the boarded ships a settleable boarding hold names, or undefined when they do not read. */
+function wolfBoardingSettlementTargets(value: unknown): WolfBoardingSettlementTarget[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) return undefined;
+  const targets: WolfBoardingSettlementTarget[] = [];
+  for (const entry of value) {
+    const raw = recordValue(entry);
+    const shipId = raw ? parseEntityId('vessel', raw.targetShipId) : undefined;
+    if (!raw || !shipId || !VESSEL_CATALOG_IDS.has(shipId) || !Number.isSafeInteger(raw.boardingParties) ||
+        (raw.boardingParties as number) < 1 || (raw.boardingParties as number) > 99 ||
+        !Array.isArray(raw.craftIds) || raw.craftIds.some((id) => typeof id !== 'string' || !SHUTTLE_CATALOG_IDS.has(id))) {
+      return undefined;
+    }
+    // #596 round 2 (review MF2, MF3): the ship, then each offered craft in order, with counts and bounds that read.
+    const holders = Array.isArray(raw.holders) ? raw.holders.map(wolfBoardingSettlementHolder) : [];
+    const craftIds = raw.craftIds as string[];
+    if (holders.length !== craftIds.length + 1 || holders.some((holder, index) => !holder ||
+        holder.kind !== (index === 0 ? 'ship' : 'craft') || holder.id !== (index === 0 ? shipId : craftIds[index - 1]))) {
+      return undefined;
+    }
+    targets.push({ targetShipId: shipId, boardingParties: raw.boardingParties as number,
+      craftIds: [...craftIds], holders: holders as WolfBoardingSettlementHolder[] });
+  }
+  return targets;
+}
+
+/** A whole count, or null where the server recorded it as unreadable; undefined when it does not read. */
+function settlementCount(value: unknown): number | null | undefined {
+  if (value === null) return null;
+  return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 999 ? value as number : undefined;
+}
+
+/** #596 round 2 (review MF2, MF3): one holder of a settlement offer, or undefined when it does not read. */
+function wolfBoardingSettlementHolder(value: unknown): WolfBoardingSettlementHolder | undefined {
+  const raw = recordValue(value);
+  if (!raw || (raw.kind !== 'ship' && raw.kind !== 'craft') || typeof raw.id !== 'string') return undefined;
+  const teamsNow = settlementCount(raw.teamsNow);
+  const committed = settlementCount(raw.committed);
+  const allReturned = settlementCount(raw.allReturned);
+  const { min, max } = raw;
+  if (teamsNow === undefined || committed === undefined || allReturned === undefined ||
+      !Number.isSafeInteger(min) || !Number.isSafeInteger(max) || (min as number) < 0 ||
+      (min as number) > (max as number) || (max as number) > 99 || typeof raw.bounded !== 'boolean') return undefined;
+  return { kind: raw.kind, id: raw.id, teamsNow, committed, min: min as number, max: max as number, allReturned,
+    bounded: raw.bounded };
+}
+
+/** #596 round 2 (review S2): the stored table settlement of this attack's boarding, or undefined. */
+function wolfBoardingSettlementRecord(value: unknown, attackId: unknown): WolfBoardingSettlementRecord | undefined {
+  const raw = recordValue(value);
+  if (!raw || raw.type !== 'wolf-boarding-settlement' || raw.attackId !== attackId || typeof raw.attackId !== 'string' ||
+      !Number.isSafeInteger(raw.turn) || typeof raw.actorUid !== 'string' || typeof raw.reason !== 'string' ||
+      typeof raw.settledAt !== 'string' || typeof raw.replacedHeldDraw !== 'boolean' ||
+      !Array.isArray(raw.targets) || raw.targets.length < 1 || raw.targets.length > 8) return undefined;
+  const targets: Array<WolfBoardingSettlementRecord['targets'][number]> = [];
+  for (const entry of raw.targets) {
+    const target = recordValue(entry);
+    const shipId = target ? parseEntityId('vessel', target.targetShipId) : undefined;
+    if (!target || !shipId || !Array.isArray(target.craft) || typeof target.militiaLeaderKilled !== 'boolean' ||
+        ![target.boardingParties, target.survivingBoardingParties, target.damage]
+          .every((count) => Number.isSafeInteger(count) && (count as number) >= 0)) return undefined;
+    const holders: Array<WolfBoardingSettlementRecord['targets'][number]['holders'][number]> = [];
+    for (const [kind, id, holder] of [['ship', shipId, target] as const,
+      ...(target.craft as unknown[]).map((craft) => ['craft', recordValue(craft)?.shuttleId, recordValue(craft)] as const)]) {
+      const committed = settlementCount(holder?.securityTeamsCommitted);
+      const before = settlementCount(holder?.securityTeamsAllReturned);
+      const after = settlementCount(holder?.securityTeamsAfter);
+      if (!holder || typeof id !== 'string' || (kind === 'craft' && !SHUTTLE_CATALOG_IDS.has(id)) ||
+          committed === undefined || before === undefined || after === undefined || after === null ||
+          typeof holder.securityTeamsBounded !== 'boolean') return undefined;
+      holders.push({ kind, id, committed, before, after, bounded: holder.securityTeamsBounded });
+    }
+    targets.push({ targetShipId: shipId, boardingParties: target.boardingParties as number,
+      survivingBoardingParties: target.survivingBoardingParties as number, damage: target.damage as number,
+      militiaLeaderKilled: target.militiaLeaderKilled, holders });
+  }
+  return { attackId: raw.attackId, turn: raw.turn as number, actorUid: raw.actorUid, reason: raw.reason,
+    settledAt: raw.settledAt, replacedHeldDraw: raw.replacedHeldDraw, targets };
 }
 
 function parseWolfForceFieldPrivateStatus(
@@ -2895,6 +2982,35 @@ function shuttleEvacuations(value: unknown): NonNullable<GameSession['shuttleEva
         !Number.isSafeInteger(raw.revision) || (raw.revision as number) < 0) return [];
     return [[shuttleId, {
       cycle: raw.cycle as number, moved: raw.moved as number, revision: raw.revision as number,
+    }]];
+  }));
+}
+
+/** #596 (risk review S4b): only canonical craft boarding defence notices. */
+function shuttleBoardingDefence(value: unknown): NonNullable<GameSession['shuttleBoardingDefence']> {
+  const stored = recordValue(value);
+  if (!stored) return {};
+  const count = (entry: unknown) => Number.isSafeInteger(entry) && (entry as number) >= 0 && (entry as number) <= 999;
+  const allowed = ['attackId', 'turn', 'shipId', 'committed', 'status', 'lost', 'returned', 'securityTeamsAfter',
+    'updatedAt'];
+  return Object.fromEntries(Object.entries(stored).flatMap<[string, ShuttleBoardingDefenceNotice]>(([shuttleId, entry]) => {
+    const raw = recordValue(entry);
+    const shipId = raw ? parseEntityId('vessel', raw.shipId) : undefined;
+    if (!SHUTTLE_CATALOG_IDS.has(shuttleId) || !raw || !shipId || !VESSEL_CATALOG_IDS.has(shipId) ||
+        Object.keys(raw).some((key) => !allowed.includes(key)) ||
+        typeof raw.attackId !== 'string' || !raw.attackId || raw.attackId.length > 160 ||
+        !Number.isSafeInteger(raw.turn) || (raw.turn as number) < 0 || !count(raw.committed) ||
+        (raw.status !== 'committed' && raw.status !== 'resolved' && raw.status !== 'settled') ||
+        (raw.lost !== undefined && !count(raw.lost)) || (raw.returned !== undefined && !count(raw.returned)) ||
+        (raw.securityTeamsAfter !== undefined && raw.securityTeamsAfter !== null && !count(raw.securityTeamsAfter)) ||
+        typeof raw.updatedAt !== 'string') return [];
+    return [[shuttleId, {
+      attackId: raw.attackId, turn: raw.turn as number, shipId, committed: raw.committed as number,
+      status: raw.status,
+      ...(raw.lost !== undefined ? { lost: raw.lost as number } : {}),
+      ...(raw.returned !== undefined ? { returned: raw.returned as number } : {}),
+      ...(raw.securityTeamsAfter !== undefined ? { securityTeamsAfter: raw.securityTeamsAfter as number | null } : {}),
+      updatedAt: raw.updatedAt,
     }]];
   }));
 }
@@ -3845,6 +3961,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     shuttleControl: shuttleControl(data.shuttleControl),
     shuttleEvacuations: shuttleEvacuations(data.shuttleEvacuations),
     serviceShuttleRecharges: serviceShuttleRecharges(data.serviceShuttleRecharges),
+    ...(Object.keys(shuttleBoardingDefence(data.shuttleBoardingDefence)).length > 0
+      ? { shuttleBoardingDefence: shuttleBoardingDefence(data.shuttleBoardingDefence) } : {}),
     ...(currentBlacksmithRepairs ? { blacksmithRepairs: currentBlacksmithRepairs } : {}),
     ...(currentPhiliaRepairs ? { philiaRepairs: currentPhiliaRepairs } : {}),
     ...(currentMacawRepairs ? { macawRepairs: currentMacawRepairs } : {}),

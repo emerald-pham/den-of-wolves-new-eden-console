@@ -545,3 +545,49 @@ it('replays a Press availability receipt as release 0.5.86 stored it', async () 
     vi.useRealTimers();
   }
 });
+
+// #660 (0.6.0, 0.5.99 security review N10): the gameplay gate (the pursuit
+// emergency pause and the closed game) runs after the facilitator check and the
+// exact replay, so a change committed before it reads back; a new one is refused.
+const PURSUIT_AWAITING_LINE = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+const pursuitWindow = {
+  type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z',
+};
+it.each([
+  ['a pursuit emergency pause', { pursuitEmergencyWindow: pursuitWindow }],
+  ['the debrief', { phase: 'debrief' }],
+] as const)('replays a committed Press change exactly during %s, writing nothing (#660)', async (_label, gate) => {
+  session({ phase: 'active', currentTurn: 1 });
+  gm();
+  const first = await setPressEnabled.run(request());
+  Object.assign(mock.documents.get('sessions/s1')!, gate);
+  mock.update.mockClear();
+  mock.set.mockClear();
+  mock.remove.mockClear();
+
+  await expect(setPressEnabled.run(request())).resolves.toEqual(first);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+});
+
+it('refuses a new Press change with the pause line during a pursuit emergency, writing nothing (#660)', async () => {
+  session({ phase: 'active', currentTurn: 1, pursuitEmergencyWindow: pursuitWindow });
+  gm();
+  await expect(setPressEnabled.run(request({ ...baseData, requestId: 'press-paused' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: PURSUIT_AWAITING_LINE,
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/commandReceipts/press-paused')).toBe(false);
+});
+
+it('refuses a player who is not the facilitator during a pursuit emergency, writing nothing (#660)', async () => {
+  session({ phase: 'active', currentTurn: 1, pursuitEmergencyWindow: pursuitWindow });
+  gm();
+  put('sessions/s1/players/u2', { uid: 'u2', role: 'player', connected: true });
+  await expect(setPressEnabled.run(request({ ...baseData, requestId: 'press-player' }, 'u2')))
+    .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

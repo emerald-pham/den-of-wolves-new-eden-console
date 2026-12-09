@@ -19,6 +19,13 @@ export const REQUEST_RECOVERY_GUIDANCE =
   'Refresh or resume the authoritative result before retrying; start a new action only after confirming the intended action was not applied.';
 
 /**
+ * A refusal a console cannot foresee, which the client turns into its own line
+ * (#660). The client never shows the server's text, so without one the player
+ * reads only the generic line of the refusal's kind.
+ */
+export type CommandRefusalReason = 'ship-in-mutiny' | 'scout-target-unavailable' | 'fleet-part-shuttle-away';
+
+/**
  * Attach a non-secret, machine-readable taxonomy discriminant to a callable
  * error. Human text remains useful for logs, while clients classify by this
  * stable detail instead of guessing from prose.
@@ -27,6 +34,7 @@ export function commandError(
   code: FunctionsErrorCode,
   message: string,
   kind: CommandErrorKind,
+  reason?: CommandRefusalReason,
 ): HttpsError {
-  return new HttpsError(code, message, { commandError: kind });
+  return new HttpsError(code, message, reason ? { commandError: kind, reason } : { commandError: kind });
 }

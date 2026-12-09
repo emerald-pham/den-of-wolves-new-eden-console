@@ -192,7 +192,12 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.equal(scoutReply.status, 'requested');
 
       // What a reload would show, and what was charged, after the first deliveries.
-      const afterFirst = { workspace: await workspace(), ledger: await ledger() };
+      // The scout's own records, so a replay that writes nothing is observed, not inferred (review N1).
+      const scoutRecords = async () => Object.fromEntries(await Promise.all(
+        ['scoutCadence/3-endeavour', 'scoutRequests/scout-1', 'commandReceipts/scout-1']
+          .map(async (path) => [path, (await doc(path).get()).data()])));
+      const afterFirst = { workspace: await workspace(), ledger: await ledger(), scout: await scoutRecords() };
+      assert.ok(Object.values(afterFirst.scout).every(Boolean), 'The first scout delivery recorded its cadence, request and receipt.');
       assert.equal(afterFirst.ledger.shepherd.ore, 5);
       assert.equal(afterFirst.ledger.shepherd.materials, 30 - price - reactorCost);
       assert.equal(afterFirst.ledger.aegis.materials, 8 - reactorCost);
@@ -210,17 +215,22 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       for (const airspace of ['lifted', 'restricted']) {
         await session.update({ turnPhase: phase(airspace) });
         for (const [callable, request, first, status] of retries) {
-          if (airspace === 'restricted' && callable === requestScout) {
-            // A scout replay rechecks the live Coordination window: it is refused, never re-recorded.
-            await assert.rejects(callable.run(call(scientist, request)), denied('failed-precondition'));
-            continue;
-          }
           const retried = await callable.run(call(scientist, request));
           assert.equal(retried.status, status, `${request.requestId} while ${airspace}`);
           assert.deepEqual(without(retried, 'status'), without(first, 'status'), `${request.requestId} while ${airspace}`);
         }
+        if (airspace === 'restricted') {
+          // Only the exact retry replays: a new request id or a changed payload is refused and records nothing (review N2).
+          await assert.rejects(requestScout.run(call(scientist, { ...scout, requestId: 'scout-2' })),
+            { code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.' });
+          await assert.rejects(requestScout.run(call(scientist, { ...scout, targetCoordinate: '5143' })),
+            denied('failed-precondition'));
+          assert.equal((await doc('scoutRequests/scout-2').get()).exists, false);
+          assert.equal((await doc('commandReceipts/scout-2').get()).exists, false);
+        }
         assert.deepEqual(await ledger(), afterFirst.ledger);
         assert.deepEqual(await workspace(), afterFirst.workspace);
+        assert.deepEqual(await scoutRecords(), afterFirst.scout, `scout records while ${airspace}`);
       }
       assert.equal((await db.collection(`sessions/${id}/scoutRequests`).get()).size, 1);
       assert.equal((await db.collection(`sessions/${id}/endeavourScienceDeviceAudits`).get()).size, 1);

@@ -27,6 +27,22 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
     },
     changes: [
+      'A refused scouting request now says why: the system is out of the scout\'s range or its request for this cycle is already used, the fleet is paused, or the shuttle is docked with another part of the fleet. A mutinous ship\'s refused actions now say the ship is in mutiny instead of a generic retry message.',
+      'The scouting console now says when a fleet pause, or a shuttle away with another part of the fleet, closes a new request. A request whose outcome was unknown can still be retried during a pause, and an exact retry of a request recorded before its window closed returns the recorded result instead of a refusal.',
+      'More player messages now say "facilitator" rather than "GM": the candidate request recovery notes, and a Commissar purge held by an undismissed alert.',
+      'A player whose station was taken while they were reconnecting is now sent to station select, instead of being left on a read-only console.',
+      'Large text: the DRADIS emergency hold line no longer runs under ZOOM, and shuttle, Fighter Wing and away-mission panels keep words whole and buttons at full touch size on phones. On phones the Vulcan, Gorgoneion and Warrior command channels and the Jump Drive power label keep words whole too.',
+      'Facilitators: when a stored boarding record can\'t be read, you can now settle the boarding from the battle table\'s result so the Wolf attack goes on. The form shows each ship\'s and craft\'s Security Teams checked against what they committed, and asks ARE YOU SURE? before it settles.',
+      '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
+    ],
+  },
+  {
+    version: '0.5.99',
+    implementationProgress: {
+      completed: 738, total: 751, percentage: '98.27%',
+      done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
+    },
+    changes: [
       'Timed actions now follow the cycle clock even before the facilitator advances the cycle. Once the Coordination window closes, player ship jumps (including a failure-based emergency jump), Deep Nebula attempts, small-craft jumps, Voyage 33-0 jumps and the AEGIS Press unlock are closed. Once the Team clock runs out, player Team Phase actions (maintenance, VIP card draws and rerolls, fighter builds and wing exchanges) are closed, even during a Wolf attack in the Coordination Phase, and Voyage 33-0 docking closes too unless a Wolf attack is holding movement. Each console disables the control and says which window closed.',
       'Shuttle cargo transfers, service shuttle recharges, scouting requests, Hummingbird harvest rolls and Vulcan Additional Labour now close when the Coordination window ends, even before the facilitator advances the cycle. Each console says why beside the closed control. A request whose result was uncertain can still be retried exactly.',
       'Console repairs (including the Ally and both Repair Drones), Macaw dismantling, Boa recycling, Endeavour field upgrades, Capybara cargo transfers and service recharges stay available while the facilitator holds the clock with Coordination time left, and close with their reason once that time is gone. Before Coordination opens, Macaw dismantling says when it opens. While gameplay is paused for an emergency jump decision, every console it pauses closes and shows why, now including Highwall mining, the Wolf Agent Detector, small-craft jumps, Gorgoneion mission support, Wolf attack aftermath choices, same-table trades and the facilitator\'s Voyage 33-0 jumps. A request whose result was lost can still be retried exactly.',

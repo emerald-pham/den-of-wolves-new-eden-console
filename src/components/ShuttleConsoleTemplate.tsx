@@ -20,7 +20,8 @@ import MaliadesPanel from './MaliadesPanel';
 import { SHIPS } from '@/data/ships';
 import type { Shuttlecraft, ShuttleCapability, ShuttleOperationPhase } from '@/data/vessels/templates';
 import type { ShuttleDocking } from '@/types/game';
-import type { ShuttleControlEntry } from '@/types/game';
+import type { ShuttleBoardingDefenceNotice, ShuttleControlEntry } from '@/types/game';
+import BoardingDefenceNotice from './ShuttleBoardingDefenceNotice';
 import ShuttleControl from './ShuttleControl';
 import ShuttleControlReview, { type ShuttleControlPreviewSnapshot } from './ShuttleControlReview';
 import PermissionedDismantlingPanel from './PermissionedDismantlingPanel';
@@ -57,6 +58,8 @@ interface Props {
   /** #645 round 2: where a taxi passenger stands when the session holds none of this craft's state. */
   readonly away?: string | undefined;
   readonly control?: ShuttleControlEntry | undefined;
+  /** #596 (risk review S4b): this craft's Security Teams in the current attack's boarding defence. */
+  readonly boardingNotice?: ShuttleBoardingDefenceNotice | undefined;
   /** Static UI review data. When set, all live shuttle tools stay unmounted. */
   readonly controlPreview?: ShuttleControlPreviewSnapshot | undefined;
   readonly permissionedDismantling?: {
@@ -90,6 +93,7 @@ export default function ShuttleConsoleTemplate({
   fuelled = false,
   away,
   control,
+  boardingNotice,
   controlPreview,
   permissionedDismantling,
   returnTo,
@@ -148,6 +152,7 @@ export default function ShuttleConsoleTemplate({
           <div className="console-workspace__status">
             <p>Printed shuttle procedures // Resolve outcomes with the facilitator and crew</p>
           </div>
+          {!controlPreview && boardingNotice && <BoardingDefenceNotice notice={boardingNotice} />}
           {shuttle.operations.length > 0 && <section className="console-workspace__section"
             aria-label={`${shuttle.shortName} operational procedures`}>
             <div className="aegis-system-grid">

@@ -4,7 +4,7 @@ import JumpFailureReadout from './JumpFailureReadout';
 import JumpDriveConsole from './JumpDriveConsole';
 import FleetRoleConsoleTemplate from './FleetRoleConsoleTemplate';
 import ShipNavigationWorkspace from './ShipNavigationWorkspace';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AEGIS_FIGHTER_BAY_SYSTEMS,
@@ -310,6 +310,7 @@ export function FighterWingCard({
   /** #645: where a taxi passenger stands; the card then reads nothing of the AEGIS as current. */
   readonly away?: string | undefined;
 }) {
+  const buildGuidanceId = useId();
   const baySystem = craft.launchSystemId
     ? AEGIS_FIGHTER_BAY_SYSTEMS[craft.launchSystemId]
     : undefined;
@@ -373,9 +374,9 @@ export function FighterWingCard({
           : 'Unavailable // awaiting live resource state'}</dd></div>
       </dl>}
       <div className="aegis-craft__construction-action">
-        <p>{away ? `Build unavailable ${away}` : buildGuidance ?? buildLabel}</p>
+        <p id={buildGuidanceId}>{away ? `Build unavailable ${away}` : buildGuidance ?? buildLabel}</p>
         <button className="cic-action-button" type="button" disabled={Boolean(away) || !canBuild || buildPending}
-          aria-busy={buildPending}
+          aria-busy={buildPending} aria-describedby={buildGuidanceId}
           onClick={onBuild}>
           {buildPending ? 'Building fighter…' : 'Build 1 fighter // 1 material'}
         </button>

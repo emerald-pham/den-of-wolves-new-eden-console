@@ -492,3 +492,205 @@ it('still sends the exact retry of an uncertain scouting request after the Coord
   await waitFor(() => expect(sent()).toHaveLength(2));
   expect(sent()[1]).toEqual(sent()[0]);
 });
+
+// #660 (0.6.0) refusal display audit: the console cannot see a spent or
+// out-of-range scout or a mutinous home ship before it sends. When the server
+// refuses for one of those reasons the console says so in its own words, and the
+// player can correct the coordinate; the server text never shows.
+it.each([
+  ['a target out of range or a spent cycle', { commandError: 'conflict', reason: 'scout-target-unavailable' },
+    'That system is out of this scout’s range, or its request for this cycle is already used.'],
+  ['a mutinous home ship', { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    'This ship is in mutiny. It can’t act until the facilitator installs a new captain.'],
+] as const)('says why the server refused a request for %s, and allows a new one (#660)', async (_label, details, line) => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('private server text'), { code: 'functions/failed-precondition', details });
+  });
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  const coordinate = within(controls).getByLabelText('Printed system coordinate');
+  await user.type(coordinate, '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(line);
+  expect(controls).not.toHaveTextContent(/not confirmed|private server text/);
+  expect(coordinate).toBeEnabled();
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+});
+
+// #660 round 2 (review N1): a scout shuttle docked with a ship in another part of
+// a split fleet records nothing. The console says so in its own words and never
+// says anything about that ship, such as a mutiny; nothing was recorded, so the
+// player may send a new request once the shuttle docks in their part.
+it('says the shuttle is docked with another part of the fleet, not that a ship is in mutiny (#660)', async () => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('private server text'), {
+      code: 'functions/permission-denied',
+      details: { commandError: 'unauthorized', reason: 'fleet-part-shuttle-away' },
+    });
+  });
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  const coordinate = within(controls).getByLabelText('Printed system coordinate');
+  await user.type(coordinate, '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(
+    'Your shuttle is docked with another part of the fleet. It records scouting requests only while docked in your part of the fleet.',
+  );
+  expect(controls).not.toHaveTextContent(/mutiny|not confirmed|private server text/);
+  expect(coordinate).toBeEnabled();
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+});
+
+// #660 round 2 (review SF2): a server from before 0.6.0 checks the fleet's pause
+// before its exact replay, so after a Functions-only rollback a pause refusal
+// can answer the retry of a request that was already recorded. The console says
+// why, keeps the same request, and sends it unchanged once the pause lifts.
+it.each([
+  ['a pursuit emergency pause', { commandError: 'invalid-phase', reason: 'pursuit-emergency-window' },
+    'Gameplay is paused while the facilitator decides whether to offer an emergency jump.'],
+  ['a split fleet ruling pause', { commandError: 'invalid-phase', reason: 'fleet-ruling-pause' },
+    'Gameplay is paused for the whole fleet while the facilitator makes a ruling.'],
+] as const)('says the fleet is paused for %s and keeps the same request to retry (#660)', async (_label, details, line) => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('private server text'), { code: 'functions/failed-precondition', details });
+  }, (_callable, payload) => receipt(payload, 'replayed'));
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  const coordinate = within(controls).getByLabelText('Printed system coordinate');
+  await user.type(coordinate, '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(line);
+  expect(controls).not.toHaveTextContent(/not confirmed|private server text/);
+  expect(coordinate).toBeDisabled();
+  expect(coordinate).toHaveValue('5143');
+  const retry = within(controls).getByRole('button', { name: 'Retry same request' });
+  expect(retry).toBeEnabled();
+  await user.click(retry);
+
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual(sent()[0]);
+});
+
+// #660 (0.6.0 census): the console says ahead of time why a new request is closed, beside the
+// control, as the other consoles do: while a pursuit emergency holds the fleet (679-A7), and
+// while the member scope shows its scout craft docked with another part of a split fleet, as
+// ShuttleConsole reads it. The server replays an exact retry before either check, so the retry
+// of an uncertain request stays open.
+const PAUSE_AWAITING = 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.';
+const PAUSE_RULING = 'Gameplay is paused for the whole fleet while the facilitator makes a ruling.';
+// #660 round 2 (review N4): the member scope leaves out a shuttle docked with another part and one
+// in flight for another part's departure alike, so the line says neither "docked" nor "in flight".
+const SCOUT_CRAFT_AWAY = 'Your shuttle is with another part of the fleet. ' +
+  'It records scouting requests only while it is with your part of the fleet.';
+
+function holdFleet(fields: Record<string, unknown>): void {
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, ...fields } as typeof session);
+}
+const pursuitPause = { pursuitEmergencyWindow: {
+  type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-01-01T00:00:00.000Z' } };
+/** A split fleet whose reader's part holds AEGIS and Quellon, with the craft the member scope names. */
+const splitPart = (craftIds: readonly string[]) => ({
+  fleetPartitionRevision: 1,
+  memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'quellon'], craftIds },
+});
+
+it.each([
+  ['a pursuit emergency pause', pursuitPause, PAUSE_AWAITING],
+  ['a ruling that holds another part of a split fleet', { ...splitPart(['starlight']), fleetPausedForRulingElsewhere: true }, PAUSE_RULING],
+  ['its shuttle with another part of a split fleet', splitPart(['hummingbird']), SCOUT_CRAFT_AWAY],
+] as const)('closes a new scouting request during %s and says why beside it (#660)', async (_label, fields, line) => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  holdFleet(fields);
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  const record = within(controls).getByRole('button', { name: 'Record request' });
+  expect(record).toBeDisabled();
+  expect(record).toHaveAccessibleDescription(escaped(line));
+  expect(within(controls).getByText(line)).toBeVisible();
+  expect(controls).not.toHaveTextContent('Coordination phase available.');
+  await user.click(record);
+  expect(sent()).toEqual([]);
+});
+
+it('never calls a shuttle the member scope leaves out docked, since it may be in flight for another part (#660)', async () => {
+  setOwner('hummingbird');
+  holdFleet(splitPart([]));
+  render(<ScoutRequestControls entitlementId="hummingbird" />);
+
+  const controls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeDisabled();
+  expect(within(controls).getByRole('note')).toHaveTextContent('Your shuttle is with another part of the fleet.');
+  expect(controls).not.toHaveTextContent(/docked/i);
+});
+
+it('keeps a new scouting request open while the member scope names its shuttle in the reader\'s part (#660)', async () => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  holdFleet(splitPart(['starlight', 'hummingbird']));
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+  expect(controls).not.toHaveTextContent(/another part of the fleet|Gameplay is paused/);
+});
+
+// #660 round 2 (review N4): the part line needs a split fleet and a scout craft. An unsplit fleet's
+// member scope that leaves a craft out (an ended role) and the Comms Officer, who has no craft,
+// keep a new request open.
+it.each([
+  ['a whole fleet whose member scope leaves the shuttle out', 'hummingbird', 'Hummingbird',
+    { memberSessionScope: { groupId: 'fleet-1', vesselIds: ['aegis', 'quellon', 'shepherd'], craftIds: [] } }],
+  ['the Comms Officer, who has no craft, on a split fleet', 'comms-officer', 'Comms Officer', splitPart([])],
+] as const)('keeps a new scouting request open for %s (#660)', async (_label, entitlementId, label, fields) => {
+  const user = userEvent.setup();
+  setOwner(entitlementId);
+  holdFleet(fields);
+  render(<ScoutRequestControls entitlementId={entitlementId} />);
+
+  const controls = screen.getByRole('region', { name: `${label} scouting request` });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
+  expect(controls).not.toHaveTextContent(/another part of the fleet/);
+});
+
+it.each([
+  ['a pursuit emergency pause', pursuitPause, PAUSE_AWAITING],
+  ['its shuttle with another part of a split fleet', splitPart([]), SCOUT_CRAFT_AWAY],
+] as const)('still sends the exact retry of an uncertain scouting request during %s (#660)', async (_label, fields, line) => {
+  const user = userEvent.setup();
+  setOwner('hummingbird');
+  answerInOrder(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  }, (_callable, payload) => receipt(payload, 'replayed'));
+  render(<ScoutRequestControls entitlementId="hummingbird" />);
+
+  const controls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+  expect(await within(controls).findByRole('alert')).toBeVisible();
+  act(() => holdFleet(fields));
+  const retry = within(controls).getByRole('button', { name: 'Retry same request' });
+  expect(retry).toBeEnabled();
+  expect(within(controls).queryByText(line)).not.toBeInTheDocument();
+  await user.click(retry);
+
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual(sent()[0]);
+});

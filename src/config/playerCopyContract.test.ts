@@ -47,4 +47,54 @@ describe('player-facing copy contract', () => {
       'retired-iris-brand',
     ]);
   });
+  it('rejects a player-read "GM" unless a reviewed facilitator-only entry names it, and reads only the current changelog entry (#681)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'player-copy-contract-'));
+    temporaryRoots.push(root);
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'public'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'config'), { recursive: true });
+    const contract = JSON.parse(fs.readFileSync('config/player-copy-contract.json', 'utf8'));
+    contract.facilitatorWording = {
+      ...contract.facilitatorWording,
+      facilitatorOnlyFiles: [{ file: 'src/FacilitatorScreen.tsx', reason: 'Rendered only for the facilitator.' }],
+      facilitatorOnlyStrings: [{ file: 'src/Mixed.tsx', reason: 'Rendered only for the facilitator.',
+        strings: ['GM damage controls'] }],
+    };
+    fs.writeFileSync(path.join(root, 'config/player-copy-contract.json'), JSON.stringify(contract));
+    fs.writeFileSync(path.join(root, 'index.html'), '<title>New Eden Console</title>');
+    fs.writeFileSync(path.join(root, 'public/manifest.webmanifest'), '{"name":"New Eden Console"}');
+    fs.writeFileSync(path.join(root, 'src/Player.tsx'), `
+      const roleId = 'gm';
+      const refusal = 'Only the GM\\'s console can do that.';
+      export const Player = () => <>
+        <p>Awaiting GM start</p>
+        <button aria-label="Ask the GM">Ask</button>
+        <p>GM damage controls</p>
+        <p>Player screens say "facilitator" rather than "GM".</p>
+      </>;
+    `);
+    fs.writeFileSync(path.join(root, 'src/Mixed.tsx'), `
+      export const Mixed = () => <>
+        <section aria-label="GM damage controls">GM damage controls</section>
+        <p>Emergency timer paused // GM resume required</p>
+      </>;
+    `);
+    fs.writeFileSync(path.join(root, 'src/FacilitatorScreen.tsx'), 'export const Screen = () => <h1>GM Console</h1>;');
+    fs.writeFileSync(path.join(root, 'src/changelog.ts'), `
+      const APP_VERSION = '0.6.0';
+      export const CHANGELOG = [
+        { version: APP_VERSION, changes: ['The GM can now pause the clock.'] },
+        { version: '0.5.98', changes: ['GMs can now kick a browser.'] },
+      ];
+    `);
+
+    expect(scanPlayerCopyContract({ root }).map(({ file, ruleId, text }) => `${file} ${ruleId} ${text}`).sort()).toEqual([
+      'src/Mixed.tsx player-read-gm Emergency timer paused // GM resume required',
+      'src/Player.tsx player-read-gm Ask the GM',
+      'src/Player.tsx player-read-gm Awaiting GM start',
+      'src/Player.tsx player-read-gm GM damage controls',
+      "src/Player.tsx player-read-gm Only the GM's console can do that.",
+      'src/changelog.ts player-read-gm The GM can now pause the clock.',
+    ]);
+  });
 });

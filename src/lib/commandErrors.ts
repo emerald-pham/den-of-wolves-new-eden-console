@@ -211,6 +211,60 @@ function pursuitEmergencyPauseMessage(cause: unknown): string | undefined {
     ? PURSUIT_EMERGENCY_OFFERED_PAUSE : PURSUIT_EMERGENCY_PAUSE;
 }
 
+/** #660: refusals a console cannot foresee, each with its own static line. */
+const SHIP_IN_MUTINY = 'This ship is in mutiny. It can’t act until the facilitator installs a new captain.';
+const SCOUT_TARGET_UNAVAILABLE =
+  'That system is out of this scout’s range, or its request for this cycle is already used.';
+/**
+ * #660 round 2 (review N1): a shuttle docked with another part of a split fleet; nothing about that
+ * ship. 0.6.0 (review R2-N1): every console normalises this reason, so the shared line names no
+ * action; a console that knows its action, as the scout console does, says it in its own line.
+ */
+const SHUTTLE_IN_OTHER_PART = 'Your shuttle is docked with another part of the fleet. ' +
+  'It can’t act until it docks in your part of the fleet.';
+
+/** Whether the server refused because the caller's shuttle is docked with another part of a split fleet (#660). */
+export function isShuttleInOtherPartRefusal(cause: unknown): boolean {
+  return rawCode(cause) === 'permission-denied' && details(cause)?.reason === 'fleet-part-shuttle-away';
+}
+
+/**
+ * Whether the server refused because gameplay is paused for the fleet (#655, #679). A server from
+ * before 0.6.0 checks the pause before its exact replay, so this refusal may answer the retry of a
+ * request it already recorded: a console keeps that request to retry (#660 round 2, review SF2).
+ */
+export function isFleetPauseRefusal(cause: unknown): boolean {
+  const reason = details(cause)?.reason;
+  return rawCode(cause) === 'failed-precondition' &&
+    (reason === 'pursuit-emergency-window' || reason === 'fleet-ruling-pause');
+}
+
+/**
+ * The static line for a server refusal whose taxonomy reason names why, or undefined when it
+ * carries none this client knows. A console that cannot foresee the refusal shows this line; the
+ * server's own text never reaches a player.
+ */
+export function commandRefusalReasonLine(cause: unknown): string | undefined {
+  if (rawCode(cause) !== 'failed-precondition') {
+    if (rawCode(cause) !== 'permission-denied') return undefined;
+    switch (details(cause)?.reason) {
+      case GM_ACCESS_PASSWORD_REFUSED_REASON: return GM_ACCESS_PASSWORD_REFUSED;
+      case 'fleet-part-shuttle-away': return SHUTTLE_IN_OTHER_PART;
+      default: return undefined;
+    }
+  }
+  switch (details(cause)?.reason) {
+    case 'capybara-damage-deck-exhausted':
+      return 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.';
+    case 'ship-in-mutiny': return SHIP_IN_MUTINY;
+    case 'scout-target-unavailable': return SCOUT_TARGET_UNAVAILABLE;
+    default:
+      return isFleetPartitionHold(cause)
+        ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
+        : pursuitEmergencyPauseMessage(cause);
+  }
+}
+
 /**
  * Errors this module produced. A stored notice is already normalised and has
  * lost the server's details, so normalising it again would drop its
@@ -233,20 +287,11 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
     'status' in cause && cause.status === 'stale';
   const kind = explicit ?? (structured ? 'stale-revision' : codeKind(code));
   const isFirebaseCode = FIREBASE_CODES.has(code) || code.startsWith('functions/');
-  const message = code === 'failed-precondition' &&
-    details(cause)?.reason === 'capybara-damage-deck-exhausted'
-    ? 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.'
-    : code === 'permission-denied' && details(cause)?.reason === GM_ACCESS_PASSWORD_REFUSED_REASON
-    ? GM_ACCESS_PASSWORD_REFUSED
-    : isFleetPartitionHold(cause)
-    ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`
-    : pursuitEmergencyPauseMessage(cause) !== undefined
-    ? pursuitEmergencyPauseMessage(cause)!
-    : kind === 'unknown' && !isFirebaseCode &&
+  const message = commandRefusalReasonLine(cause) ?? (kind === 'unknown' && !isFirebaseCode &&
     typeof cause === 'object' && cause !== null && 'message' in cause &&
     typeof cause.message === 'string'
     ? cause.message.slice(0, 240)
-    : GUIDANCE[kind];
+    : GUIDANCE[kind]);
   const wait = retryAfterSeconds(cause);
   const normalized: NormalizedCommandError = wait === undefined
     ? { kind, code, message }

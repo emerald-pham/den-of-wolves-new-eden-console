@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
+  spawnScriptAttempt } from './dice-precondition-retry.mjs';
+import { shipAlertRaisedByAttackReceipt } from './runner-dice-preconditions.mjs';
 
+const { SHIP_POPULATION_TRACKS } = createRequire(import.meta.url)('../functions/lib/shipPopulation.js');
 const evidencePath = process.env.PC08_BOARDING_CARRYOVER_EVIDENCE_PATH;
 assert.ok(evidencePath, 'An external evidence path is required.');
+// #530: the first attack's casualty draws can raise the AEGIS ship alert, which holds its cycle 3
+// maintenance until a facilitator acknowledges it. As in the PC08 composed runner, the parent runs
+// the whole proof as fresh child processes, each in a new session, at most eight times; an attempt
+// whose dice raise that alert is recorded as "precondition not met", and every claim is asserted
+// only on the attempt that meets it. No attempt meeting it fails the run.
+if (freshProcessAttempt() === null) {
+  await mkdir(dirname(evidencePath), { recursive: true });
+  await retryInFreshProcesses({ label: 'PC08 boarding carryover', maxAttempts: 8, directory: dirname(evidencePath),
+    run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
+  process.exit(0);
+}
 const uiDirectory = process.env.PC07_ATTACK_UI_DIR;
 let browser, commanderPage;
 const browserErrors = [];
@@ -101,7 +119,18 @@ async function replace(actor, role) {
     replacementRoleId: role, expectedRevision: eligibility.revision, expectedSetupRevision: eligibility.setupRevision });
   await command(actor, 'refreshPresence', { activeConsoleRoleId: null });
 }
-async function maintenance(cycle) {
+async function maintenance(cycle, { attackReceipt } = {}) {
+  const alerts = (await session.get()).data();
+  if (alerts.populationAlerts?.aegis || alerts.unrestAlerts?.aegis) {
+    assert.ok(attackReceipt && shipAlertRaisedByAttackReceipt({ populationAlerts: alerts.populationAlerts,
+      unrestAlerts: alerts.unrestAlerts, receipt: attackReceipt, shipId: 'aegis',
+      populationThresholds: SHIP_POPULATION_TRACKS.aegis?.thresholds, shipUnrest: alerts.shipUnrest?.aegis }),
+    `The AEGIS ship alert holds cycle ${cycle} maintenance, but no attack casualty this runner saw raised it.`);
+    throw new DicePreconditionMiss(`the first attack's casualties leave the AEGIS without a ship alert before cycle ${cycle} maintenance`,
+      { attempt: freshProcessAttempt(), populationAlert: alerts.populationAlerts?.aegis ?? null,
+        unrestAlert: alerts.unrestAlerts?.aegis ?? null, unrest: alerts.shipUnrest?.aegis ?? null,
+        aegisDamage: attackReceipt.fleetDamage.find((result) => result.target === 'aegis') });
+  }
   let revision = (await session.get()).get('maintenanceCycles')?.aegis?.revision ?? 0;
   let bay = 0;
   for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'bays', 'end']) {
@@ -469,7 +498,7 @@ try {
   const thirdCycleHold = (await session.get()).get('turnPhase').timerPause;
   await command(eo, 'clearTurnAdvanceInterstitial', { requestId: randomUUID(), expectedCycle: 3,
     expectedPausedAt: thirdCycleHold.pausedAt });
-  await maintenance(3);
+  await maintenance(3, { attackReceipt: priorAttackState.calculationReceipt });
   await open(3);
   const currentWindow = (await db.doc(`sessions/${sessionId}/wolfAttackWindow/current`).get()).data();
   const laterDue = await command(gm, 'setWolfAttackWindow', { instanceId, requestId: randomUUID(),
@@ -548,6 +577,11 @@ try {
     completedAt: new Date().toISOString() }, null, 2) + '\n');
   console.log('PC08 ordinary-authenticated boarding finalization and survivor carryover proof passed.');
 } catch (error) {
+  // A dice precondition miss is recorded for the parent, which starts a fresh attempt; it is never a pass.
+  if (await recordDicePreconditionMiss(error)) {
+    console.log(`PC08 boarding carryover attempt ${freshProcessAttempt()}: ${error.message}`);
+    process.exitCode = 1;
+  } else {
   if (commanderPage) {
     await commanderPage.screenshot({ path: `${uiDirectory}/failure.png`, fullPage: true });
     // #530: what the private-brief route depends on, so a missing brief link names its cause.
@@ -617,6 +651,7 @@ try {
     } : undefined,
   }, null, 2) + '\n');
   throw error;
+  }
 } finally {
   const keepCleanupAlive = setInterval(() => {}, 1000);
   try { await browser?.close(); await f.cleanup(); await db.terminate(); }

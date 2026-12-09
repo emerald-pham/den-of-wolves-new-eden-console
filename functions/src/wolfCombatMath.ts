@@ -851,6 +851,18 @@ export interface WolfBoardingDefence {
   /** Initial d6 outcomes locked before reroll actors are asked to choose. */
   readonly lockedRolls?: readonly number[];
   readonly rerolls?: readonly WolfBoardingRerollChoice[];
+  /**
+   * #596 (596-A9): the result a verified facilitator settled at the battle table, when a held stored record left
+   * the app no way to finish the boarding. A settled boarding draws no dice and takes its survivors as stated.
+   */
+  readonly settled?: Readonly<{
+    survivingBoardingParties: number;
+    militiaLeaderKilled: boolean;
+    /** #596 round 2 (review S2): the Militia Leader's front-line dice at the ship, where they read. */
+    frontLineDice?: number | null;
+    /** #596 round 2 (review S2): each holder's Security Teams the settlement set. */
+    securityTeams?: readonly WolfBoardingSettledTeams[];
+  }>;
 }
 
 export interface WolfBoardingRerollChoice {
@@ -858,6 +870,17 @@ export interface WolfBoardingRerollChoice {
   readonly dieIndexes: readonly number[];
   /** Server-rolled values committed with the choice; absent only in pure legacy calculations. */
   readonly rolls?: readonly number[];
+}
+
+/**
+ * #596 round 2 (review S2): one holder's Security Teams in a settled boarding: `ship` or the craft's id, the teams it
+ * committed, its teams before the boarding (every committed team back aboard) and after. Null where it cannot be read.
+ */
+export interface WolfBoardingSettledTeams {
+  readonly holder: string;
+  readonly committed: number | null;
+  readonly before: number | null;
+  readonly after: number;
 }
 
 export interface WolfBoardingReceipt {
@@ -879,6 +902,10 @@ export interface WolfBoardingReceipt {
   readonly boarderCasualties: number;
   readonly survivingBoardingParties: number;
   readonly damage: number;
+  /** #596 (596-A9): present only on a boarding the facilitator settled at the table from its result. */
+  readonly settledByFacilitator?: true;
+  /** #596 round 2 (review S2): each holder's Security Teams before and after a settled boarding. */
+  readonly settledSecurityTeams?: readonly WolfBoardingSettledTeams[];
 }
 
 function boardersByTarget(roster: readonly WolfCombatShip[]): Record<WolfFleetTargetId, number> {
@@ -947,6 +974,29 @@ export function resolveWolfBoarding(
     }
     const commanderBonus = chosen.commanderLed === true ? 2 : 0;
     const boardingParties = baseBoardingParties + commanderBonus;
+    if (chosen.settled !== undefined) {
+      const { survivingBoardingParties, militiaLeaderKilled } = chosen.settled;
+      requireNonNegativeInteger(survivingBoardingParties, 'survivingBoardingParties');
+      if (survivingBoardingParties > boardingParties) {
+        throw new Error('A settled boarding cannot leave more boarding parties than boarded.');
+      }
+      if (typeof militiaLeaderKilled !== 'boolean') throw new Error('A settled boarding must state the Militia Leader result.');
+      // #596 round 2 (review S2): the row counts the teams the holders committed and the teams the settlement lost.
+      const teams = chosen.settled.securityTeams ?? [];
+      const committed = teams.length > 0
+        ? teams.reduce((total, entry) => total + (entry.committed ?? 0), 0) : chosen.securityTeams;
+      return [{
+        target, baseBoardingParties, commanderBonus, boardingParties,
+        securityTeams: committed, availableSecurityTeams: teams.length > 0 ? committed : availableSecurityTeams,
+        rolls: [], frontLineDice: chosen.settled.frontLineDice ?? militiaFrontLineDice,
+        militiaLeaderKilled, rerolls: [],
+        securityCasualties: teams.reduce((total, entry) =>
+          total + (entry.before === null ? 0 : Math.max(0, entry.before - entry.after)), 0),
+        boarderCasualties: boardingParties - survivingBoardingParties, survivingBoardingParties,
+        damage: survivingBoardingParties, settledByFacilitator: true as const,
+        ...(teams.length > 0 ? { settledSecurityTeams: teams.map((entry) => ({ ...entry })) } : {}),
+      }];
+    }
     const militiaDoubleTeams = chosen.militiaDoubleTeams === true;
     if (militiaDoubleTeams && !(boardingParties > availableSecurityTeams)) {
       throw new Error('Two dice per Security Team are available only while boarding parties outnumber teams.');

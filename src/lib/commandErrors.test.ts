@@ -204,3 +204,53 @@ describe('normalizeCommandError', () => {
     })).not.toHaveProperty('retryAfterSeconds');
   });
 });
+
+// #660 (0.6.0) refusal display audit: a refusal a console cannot foresee gets its
+// own true line from its taxonomy reason, never the server's text and never the
+// generic conflict line.
+describe('normalizeCommandError gives unforeseen console refusals their own line (#660)', () => {
+  it('says the acting ship is in mutiny', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    })).toMatchObject({
+      kind: 'conflict',
+      message: 'This ship is in mutiny. It can’t act until the facilitator installs a new captain.',
+    });
+  });
+
+  it('says the scout target is out of range or the cycle’s request is spent', () => {
+    expect(normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: 'conflict', reason: 'scout-target-unavailable' },
+    })).toMatchObject({
+      kind: 'conflict',
+      message: 'That system is out of this scout’s range, or its request for this cycle is already used.',
+    });
+  });
+
+  // #660 round 2 (review N1): a scout shuttle docked with another part of a split fleet.
+  // 0.6.0 (review R2-N1): every console normalises this reason, so its shared line names no
+  // action; the scout console keeps its own scouting line.
+  it('says the shuttle is docked with another part of the fleet, never the mutiny line', () => {
+    const normalized = normalizeCommandError({
+      code: 'functions/permission-denied',
+      message: 'private server text',
+      details: { commandError: 'unauthorized', reason: 'fleet-part-shuttle-away' },
+    });
+    expect(normalized).toMatchObject({
+      kind: 'unauthorized',
+      message: 'Your shuttle is docked with another part of the fleet. It can’t act until it docks in your part of the fleet.',
+    });
+    expect(normalized.message).not.toMatch(/mutiny|scouting/);
+  });
+
+  it('keeps a reason on another code generic', () => {
+    expect(normalizeCommandError({
+      code: 'functions/permission-denied',
+      details: { commandError: 'conflict', reason: 'ship-in-mutiny' },
+    }).message).toBe('Another command won this update. Refresh the live state and retry.');
+  });
+});

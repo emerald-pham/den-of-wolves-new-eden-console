@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { Timestamp, type Firestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { createTurnInterstitialHandler } from './turnInterstitialCallable';
+import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 const pausedAt = '2026-10-03T01:00:00.000Z';
 const original = {turn:2,teamPhaseEndsAt:'2026-10-03T01:05:00.000Z',
   openAirspaceEndsAt:'2026-10-03T01:20:00.000Z',
@@ -254,4 +255,34 @@ it('lets every kind of admitted member clear the held briefing, marking each con
   } finally {
     vi.useRealTimers();
   }
+});
+
+// #660: the active-member admission runs before the live game and pause, and an
+// exact retry of a committed clear replays before them. This handler gates as the
+// deployed one does: the pursuit pause, then a nonterminal session phase.
+const gatedHandler = createTurnInterstitialHandler({db,
+  requireActiveGameplayPhase:(s:DocumentSnapshot)=>{
+    requirePursuitEmergencyWindowAbsent(s);
+    if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Gameplay actions are unavailable during endgame evaluation.');
+  },
+  serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z')});
+const closedGame: ReadonlyArray<readonly [string, Record<string,unknown>]> = [
+  ['a pursuit emergency pause', {pursuitEmergencyWindow:{type:'pursuit-emergency-window',status:'awaiting-gm-decision',cycle:2,openedAt:pausedAt}}],
+  ['endgame evaluation', {phase:'failure'}],
+];
+it.each(closedGame)('refuses a caller who is not a connected member for that during %s (#660)', async (_label, fields) => {
+  Object.assign(docs['sessions/s1']!, fields);
+  docs['sessions/s1/players/u2']!.connected = false;
+  for (const uid of ['u2', 'stranger'])
+    await expect(gatedHandler(request({requestId:`clear-${uid}`},uid))).rejects.toMatchObject({
+      code:'permission-denied', message:'Reconnect before clearing the cycle briefing.'});
+  expect(writes).toHaveLength(0);
+});
+it.each(closedGame)('replays an exact retry of a committed clear during %s, and refuses a new one (#660)', async (_label, fields) => {
+  const committed = await gatedHandler(request());
+  Object.assign(docs['sessions/s1']!, fields);
+  const prior = writes.length;
+  await expect(gatedHandler(request())).resolves.toEqual(committed);
+  await expect(gatedHandler(request({requestId:'clear2'},'u2'))).rejects.toMatchObject({code:'failed-precondition'});
+  expect(writes).toHaveLength(prior);
 });

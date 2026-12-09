@@ -80,7 +80,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-docked-craft-panel-rende
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true };
-    const parse = (value) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    // A colour as [r, g, b, a] on 0-255. Chromium reports a color-mix() ground, such as the Wolf attack hold's red, as
+    // `color(srgb r g b / a)` with channels from 0 to 1; reading those as 0-255 put a near-black ground under the
+    // hold's text (0.6.0 typography review S2).
+    const parse = (value) => {
+      const srgb = value.match(/^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)(?:\s*\/\s*([\d.e-]+))?\)$/);
+      if (srgb) return [...srgb.slice(1, 4).map((channel) => Number(channel) * 255), srgb[4] === undefined ? 1 : Number(srgb[4])];
+      return (value.match(/[\d.]+/g) ?? []).map(Number);
+    };
     const luminance = ([r, g, b]) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
       .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
     const background = (element) => {

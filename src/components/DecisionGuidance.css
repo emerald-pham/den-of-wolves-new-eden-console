@@ -15,4 +15,6 @@
    whole: on phones they stop at 7vw, above their default size on a 320px phone (ticket 617). */
 @media (max-width: 42rem) {
   .jump-drive .decision-guidance { font-size: min(0.875rem, 7vw); }
+  /* The scouting request's guidance stops at 6vw, as its notices do, so AUTOMATICALLY; stays whole. */
+  .scout-request .decision-guidance { font-size: min(0.875rem, 6vw); }
 }

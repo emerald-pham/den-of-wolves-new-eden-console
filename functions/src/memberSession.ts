@@ -89,8 +89,9 @@ export const MEMBER_VESSEL_MAP_FIELDS = [
   'populationAlerts', 'unrestAlerts', 'maintenanceCycles', 'smallShipStates', 'attackScrapPickups',
   'shipActionClosures',
 ] as const;
+// #596 (risk review S4b): `shuttleBoardingDefence` reaches whoever reads the craft, as its cargo does.
 const CRAFT_MAP_FIELDS = ['shuttleControl', 'shuttleCargo', 'shuttleFuelled', 'shuttleEvacuations',
-  'serviceShuttleRecharges', 'retainedShuttles'] as const;
+  'serviceShuttleRecharges', 'retainedShuttles', 'shuttleBoardingDefence'] as const;
 const CRAFT_DETAIL_FIELDS: Readonly<Record<string, string>> = {
   highwallMining: 'highwall', boaRecycling: 'boa', maliadesState: 'maliades',
 };

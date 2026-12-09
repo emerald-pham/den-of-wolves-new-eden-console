@@ -1615,6 +1615,52 @@ it('requires reasoned revision-bound replay for emergency pause and resume durin
     });
 });
 
+// #660 (0.6.0, 0.5.99 security review N10): the gameplay gate runs after the
+// facilitator check and the exact replay, so an attack-clock hold committed before
+// a pursuit emergency window opened reads back; a new intervention is refused.
+it('replays an attack-clock intervention committed before a pursuit emergency pause, and refuses a new one (#660)', async () => {
+  session({
+    turnPhase: {
+      turn: 1,
+      teamPhaseEndsAt: new Date(Date.now() + 60_000).toISOString(),
+      openAirspaceEndsAt: new Date(Date.now() + 120_000).toISOString(),
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+  });
+  await declareWolfAttack.run(request());
+  const pause = {
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'attack-clock-before-pursuit',
+    expectedTurn: 1, expectedAttackRevision: 1, paused: true,
+    reason: 'Hold targeting while checking the current player choice.', dangerConfirmed: true,
+  };
+  const paused = await setEmergencyTimerPaused.run(request(pause));
+  expect(paused).toMatchObject({ status: 'committed', action: 'paused' });
+  patchSession({ pursuitEmergencyWindow: {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z',
+  } });
+  const stateBefore = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current'));
+  mock.update.mockClear();
+  mock.set.mockClear();
+
+  await expect(setEmergencyTimerPaused.run(request(pause))).resolves.toEqual(paused);
+  await expect(setEmergencyTimerPaused.run(request({
+    ...pause, requestId: 'attack-clock-during-pursuit', expectedAttackRevision: 2, paused: false,
+    reason: 'Resume the shared Coordination clock after review.',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Gameplay is paused while the facilitator decides whether to offer an emergency jump.',
+  });
+  put('sessions/s1/players/u2', { uid: 'u2', role: 'player', connected: true, fleetGroupId: 'fleet-1' });
+  await expect(setEmergencyTimerPaused.run(request({
+    ...pause, requestId: 'attack-clock-player', expectedAttackRevision: 2, paused: false,
+    reason: 'Resume the shared Coordination clock after review.',
+  }, 'u2'))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toEqual(stateBefore);
+  expect(mock.documents.has('sessions/s1/commandReceipts/attack-clock-during-pursuit')).toBe(false);
+});
+
 it('rejects an attack-clock intervention from a stale attack revision without a receipt', async () => {
   await declareWolfAttack.run(request());
   const before = structuredClone(mock.documents.get('sessions/s1/wolfAttackState/current'));
@@ -3455,4 +3501,61 @@ it('records no audience part for an attack on an unsplit fleet (#648)', async ()
   await declareWolfAttack.run(request({ ...baseData, requestId: 'unsplit-audience' }));
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).not.toHaveProperty('audienceGroupId');
   expect(mock.documents.get('sessions/s1/wolfAttackAudience/current')).not.toHaveProperty('audienceGroupId');
+});
+
+// #660: the berth and console are admitted before the live game, pause and host
+// ship, and an exact retry replays before any of them.
+const launchPassPause = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z' };
+const launchPassClosed = (['pdf-escort-fighter-wing', 'maliades'] as const).flatMap(sourceId => ([
+  ['a pursuit emergency pause', { pursuitEmergencyWindow: launchPassPause }],
+  ['endgame evaluation', { phase: 'failure' }],
+] as const).map(([label, fields]) => ({ sourceId, label, fields })));
+const launchPassLine = (label: string) => label === 'endgame evaluation'
+  ? /^Gameplay actions are unavailable during endgame evaluation/ : /^Gameplay is paused/;
+async function seatLaunchPassOwner(sourceId: 'pdf-escort-fighter-wing' | 'maliades') {
+  const host = sourceId === 'maliades' ? 'dione' : 'refinery-124';
+  if (sourceId === 'maliades') {
+    await declareThenSeatDioneEngineer();
+    fleetGroup('fleet-1', { memberShipIds: { u1: host } });
+  } else await declareThenSeatPdfColonel();
+  return { host, payload: { sessionId: 's1', requestId: `closed-pass-${sourceId}`, sourceId,
+    expectedTurn: 1, expectedRevision: 1, ...(sourceId === 'maliades' ? {} : { expectedWingRevision: 0 }) } };
+}
+
+it.each(launchPassClosed)('refuses a $sourceId owner off its host for the berth during $label (#660)', async ({ sourceId, fields }) => {
+  const { host } = await seatLaunchPassOwner(sourceId);
+  fleetGroup('fleet-1', { memberShipIds: { u1: host === 'dione' ? 'refinery-124' : 'dione' } });
+  patchSession(fields);
+  const saved = structuredClone([...mock.documents]);
+  mock.update.mockClear(); mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request({ sessionId: 's1', requestId: 'closed-pass-berth', sourceId,
+    expectedTurn: 1, expectedRevision: 1, ...(sourceId === 'maliades' ? {} : { expectedWingRevision: 0 }) })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'The fighter launch owner must be aboard the current host ship.' });
+  expect([...mock.documents]).toEqual(saved);
+});
+
+it.each(launchPassClosed)('replays a committed $sourceId pass during $label, and refuses a new one (#660)', async ({ sourceId, label, fields }) => {
+  const { payload } = await seatLaunchPassOwner(sourceId);
+  const committed = await passWolfFighterLaunchChoice.run(request(payload));
+  expect(committed).toMatchObject({ status: 'committed', sourceId, choiceStatus: 'passed', revision: 2 });
+  patchSession(fields);
+  mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request(payload))).resolves.toEqual({ ...committed, status: 'replayed' });
+  // #660 round 2 (review SF1): the gate refuses the new pass before its spent state does.
+  await expect(passWolfFighterLaunchChoice.run(request({ ...payload, requestId: 'closed-pass-new', expectedRevision: 2 })))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(launchPassLine(label)) });
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+// #660 round 2 (review SF1): a source not yet passed, so only the live-game and pause check
+// after the replay refuses its fresh pass, with its own line, for each owner's source.
+it.each(launchPassClosed)('refuses a fresh $sourceId pass, not yet passed, during $label, writing nothing (#660)', async ({ sourceId, label, fields }) => {
+  const { payload } = await seatLaunchPassOwner(sourceId);
+  patchSession(fields);
+  const saved = structuredClone([...mock.documents]);
+  mock.update.mockClear(); mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request(payload))).rejects.toMatchObject({
+    code: 'failed-precondition', message: expect.stringMatching(launchPassLine(label)),
+  });
+  expect([...mock.documents]).toEqual(saved);
 });

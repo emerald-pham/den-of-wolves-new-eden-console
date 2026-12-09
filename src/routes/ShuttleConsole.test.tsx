@@ -841,6 +841,34 @@ it('opens a printed shipboard shuttle for its owning role and returns by keyboar
   expect(screen.getByText('Quellon Explorer parent')).toBeInTheDocument();
 });
 
+// #596 (risk review S4b): the craft's console shows its boarding defence notice from this cycle's attack only.
+it.each([[2, true], [1, false]] as const)('shows a craft\'s boarding defence notice from cycle %i: %s', (turn, shown) => {
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!,
+    currentTurn: 2,
+    activeRoleIds: ['quellon-explorer'],
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleBoardingDefence: { hummingbird: { attackId: 'wolf-attack-1', turn, shipId: 'quellon', committed: 1,
+      status: 'committed', updatedAt: '2026-10-03T12:00:00.000Z' } },
+  } as never);
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer' });
+
+  render(
+    <MemoryRouter initialEntries={['/shuttles/hummingbird']}>
+      <Routes>
+        <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const notice = screen.queryByRole('status', { name: 'Boarding defence' });
+  if (shown) {
+    expect(notice).toHaveTextContent('Boarding defence // 1 Security Team from this craft is defending the Quellon ' +
+      'against Wolf boarders.');
+  } else expect(notice).toBeNull();
+});
+
 it('lets the current Highwall holder run its fuelled third mining operation', async () => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();

@@ -97,6 +97,7 @@ import { createPermissionedDismantlingCallables } from './permissionedDismantlin
 import { boardingSecurityTeamAuthorityForSession, createBoardingSecurityTeamCallable } from './boardingSecurityTeamCallable';
 import {
   BOARDING_SUPPORT_CRAFT_NAMES, boardingDieHolders, boardingHolderLines, boardingTeamLossesByHolder,
+  settledBoardingHolderLines,
 } from './boardingDefenceHolders';
 import { createVoyage33MovementCallables } from './voyage33MovementCallable';
 import {
@@ -406,6 +407,7 @@ import {
   FLEET_PART_ACE_HOST_REFUSAL,
   FLEET_PART_FIGHTER_ACE_REFUSAL,
   FLEET_PART_SHUTTLE_AWAY_REFUSAL,
+  FLEET_PART_SHUTTLE_SCOUT_REFUSAL,
   FLEET_PART_SHUTTLE_REPAIR_REFUSAL,
   FLEET_PART_SHUTTLE_UPGRADE_REFUSAL,
   FLEET_PART_TARGET_REFUSAL,
@@ -2397,7 +2399,8 @@ function requireUsableShip(
   const unrest = shipUnrest(session.get('shipUnrest'))[shipId] ?? 0;
   if (isShipInMutiny(shipMutinyForSession(session, shipId), unrest)) {
     throw commandError('failed-precondition',
-      'This ship is in mutiny and stays out of use until the facilitator installs a new captain.', 'conflict');
+      'This ship is in mutiny and stays out of use until the facilitator installs a new captain.', 'conflict',
+      'ship-in-mutiny');
   }
   const closed = shipActionClosureRefusal(session.get('shipActionClosures'), shipId, exempt);
   if (closed) throw commandError('failed-precondition', closed, 'conflict');
@@ -8690,6 +8693,40 @@ function heldWolfBoardingDefence(state: DocumentSnapshot): readonly WolfBoarding
   }
 }
 
+/**
+ * #596 (596-A9): the boarding defence of the facilitator's table settlement of the current attack, or undefined
+ * when none is stored or it cannot be read. While it stands, boarding is closed and resolves from it alone.
+ */
+function wolfBoardingSettlementDefence(state: DocumentSnapshot): readonly WolfBoardingDefence[] | undefined {
+  const settlement = state.exists ? state.get('boardingSettlement') : undefined;
+  if (!isRecord(settlement) || settlement.type !== 'wolf-boarding-settlement' ||
+      settlement.attackId !== state.get('attackId') || settlement.turn !== state.get('turn') ||
+      !Array.isArray(settlement.targets) || settlement.targets.length < 1) return undefined;
+  const defence: WolfBoardingDefence[] = [];
+  for (const target of settlement.targets as unknown[]) {
+    if (!isRecord(target) || typeof target.targetShipId !== 'string' ||
+        !Number.isSafeInteger(target.survivingBoardingParties) || (target.survivingBoardingParties as number) < 0 ||
+        typeof target.militiaLeaderKilled !== 'boolean' || typeof target.commanderLed !== 'boolean') return undefined;
+    // #596 round 2 (review S2): each holder's settled Security Teams, for the receipt row and the attack results.
+    const count = (value: unknown): number | null =>
+      Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+    const holders: Record<string, unknown>[] = [{ ...target, holder: 'ship' },
+      ...(Array.isArray(target.craft) ? target.craft as unknown[] : [])
+        .map((entry) => isRecord(entry) ? { ...entry, holder: entry.shuttleId } : {})];
+    if (holders.some((holder) => typeof holder.holder !== 'string' || count(holder.securityTeamsAfter) === null)) {
+      return undefined;
+    }
+    defence.push({ target: target.targetShipId as WolfFleetTargetId, securityTeams: 0,
+      ...(target.commanderLed ? { commanderLed: true } : {}),
+      settled: { survivingBoardingParties: target.survivingBoardingParties as number,
+        militiaLeaderKilled: target.militiaLeaderKilled, frontLineDice: count(target.frontLineDice),
+        securityTeams: holders.map((holder) => ({ holder: holder.holder as string,
+          committed: count(holder.securityTeamsCommitted), before: count(holder.securityTeamsAllReturned),
+          after: count(holder.securityTeamsAfter)! })) } });
+  }
+  return defence;
+}
+
 /** #624: the craft a boarding-record hold names, whose facilitator handoff it admits. */
 function craftNamedByWolfBoardingHold(state: DocumentSnapshot): ReadonlySet<string> {
   const blocker = state.get('resolutionBlocker');
@@ -8782,6 +8819,284 @@ export const recheckWolfAttackHold = onCall<{
   const held = after.exists && after.get('status') === 'declared' && isRecord(blocker) &&
     blocker.revision === after.get('revision');
   return { status: held ? 'held' : 'released', sessionId, revision: after.get('revision') ?? null };
+});
+
+/** #596 (596-A9): one boarded ship's result as the facilitator settled it at the table. */
+type WolfBoardingSettlementRequestTarget = Readonly<{
+  targetShipId: string;
+  survivingBoardingParties: number;
+  /** The ship's own Security Teams after the boarding. */
+  securityTeams: number;
+  /** Each named docked craft's Security Teams after the boarding; a craft not named is unchanged. */
+  craftSecurityTeams: Readonly<Record<string, number>>;
+  militiaLeaderKilled: boolean;
+}>;
+
+type WolfBoardingSettlementReply = Readonly<{
+  status: 'committed';
+  type: 'wolf-boarding-settlement';
+  sessionId: string;
+  requestId: string;
+  attackId: string;
+  turn: number;
+  revision: number;
+}>;
+
+function isWolfBoardingSettlementReply(value: unknown): value is WolfBoardingSettlementReply {
+  return isRecord(value) && value.status === 'committed' && value.type === 'wolf-boarding-settlement' &&
+    typeof value.sessionId === 'string' && typeof value.requestId === 'string' &&
+    typeof value.attackId === 'string' && Number.isSafeInteger(value.turn) && Number.isSafeInteger(value.revision);
+}
+
+const WOLF_BOARDING_SETTLEMENT_SHAPE = 'A boarding settlement gives each boarded ship its surviving boarding ' +
+  'parties and Security Teams, as whole numbers from 0 to 99, and a reason of at most 300 characters.';
+
+/** #596 (596-A9): the settlement's per-ship results, in a stable order, or invalid-argument. */
+function wolfBoardingSettlementRequestTargets(value: unknown): WolfBoardingSettlementRequestTarget[] {
+  const count = (entry: unknown): entry is number => Number.isSafeInteger(entry) &&
+    (entry as number) >= 0 && (entry as number) <= 99;
+  const allowed = new Set(['targetShipId', 'survivingBoardingParties', 'securityTeams', 'craftSecurityTeams',
+    'militiaLeaderKilled']);
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) {
+    throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+  }
+  const targets = value.map((entry: unknown): WolfBoardingSettlementRequestTarget => {
+    if (!isRecord(entry) || Object.keys(entry).some((key) => !allowed.has(key)) ||
+        !isCanonicalRequestId(entry.targetShipId) || !count(entry.survivingBoardingParties) ||
+        !count(entry.securityTeams) ||
+        (entry.militiaLeaderKilled !== undefined && typeof entry.militiaLeaderKilled !== 'boolean') ||
+        (entry.craftSecurityTeams !== undefined && (!isRecord(entry.craftSecurityTeams) ||
+          Object.keys(entry.craftSecurityTeams).length > 8 ||
+          Object.entries(entry.craftSecurityTeams).some(([craftId, teams]) =>
+            !isCanonicalRequestId(craftId) || !count(teams))))) {
+      throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+    }
+    const craft = (entry.craftSecurityTeams ?? {}) as Record<string, number>;
+    return {
+      targetShipId: entry.targetShipId as string,
+      survivingBoardingParties: entry.survivingBoardingParties as number,
+      securityTeams: entry.securityTeams as number,
+      craftSecurityTeams: Object.fromEntries(Object.keys(craft).sort().map((craftId) => [craftId, craft[craftId]!])),
+      militiaLeaderKilled: entry.militiaLeaderKilled === true,
+    };
+  }).sort((left, right) => left.targetShipId.localeCompare(right.targetShipId));
+  if (new Set(targets.map(({ targetShipId }) => targetShipId)).size !== targets.length) {
+    throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+  }
+  return targets;
+}
+
+/** A ledger count that reads as a whole number of teams, else null. */
+function wolfBoardingSettlementCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+}
+
+/**
+ * #596 (596-A9): the facilitator's table settlement of a Wolf boarding held on a stored record no facilitator
+ * control corrects (a craft's cargo count, the committed defence, the locked dice). A verified facilitator, while
+ * that hold stands at the revision they saw, enters the result the table reached for every boarded ship: its
+ * surviving boarding parties, and each holder's Security Teams after the boarding. One transaction sets those
+ * ledgers and stores the settlement; the attack then resolves from it, drawing no boarding dice. A boarding
+ * draw the hold kept is discarded, and the audit keeps it.
+ */
+export const settleWolfBoarding = onCall<{
+  sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown;
+  reason?: unknown; targets?: unknown;
+}>(async (request) => {
+  const uid = commandCallerUid(request.auth);
+  const raw = request.data;
+  const allowed = new Set(['sessionId', 'instanceId', 'requestId', 'expectedRevision', 'reason', 'targets']);
+  if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
+    throw new HttpsError('invalid-argument', 'A boarding settlement accepts only its current request.');
+  }
+  const { sessionId } = requireSessionRequest(raw);
+  if (!isCanonicalRequestId(raw.requestId) || !isCanonicalRequestId(raw.instanceId) ||
+      !Number.isSafeInteger(raw.expectedRevision) || (raw.expectedRevision as number) < 1) {
+    throw new HttpsError('invalid-argument', 'instanceId, requestId, and expectedRevision are required.');
+  }
+  const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+  if (reason.length < 1 || reason.length > 300) {
+    throw new HttpsError('invalid-argument', WOLF_BOARDING_SETTLEMENT_SHAPE);
+  }
+  const targets = wolfBoardingSettlementRequestTargets(raw.targets);
+  const requestId = raw.requestId as string;
+  const instanceId = raw.instanceId as string;
+  const expectedRevision = raw.expectedRevision as number;
+  const sessionRef = db.doc(`sessions/${sessionId}`);
+  const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
+  const auditRef = db.doc(`${stateRef.path}/audit/${requestId}`);
+  const fingerprint: CommandFingerprint = {
+    action: 'settle-wolf-boarding', sessionId, requestId, actorUid: uid, instanceId, expectedRevision,
+    payload: { reason, targets: JSON.stringify(targets) },
+  };
+  const reply = await db.runTransaction(async (tx: Transaction): Promise<WolfBoardingSettlementReply> => {
+    const [session, player, instance, state, players] = await Promise.all([
+      tx.get(sessionRef), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+      tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)), tx.get(stateRef),
+      tx.get(db.collection(`sessions/${sessionId}/players`)),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const stale = (): never => {
+      throw commandError('failed-precondition',
+        'The Wolf attack has moved on. Refresh the current facilitator view before settling the boarding.',
+        'stale-revision');
+    };
+    const refuse = (message: string): never => { throw commandError('failed-precondition', message, 'conflict'); };
+    const { reply: committed } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'settleWolfBoarding',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(session),
+        // A declared attack held at boarding, at its current revision, on a stored record no control corrects.
+        wolfAttackException: () => {
+          const blocker = state.exists ? state.get('resolutionBlocker') : undefined;
+          if (!state.exists || state.get('status') !== 'declared' || !isRecord(blocker) ||
+              blocker.revision !== state.get('revision') || blocker.step !== 'boarding' ||
+              blocker.cause !== WOLF_BOARDING_STORED_RECORD_CAUSE) {
+            refuse('No boarding hold is waiting for a table settlement.');
+          }
+        },
+        revision: { current: state.get('revision') as number, stale },
+      },
+      fingerprint,
+      label: 'boarding settlement',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfBoardingSettlementReply,
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<WolfBoardingSettlementReply> => {
+        const inputs = wolfBoardingDefenceInputs(session, state);
+        const commanderChoice = state.get('boardingCommanderChoice');
+        const commanderTarget = isRecord(commanderChoice) && typeof commanderChoice.targetShipId === 'string'
+          ? commanderChoice.targetShipId : null;
+        const boarded = inputs.targetRing.flatMap((target) => inputs.boardingParties[target] > 0
+          ? [{ target, boardingParties: inputs.boardingParties[target] + (target === commanderTarget ? 2 : 0) }]
+          : []);
+        const boardedNames = boarded.map(({ target }) => wolfBoardingShipName(target)).join(', ');
+        if (boarded.length !== targets.length ||
+            boarded.some(({ target }) => !targets.some(({ targetShipId }) => targetShipId === target))) {
+          refuse(`A boarding settlement gives a result for exactly the boarded ships: ${boardedNames}.`);
+        }
+        const militiaChoices = state.get('boardingMilitiaChoices');
+        const resources = session.get('shipResources');
+        const cargo = session.get('shuttleCargo');
+        const sessionPatch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+        const deaths = new Set<string>();
+        const settled = targets.map((result) => {
+          const { boardingParties } = boarded.find(({ target }) => target === result.targetShipId)!;
+          const shipName = wolfBoardingShipName(result.targetShipId);
+          if (result.survivingBoardingParties > boardingParties) {
+            refuse(`The ${shipName} was boarded by ${boardingParties} parties, so no more than that can survive.`);
+          }
+          const docked = wolfBoardingDockedCraftIds(session, result.targetShipId);
+          const craftIds = Object.keys(result.craftSecurityTeams);
+          const elsewhere = craftIds.find((craftId) => !docked.includes(craftId));
+          if (elsewhere) refuse(`The ${craftLabelForRefusal(elsewhere)} is not docked at the ${shipName}.`);
+          const offered = wolfBoardingSettlementCraftIds(session, state, result.targetShipId);
+          const outside = craftIds.find((craftId) => !offered.includes(craftId));
+          if (outside) {
+            refuse(`The ${craftLabelForRefusal(outside)} Security Teams were not part of the ${shipName} boarding ` +
+              'defence, so a settlement cannot change them.');
+          }
+          // #596 round 2 (review MF2): every offered holder is entered, within the bounds the server reads.
+          const missing = offered.find((craftId) => !craftIds.includes(craftId));
+          if (missing) {
+            refuse(`Enter the ${craftLabelForRefusal(missing)} Security Teams after the ${shipName} boarding.`);
+          }
+          const holders = wolfBoardingSettlementHolders(session, state, result.targetShipId);
+          const bounds = (holder: WolfBoardingSettlementHolder, after: number) => {
+            if (after < holder.min || after > holder.max) {
+              refuse(`The ${holder.kind === 'ship' ? shipName : craftLabelForRefusal(holder.id)} can end this ` +
+                `boarding with ${holder.min} to ${holder.max} Security Teams: a settlement creates no teams, and ` +
+                'only the Militia Leader\'s front-line dice reach teams kept aboard.');
+            }
+            return { securityTeamsCommitted: holder.committed, securityTeamsAllReturned: holder.allReturned,
+              securityTeamsMin: holder.min, securityTeamsMax: holder.max, securityTeamsBounded: holder.bounded };
+          };
+          const shipBounds = bounds(holders[0]!, result.securityTeams);
+          const craftBounds = new Map(holders.slice(1).map((holder) =>
+            [holder.id, bounds(holder, result.craftSecurityTeams[holder.id]!)]));
+          if (result.militiaLeaderKilled) {
+            // The front-line death the finalization records reads this exact committed choice.
+            const choice = isRecord(militiaChoices) ? militiaChoices[result.targetShipId] : undefined;
+            const actor = isRecord(choice) ? players.docs.find((entry) => entry.id === choice.actorUid) : undefined;
+            if (!isRecord(choice) || choice.turn !== inputs.turn || !isCanonicalRequestId(choice.requestId) ||
+                !actor || (choice.attackId !== undefined && choice.attackId !== inputs.attackId) ||
+                !Number.isSafeInteger(choice.militiaFrontLineDice) || (choice.militiaFrontLineDice as number) < 1 ||
+                deaths.has(actor.id)) {
+              refuse(`The Rosal Militia Leader did not risk front-line dice at the ${shipName}, so they cannot ` +
+                'die on the front line in this boarding.');
+            }
+            deaths.add(actor!.id);
+          }
+          const inventory = isRecord(resources) && isRecord(resources[result.targetShipId])
+            ? resources[result.targetShipId] as Record<string, unknown> : undefined;
+          sessionPatch[`shipResources.${result.targetShipId}.securityTeams`] = result.securityTeams;
+          const craft = craftIds.map((shuttleId) => {
+            const hold = isRecord(cargo) && isRecord(cargo[shuttleId]) ? cargo[shuttleId] as Record<string, unknown>
+              : undefined;
+            sessionPatch[`shuttleCargo.${shuttleId}.securityTeams`] = result.craftSecurityTeams[shuttleId];
+            return { shuttleId, securityTeamsBefore: wolfBoardingSettlementCount(hold?.securityTeams),
+              ...craftBounds.get(shuttleId)!, securityTeamsAfter: result.craftSecurityTeams[shuttleId]! };
+          });
+          return {
+            targetShipId: result.targetShipId, boardingParties, commanderLed: result.targetShipId === commanderTarget,
+            survivingBoardingParties: result.survivingBoardingParties,
+            boarderCasualties: boardingParties - result.survivingBoardingParties,
+            damage: result.survivingBoardingParties,
+            securityTeamsBefore: wolfBoardingSettlementCount(inventory?.securityTeams), ...shipBounds,
+            securityTeamsAfter: result.securityTeams, militiaLeaderKilled: result.militiaLeaderKilled,
+            frontLineDice: wolfBoardingSettlementFrontLine(state, result.targetShipId), craft,
+          };
+        });
+        // #596 (risk review S4b): a craft whose teams this boarding took, or that the settlement names, is told the
+        // facilitator settled the boarding, with its Security Teams after when they read.
+        for (const result of targets) {
+          const craftIds = new Set([...Object.keys(result.craftSecurityTeams),
+            ...wolfBoardingDockedCraftIds(session, result.targetShipId).filter((shuttleId) =>
+              wolfBoardingCraftNoticeFor(session, shuttleId, inputs.attackId) !== undefined)]);
+          for (const shuttleId of [...craftIds].sort()) {
+            const prior = wolfBoardingCraftNoticeFor(session, shuttleId, inputs.attackId);
+            const hold = isRecord(cargo) && isRecord(cargo[shuttleId]) ? cargo[shuttleId] as Record<string, unknown>
+              : undefined;
+            sessionPatch[`shuttleBoardingDefence.${shuttleId}`] = wolfBoardingCraftNotice({
+              attackId: inputs.attackId, turn: inputs.turn, shipId: result.targetShipId,
+              committed: wolfBoardingSettlementCount(prior?.committed) ?? 0, status: 'settled',
+              securityTeamsAfter: result.craftSecurityTeams[shuttleId] ?? wolfBoardingSettlementCount(hold?.securityTeams),
+              updatedAt: new Date().toISOString() });
+          }
+        }
+        const blocker = state.get('resolutionBlocker') as Record<string, unknown>;
+        const held = state.get('heldFinalization');
+        const discardedHeldReceipt = isRecord(held) && held.attackId === inputs.attackId && isRecord(held.receipt)
+          ? held.receipt : undefined;
+        const nextRevision = inputs.revision + 1;
+        const settledAt = new Date().toISOString();
+        const boardingSettlement = {
+          type: 'wolf-boarding-settlement', attackId: inputs.attackId, turn: inputs.turn, requestId, actorUid: uid,
+          reason, holdMessage: typeof blocker.message === 'string' ? blocker.message : null,
+          replacedHeldDraw: discardedHeldReceipt !== undefined, settledAt, revision: nextRevision, targets: settled,
+        };
+        return {
+          kind: 'commit',
+          reply: { status: 'committed', type: 'wolf-boarding-settlement', sessionId, requestId,
+            attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision },
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: withVesselStateRevisions(session, sessionPatch) },
+            { kind: 'update', reference: stateRef, fields: { revision: nextRevision, boardingSettlement,
+              heldFinalization: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() } },
+            { kind: 'set', reference: auditRef, fields: { ...boardingSettlement, type: 'wolf-boarding-settled',
+              ...(discardedHeldReceipt ? { discardedHeldReceipt } : {}), createdAt: FieldValue.serverTimestamp() } },
+          ],
+        };
+      },
+    });
+    return committed;
+  });
+  // The settlement is committed; the lifecycle resolves the attack from it. A failure here leaves the settled
+  // attack for the next attack or player change.
+  await recheckHeldWolfAttack(sessionId);
+  return reply;
 });
 
 /** A stored reply's binding: it committed the revision right after the one its command expected. */
@@ -18478,20 +18793,11 @@ export const submitCivilUnrestGrievance = onCall<{
         action: 'submitCivilUnrestGrievance',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notActivePlayer),
-        // Before the receipt, as before: the Team Phase window, the crisis and the
-        // caller's current team, so a retry is refused once any of them has
-        // changed; the declared crisis revision is compared before it too.
+        // Before the receipt: the caller's current team and its part of the fleet
+        // (#649), then the crisis, so a retry is refused once any of them has
+        // changed; the declared crisis revision is compared before it too. The
+        // game, pause and Team Phase gates run after the exact replay (#660).
         authorize: () => {
-    requireActiveGameplayPhase(session);
-    if (!civilUnrestTeamPhase(session)) {
-      throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
-    }
-    if (!crisis.exists || crisis.get('type') !== 'crisis-state' || crisis.get('crisisKind') !== 'civil-unrest' ||
-        crisis.get('crisisId') !== grievance.crisisId ||
-        !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
-        !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
-      throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
-    }
     if (entitledShips.length === 0) {
       throw commandError('permission-denied', 'Your current role is not assigned to an affected team.', 'unauthorized');
     }
@@ -18500,8 +18806,18 @@ export const submitCivilUnrestGrievance = onCall<{
     }
     // #649: a team speaks for its ship only from that ship's part of a split fleet.
     requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [shipId] });
+    if (!crisis.exists || crisis.get('type') !== 'crisis-state' || crisis.get('crisisKind') !== 'civil-unrest' ||
+        crisis.get('crisisId') !== grievance.crisisId ||
+        !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
+        !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
+      throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
+    }
         },
         preconditions: () => {
+    requireActiveGameplayPhase(session);
+    if (!civilUnrestTeamPhase(session)) {
+      throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
+    }
     if (current?.exists && (
       current.get('type') !== 'civil-unrest-grievance' || current.get('sessionId') !== grievance.sessionId ||
       current.get('crisisId') !== grievance.crisisId || current.get('shipId') !== shipId ||
@@ -19569,10 +19885,10 @@ export const revealAndroidProof = onCall<{
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notAndroidHolder),
         // Before the receipt, as before: only the settled holder of the private
-        // Android proof may disclose it or read back a disclosure.
+        // Android proof may disclose it or read back a disclosure. The live game
+        // and pause are checked after the exact replay (#660).
         authorize: () => {
     if (player.get('replacementStatus') != null) throw new HttpsError('permission-denied', notAndroidHolder);
-    requireActiveGameplayPhase(session);
     if (!secret.exists) throw new HttpsError('permission-denied', 'No private Android proof is assigned to this identity.');
     const visibleToUids = secret.get('visibleToUids');
     if (!Array.isArray(visibleToUids) || visibleToUids.length !== 1 || visibleToUids[0] !== uid) {
@@ -19582,6 +19898,7 @@ export const revealAndroidProof = onCall<{
       throw new HttpsError('permission-denied', 'Only the Android holder may disclose Android proof.');
     }
         },
+        preconditions: () => requireActiveGameplayPhase(session),
       },
       fingerprint,
       label: 'Android disclosure',
@@ -19990,11 +20307,10 @@ export const shareKnownSystemDetails = onCall(async request => {
       admission: {
         action: 'shareKnownSystemDetails',
         actor: { uid, player: actor, now: new Date() },
-        // The phase gate and the sender's fleet group refused a retry too, so
-        // they stay before the receipt, in their original order.
+        // The sender's fleet group refused a retry too, so it stays before the
+        // receipt. The live game and pause are checked after the exact replay (#660).
         authorize: () => {
           requirePlayerReplacementSettled(actor);
-          requireActiveGameplayPhase(session);
           if (typeof groupId !== 'string' || groupId !== data.expectedGroupId) {
             throw new HttpsError('permission-denied', 'The sending ship is no longer in that fleet group.');
           }
@@ -20010,6 +20326,7 @@ export const shareKnownSystemDetails = onCall(async request => {
           'not-player-role': activePlayerRequired,
         },
         preconditions: () => {
+          requireActiveGameplayPhase(session);
           if (audit.exists) throw new HttpsError('failed-precondition', 'The share audit has no matching replay receipt.');
         },
         revision: {
@@ -21254,6 +21571,10 @@ function publicMemberSessionSource(sessionSnap: DocumentSnapshot, sessionId: str
     ...(publicHighwallMining(sessionSnap.get('highwallMining'))
       ? { highwallMining: publicHighwallMining(sessionSnap.get('highwallMining')) } : {}),
     shuttleFuelled: publicShuttleFuelled(sessionSnap.get('shuttleFuelled')),
+    // #596 (596-A10): each craft's boarding defence notice; the member projection keeps only the reader's part's craft.
+    shuttleBoardingDefence: Object.fromEntries(Object.entries(
+      isRecord(sessionSnap.get('shuttleBoardingDefence')) ? sessionSnap.get('shuttleBoardingDefence') as Record<string, unknown> : {})
+      .filter(([, notice]) => isRecord(notice))),
     retainedShuttles,
     ...(quarantineDocking ? { quarantineDocking } : {}),
     shipUpgrades: publicShipUpgrades(sessionSnap.get('shipUpgrades'), activeVesselIds),
@@ -22535,8 +22856,9 @@ export const setPressEnabled = onCall<{
       admission: {
         action: 'setPressEnabled',
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
-        // Before the receipt, as before: no retry outside the gameplay phase.
-        authorize: () => requireActiveGameplayPhase(session),
+        // #660 (0.6.0, review N10): after the exact replay, so a change committed
+        // before a pursuit pause or the game's end still reads back.
+        preconditions: () => requireActiveGameplayPhase(session),
         denialWording: politicsActorWording('This GM instance is no longer active.'),
         revision: {
           current: currentRevision,
@@ -25728,9 +26050,6 @@ export const setEmergencyTimerPaused = onCall<{
       action: 'setEmergencyTimerPaused' as const,
       actor: { uid, player, facilitatorInstance: instance, now: new Date() },
       denialWording: LIVE_GM_INSTANCE_WORDING,
-      // The active-game check has always run before the receipt, so it
-      // refuses a replay too.
-      authorize: () => requireActiveGameplayPhase(session),
       wolfAttackException: emergencyTimerAttackRule(hasAttackIntervention),
     };
     if (hasAttackIntervention) {
@@ -25742,6 +26061,9 @@ export const setEmergencyTimerPaused = onCall<{
       const { reply } = await runCommandReceipt(tx, db, {
         admission: {
           ...admission,
+          // #660 (0.6.0, review N10): the active-game check runs after the exact
+          // replay, so an intervention committed before a pursuit pause reads back.
+          preconditions: () => requireActiveGameplayPhase(session),
           revision: {
             current: Number.isSafeInteger(declaredRevision) ? declaredRevision as number : -1,
             stale: () => {
@@ -25947,6 +26269,8 @@ export const setEmergencyTimerPaused = onCall<{
     const { reply } = await runCommandWithoutReceipt(tx, db, {
       admission: {
         ...admission,
+        // With no receipt there is nothing to replay: the active-game check keeps its place after the actor.
+        authorize: () => requireActiveGameplayPhase(session),
         preconditions: () => {
           if (currentTurn < 1) {
             throw commandError('failed-precondition', 'The emergency timer is unavailable during Cycle 0.', 'invalid-phase');
@@ -30310,6 +30634,11 @@ function recordWolfAttackHold(
      * facilitator handoff the hold admits.
      */
     boardingRecord?: Readonly<{ craftIds: readonly string[] }>;
+    /**
+     * #596 (596-A9): a boarding hold on a stored record no facilitator control corrects. It offers the facilitator
+     * a table settlement of the boarded ships it names, with the craft docked at each.
+     */
+    settlement?: Readonly<{ targets: readonly WolfBoardingSettlementTarget[] }>;
   }>,
 ): void {
   const revision = state.get('revision');
@@ -30326,7 +30655,11 @@ function recordWolfAttackHold(
     ...hold.keep,
     revision: blockerRevision,
     resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt,
-      ...(hold.boardingRecord ? { cause: 'boarding-record', craftIds: [...hold.boardingRecord.craftIds] } : {}) },
+      ...(hold.boardingRecord ? { cause: 'boarding-record', craftIds: [...hold.boardingRecord.craftIds] } : {}),
+      ...(hold.settlement ? { cause: WOLF_BOARDING_STORED_RECORD_CAUSE,
+        settlementTargets: hold.settlement.targets.map((target) => ({ ...target, craftIds: [...target.craftIds],
+          holders: target.holders.map((holder) => ({ ...holder })) })) }
+        : {}) },
     updatedAt: FieldValue.serverTimestamp(),
   });
   tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-attack-held-${hold.step}-${turn}-${blockerRevision}`), {
@@ -30340,11 +30673,146 @@ const WOLF_BOARDING_CHOICES_UNREADABLE =
   'The committed boarding choices cannot be read as one defence, so boarding cannot continue.';
 /**
  * #596 round 3 (review N2): the remedy for a boarding hold on a stored record no facilitator control can correct
- * (a craft's cargo count, the committed defence, the locked dice). No callable settles or cancels a held boarding,
- * so the remedy says the attack stays held rather than promising the app moves on after a table settlement.
+ * (a craft's cargo count, the committed defence, the locked dice). Since 0.6.0 (596-A9) the facilitator settles
+ * such a boarding at the table and enters its result with Settle boarding, so the attack never stays held there.
  */
-const WOLF_BOARDING_RECORD_REMEDY = 'No facilitator control in the app corrects this record, so this attack stays ' +
-  'held at boarding until the record named above is repaired; then use Re-check attack.';
+const WOLF_BOARDING_RECORD_REMEDY = 'No facilitator control in the app corrects this record. If the record is ' +
+  'repaired, use Re-check attack. Otherwise resolve this boarding at the table and enter its result with Settle ' +
+  'boarding; the attack goes on from that result.';
+
+/** #596 (596-A9): the cause a boarding hold carries when the facilitator may settle it at the table. */
+const WOLF_BOARDING_STORED_RECORD_CAUSE = 'boarding-stored-record';
+
+/** #596 (596-A9): one boarded ship a table settlement must give a result for, with the craft docked at it. */
+type WolfBoardingSettlementTarget = Readonly<{
+  targetShipId: string;
+  boardingParties: number;
+  craftIds: readonly string[];
+  /** #596 round 2 (review MF2, MF3): each holder's teams now, its committed teams and its bounds. */
+  holders: readonly WolfBoardingSettlementHolder[];
+}>;
+
+/**
+ * #596 round 2 (review MF2): one holder a settlement changes, the boarded ship or a craft it offers, with the
+ * Security Teams after the table may reach. `teamsNow` and `committed` are null where they cannot be read; a holder
+ * whose committed teams or front-line dice cannot be read is not `bounded` above, and accepts up to 99.
+ */
+type WolfBoardingSettlementHolder = Readonly<{
+  kind: 'ship' | 'craft';
+  id: string;
+  teamsNow: number | null;
+  committed: number | null;
+  min: number;
+  max: number;
+  /** Every committed team back aboard and none lost, where that reads. */
+  allReturned: number | null;
+  bounded: boolean;
+}>;
+
+/**
+ * #596 (risk review S4b): the notice on a craft's own record that the host crew committed its Security Teams to a
+ * boarding defence, and later how many came back. It reaches whoever reads the craft, as its cargo does, so a holder
+ * in another part of a split fleet reads it once the craft is in their part again.
+ */
+function wolfBoardingCraftNotice(notice: Readonly<{
+  attackId: string; turn: number; shipId: string; committed: number;
+  status: 'committed' | 'resolved' | 'settled';
+  lost?: number; returned?: number; securityTeamsAfter?: number | null; updatedAt: string;
+}>): Record<string, unknown> {
+  return { ...notice };
+}
+
+/** #596 (risk review S4b): the boarding notice a craft carries for this attack, or undefined. */
+function wolfBoardingCraftNoticeFor(session: DocumentSnapshot, shuttleId: string, attackId: string):
+Record<string, unknown> | undefined {
+  const notices = session.get('shuttleBoardingDefence');
+  const notice = isRecord(notices) ? notices[shuttleId] : undefined;
+  return isRecord(notice) && notice.attackId === attackId ? notice : undefined;
+}
+
+/** #596 (596-A9): the craft the docking ledger shows docked at a ship, sorted. */
+function wolfBoardingDockedCraftIds(session: DocumentSnapshot, shipId: string): string[] {
+  const dockings = session.get('shuttleDockings');
+  return Array.isArray(dockings) ? [...new Set(dockings.flatMap((docking) => isRecord(docking) &&
+    docking.shipId === shipId && typeof docking.shuttleId === 'string' ? [docking.shuttleId] : []))].sort() : [];
+}
+
+/**
+ * #596 round 2 (0.6.0 review MF1): the craft a table settlement of one boarded ship may change: the craft whose teams
+ * the committed defence took, or, when that split cannot be read, the craft docked at the ship whose printed cargo
+ * carries Security Teams. No other craft can hold teams this boarding changed, and a Security Teams entry on a craft
+ * that cannot carry them would leave the fleet's Security Team authority unreadable.
+ */
+function wolfBoardingSettlementCraftIds(session: DocumentSnapshot, state: DocumentSnapshot, shipId: string): string[] {
+  const choices = state.get('boardingDefenceChoices');
+  const choice = isRecord(choices) ? choices[shipId] : undefined;
+  const split = isRecord(choice) ? wolfBoardingHolderSplit(choice) : null;
+  if (split) return Object.keys(split.craftSecurityTeams).sort();
+  if (split === undefined) return [];
+  return wolfBoardingDockedCraftIds(session, shipId)
+    .filter((shuttleId) => (SHUTTLE_CARGO_TYPES[shuttleId] ?? []).includes('securityTeams'));
+}
+
+/**
+ * #596 round 2 (review MF2): the Rosal Militia Leader's front-line dice at a boarded ship, the only way a settlement
+ * may lose teams the ship kept aboard (596-A8). No choice is 0 dice; a choice that does not read is null.
+ */
+function wolfBoardingSettlementFrontLine(state: DocumentSnapshot, shipId: string): number | null {
+  const choices = state.get('boardingMilitiaChoices');
+  if (choices === undefined) return 0;
+  if (!isRecord(choices)) return null;
+  const choice = choices[shipId];
+  if (choice === undefined) return 0;
+  const dice = isRecord(choice) ? choice.militiaFrontLineDice : undefined;
+  if (!isRecord(choice) || choice.targetShipId !== shipId || choice.turn !== state.get('turn') ||
+      (choice.attackId !== undefined && choice.attackId !== state.get('attackId')) ||
+      !Number.isSafeInteger(dice) || (dice as number) < 0 || (dice as number) > 3) return null;
+  return dice as number;
+}
+
+/**
+ * #596 round 2 (review MF2): the bounds on one holder's Security Teams after a settlement. Its teams aboard are the
+ * ledger now or, where that does not read, the teams it kept at the commit. A settlement may return at most every
+ * committed team, and may take only the front-line dice's share of the teams kept aboard, so it never creates teams,
+ * moves them between holders, or loses a craft's kept-back teams. Where nothing reads, any count from 0 to 99.
+ */
+function wolfBoardingSettlementHolder(
+  kind: 'ship' | 'craft', id: string, teamsNow: number | null, committed: number | null, before: number | null,
+  frontLine: number | null,
+): WolfBoardingSettlementHolder {
+  const keptAtCommit = committed !== null && before !== null ? before - committed : null;
+  const aboard = teamsNow ?? keptAtCommit;
+  if (aboard === null) return { kind, id, teamsNow, committed, min: 0, max: 99, allReturned: null, bounded: false };
+  const keptBack = teamsNow !== null && keptAtCommit !== null ? Math.min(teamsNow, keptAtCommit) : aboard;
+  const min = Math.min(99, Math.max(0, aboard - Math.min(frontLine ?? 3, keptBack)));
+  const allReturned = committed !== null ? aboard + committed : null;
+  return { kind, id, teamsNow, committed, min, max: Math.max(min, Math.min(99, allReturned ?? 99)), allReturned,
+    bounded: allReturned !== null && frontLine !== null };
+}
+
+/** #596 round 2 (review MF2): the boarded ship and each craft a settlement of it may change, with their bounds. */
+function wolfBoardingSettlementHolders(
+  session: DocumentSnapshot, state: DocumentSnapshot, shipId: string,
+): WolfBoardingSettlementHolder[] {
+  const choices = state.get('boardingDefenceChoices');
+  const choice = isRecord(choices) && isRecord(choices[shipId]) ? choices[shipId] as Record<string, unknown>
+    : undefined;
+  const split = choice ? wolfBoardingHolderSplit(choice) : null;
+  const read = (reader: () => number): number | null => {
+    try { return reader(); } catch { return null; }
+  };
+  const whole = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  // A choice before #596 committed only the ship's own teams.
+  const legacy = split === undefined && whole(choice?.securityTeams) && whole(choice?.availableBefore) &&
+    choice.securityTeams <= choice.availableBefore ? choice : undefined;
+  const ship = wolfBoardingSettlementHolder('ship', shipId, read(() => wolfBoardingSecurityTeams(session, shipId)),
+    split ? split.shipSecurityTeams : legacy ? legacy.securityTeams as number : null,
+    split ? split.shipAvailableBefore : legacy ? legacy.availableBefore as number : null,
+    wolfBoardingSettlementFrontLine(state, shipId));
+  return [ship, ...wolfBoardingSettlementCraftIds(session, state, shipId).map((shuttleId) =>
+    wolfBoardingSettlementHolder('craft', shuttleId, read(() => wolfBoardingCraftSecurityTeams(session, shuttleId)),
+      split?.craftSecurityTeams[shuttleId] ?? null, split?.craftAvailableBefore[shuttleId] ?? null, 0))];
+}
 
 /** #596 round 3 (review N2): the remedy for a boarding hold on a ship's Security Teams, which the facilitator sets. */
 function wolfBoardingShipTeamsRemedy(shipName: string): string {
@@ -30508,6 +30976,12 @@ async function reconcileWolfAttackBoardingSteps(
   }
   const { inputs, protocol, stage, supportCraft } = boardingSnapshot;
   const { targetRing, receipt: targeting, roster } = inputs;
+  // #596 (596-A9): a hold on a stored record no facilitator control corrects offers a table settlement of every
+  // boarded ship.
+  const settlementFrame = (remedy: string) => remedy === WOLF_BOARDING_RECORD_REMEDY ? { settlement: {
+    targets: protocol.attackedTargets.map(({ target, boardingParties }) => ({ targetShipId: target, boardingParties,
+      craftIds: wolfBoardingSettlementCraftIds(session, state, target),
+      holders: wolfBoardingSettlementHolders(session, state, target) })) } } : {};
   const currentTurn = inputs.turn;
   const currentRevision = inputs.revision;
   // #596 (596-A3, review S1): a choice skipped because its holder's presence lapsed is recorded in
@@ -30609,6 +31083,10 @@ async function reconcileWolfAttackBoardingSteps(
       tx.update(db.doc(`sessions/${sessionId}`), withVesselStateRevisions(session, {
         [`shipResources.${stage.target}.securityTeams`]: 0,
         ...Object.fromEntries(offeredCraft.map((craft) => [`shuttleCargo.${craft.shuttleId}.securityTeams`, 0])),
+        // #596 (risk review S4b): each defending craft's holder is told on the craft's own record.
+        ...Object.fromEntries(offeredCraft.map((craft) => [`shuttleBoardingDefence.${craft.shuttleId}`,
+          wolfBoardingCraftNotice({ attackId: inputs.attackId, turn: currentTurn, shipId: stage.target,
+            committed: craft.securityTeams, status: 'committed', updatedAt: committedAt })])),
         updatedAt: FieldValue.serverTimestamp() }));
       tx.update(stateRef, {
         revision: nextRevision,
@@ -30669,8 +31147,9 @@ async function reconcileWolfAttackBoardingSteps(
         (upperBound) => randomInt(0, upperBound));
     } catch (error) {
       // #596 review M2: a boarding that cannot lock its dice shows the facilitator why.
+      const remedy = wolfBoardingHoldRemedy(error);
       recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
-        remedy: wolfBoardingHoldRemedy(error) });
+        remedy, ...settlementFrame(remedy) });
       return;
     }
     const nextRevision = currentRevision + 1;
@@ -30686,9 +31165,11 @@ async function reconcileWolfAttackBoardingSteps(
     return;
   }
   if (stage.kind !== 'complete') return;
+  // #596 (596-A9): a boarding the facilitator settled at the table resolves from that result alone.
+  const settledBoarding = wolfBoardingSettlementDefence(state);
   // A held draw keeps the boarding defence it was made with (b2fix5 R2), so a
   // custody remedy (a new support-craft holder) never changes it.
-  const heldBoardingDefence = heldWolfBoardingDefence(state);
+  const heldBoardingDefence = settledBoarding ?? heldWolfBoardingDefence(state);
   let boardingDefence: readonly WolfBoardingDefence[];
   let boardingResolution: ReturnType<typeof resolveWolfBoarding>;
   try {
@@ -30703,8 +31184,9 @@ async function reconcileWolfAttackBoardingSteps(
     });
   } catch (error) {
     // #596 review M2: a boarding that cannot be resolved from its locked dice shows the facilitator why.
+    const remedy = wolfBoardingHoldRemedy(error);
     recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error: wolfBoardingHoldError(error),
-      remedy: wolfBoardingHoldRemedy(error) });
+      remedy, ...settledBoarding ? {} : settlementFrame(remedy) });
     return;
   }
   if (!heldBoardingDefence && commanderTarget && boardingResolution.length > 0 &&
@@ -30865,18 +31347,20 @@ async function reconcileWolfAttackBoardingSteps(
   const currentResources = session.get('shipResources');
   const boardingByTarget = new Map(receipt.boarding.map((entry) => [entry.target, entry]));
   const nextCraftTeams: Record<string, number> = {};
+  const craftNotices: Record<string, Readonly<{ shipId: string; committed: number; lost: number }>> = {};
   const boardingTeamHolders: Record<string, { dice: string[]; losses: Record<string, number> }> = {};
-  const holderLines: Array<Readonly<{ target: string; holder: string; lost: number; effect: string }>> = [];
+  const holderLines: Array<Readonly<{ target: string; holder: string; lost: number | null; effect: string }>> = [];
   // #596 review M1 and M2: a boarding whose losses cannot be taken from the current ledgers shows the
   // facilitator why, keeping the damage already drawn, instead of returning silently.
   const drawnReceipt = receipt;
   const holdLedgers = (error: unknown, remedy: string) => recordWolfAttackHold(tx, sessionId, state, {
-    step: 'boarding', error, remedy,
+    step: 'boarding', error, remedy, ...settlementFrame(remedy),
     ...(heldFinalization ? {} : {
       keep: { heldFinalization: { attackId, drawFingerprint, resolvedAt: committedAt, receipt: drawnReceipt } },
     }),
   });
-  for (const target of targetRing) {
+  // #596 (596-A9): a table settlement already set every holder's Security Teams.
+  for (const target of settledBoarding ? [] : targetRing) {
     const boardChoice = choices[target];
     if (isRecord(boardChoice)) {
       const inventory = isRecord(currentResources) && isRecord(currentResources[target])
@@ -30940,6 +31424,8 @@ async function reconcileWolfAttackBoardingSteps(
       nextResources[target] = (available as number) + split.shipSecurityTeams - losses.ship!;
       for (const [shuttleId, committed] of Object.entries(split.craftSecurityTeams)) {
         nextCraftTeams[shuttleId] = craftLedgers[shuttleId]! + committed - losses[shuttleId]!;
+        // #596 (risk review S4b): the holder reads how many of its committed teams came back.
+        if (committed > 0) craftNotices[shuttleId] = { shipId: target, committed, lost: losses[shuttleId]! };
       }
       // #596 round 2 (review S4a): with craft teams in the defence, the table reads each holder's dice and losses.
       if (Object.keys(split.craftSecurityTeams).length > 0) {
@@ -31094,16 +31580,35 @@ async function reconcileWolfAttackBoardingSteps(
   // #596 (596-A3, review S3): a choice skipped in this same run is not on the state; its result is added here.
   const memberResults = [...Array.isArray(state.get('memberResults')) ? state.get('memberResults') as unknown[] : [],
     ...lapseResults(committedAt)];
+  const settledLossesRead = (boarding: (typeof receipt.boarding)[number]) => (boarding.settledSecurityTeams ?? [])
+    .every((entry) => entry.before !== null);
   for (const boarding of receipt.boarding) {
     memberResults.push({
       status: 'committed', range: 'boarding', sourceId: 'wolf-boarding', targetId: boarding.target,
       bearing: null, contactReference: `${boarding.target} boarding parties`,
-      effect: `${boarding.survivingBoardingParties} surviving parties deal damage after defence`,
-      outcome: {
+      // #596 (596-A9, round 2 review S2): a settled boarding names the table settlement and its Security Team losses,
+      // where every holder's count before the boarding reads.
+      effect: boarding.settledByFacilitator
+        ? `${boarding.survivingBoardingParties} surviving parties deal damage; the facilitator settled this ` +
+          `boarding at the table${settledLossesRead(boarding) ? `: ${boarding.securityCasualties === 0 ? 'no'
+            : boarding.securityCasualties} Security Team${boarding.securityCasualties === 1 ? '' : 's'} lost`
+            : ' and set each Security Team count the table reached'}`
+        : `${boarding.survivingBoardingParties} surviving parties deal damage after defence`,
+      outcome: boarding.settledByFacilitator ? {
+        damage: boarding.damage, survivingBoardingParties: boarding.survivingBoardingParties,
+        ...(settledLossesRead(boarding) ? { securityCasualties: boarding.securityCasualties } : {}),
+        boarderCasualties: boarding.boarderCasualties,
+      } : {
         damage: boarding.damage, survivingBoardingParties: boarding.survivingBoardingParties,
         securityCasualties: boarding.securityCasualties, boarderCasualties: boarding.boarderCasualties,
       }, serverTime: committedAt,
     });
+  }
+  // #596 round 2 (review S2): a settled boarding tells the table what it did to each holder's Security Teams.
+  for (const boarding of settledBoarding ? receipt.boarding : []) {
+    holderLines.push(...settledBoardingHolderLines({ shipId: boarding.target, teams: boarding.settledSecurityTeams ?? [],
+      frontLineDice: boarding.frontLineDice, militiaLeaderKilled: boarding.militiaLeaderKilled })
+      .map((line) => ({ target: boarding.target, ...line })));
   }
   for (const line of holderLines) {
     memberResults.push({
@@ -31112,7 +31617,8 @@ async function reconcileWolfAttackBoardingSteps(
       contactReference: line.holder === 'front-line' ? 'Rosal Militia Leader'
         : `${line.holder === 'ship' ? wolfBoardingShipName(line.target)
           : BOARDING_SUPPORT_CRAFT_NAMES[line.holder] ?? line.holder} Security Teams`,
-      effect: line.effect, outcome: line.holder === 'front-line' ? {} : { securityCasualties: line.lost },
+      effect: line.effect, outcome: line.holder === 'front-line' || line.lost === null ? {}
+        : { securityCasualties: line.lost },
       serverTime: committedAt,
     });
   }
@@ -31273,6 +31779,11 @@ async function reconcileWolfAttackBoardingSteps(
   }
   for (const [shuttleId, securityTeams] of Object.entries(nextCraftTeams)) {
     sessionPatch[`shuttleCargo.${shuttleId}.securityTeams`] = securityTeams;
+  }
+  for (const [shuttleId, notice] of Object.entries(craftNotices)) {
+    sessionPatch[`shuttleBoardingDefence.${shuttleId}`] = wolfBoardingCraftNotice({ attackId, turn: currentTurn,
+      ...notice, status: 'resolved', returned: notice.committed - notice.lost,
+      securityTeamsAfter: nextCraftTeams[shuttleId]!, updatedAt: committedAt });
   }
   if (shuttleTransitions.length > 0) {
     sessionPatch.shuttleDockings = shuttleDockings;
@@ -37491,7 +38002,8 @@ function wolfBoardingProtocolSnapshot(
     } } : {}),
   };
   // A held Wolf draw closes boarding (b2fix5 R2): no stage re-opens while it stands.
-  const held = heldWolfBoardingDefence(state);
+  // #596 (596-A9): so does a table settlement, which replaces every boarding choice still open.
+  const held = heldWolfBoardingDefence(state) ?? wolfBoardingSettlementDefence(state);
   const stage: WolfBoardingProtocolStage = held ? { kind: 'complete' } : nextWolfBoardingStage(protocol);
   // #596 (596-A3, review S1): the choices boarding moves past only because their holder's presence
   // lapsed. Reconcile records them, so a return cannot reopen them after a later step acted.
@@ -37952,6 +38464,11 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           ...Object.fromEntries(Object.entries(craftSecurityTeams).map(([shuttleId, teams]) => [
             `shuttleCargo.${shuttleId}.securityTeams`, offeredCraft.find((craft) => craft.shuttleId === shuttleId)!
               .securityTeams - teams])),
+          // #596 (risk review S4b): each committing craft's holder is told on the craft's own record.
+          ...Object.fromEntries(Object.entries(craftSecurityTeams).filter(([, teams]) => teams > 0)
+            .map(([shuttleId, teams]) => [`shuttleBoardingDefence.${shuttleId}`, wolfBoardingCraftNotice({
+              attackId: inputs.attackId, turn: inputs.turn, shipId: targetShipId, committed: teams,
+              status: 'committed', updatedAt: committedAt })])),
           updatedAt: FieldValue.serverTimestamp() }));
         writes.update(stateRef, {
           revision: nextRevision,
@@ -39419,24 +39936,25 @@ export const passWolfFighterLaunchChoice = onCall<{
           : sourceId === 'pdf-escort-fighter-wing'
             ? 'The active P.D.F. Colonel console is required.'
             : 'The active Dione Engineer console is required.'),
-        // The berth, phase, host and launch view stay before the receipt, so a replay is refused as before.
+        // The berth stays before the receipt, so a replay is refused once it is lost.
         authorize: async () => {
           requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          if (aegisWing) requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
+          else requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
+        },
+        // #660: the live game, pause, host ship and launch view run after the exact
+        // replay, in their order before it, so a committed pass reads back.
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
           if (aegisWing) {
-            requireAegisExecutiveOfficerCurrentBerth(player, uid, group, attack);
-            requireActiveGameplayPhase(session);
             requireUsableShip(session, 'aegis');
             launchView = aegisFighterWingLaunchView(sessionId, session, attack, sourceId);
           } else if (sourceId === 'pdf-escort-fighter-wing') {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
-            requireActiveGameplayPhase(session);
             requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
             requireUsableShip(session, 'refinery-124');
             launchView = pdfEscortWingLaunchView(sessionId, session, attack, pdfWing);
           } else {
-            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId, attack);
-            requireActiveGameplayPhase(session);
             requireUsableShip(session, 'dione');
             launchView = dioneMaliadesLaunchView(sessionId, session, attack);
           }
@@ -41785,17 +42303,17 @@ export const popShipConfetti = onCall<{
         'disconnected': 'Join the session first.', 'stale-presence': 'Join the session first.',
         'not-verified-facilitator': 'Select this ship for GM write access first.',
       },
-      // Everything the dispenser checked before its Press receipt, in its order:
-      // a pending replacement, a GM's ship write grant, the live game, the
-      // ship, the Press holder or the console rule, a spent dispenser and the
-      // role's firing decision.
+      // What the dispenser checked before its Press receipt, in its order: a
+      // pending replacement, a GM's ship write grant, the ship and its part of
+      // the fleet, the Press holder or the console rule, and the role's firing
+      // decision. #660: the live game, pause and a spent dispenser follow the
+      // exact replay, in preconditions.
       authorize: () => {
         requirePlayerReplacementSettled(player);
         if (player.get('role') === 'gm' && (!activation.instanceId ||
             !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId))) {
           throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
         }
-        requireActiveGameplayPhase(session);
         if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
           throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
         }
@@ -41853,9 +42371,6 @@ export const popShipConfetti = onCall<{
         ) {
           throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
         }
-        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
-          throw new HttpsError('already-exists', 'That dispenser has already been used.');
-        }
         try {
           decision = confettiActivationDecision(
             shipId,
@@ -41870,6 +42385,12 @@ export const popShipConfetti = onCall<{
           );
         } catch {
           throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
+        }
+      },
+      preconditions: () => {
+        requireActiveGameplayPhase(session);
+        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
+          throw new HttpsError('already-exists', 'That dispenser has already been used.');
         }
       },
     };
@@ -43594,7 +44115,6 @@ async function requireShipCounterAuthority(
     }
     return;
   }
-  if (!allowMutinyResolution) requireUsableShip(session, shipId);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
   if (!replacementAuthorityAllowsRole(
@@ -43608,6 +44128,9 @@ async function requireShipCounterAuthority(
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
   await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
+  // #660 round 2 (review N2): the ship's mutiny and closures only after the role
+  // and part admit the caller, so no other member learns them from the refusal.
+  if (!allowMutinyResolution) requireUsableShip(session, shipId);
 }
 
 function hasGmShipConsoleWriteGrant(
@@ -43630,10 +44153,13 @@ async function requireConsoleAuthority(
 ): Promise<void> {
   const session = await tx.get(db.doc(`sessions/${sessionId}`));
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!allowMutinyResolution) {
+  // #660 round 2 (review N2): the target ship's mutiny and closures only after the
+  // caller is admitted to its console, so no other member learns them from the refusal.
+  const requireTargetShipUsable = (): void => {
+    if (allowMutinyResolution) return;
     const targetShipId = shipForRole(targetRole);
     if (targetShipId) requireUsableShip(session, targetShipId);
-  }
+  };
   const activeRoleIds = configuredRoleIds(session);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
@@ -43660,6 +44186,7 @@ async function requireConsoleAuthority(
         !hasGmShipConsoleWriteGrant(grant, sessionId, instanceId, player.id, targetShip)) {
       throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
     }
+    requireTargetShipUsable();
     return;
   }
   if (player.get('role') !== 'gm' &&
@@ -43669,7 +44196,10 @@ async function requireConsoleAuthority(
   }
   const consoleShipId = shipForRole(targetRole);
   if (consoleShipId) await requireConsoleShipInFleetPart(tx, sessionId, session, player.id, consoleShipId);
-  if (ownRole === targetRole && shipForRole(targetRole)) return;
+  if (ownRole === targetRole && shipForRole(targetRole)) {
+    requireTargetShipUsable();
+    return;
+  }
   if (!shipForRole(targetRole) || shipForRole(ownRole) !== shipForRole(targetRole)) {
     throw new HttpsError('permission-denied', 'A role aboard this ship is required.');
   }
@@ -43681,6 +44211,7 @@ async function requireConsoleAuthority(
   if (!canOperateRole(ownRole, targetRole, roles, activeRoleIds)) {
     throw new HttpsError('permission-denied', 'This console is read only while the full crew is connected.');
   }
+  requireTargetShipUsable();
 }
 
 /**
@@ -44084,7 +44615,6 @@ async function requireShipCrewAuthority(
     return;
   }
   requirePlayerReplacementSettled(player);
-  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
   const ownRole = player.get('activeConsoleRoleId');
   if (!replacementAuthorityAllowsRole(
     player.get('replacementRoleId'), String(ownRole ?? ''), player.get('replacementStatus'),
@@ -44096,6 +44626,9 @@ async function requireShipCrewAuthority(
     throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
   }
   await requireConsoleShipInFleetPart(tx, sessionId, session, uid, shipId);
+  // #660 round 2 (review N2): the ship's mutiny and closures only after the role
+  // and part admit the caller, so no other member learns them from the refusal.
+  if (!options.allowMutinyResolution) requireUsableShip(session, shipId, options.exemptClosures);
 }
 
 /**
@@ -44486,7 +45019,7 @@ export const applyCommissarPurge = onCall<{
         }
         const unrestResult = unrestChange(unrest, -1, Boolean(unrestAlerts[purge.shipId]));
         if (unrestResult.kind === 'blocked') {
-          throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'conflict');
+          throw commandError('failed-precondition', 'The facilitator must dismiss the unrest alert first.', 'conflict');
         }
         recordedAt ??= new Date().toISOString();
         const nextConsents = { ...consents };
@@ -47152,9 +47685,11 @@ export const requestScout = onCall<{
       tx.get(wolfAttackStateDoc(sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    // #660: the session gates run in the envelope's authorize step, after the
-    // caller is admitted, so a non-member learns nothing about the session's
-    // phase, and before the receipt, so a retry is refused too.
+    // #660: the session's data gates run in the envelope's authorize step, after
+    // the caller is admitted and its console's part of a split fleet is checked,
+    // so neither a non-member nor another part learns the session's phase. The
+    // lifecycle, phase and pursuit pause gates run in preconditions, after the
+    // exact replay (0.6.0, review N10), so a committed request still reads back.
     let rosters: ReturnType<typeof strictScoutRosters> | undefined;
     try {
       rosters = strictScoutRosters(session);
@@ -47197,16 +47732,22 @@ export const requestScout = onCall<{
       cadence: ReturnType<typeof parseScoutCadence>;
     }>;
     let gates: ScoutGates | undefined;
-    // The session gates, in the order they always ran; the cadence is read here.
-    const readScoutGates = async (): Promise<ScoutGates> => {
+    let fleetParts: Awaited<ReturnType<typeof readFleetParts>>;
+    // The lifecycle, the action phase and the pursuit pause, for a new request only.
+    const requireScoutPhase = (): void => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
       }
       requireActionPhase(session, 'scouting', 'player', turnPhaseForShips(session, wolfAttack, scoutShipIds()));
+    };
+    // The cycle, the rosters and the cadence a replay is checked against.
+    const readScoutGates = async (): Promise<ScoutGates> => {
       const cycle = session.get('currentTurn');
       const turnPhase = session.get('turnPhase');
       if (!Number.isSafeInteger(cycle) || (cycle as number) < 1 || !isRecord(turnPhase) ||
           turnPhase.turn !== cycle) {
+        // Nothing can replay without a cycle, so a closed session still gives its phase reason first.
+        requireScoutPhase();
         throw commandError('failed-precondition', 'The current scouting cycle is unavailable.', 'invalid-phase');
       }
       const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
@@ -47238,11 +47779,16 @@ export const requestScout = onCall<{
         actor: { uid, player: actor, consoleHolderUid: entitlement || !rosters ? uid : undefined, now: new Date() },
         authorize: async () => {
           requirePlayerReplacementSettled(actor);
-          gates = await readScoutGates();
-          const fleetParts = await readFleetParts(tx, sessionId, session);
+          // With no readable roster no entitlement is known: the session gates refuse, as before.
+          if (!entitlement) {
+            requireScoutPhase();
+            strictScoutRosters(session);
+          }
+          fleetParts = await readFleetParts(tx, sessionId, session);
           // #647: a scout entitlement's console works only from its anchor ship's part of a split fleet.
           requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: [entitlement!.anchorShipId] },
             FLEET_PART_CONSOLE_REFUSAL);
+          gates = await readScoutGates();
         },
         denialWording: {
           'missing-player': connected, 'kicked': connected, 'disconnected': connected,
@@ -47260,13 +47806,25 @@ export const requestScout = onCall<{
               'station-selection-required',
             );
           }
+          // #660 round 2 (review N1, under #645): a scout shuttle docked with a ship in
+          // another part of a split fleet records nothing for the holder's part. This
+          // runs after the replay, so a request committed before the split still reads
+          // back, and before the phase, attack and mutiny checks that read the docked
+          // ship, so the holder learns nothing about the other part.
+          if (entitlement!.source === 'craft' && !admitFleetPart(fleetParts, { playerUid: uid },
+            { shipIds: shuttleDockedShipIds(session.get('shuttleDockings'), entitlement!.id) }).admitted) {
+            throw commandError('permission-denied', FLEET_PART_SHUTTLE_SCOUT_REFUSAL, 'unauthorized',
+              'fleet-part-shuttle-away');
+          }
+          // #660: after the replay, so a request committed before the phase closed or
+          // the fleet paused still reads back.
+          requireScoutPhase();
           if (priorRequest.exists) {
             throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
           }
-          // #679: a new request closes with the Coordination deadline. The
-          // authorize gate above rechecks the airspace state before replay; the
-          // clock is checked here, after the receipt, so an exact replay of a
-          // request committed in time still replays.
+          // #679: a new request closes with the Coordination deadline, checked
+          // here, after the receipt, so an exact replay of a request committed in
+          // time still replays.
           requirePhaseBeforeCoordinationDeadline(turnPhaseForShips(session, wolfAttack, scoutShipIds()), 'scouting', Date.now());
         },
       },
@@ -47299,7 +47857,8 @@ export const requestScout = onCall<{
             shuttleFuelled: session.get('shuttleFuelled'),
           });
         } catch {
-          throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict');
+          throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict',
+            'scout-target-unavailable');
         }
         const committed: ScoutRequestReply = {
           status: 'requested', resolution: 'pending', requestId, sessionId,
@@ -48292,15 +48851,16 @@ export const setSmallShipDocking = onCall<{
     // GM authority is validated before replay, so a receipt cannot disclose
     // another session's result. A completed command remains replayable after
     // its docking window advances; phase validation belongs to fresh writes.
-    // The craft's mode, stored state and host run in authorize, after the
-    // caller is admitted, so a non-member learns none of them (#660).
+    // The craft's stored state and host run in authorize, after the caller is
+    // admitted, so a non-member learns none of them (#660). Its mode runs in
+    // preconditions, after the exact replay (0.6.0), so a committed docking
+    // still reads back once the mode changes.
     const { reply: result } = await runCommandReceipt(tx, db, {
       ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, () => ({ authorityHostId: authorityHost })),
       admission: {
         action: 'setSmallShipDocking',
         actor: facilitatorAdmissionActor(uid, command),
         authorize: async () => {
-          requireSmallShipMode(session, id);
           if (hasStoredSmallShipState(session, id) && !parsedCurrent) {
             throw commandError('failed-precondition', 'The stored small-ship state is malformed. Refresh the session before operating it.', 'conflict');
           }
@@ -48312,6 +48872,7 @@ export const setSmallShipDocking = onCall<{
           fleetParts = await readFleetParts(tx, data.sessionId, session);
         },
         preconditions: () => {
+          requireSmallShipMode(session, id);
           requireMissionMovementAvailable(session, [id, authorityHost]);
           if (isSmallShipInMutiny(current)) {
             throw commandError(
@@ -51278,17 +51839,24 @@ export const castPresidentialBallot = onCall<{
       admission: {
         action: 'castPresidentialBallot',
         actor: { uid, player, now: new Date() },
-        // A receipt proves the prior write, not current authority. Check the live
-        // game phase, election window and electorate before the receipt, while
-        // still allowing an authorized retry after another transaction advances
-        // the election revision.
+        // A receipt proves the prior write, not current authority. Check the
+        // electorate and the Dione's part before the receipt, while still allowing
+        // an authorized retry after another transaction advances the election
+        // revision. #660: the live game, pause and Team cycles follow the exact
+        // replay, in preconditions.
         authorize: () => {
           if (player.get('replacementStatus') != null || !playerRecordMeets(['not-escaping'], player, new Date())) {
             throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
           }
           if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
-          requireActiveGameplayPhase(session);
           if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
+          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
+          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
+        },
+        preconditions: () => {
+          if (!election) throw new Error('A secret ballot passed authorization without its election.');
+          requireActiveGameplayPhase(session);
           const cycle = sessionTurn(session.get('currentTurn'));
           const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
             session.get('currentTurn'), sessionTurnLimit(session));
@@ -51296,9 +51864,6 @@ export const castPresidentialBallot = onCall<{
               !['scheduled', 'open'].includes(election.state)) {
             throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
           }
-          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
-          // #649, fail closed: while the fleet is split, the election belongs to the part holding the Dione.
-          requireFleetPartAdmitted(fleetParts, { playerUid: uid }, { shipIds: ['dione'] }, SPLIT_FLEET_BALLOT_REFUSAL);
         },
         denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
         revision: {
@@ -51385,11 +51950,16 @@ export const resolvePresidentialElection = onCall<{
       admission: {
         action: 'resolvePresidentialElection',
         actor: facilitatorAdmissionActor(uid, authority),
-        // Before the receipt, as before: the election must exist and its close window must have ended.
+        // Before the receipt, as before: the election must exist. #660: the live
+        // game, pause and the close window follow the exact replay.
         authorize: () => {
-          requireActiveGameplayPhase(session);
           if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
           if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (!election) throw new Error('An election resolution passed authorization without its election.');
+          requireActiveGameplayPhase(session);
           const currentCycle = sessionTurn(session.get('currentTurn'));
           if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
           if (currentCycle === election.policy.closeCycle) {
@@ -51399,10 +51969,7 @@ export const resolvePresidentialElection = onCall<{
               throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
             }
           }
-        },
-        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
-        preconditions: () => {
-          if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
+          if (!['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
         },
         revision: {
           current: election?.revision ?? -1,

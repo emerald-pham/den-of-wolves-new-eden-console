@@ -10,8 +10,8 @@ The versioned budgets live in
 
 | Surface | Budget |
 | --- | ---: |
-| Complete application JavaScript, raw | 1,856,482 bytes |
-| Complete application JavaScript, gzip | 507,998 bytes |
+| Complete application JavaScript, raw | 1,862,286 bytes |
+| Complete application JavaScript, gzip | 509,553 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -499,3 +499,26 @@ that versions 7 to 16 left. If CI still
 fails on gzip, the next calibration takes the CI-host figure from the failing
 assertion, plus 1,500. The largest chunk, startup, render-update and
 mobile-frame budgets are unchanged.
+
+Baseline version 30 raises the landing gzip JavaScript ceiling from 507,998 to
+509,553 bytes and the raw ceiling from 1,856,482 to 1,862,286 bytes, for the
+0.6.0 release. The release head `7a16ca1ca`, built locally with
+`VITE_CASTING_ENABLED=1` as CI builds (Node 22.12 on macOS), measures 507,580
+gzip bytes and 1,860,786 raw bytes across 37 landing chunks (largest chunk
+350,070 bytes). It failed version 29 on raw bytes by 4,304, and its gzip figure
+plus the CI host's 473 bytes would have failed by 55. The final 0.5.99 `main`
+(`fe54f82df`), built the same way, measures 506,025 gzip and 1,854,982 raw
+bytes across the same 37 landing chunks, so the growth is 1,555 gzip and 5,804
+raw bytes, with no landing chunk added or removed. It is the 0.6.0 lanes' own
+client code in the two session chunks: `session-firestore` grows 4,589 raw
+bytes (#596's readers for the settleable hold, the stored settlement and the
+craft's boarding defence notice in `src/lib/firestore.ts`, and #660's refusal
+reasons in `src/lib/commandErrors.ts`, which that chunk bundles) and
+`session-runtime` 1,135 (`src/lib/sessionService.ts`: #596's settlement request
+and #530's heartbeat station-loss gate for a recovering view), not an import
+mistake. The new gzip
+ceiling is the local figure plus 473 bytes for the CI host plus the usual
+1,500-byte margin; the raw ceiling is the local figure plus the same 1,500-byte
+margin, as in version 29. If CI still fails on gzip, the next calibration takes
+the CI-host figure from the failing assertion, plus 1,500. The largest chunk,
+startup, render-update and mobile-frame budgets are unchanged.

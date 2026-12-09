@@ -437,10 +437,20 @@ it('rejects a stale lifecycle, wrong phase, and arbitrary ship before writing', 
     type: 'crisis-state', sessionId: 's1', crisisKind: 'civil-unrest', crisisId: 'civil-unrest',
     state: 'delivered', revision: 4, title: 'Civil unrest', details: '',
   });
+  // #660: the team's own ship outside Team Phase is refused for the phase; an
+  // arbitrary ship is refused for the team assignment, which is checked first.
+  await expect(submitCivilUnrestGrievance.run(request({
+    sessionId: 's1', requestId: 'bad-0', crisisId: 'civil-unrest', expectedCrisisRevision: 4,
+    expectedGrievanceRevision: 0, affectedShipId: 'icebreaker', visibility: 'public', text: 'No.',
+  }, 'u1'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Team grievances are only available during Team Phase.',
+  });
   await expect(submitCivilUnrestGrievance.run(request({
     sessionId: 's1', requestId: 'bad-1', crisisId: 'civil-unrest', expectedCrisisRevision: 4,
     expectedGrievanceRevision: 0, affectedShipId: 'dione', visibility: 'public', text: 'No.',
-  }, 'u1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+  }, 'u1'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Choose one active ship in your current team assignment.',
+  });
   expect([...mock.documents.keys()].some((path) => path.includes('civilUnrestGrievances'))).toBe(false);
 });
 
@@ -963,5 +973,86 @@ describe('a split fleet (#649)', () => {
       await transitionCrisis.run(request({ ...unrest, requestId: `a-${state}`, expectedRevision, state }));
     }
     expect(mock.documents.has('sessions/s1/civilUnrestPublic/ship-dione')).toBe(false);
+  });
+});
+
+describe('a grievance admits the team and its part before the pause or phase, and replays first (#660)', () => {
+  const pause = { type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 2, openedAt: '2026-09-06T12:00:00.000Z' };
+  const closed: ReadonlyArray<readonly [string, Fields]> = [
+    ['Coordination Phase', { turnState: { phase: 'coordination' } }],
+    ['a pursuit emergency pause', { pursuitEmergencyWindow: pause }],
+    ['the debrief', { phase: 'debrief' }],
+  ];
+  const grievance = {
+    sessionId: 's1', requestId: 'grievance-1', crisisId: 'civil-unrest', expectedCrisisRevision: 4,
+    expectedGrievanceRevision: 0, affectedShipId: 'icebreaker', visibility: 'private', text: 'The team needs supplies.',
+  };
+  function unrest(uid: string, roleId: string): void {
+    put('sessions/s1', {
+      phase: 'active', currentTurn: 2, turnState: { phase: 'team' },
+      activeVesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd'],
+    });
+    put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, assignedRoleId: roleId, activeConsoleRoleId: roleId });
+    put('sessions/s1/crisisState/current', {
+      type: 'crisis-state', sessionId: 's1', crisisKind: 'civil-unrest', crisisId: 'civil-unrest',
+      state: 'delivered', revision: 4, title: 'Civil unrest', details: '',
+    });
+  }
+  function close(fields: Fields): void {
+    Object.assign(mock.documents.get('sessions/s1')!, fields);
+  }
+  const grievancePaths = () => [...mock.documents.keys()].filter((path) => path.includes('civilUnrestGrievances'));
+
+  it.each(closed)('refuses a role on no affected team for its role during %s', async (_label, fields) => {
+    unrest('u1', 'admiral');
+    close(fields);
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1'))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Your current role is not assigned to an affected team.',
+    });
+    expect(grievancePaths()).toEqual([]);
+  });
+
+  it.each(closed)('refuses a team in another part of a split fleet for its part during %s', async (_label, fields) => {
+    unrest('u1', 'joint-engineering-shepherd-icebreaker');
+    close({ fleetPartitionRevision: 1, ...fields });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u2'] });
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1'))).rejects.toMatchObject({
+      code: 'permission-denied', message: expect.stringMatching(/another part of the fleet/),
+    });
+    expect(grievancePaths()).toEqual([]);
+  });
+
+  it.each(closed)('replays an exact retry of a committed grievance during %s, and refuses a new one', async (_label, fields) => {
+    unrest('u1', 'icebreaker-miner');
+    const committed = await submitCivilUnrestGrievance.run(request(grievance, 'u1'));
+    expect(committed).toMatchObject({ status: 'committed', shipId: 'icebreaker', revision: 1 });
+    const stored = mock.documents.get('sessions/s1/civilUnrestGrievances/icebreaker');
+    close(fields);
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1'))).resolves.toEqual(committed);
+    await expect(submitCivilUnrestGrievance.run(request({
+      ...grievance, requestId: 'grievance-2', expectedGrievanceRevision: 1,
+    }, 'u1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.documents.get('sessions/s1/civilUnrestGrievances/icebreaker')).toEqual(stored);
+    expect(mock.documents.has('sessions/s1/civilUnrestGrievances/icebreaker/audit/grievance-2')).toBe(false);
+  });
+
+  // #660 round 2 (review SF2): only the facilitator reads the crisis state, so a caller outside an
+  // affected team, or with a team in another part, hears that refusal whatever the crisis state.
+  it.each([
+    ['a role on no affected team', 'admiral', false, 'Your current role is not assigned to an affected team.'],
+    ['a team in another part of a split fleet', 'joint-engineering-shepherd-icebreaker', true, /another part of the fleet/],
+  ] as const)('refuses %s for that while the crisis is not accepting grievances', async (_label, roleId, split, line) => {
+    unrest('u1', roleId);
+    Object.assign(mock.documents.get('sessions/s1/crisisState/current')!, { state: 'resolved' });
+    if (split) {
+      close({ fleetPartitionRevision: 1 });
+      put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] });
+      put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['icebreaker', 'shepherd'], memberUids: ['u2'] });
+    }
+    await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1'))).rejects.toMatchObject({
+      code: 'permission-denied', message: typeof line === 'string' ? line : expect.stringMatching(line),
+    });
+    expect(grievancePaths()).toEqual([]);
   });
 });

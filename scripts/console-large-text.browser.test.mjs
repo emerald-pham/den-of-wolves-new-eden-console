@@ -4,7 +4,7 @@
 // the built app with a prepared, offline session (no authentication, no Firebase traffic) and
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {mkdir} from 'node:fs/promises';
 import {inflateSync} from 'node:zlib';
 import {resolve} from 'node:path';
@@ -7732,7 +7732,11 @@ const SELECT_SWEEP_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DES
 // Maliades range choices and the facilitator's failed-jump adjudication, whose own lower min-height
 // (2.6rem, 2.25rem) stood under the floor; those two also show their whole chosen text.
 const selectSweepTargets = () => [...PAGES.filter((target) => target.ready.includes('select')), SMALL_SHIP_GM, GM_ELECTION,
-  GM_WOLF_PREPARATION, GM_CONSOLE, GM_AWAY, ...PRESIDENT_PAGES];
+  GM_WOLF_PREPARATION, GM_CONSOLE, GM_AWAY, ...PRESIDENT_PAGES,
+  // #617 (0.6.0): the 0.5.99 typography review's real-shell scenes: the failed-jump panel in the
+  // facilitator console, the Wing Commander with live wings, and the Hummingbird and Condor with
+  // Coordination closed.
+  GM_JUMP_FAILURE, WING_COMMANDER_LIVE, HUMMINGBIRD_CLOSED, CONDOR_CLOSED];
 const SELECT_SWEEP_HARNESS = [['battle-sheet', '#aegis-cnc-title'],
   ['boa-support', (page) => page.getByRole('combobox', {name: 'Boa target', exact: true})],
   ['maliades-range', (page) => page.getByRole('combobox', {name: 'Maliades Medium attack target', exact: true}),
@@ -7755,15 +7759,35 @@ const shortSelects = (page) => page.evaluate(() => {
   return found;
 });
 
+// #617 (0.6.0): every visible button in a player or facilitator panel (the route's content, not the
+// app header, the fleet ticker or a corner notice) keeps the same 44 px touch target, at least 44 px
+// tall and 44 px wide: the facilitator's failed-jump buttons stood 36 px tall. The star chart's
+// system nodes are left out: they lie on the chart's tilted plane, so a 48 px node projects 33 to
+// 43 px tall, and giving them a 44 px projected target is a change to the chart's 3D design,
+// recorded as a follow-up in the #617 handback rather than made in this layout lane.
+const shortButtons = (page) => page.evaluate(() => {
+  const found = [];
+  for (const button of document.querySelectorAll('main button, main [role="button"]')) {
+    if (button.closest('.app-header, .fleet-broadcast, .cic-notice-region') || button.matches('.starmap__node')) continue;
+    const box = button.getBoundingClientRect();
+    if (box.width <= 2 || button.getClientRects().length === 0 || !button.checkVisibility({visibilityProperty: true})) continue;
+    const name = (button.getAttribute('aria-label') || button.textContent).trim().replace(/\s+/g, ' ').slice(0, 48);
+    found.push({name, height: Math.round(box.height * 10) / 10, width: Math.round(box.width * 10) / 10});
+  }
+  return found;
+});
+
 for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]]) {
-  engineTest(engineName, `in ${engineName}, every visible select the gate reaches is at least 44 px tall on a 320 px phone at default and 200% text, at 1440x900 and in 844x390 landscape (#617)`,
+  engineTest(engineName, `in ${engineName}, every visible select and every panel button the gate reaches is at least 44 px tall (buttons also 44 px wide) on a 320 px phone at default and 200% text, at 1440x900 and in 844x390 landscape (#617)`,
     async () => {
       const problems = [];
       const seen = new Map();
-      const record = (label, at, selects) => {
+      const record = (label, at, selects, buttons = []) => {
         seen.set(label, (seen.get(label) ?? 0) + selects.length);
         problems.push(...selects.filter(({height}) => height < 44 - 0.5)
           .map(({name, height}) => `${label} ${at}: select "${name}" is ${height}px tall, under 44px`));
+        problems.push(...buttons.filter(({height, width}) => height < 44 - 0.5 || width < 44 - 0.5)
+          .map(({name, height, width}) => `${label} ${at}: button "${name}" is ${width}x${height}px, under 44px`));
       };
       for (const target of selectSweepTargets()) {
         for (const [viewport, rootFontSize] of SELECT_SWEEP_CASES) {
@@ -7771,7 +7795,7 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
           await withConsolePage(target, viewport, async (page) => {
             if (target.live) await applyLiveState(page, target.live);
             await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-            record(target.name, at, await shortSelects(page));
+            record(target.name, at, await shortSelects(page), await shortButtons(page));
           }, {rootFontSize, sfMonoWidth, engine: engineName === 'chromium' ? browser : webkitBrowser});
         }
       }
@@ -7788,4 +7812,564 @@ for (const [engineName, sfMonoWidth] of [['chromium', true], ['webkit', false]])
       for (const [label, count] of seen) if (count === 0) problems.push(`${label}: no visible select was shown to measure`);
       assert.deepEqual(problems, [], problems.join('\n'));
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// #617 (0.6.0): the 0.5.99 release typography review's should-fix items (S1-S5), its notes N3 and
+// N4, the button touch-target sweep and the facilitator Fleet DRADIS plot column in WebKit short
+// landscape. Each scene is the real app shell. The phase clock is set relative to this device's
+// clock: a closed window's deadline passed two minutes ago, so the console reads it as closed.
+const SHORT_LANDSCAPE_DEFAULT = [SHORT_LANDSCAPE, '16px'];
+const phaseClock = (timing) => {
+  const now = Date.now();
+  const at = (offset) => new Date(now + offset).toISOString();
+  if (timing === 'coordination-closed') return {turn: 3, teamPhaseEndsAt: at(-1_800_000), openAirspaceEndsAt: at(-120_000),
+    airspace: {state: 'lifted', tickerActive: true, pressAccess: false}};
+  if (timing === 'team-closed') return {turn: 3, teamPhaseEndsAt: at(-120_000), openAirspaceEndsAt: at(3_600_000),
+    airspace: {state: 'restricted', tickerActive: true, pressAccess: false}};
+  // A facilitator's emergency hold in lifted Coordination.
+  return {turn: 3, teamPhaseEndsAt: at(-1_800_000), openAirspaceEndsAt: at(3_600_000),
+    airspace: {state: 'lifted', tickerActive: true, pressAccess: false},
+    timerPause: {window: 'open', remainingMs: 295_000, pausedAt: at(-60_000)}};
+};
+const atCase = (viewport, rootFontSize) => `${viewport.width}x${viewport.height} root ${rootFontSize}`;
+
+// S1: in short landscape at default text the player's DRADIS hold line "Facilitator resume required"
+// ran under the ZOOM button, and at 320 px with 200% text "resume" did. Every word of the airspace
+// timer lies clear of the compact plot's ZOOM button and inside the plot, on the AEGIS console and on
+// the facilitator's compact Fleet DRADIS, and the timer keeps whole words.
+const timerWordProblems = (page) => page.evaluate(() => {
+  const problems = [];
+  const plots = [...document.querySelectorAll('.ship-plot[data-expanded="false"]')].filter((plot) =>
+    plot.querySelector('.turn-phase-timer') && plot.checkVisibility());
+  if (plots.length === 0) return ['no compact DRADIS shows an airspace timer'];
+  for (const plot of plots) {
+    const timer = plot.querySelector('.turn-phase-timer');
+    const toggle = plot.querySelector('.ship-plot__toggle');
+    const plotBox = plot.getBoundingClientRect();
+    const toggleBox = toggle?.getBoundingClientRect();
+    if (!toggleBox) { problems.push('the compact DRADIS has no ZOOM button'); continue; }
+    const walker = document.createTreeWalker(timer, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of node.data.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        for (const rect of range.getClientRects()) {
+          if (rect.width === 0) continue;
+          const at = `"${match[0]}" at ${Math.round(rect.left)}-${Math.round(rect.right)}x${Math.round(rect.top)}-${Math.round(rect.bottom)}`;
+          if (rect.left < toggleBox.right - 0.5 && rect.right > toggleBox.left + 0.5 &&
+            rect.top < toggleBox.bottom - 0.5 && rect.bottom > toggleBox.top + 0.5) {
+            problems.push(`${at} lies under ZOOM at ${Math.round(toggleBox.left)}-${Math.round(toggleBox.right)}x${Math.round(toggleBox.top)}-${Math.round(toggleBox.bottom)}`);
+          }
+          if (rect.left < plotBox.left - 0.5 || rect.right > plotBox.right + 0.5 || rect.bottom > plotBox.bottom + 0.5) {
+            problems.push(`${at} runs outside the plot at ${Math.round(plotBox.left)}-${Math.round(plotBox.right)}x${Math.round(plotBox.top)}-${Math.round(plotBox.bottom)}`);
+          }
+        }
+      }
+    }
+  }
+  return problems;
+});
+const HOLD_CASES = [SHORT_LANDSCAPE_DEFAULT, [NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [PHONE, '16px'], [DESKTOP, '16px'],
+  [SHORT_LANDSCAPE, '32px']];
+const AEGIS_HOLD = {...AEGIS_CONSOLE, name: 'aegis-dradis-hold', ready: '.ship-plot'};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the DRADIS hold line keeps every word clear of the ZOOM button and whole, on the AEGIS console and the facilitator's compact Fleet DRADIS, at 844x390, on phones and desktop at default and 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of HOLD_CASES) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(AEGIS_HOLD, viewport, async (page) => {
+          await applyLiveState(page, {session: {turnPhase: phaseClock('hold')}});
+          await page.locator('.ship-plot .turn-phase-timer small').first().waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.ship-plot').first().screenshot({path: `${EVIDENCE}/dradis-hold-aegis-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...[...await timerWordProblems(page),
+            ...unhyphenatedSplits(await measureWordBreaks(page, '.turn-phase-timer > *', '.ship-plot')).map(shownSplit)]
+            .map((problem) => `AEGIS ${at}: ${problem}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      await withDevApp(async (appUrl) => {
+        for (const [viewport, rootFontSize] of HOLD_CASES) {
+          const at = atCase(viewport, rootFontSize);
+          await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+            await page.locator('.gm-dradis .turn-phase-timer small').first().waitFor({state: 'visible', timeout: 20_000});
+            await page.locator('.gm-dradis .ship-plot').first().screenshot({path: `${EVIDENCE}/dradis-hold-gm-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...[...await timerWordProblems(page),
+              ...unhyphenatedSplits(await measureWordBreaks(page, '.turn-phase-timer > *', '.ship-plot')).map(shownSplit)]
+              .map((problem) => `facilitator ${at}: ${problem}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// S2: the Wing Commander's craft card values, live. With a live fighter count and Construction Bay
+// state, at 320 px with 200% text "Construction" split ("Constructio / n Bay standard"); the gate's
+// fixture only drew "awaiting live server state" values. Every craft card keeps whole words with
+// live values on 320 and 390 px phones with 200% text, and the live values are the ones shown.
+const aegisLiveSession = (timing) => ({session: {
+  turnPhase: phaseClock(timing), shipResources: {aegis: {ore: 6, fuel: 5, food: 10, water: 8, materials: 4, securityTeams: 2}},
+  maintenanceCycles: {aegis: {step: 7, revision: 4, turn: 3, results: {}, charges: ['construction-bay'], refuelled: []}},
+  shipDamage: {aegis: {damagedSystemIds: [], destroyed: false}}, shipUpgrades: {aegis: []},
+  fighterWingCounts: {'fighter-wing-alpha': {count: 3, revision: 2}, 'fighter-wing-bravo': {count: 2, revision: 2}}}});
+const WING_COMMANDER_LIVE = {...WING_COMMANDER_PAGE, name: 'wing-commander-live', live: aegisLiveSession('team-closed')};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Wing Commander's craft cards keep every live value whole on 320 and 390 px phones with 200% text (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px'], [NARROW_PHONE, '16px']]) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(WING_COMMANDER_LIVE, viewport, async (page) => {
+          await applyLiveState(page, WING_COMMANDER_LIVE.live);
+          const values = await page.locator('.aegis-craft dd').allTextContents();
+          for (const live of ['4 fighters // Construction Bay standard', '3 fighters // revision 2', 'Construction Bay // standard']) {
+            if (!values.some((value) => value.trim() === live)) problems.push(`${at}: no craft value reads "${live}"`);
+          }
+          await page.locator('.aegis-craft').nth(1).scrollIntoViewIfNeeded();
+          await page.locator('.aegis-craft').nth(1).screenshot({path: `${EVIDENCE}/wing-commander-live-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.aegis-craft-grid'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// S3: with Coordination closed, the Hummingbird's and Condor's closed-window notices, and the older
+// splits on those screens ("automatical / ly", "departu / re", "survivo / rs", "Coordinatio / n.",
+// "Recharg / e"), broke mid-word at 320 px with 200% text. Every word on both shuttle consoles stays
+// whole there, the notices included.
+const HUMMINGBIRD_CLOSED = {name: 'hummingbird-closed', route: '/shuttles/hummingbird', ready: '.console-workspace',
+  state: preparedSession('quellon-explorer', {
+    shuttleControl: {hummingbird: {shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: UID, holderUid: UID, revision: 3}},
+    shuttleDockings: [{shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START'}]}),
+  live: {session: {turnPhase: phaseClock('coordination-closed'), shuttleFuelled: {hummingbird: true},
+    shuttleCargo: {hummingbird: {food: 1, water: 2}},
+    shipResources: {quellon: {ore: 6, fuel: 5, food: 10, water: 8, materials: 4, securityTeams: 2}}}}};
+const CONDOR_CLOSED = {name: 'condor-closed', route: '/shuttles/condor', ready: '.console-workspace',
+  state: (() => {
+    const state = preparedSession('quellon-engineer', {
+      shuttleControl: {condor: {shuttleId: 'condor', ownerRoleId: 'quellon-engineer', ownerUid: UID, holderUid: UID, revision: 4}},
+      shuttleDockings: [{shuttleId: 'condor', shipId: 'quellon', dockedAt: STAMP}]});
+    state.session.activeRoleIds = ['joint-engineering-quellon-refinery', 'quellon-engineer'];
+    state.session.activeVesselIds = ['quellon', 'refinery-124'];
+    return state;
+  })(),
+  live: {session: {turnPhase: phaseClock('coordination-closed'), shuttleFuelled: {condor: true}, serviceShuttleRecharges: {},
+    maintenanceCycles: {quellon: {step: 0, revision: 9, turn: 3, results: {7: 'Maintenance cycle complete.'},
+      charges: ['jump-drive'], refuelled: ['condor'], completedAt: STAMP}},
+    shipDamage: {quellon: {damagedSystemIds: [], destroyed: false}},
+    shipResources: {quellon: {ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2}}}}};
+const CLOSED_NOTICE = /^(Coordination window closed|Team Time ended) \/\//;
+const closedNoticeTexts = (page) => page.evaluate((pattern) => [...document.querySelectorAll('p, [role="note"]')]
+  .filter((element) => element.checkVisibility() && new RegExp(pattern).test(element.textContent.trim()))
+  .map((element) => element.textContent.trim()), CLOSED_NOTICE.source);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Hummingbird and Condor consoles keep every word whole with Coordination closed on a 320 px phone with 200% text, the closed-window notices included (#617)`,
+    async () => {
+      const problems = [];
+      for (const [target, notices] of [[HUMMINGBIRD_CLOSED, 2], [CONDOR_CLOSED, 1]]) {
+        for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px']]) {
+          const at = `${target.name} ${atCase(viewport, rootFontSize)}`;
+          await withConsolePage(target, viewport, async (page) => {
+            await applyLiveState(page, target.live);
+            if (target === HUMMINGBIRD_CLOSED) {
+              const coordinate = page.getByLabel('Printed system coordinate');
+              if (await coordinate.count()) await coordinate.first().fill('5143');
+            }
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const shown = await closedNoticeTexts(page);
+            if (shown.length < notices) problems.push(`${at}: ${shown.length} closed-window notices shown, not at least ${notices}: ${JSON.stringify(shown)}`);
+            await page.screenshot({path: `${EVIDENCE}/${target.name}-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`, fullPage: true});
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, 'main'))
+              .map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// S4: in the real facilitator console the failed-jump panel's content ran 432-469 px wide in its
+// 272 px desktop column, with its selects past the screen's edge, and at 320 px with 200% text WebKit
+// scrolled 498 px sideways. The gate drew the panel only in the standalone harness. In the real
+// console, with one unprinted destination and one fuel shortage listed (the harness's list) and the
+// longest consequence chosen, the panel's content stays inside it, the panel inside its column and
+// the screen, nothing scrolls sideways, every select shows its whole choice and keeps whole words.
+const FAILED_JUMPS = [
+  {requestId: 'jf-1', shipId: 'icebreaker', origin: '0408', destination: '9999', failureStatus: 'wrong-destination',
+    failureRevision: 1, currentTurn: 3, fuelAtFailure: 6},
+  {requestId: 'jf-2', shipId: 'refinery-124', origin: '0408', destination: '6798', failureStatus: 'fuel-shortage',
+    failureRevision: 1, currentTurn: 3, fuelAtFailure: 2, requiredFuel: 5},
+];
+const GM_JUMP_FAILURE = gmState('gm-jump-failure', ['.jump-failure-panel'], {live: {states: [SABOTAGE_ALERTS_READY,
+  {match: ['Failed jump adjudication', 'Check failed jumps'], index: 0, value: FAILED_JUMPS}]}});
+const PANEL_CASES = [[DESKTOP, '16px'], [NARROW_PHONE, '32px'], [PHONE, '32px'], SHORT_LANDSCAPE_DEFAULT, [{width: 1024, height: 768}, '16px']];
+
+const jumpFailurePanelFit = (page) => page.evaluate(() => {
+  const problems = [];
+  const panel = document.querySelector('.jump-failure-panel');
+  if (!panel) return ['no failed-jump panel is shown'];
+  const box = panel.getBoundingClientRect();
+  const column = panel.parentElement.getBoundingClientRect();
+  const name = (element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''} "${
+    (element.getAttribute('aria-label') ?? element.textContent).trim().replace(/\s+/g, ' ').slice(0, 36)}"`;
+  if (box.left < column.left - 0.5 || box.right > column.right + 0.5) {
+    problems.push(`the panel spans ${Math.round(box.left)}-${Math.round(box.right)}px, outside its column ${Math.round(column.left)}-${Math.round(column.right)}px`);
+  }
+  if (panel.scrollWidth > panel.clientWidth + 1) problems.push(`the panel holds ${panel.scrollWidth}px of content in ${panel.clientWidth}px`);
+  for (const element of panel.querySelectorAll('*')) {
+    const own = element.getBoundingClientRect();
+    if (own.width === 0 || !element.checkVisibility()) continue;
+    if (own.left < box.left - 0.5 || own.right > box.right + 0.5) {
+      problems.push(`${name(element)} spans ${Math.round(own.left)}-${Math.round(own.right)}px, outside the panel ${Math.round(box.left)}-${Math.round(box.right)}px`);
+    }
+    if (own.left < -0.5 || own.right > innerWidth + 0.5) problems.push(`${name(element)} reaches past the screen (${Math.round(own.left)}-${Math.round(own.right)}px)`);
+  }
+  const scroll = document.documentElement.scrollWidth - innerWidth;
+  if (scroll > 0) problems.push(`the page scrolls ${scroll}px sideways`);
+  return problems.slice(0, 12);
+});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's failed-jump panel fits its column in the real console on desktop, phones with 200% text and short landscape, and shows each chosen consequence in full (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of PANEL_CASES) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(GM_JUMP_FAILURE, viewport, async (page) => {
+          await applyLiveState(page, GM_JUMP_FAILURE.live);
+          const consequence = page.getByRole('combobox', {name: 'Failed-jump consequence for REFINERY 124', exact: true});
+          try { await consequence.waitFor({state: 'visible', timeout: 10_000}); } catch {
+            problems.push(`${at}: the failed-jump list is not shown`); return;
+          }
+          await page.getByRole('combobox', {name: 'Failed-jump consequence for ICEBREAKER', exact: true})
+            .selectOption('wrong-location-full-d6-damage');
+          await consequence.selectOption('nothing-happens');
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await page.locator('.jump-failure-panel').scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/gm-jump-failure-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...[...await jumpFailurePanelFit(page), ...await measureChosenText(page, '.jump-failure-panel'),
+            ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.jump-failure-panel')).map(shownSplit)]
+            .map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// S5 and N2: the Hummingbird harvest panel was a fixed 14px, so its text and its closed-window
+// notice stayed 14px at 200% text while the console around them doubled. On a desktop, where no
+// width cap applies, the harvest text doubles with the text size. Every closed-window notice on the
+// Hummingbird, the Condor and the Wing Commander's flight group reads at least 0.875rem at default
+// text, the readable floor docs/AESTHETICS.md sets for operational rules beside a control (the
+// scouting notice was 0.86rem). With enlarged text on a phone a notice may stop growing at a width
+// cap, as docs/AESTHETICS.md allows, but never below that default-text floor.
+const noticeSizes = (page) => page.evaluate((pattern) => {
+  const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const notices = [...document.querySelectorAll('p, [role="note"]')].filter((element) => element.checkVisibility()
+    && new RegExp(pattern).test(element.textContent.trim()));
+  const harvest = document.querySelector('.hummingbird-harvest');
+  return {root, harvest: harvest && Number.parseFloat(getComputedStyle(harvest).fontSize),
+    notices: notices.map((element) => ({text: element.textContent.trim().slice(0, 48), size: Number.parseFloat(getComputedStyle(element).fontSize)}))};
+}, /(Coordination window closed|Team Time ended|Build unavailable \/\/ Team Time ended|Exchange unavailable \/\/ Team Time ended)/.source);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Hummingbird harvest text doubles with a 200% root font on a desktop and every closed-window notice reads at least 0.875rem at default text, and never under that floor at 200% text on a phone (#617)`,
+    async () => {
+      const problems = [];
+      const harvestAt = {};
+      for (const target of [HUMMINGBIRD_CLOSED, CONDOR_CLOSED, WING_COMMANDER_LIVE]) {
+        for (const [viewport, rootFontSize] of [[DESKTOP, '16px'], [DESKTOP, '32px'], SHORT_LANDSCAPE_DEFAULT, [NARROW_PHONE, '32px']]) {
+          const at = `${target.name} ${atCase(viewport, rootFontSize)}`;
+          await withConsolePage(target, viewport, async (page) => {
+            await applyLiveState(page, target.live);
+            const sizes = await noticeSizes(page);
+            if (sizes.notices.length === 0) problems.push(`${at}: no closed-window notice is shown`);
+            // 0.875rem at the default 16px root; with enlarged text on a phone, never under that.
+            const floor = viewport === NARROW_PHONE ? 0.875 * 16 : 0.875 * sizes.root;
+            for (const notice of sizes.notices) {
+              if (notice.size + 0.05 < floor) problems.push(`${at}: "${notice.text}" is ${notice.size}px, under ${floor}px`);
+            }
+            if (target === HUMMINGBIRD_CLOSED && viewport === DESKTOP) harvestAt[rootFontSize] = sizes.harvest;
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      if (!harvestAt['16px'] || !harvestAt['32px']) problems.push(`the harvest panel was not measured: ${JSON.stringify(harvestAt)}`);
+      else if (Math.abs(harvestAt['32px'] - 2 * harvestAt['16px']) > 0.1) {
+        problems.push(`the harvest panel is ${harvestAt['16px']}px at default text and ${harvestAt['32px']}px at 200%, not double`);
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// N3: the fighter build and "Move N fighters" controls kept their reason in a sibling paragraph with
+// no aria-describedby. With Team Time ended, each disabled control in a panel that shows a
+// closed-window reason names a visible element holding that reason in its aria-describedby: the
+// fighter builds and wing exchange, the Hummingbird cargo, scouting and harvest controls, and the
+// Condor's recharge.
+const undescribedClosedControls = (page) => page.evaluate((pattern) => {
+  const problems = [];
+  const reasons = [...document.querySelectorAll('p, [role="note"]')].filter((element) => element.checkVisibility()
+    && new RegExp(pattern).test(element.textContent.trim()));
+  let checked = 0;
+  for (const reason of reasons) {
+    const panel = reason.closest('section, article, form, fieldset') ?? reason.parentElement;
+    for (const control of panel.querySelectorAll('button:disabled')) {
+      if (!control.checkVisibility()) continue;
+      checked += 1;
+      const described = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+        .map((id) => document.getElementById(id)).filter((element) => element?.checkVisibility());
+      if (!described.some((element) => element.textContent.includes(reason.textContent.trim().slice(0, 60)))) {
+        problems.push(`"${(control.getAttribute('aria-label') ?? control.textContent).trim().slice(0, 48)}" does not name its reason "${reason.textContent.trim().slice(0, 60)}"`);
+      }
+    }
+  }
+  return {problems, checked};
+}, /(Coordination window closed|Team Time ended|Build unavailable \/\/ Team Time ended|Exchange unavailable \/\/ Team Time ended)/.source);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, every disabled control beside a closed-window reason names that reason through aria-describedby: fighter builds, the wing exchange, Hummingbird and Condor (#617)`,
+    async () => {
+      const problems = [];
+      for (const [target, least] of [[WING_COMMANDER_LIVE, 3], [HUMMINGBIRD_CLOSED, 3], [CONDOR_CLOSED, 1]]) {
+        await withConsolePage(target, DESKTOP, async (page) => {
+          await applyLiveState(page, target.live);
+          const {problems: found, checked} = await undescribedClosedControls(page);
+          if (checked < least) problems.push(`${target.name}: ${checked} closed controls checked, not at least ${least}`);
+          problems.push(...found.map((problem) => `${target.name}: ${problem}`));
+        }, {engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// N4 (#681): in WebKit at 320 px with 200% text the Warrior Captain's brief scrolled 191 px sideways
+// while a site F away mission was open on it. The 0.5.99 review blamed the background DRADIS's grid
+// lines, the only boxes it listed past the edge, but hiding them changes nothing: the overflow is the
+// away-mission card's opportunity select, whose unshown options (the longest is F-3's task) WebKit
+// lays out on one unbroken line past the card. Opened from the console as a player opens it, with the
+// mission assigned, the brief does not scroll sideways on 320 and 390 px phones at 200% text, and the
+// select shows the whole chosen task, F-3's included, in either engine.
+const SITE_F_TASKS = (() => {
+  const cards = readFileSync(resolve('functions/src/missionCards.ts'), 'utf8');
+  return ['F-1', 'F-2', 'F-3'].map((id) => {
+    const found = cards.match(new RegExp(`id: '${id}',\\s*description: '([^']+)'`));
+    assert.ok(found, `the ${id} task wording was found in functions/src/missionCards.ts`);
+    return {id, label: found[1]};
+  });
+})();
+const SITE_F_MISSION = {sourceCycle: 2,
+  publicState: {missionId: 'mission-site-f', groupId: 'fleet-1', siteCode: 'F', revision: 2, phase: 'assignment-ready',
+    status: 'active', overrun: false, missionLeaderUid: UID, participantCount: 1, opportunities: SITE_F_TASKS,
+    requestCounts: [], outcomes: null, rewards: null, specialRewards: null,
+    custody: {status: 'mission-leader', holderUid: UID, shipId: null}, legalDropOffShipIds: ['dione']},
+  privateState: {missionId: 'mission-site-f', participantUid: UID, revision: 2, phase: 'assignment-ready',
+    cards: [{id: 'A♥', value: 10, status: 'remaining', opportunityId: null}], reclamatorSalvage: null}};
+const WARRIOR_BRIEF = {name: 'warrior-brief', route: '/console', ready: '.app-header',
+  state: (() => {
+    const state = preparedSession('dione-engineer');
+    Object.assign(state.session, {activeRoleIds: ['dione-engineer', 'warrior-captain'], activeVesselIds: ['dione', 'warrior']});
+    Object.assign(state.me, {replacementRoleId: 'warrior-captain', replacementStatus: null, activeConsoleRoleId: null});
+    return state;
+  })(),
+  live: {roleBrief: {assignmentUid: UID, roleId: 'warrior-captain', roleName: 'Warrior Captain', vesselName: 'Warrior',
+    text: 'Command the Warrior. Salvage after Wolf attacks and on away missions.', commonRules: 'Keep this brief private.',
+    ownedCraftIds: [], setupRevision: 1}}};
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the Warrior Captain's brief with a site F away mission open does not scroll sideways on 320 and 390 px phones with 200% text, and its task select shows the whole chosen task (#617, #681)`,
+    async () => {
+      const problems = [];
+      for (const viewport of [NARROW_PHONE, PHONE]) {
+        await withConsolePage(WARRIOR_BRIEF, viewport, async (page) => {
+          await openBrief(page, WARRIOR_BRIEF);
+          await applyLiveState(page, {...WARRIOR_BRIEF.live, states: [{match: ['Away mission workspace',
+            'Reconnect to refresh the current mission state'], index: 0,
+          value: {status: 'ready', missions: [SITE_F_MISSION], projectionMissing: false}}]});
+          const select = page.locator('.away-mission-lifecycle select').first();
+          await select.waitFor({state: 'visible', timeout: 15_000});
+          await page.evaluate(() => scrollTo(0, 0));
+          const {scroll, reaching} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${viewport.width}px: the brief scrolls ${scroll}px sideways:\n  ${reaching.slice(0, 6).join('\n  ')}`);
+          await select.selectOption('F-3');
+          await select.scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/warrior-brief-${engineName}-${viewport.width}-root32.png`});
+          problems.push(...(await measureChosenText(page, '.away-mission-lifecycle')).map((problem) => `${viewport.width}px: ${problem}`));
+          const after = await measurePageScroll(page);
+          if (after.scroll > 0) problems.push(`${viewport.width}px: with F-3 chosen the brief scrolls ${after.scroll}px sideways`);
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// The facilitator's Fleet DRADIS in short landscape at 200% text: its plot column scrolls beside the
+// perspective controls, and WebKit's keyboard could reach only the readouts in it, never the column,
+// so the plot could not be scrolled from the keyboard. Moving forward from the dialog's start, the
+// keyboard reaches the scrolling plot column, and PageDown there scrolls it.
+async function gmPlotColumnKeyboardProblems(page, engineName) {
+  const column = await page.evaluate(() => {
+    const scrollers = [...document.querySelectorAll('.gm-dradis-modal, .gm-dradis-modal *')].filter((element) => {
+      const style = getComputedStyle(element);
+      return /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1
+        && element.closest('.gm-dradis-modal__plot, .gm-dradis-modal__plot *') !== null;
+    });
+    scrollers.forEach((element, index) => element.setAttribute('data-plot-scroller', String(index)));
+    return scrollers.map((element) => `${element.tagName.toLowerCase()}.${String(element.className).split(' ')[0]}`);
+  });
+  if (column.length === 0) return ['no part of the plot column scrolls, so the case does not hold'];
+  await page.locator('.gm-dradis-modal').first().evaluate((dialog) => dialog.focus());
+  for (let press = 0; press < 30; press += 1) {
+    await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+    const at = await page.evaluate(() => document.activeElement?.getAttribute('data-plot-scroller'));
+    if (at === null || at === undefined) continue;
+    const before = await page.evaluate((index) => document.querySelector(`[data-plot-scroller="${index}"]`).scrollTop, at);
+    await page.keyboard.press('PageDown');
+    await page.waitForTimeout(300);
+    const after = await page.evaluate((index) => document.querySelector(`[data-plot-scroller="${index}"]`).scrollTop, at);
+    return after > before ? [] : [`PageDown on the focused plot column (${column[at]}) does not scroll it`];
+  }
+  return [`the keyboard never reaches the scrolling plot column (${column.join(', ')})`];
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, in short landscape at 200% text the facilitator's Fleet DRADIS plot column takes keyboard focus and scrolls from the keyboard (#617)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        await withDevAppPage(appUrl, GM_DRADIS_SCENE, SHORT_LANDSCAPE, async (page) => {
+          await openGmFleetDradis(page);
+          problems.push(...await gmPlotColumnKeyboardProblems(page, engineName));
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.6.0 follow-ups): words still split mid-word at 320 px with 200% text on screens outside the
+// 0.5.99 review's listed items. Each is opened as a player reaches it, in the real app shell.
+// - The away-mission card's per-card label ("Opportunity for A♥") split "Opportun / ity" on the Warrior
+//   Captain's brief, whose command channel and Submit button split too.
+// - The Vulcan Captain's brief: its command channel ("Additiona / l", "Coordinati / on",
+//   "authoritat / ive", "independen / tly"), above the Additional Labour panel.
+// - The Gorgoneion Captain's brief: its command channel ("Coordinati / on", "authoritat / ive").
+// - The AEGIS Jump Drive's power label while a jump's outcome is unconfirmed and its exact retry is
+//   offered, at 100% power ("Pow / er jum / p dri / ve").
+// On a 320 px phone with 200% text every word in each brief, and in the AEGIS console, stays whole,
+// in Chromium and in WebKit.
+const smallShipBrief = (roleId, roleName, vesselName, session) => {
+  const state = preparedSession(null);
+  Object.assign(state.session, {activeRoleIds: ['admiral', 'dione-captain'], activeVesselIds: ['aegis', 'dione'], ...session});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: null, replacementRoleId: roleId,
+    replacementStatus: null, fleetGroupId: 'fleet-1'});
+  return {name: `${roleId}-brief`, route: '/console', ready: '.app-header', state,
+    live: {roleBrief: {assignmentUid: UID, roleId, roleName, vesselName, text: `Command the ${vesselName}.`,
+      commonRules: 'Keep this brief private.', ownedCraftIds: [], setupRevision: 1}}};
+};
+const VULCAN_BRIEF = smallShipBrief('vulcan-captain', 'Vulcan Captain', 'Vulcan', {
+  smallShipStates: {vulcan: {id: 'vulcan', hostShipId: 'aegis', dockingRevision: 1, population: 15_000, unrest: 0,
+    cycle: {step: 5, revision: 3, turn: 3, results: {}, charges: ['additional-labour-1']}}},
+  maintenanceCycles: {dione: {step: 0, revision: 0, results: {}, charges: [], refuelled: []}},
+  shipDamage: {dione: {damagedSystemIds: [], destroyed: false}}});
+const GORGONEION_BRIEF = smallShipBrief('gorgoneion-captain', 'Gorgoneion Captain', 'Gorgoneion', {
+  smallShipStates: {gorgoneion: {id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 2, population: 1000, unrest: 0,
+    cycle: {step: 0, revision: 8, results: {}, charges: ['jump-drive'], turn: 3, chargingSkipped: false, startedAt: ''}}}});
+
+const AEGIS_JUMP_RETRY = {...AEGIS_CONSOLE, name: 'aegis-jump-retry', state: (() => {
+  const state = preparedSession('admiral');
+  Object.assign(state.session, {activeVesselIds: ['aegis'], activeRoleIds: ['admiral'],
+    shipGalacticCoordinates: {aegis: '0000'},
+    shipResources: {aegis: {ore: 6, fuel: 5, food: 10, water: 8, materials: 4, securityTeams: 2}},
+    maintenanceCycles: {aegis: {step: 0, revision: 4, turn: 3, results: {7: 'Maintenance cycle complete.'},
+      charges: ['jump-drive'], refuelled: [], completedAt: STAMP}},
+    shipDamage: {aegis: {damagedSystemIds: [], destroyed: false}},
+    shipJumpStates: {aegis: {revision: 2, emergencyJumpUsed: false, lastFailureRequestId: 'failed-jump'}}});
+  return state;
+})()};
+
+// As the 0.5.99 review reached it: the destination is locked and the drive powered to 100% in an open
+// Coordination window, the jump's outcome is unconfirmed, so its exact retry is offered, and then the
+// window closes. Offline, the console refuses to send a jump at all, so the unconfirmed attempt and
+// its notice go into the Jump Drive's own state (named hooks, checked against its hook layout).
+const JUMP_DRIVE_HOOKS = {match: ['Retry jump confirmation', 'JUMP STATUS UNCONFIRMED'], layout: [['destination', 'string'],
+  ['blindMode', 'boolean'], ['scrambledDigits', 'string'], ['reducedMotion', 'boolean'], ['locked', 'boolean'],
+  ['power', 'number'], ['pending', 'boolean'], ['notice', 'string'], ['localLockoutUntil', 'undefined|string'],
+  ['attempt', 'null|object']]};
+const UNCONFIRMED_JUMP = [
+  {...JUMP_DRIVE_HOOKS, name: 'attempt', value: {sessionId: 'console-text', shipId: 'aegis', destination: '1000', requestId: 'jump-retry-617'}},
+  {...JUMP_DRIVE_HOOKS, name: 'notice', value: 'JUMP STATUS UNCONFIRMED // RETRY TO CHECK THE SAME REQUEST'},
+];
+async function openJumpRetry(page) {
+  const now = Date.now();
+  await applyLiveState(page, {session: {...AEGIS_JUMP_RETRY.state.session, turnPhase: {turn: 3,
+    teamPhaseEndsAt: new Date(now - 1_800_000).toISOString(), openAirspaceEndsAt: new Date(now + 3_600_000).toISOString(),
+    airspace: {state: 'lifted', tickerActive: true, pressAccess: false}}}});
+  const region = page.getByRole('region', {name: 'AEGIS Jump Drive control', exact: true});
+  await region.getByRole('button', {name: 'Increase coordinate digit 1'}).click();
+  await region.getByRole('button', {name: /lock destination coordinates/i}).click();
+  await region.getByRole('slider', {name: /jump drive power/i}).evaluate((element) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, '100');
+    element.dispatchEvent(new Event('input', {bubbles: true}));
+    element.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+  await region.getByRole('button', {name: /^Jump to 1000/}).waitFor({state: 'visible', timeout: 15_000});
+  await applyLiveState(page, {session: {...AEGIS_JUMP_RETRY.state.session, turnPhase: phaseClock('coordination-closed')},
+    states: UNCONFIRMED_JUMP});
+  await region.getByRole('button', {name: 'Retry jump confirmation'}).waitFor({state: 'visible', timeout: 15_000});
+  await region.getByText('100%', {exact: true}).waitFor({state: 'visible', timeout: 15_000});
+  return region;
+}
+
+const WORD_SPLIT_SCENES = [
+  {target: WARRIOR_BRIEF, within: '.role-brief', claim: 'the Warrior Captain\'s brief with a site F away-mission card open (Opportunity for A♥)',
+    open: async (page) => {
+      await openBrief(page, WARRIOR_BRIEF);
+      await applyLiveState(page, {...WARRIOR_BRIEF.live, states: [{match: ['Away mission workspace',
+        'Reconnect to refresh the current mission state'], index: 0,
+      value: {status: 'ready', missions: [SITE_F_MISSION], projectionMissing: false}}]});
+      await page.getByText('Opportunity for A♥').first().waitFor({state: 'visible', timeout: 15_000});
+      return '.away-mission-lifecycle__card';
+    }},
+  {target: VULCAN_BRIEF, within: '.role-brief', claim: 'the Vulcan Captain\'s brief and its Additional Labour panel',
+    open: async (page) => {
+      await openBrief(page, VULCAN_BRIEF);
+      await page.locator('.extra-ship-workspace').waitFor({state: 'visible', timeout: 15_000});
+      await page.locator('.vulcan-labour-panel select').first().waitFor({state: 'visible', timeout: 15_000});
+      return '.extra-ship-workspace__actions';
+    }},
+  {target: GORGONEION_BRIEF, within: '.role-brief', claim: 'the Gorgoneion Captain\'s brief',
+    open: async (page) => {
+      await openBrief(page, GORGONEION_BRIEF);
+      await page.locator('.extra-ship-workspace__actions').waitFor({state: 'visible', timeout: 15_000});
+      return '.extra-ship-workspace__actions';
+    }},
+  {target: AEGIS_JUMP_RETRY, within: '.console-workspace', claim: 'the AEGIS Jump Drive with an unconfirmed jump\'s retry offered (its power label)',
+    open: async (page) => {
+      await openJumpRetry(page);
+      return '.jump-drive__power-module';
+    }},
+];
+
+for (const engineName of ['chromium', 'webkit']) {
+  for (const {target, within, claim, open} of WORD_SPLIT_SCENES) {
+    engineTest(engineName, `in ${engineName} on a 320 px phone with 200% text, ${claim} keeps every word whole (#617)`,
+      async () => {
+        const problems = [];
+        await withConsolePage(target, NARROW_PHONE, async (page) => {
+          const shown = await open(page);
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await page.locator(shown).first().scrollIntoViewIfNeeded();
+          await page.screenshot({path: `${EVIDENCE}/word-splits-${target.name}-${engineName}-320-root32.png`});
+          await page.screenshot({path: `${EVIDENCE}/word-splits-${target.name}-${engineName}-320-root32-full.png`, fullPage: true});
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, within)).map(shownSplit));
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+        assert.deepEqual(problems, [], problems.join('\n'));
+      });
+  }
 }

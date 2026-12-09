@@ -1,3 +1,4 @@
+import WolfBoardingSettlementForm from '@/components/WolfBoardingSettlementForm';
 import WolfBoardingSpecialChoicePanel from '@/components/WolfBoardingSpecialChoicePanel';
 import CandidatePreparationPanel from '@/components/CandidatePreparationPanel';
 import DiseaseOutbreakFields from '../components/DiseaseOutbreakFields';
@@ -98,6 +99,8 @@ import {
   advanceWolfAttackToLongRange as advanceWolfAttackToLongRangeCommand,
   recheckWolfAttackHold as recheckWolfAttackHoldCommand,
   releaseWolfRangeLock as releaseWolfRangeLockCommand,
+  settleWolfBoarding as settleWolfBoardingCommand,
+  type WolfBoardingSettlementResult,
   startWolfConsoleVisit,
   resolveWolfConsoleSabotage,
   replayTurnStartAnnouncement,
@@ -118,6 +121,7 @@ import { useMotionPreference } from '@/lib/motionPreference';
 import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
+import { useScrollableTabStop } from '@/hooks/useScrollableTabStop';
 import { FLEET_PARTITION_HOLD, isFleetPartitionHold, normalizeCommandError } from '@/lib/commandErrors';
 import { unconfirmedFleetPartitionGroupIds } from '@/lib/fleetPartitionWarning';
 import { fleetGroupPartName } from '@/lib/fleetPartName';
@@ -588,6 +592,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [wolfStageAdvanceMutation, setWolfStageAdvanceMutation] = useState(false);
   const [wolfRecheckMutation, setWolfRecheckMutation] = useState(false);
   const [wolfRecheckMessage, setWolfRecheckMessage] = useState<string | null>(null);
+  const [wolfSettlementMutation, setWolfSettlementMutation] = useState(false);
+  const [wolfSettlementMessage, setWolfSettlementMessage] = useState<string | null>(null);
   const [wolfRangeReleaseMutation, setWolfRangeReleaseMutation] = useState(false);
   const [wolfRangeReleaseMessage, setWolfRangeReleaseMessage] = useState<string | null>(null);
   const [wolfStageAdvanceMessage, setWolfStageAdvanceMessage] = useState<string | null>(null);
@@ -732,6 +738,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [dradisExpanded, setDradisExpanded] = useState(false);
   const dradisRef = useRef<HTMLElement>(null);
   const dradisDialogRef = useRef<HTMLElement>(null);
+  // #617: in short landscape at enlarged text the plot column scrolls beside the perspective
+  // controls; there it is a named region with a Tab stop, so WebKit's keyboard reaches and scrolls it.
+  const dradisPlotColumn = useScrollableTabStop<HTMLDivElement>();
   const dradisZoomRef = useRef<HTMLButtonElement>(null);
   const dradisPreviousBounds = useRef<DOMRect | null>(null);
   const dradisAnimation = useRef<Animation | null>(null);
@@ -2445,6 +2454,23 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  // #596 (596-A9): settle a boarding held on a record no facilitator control corrects, from the table result.
+  async function settleWolfBoarding(
+    revision: number, reason: string, results: readonly WolfBoardingSettlementResult[],
+  ): Promise<void> {
+    if (wolfSettlementMutation) return;
+    setWolfSettlementMutation(true);
+    setWolfSettlementMessage(null);
+    try {
+      await settleWolfBoardingCommand(revision, reason, results);
+      setWolfSettlementMessage('Boarding settled // the attack resolves from the table result.');
+    } catch {
+      setWolfSettlementMessage("Settlement refused // use Re-check attack to read the hold's current figures, then settle again.");
+    } finally {
+      setWolfSettlementMutation(false);
+    }
+  }
+
   // #635: release a range whose locked dice belong to a former Battle Sheet operator.
   async function releaseWolfRange(range: WolfAttackRange, turn: number, revision: number): Promise<void> {
     if (wolfRangeReleaseMutation) return;
@@ -3281,6 +3307,45 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     </button>
                   </div>
                   {wolfRecheckMessage && <p role="status">{wolfRecheckMessage}</p>}
+                  {wolfAttackState.resolutionBlocker.cause === 'boarding-stored-record' &&
+                    wolfAttackState.resolutionBlocker.settlementTargets && <WolfBoardingSettlementForm
+                    key={wolfAttackState.resolutionBlocker.revision}
+                    targets={wolfAttackState.resolutionBlocker.settlementTargets}
+                    disabled={wolfSettlementMutation || !local || connection !== 'live'}
+                    pending={wolfSettlementMutation}
+                    onSettle={(reason, results) => settleWolfBoarding(wolfAttackState.revision, reason, results)} />}
+                  {wolfSettlementMessage && <p role="status">{wolfSettlementMessage}</p>}
+                </section>
+              )}
+              {wolfAttackState?.boardingSettlement && wolfAttackState.boardingSettlement.attackId === wolfAttackState.attackId && (
+                // #596 round 2 (review S2): the stored table settlement, each holder's Security Teams before and after.
+                <section className="gm-event-alert gm-wolf-boarding-settled" aria-label="Boarding settled at the table">
+                  <p>Boarding settled at the table // Cycle {wolfAttackState.boardingSettlement.turn}
+                    {wolfAttackState.boardingSettlement.replacedHeldDraw ? ' // replaced the held dice draw' : ''}</p>
+                  <p>{`Reason // ${wolfAttackState.boardingSettlement.reason}`}</p>
+                  {wolfAttackState.boardingSettlement.targets.map((target) => <div key={target.targetShipId}>
+                    <p>{`${vesselName(target.targetShipId)} // ${target.boardingParties} boarding parties // ${
+                      target.survivingBoardingParties} survived // ${target.damage} damage${
+                      target.militiaLeaderKilled ? ' // the Rosal Militia Leader died on the front line' : ''}`}</p>
+                    <ul>
+                      {target.holders.map((holder) => {
+                        const name = holder.kind === 'ship' ? vesselName(holder.id)
+                          : SHUTTLECRAFT.find((craft) => craft.id === holder.id)?.shortName ?? vesselName(holder.id);
+                        return <li key={holder.id}>{`${name} Security Teams // ${holder.before === null
+                          ? `${holder.after} after // not bounded: its record could not be read`
+                          : `${holder.before} to ${holder.after} // ${holder.before === holder.after ? 'none'
+                            : holder.before - holder.after} lost${holder.bounded ? ''
+                            // #596 round 3: the stored flag marks a holder whose Militia choice could not be read.
+                            : ' // not bounded below: the Militia choice could not be read'}`}`}</li>;
+                      })}
+                    </ul>
+                  </div>)}
+                  <DecisionAttribution
+                    source="Facilitator table settlement"
+                    actorUid={wolfAttackState.boardingSettlement.actorUid}
+                    actorName={facilitatorName(wolfAttackState.boardingSettlement.actorUid)}
+                    recordedAt={wolfAttackState.boardingSettlement.settledAt}
+                  />
                 </section>
               )}
               {wolfAttackState?.status === 'declared' &&
@@ -5831,7 +5896,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
             aria-label="Fleet DRADIS"
             data-expanded="true"
           >
-            <div className="gm-dradis-modal__plot">{renderGmDradis(true)}</div>
+            <div className="gm-dradis-modal__plot" ref={dradisPlotColumn.ref} tabIndex={dradisPlotColumn.tabIndex}
+              role={dradisPlotColumn.tabIndex === undefined ? undefined : 'region'}
+              aria-label={dradisPlotColumn.tabIndex === undefined ? undefined : 'Fleet DRADIS plot'}>
+              {renderGmDradis(true)}
+            </div>
             {renderDradisPerspectives(true)}
           </section>
         </>,
