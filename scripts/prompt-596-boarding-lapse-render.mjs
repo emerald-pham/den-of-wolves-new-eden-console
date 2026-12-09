@@ -195,6 +195,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
         if (result.problems.length) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name, problems: result.problems });
         if (result.minContrast < 4.5) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
           problems: [`text contrast ${result.minContrast}:1 below 4.5:1`] });
+        // #530: a view whose text took no contrast reading was not measured, so it cannot pass.
+        if (!Number.isFinite(result.minContrast)) evidence.problems.push({ view, engine, viewport: viewport.name,
+          text: text.name, problems: ['no text contrast reading'] });
       }
     }
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
