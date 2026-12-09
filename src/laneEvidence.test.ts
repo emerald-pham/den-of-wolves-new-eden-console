@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,8 +16,8 @@ const CLI = resolve('scripts/lane-evidence.mjs');
 const INVENTED = 'The lantern keeper counts nine copper gulls along the harbour wall every grey dawn.';
 const roots: string[] = [];
 
-function git(root: string, ...args: string[]) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+async function git(root: string, ...args: string[]) {
+  return (await execFileAsync('git', args, { cwd: root, encoding: 'utf8' })).stdout.trim();
 }
 
 async function put(root: string, path: string, text: string) {
@@ -27,24 +27,24 @@ async function put(root: string, path: string, text: string) {
 
 async function commit(root: string, message: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) await put(root, path, text);
-  git(root, 'add', '-A');
-  git(root, 'commit', '-q', '-m', message);
+  await git(root, 'add', '-A');
+  await git(root, 'commit', '-q', '-m', message);
 }
 
 /** A repository on branch `lane`, cut from `base`, with an existing test and a proofs:affected stub. */
 async function fixture({ proofsExit = 0 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'lane-evidence-'));
   roots.push(root);
-  git(root, 'init', '-q', '-b', 'base');
-  git(root, 'config', 'user.name', 'Lane Fixture');
-  git(root, 'config', 'user.email', 'lane@example.invalid');
+  await git(root, 'init', '-q', '-b', 'base');
+  await git(root, 'config', 'user.name', 'Lane Fixture');
+  await git(root, 'config', 'user.email', 'lane@example.invalid');
   await commit(root, 'chore: base', {
     'scripts/proofs-affected.mjs': `console.log('Native proofs affected since ' + process.argv[2] + ':\\n\\n  none');\n` +
       `process.exitCode = ${proofsExit};\n`,
     'src/wake.ts': 'export const wake = () => 1;\n',
     'src/wake.test.ts': "import { wake } from './wake';\nit('wakes', () => expect(wake()).toBe(1));\n",
   });
-  git(root, 'switch', '-q', '-c', 'lane');
+  await git(root, 'switch', '-q', '-c', 'lane');
   return root;
 }
 
@@ -111,9 +111,9 @@ describe('lane:evidence (#685)', () => {
     const root = await fixture();
     const lib = await library();
     await commit(root, 'docs: notes (#1)', { 'docs/notes.md': `${INVENTED}\n` });
-    git(root, 'config', 'dow.privateSourceLibrary', lib);
+    await git(root, 'config', 'dow.privateSourceLibrary', lib);
     expect(section(await laneEvidence({ root, base: 'base', env: {} }), 'private source 7-word runs')?.status).toBe('FAIL');
-    git(root, 'config', 'dow.privateSourceLibrary', join(lib, 'absent'));
+    await git(root, 'config', 'dow.privateSourceLibrary', join(lib, 'absent'));
     const missing = await laneEvidence({ root, base: 'base', env: {} });
     expect(section(missing, 'private source 7-word runs')?.status).toBe('FAIL');
     expect(section(missing, 'private source 7-word runs')?.lines.join('\n')).toMatch(/not found/i);
