@@ -10,6 +10,7 @@ import './PdfEscortWingReference.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import { useAwayFromConsoleShip } from '@/lib/aboardShip';
 import { useLaunchAwayFromHost } from '@/lib/passengerBerth';
+import { roleTitle } from '@/lib/personName';
 
 /**
  * Outside targeting the server's launch view reports only 'waiting'; the member
@@ -194,7 +195,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
           <h3>{wing.name}</h3>
           {away && <p role="status">Escort wing unavailable {away}</p>}
           <dl>
-            <div><dt>Owner</dt><dd>{wing.ownerRoleId}</dd></div>
+            <div><dt>Owner</dt><dd>{roleTitle(wing.ownerRoleId)}</dd></div>
             <div><dt>Fighter cap</dt><dd>Up to {wing.capacity} fighters // PDF wing cap</dd></div>
             {away ? <>
               <div><dt>Fighters remaining</dt><dd>Unavailable</dd></div>
