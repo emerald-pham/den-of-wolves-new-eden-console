@@ -248,3 +248,26 @@ it.each([
   expect(target).toHaveTextContent(printed);
   expect(screen.queryByText(new RegExp(`\\b${craftId}\\b`))).not.toBeInTheDocument();
 });
+
+// #672 (from the GM join-alert lane): an outdated private read means the session authority moved while it was
+// in flight, so reading again is expected. The Commander and captain panels now read again quietly, within the
+// same small budget as the facilitator panel (N10), instead of showing an alert after one outdated read.
+it('reads the Commander amnesty view again, without an alert, when a read comes back outdated', async () => {
+  mocks.get.mockRejectedValueOnce(new ClientGuardError(OUTDATED_READ));
+  render(<WolfCommanderAddressAmnestyPanel />);
+
+  expect(await screen.findByRole('button', { name: 'Address fleet for 30 seconds' }, { timeout: 3000 })).toBeVisible();
+  await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('reads the captain amnesty offer again, without an alert, when a read comes back outdated', async () => {
+  setCaptain();
+  mocks.get.mockRejectedValueOnce(new ClientGuardError(OUTDATED_READ))
+    .mockResolvedValue({ type: 'wolf-amnesty-view', sessionId: 's1', offer: currentOffer });
+  render(<WolfAmnestyCaptainPanel shipId="dione" />);
+
+  expect(await screen.findByRole('button', { name: 'Accept offer' }, { timeout: 3000 })).toBeVisible();
+  expect(mocks.get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
