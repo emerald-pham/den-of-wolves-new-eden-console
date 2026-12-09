@@ -18,10 +18,13 @@ import { vesselName } from '@/lib/personName';
 
 const CONDITION_TEXT = 'Surrender by medium jump to 0101.';
 
-/** Delays before re-reading an outdated facilitator read: three reads at most (#672 N10). */
+/**
+ * Delays before re-reading an outdated private read: three reads at most. The facilitator panel did
+ * this first (#672 N10); the Commander and captain panels do the same (#672).
+ */
 const OUTDATED_READ_RETRY_DELAYS_MS = [250, 500] as const;
 
-function usePrivateAmnestyView(enabled: boolean, reReadOutdated = false) {
+function usePrivateAmnestyView(enabled: boolean) {
   const sessionId = useSessionStore((state) => state.session?.id ?? null);
   const cycle = useSessionStore((state) => state.session?.currentTurn ?? 0);
   const uid = useSessionStore((state) => state.me?.uid ?? null);
@@ -54,7 +57,7 @@ function usePrivateAmnestyView(enabled: boolean, reReadOutdated = false) {
           return;
         }
         const delay = OUTDATED_READ_RETRY_DELAYS_MS[attempt];
-        if (reReadOutdated && isOutdatedPrivateView(cause) && delay !== undefined) {
+        if (isOutdatedPrivateView(cause) && delay !== undefined) {
           retryTimer = setTimeout(() => read(attempt + 1), delay);
           return;
         }
@@ -68,7 +71,7 @@ function usePrivateAmnestyView(enabled: boolean, reReadOutdated = false) {
       live = false;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
-  }, [enabled, sessionId, cycle, uid, refreshToken, reReadOutdated]);
+  }, [enabled, sessionId, cycle, uid, refreshToken]);
 
   return {
     view, setView, loading, error, setError,
@@ -301,7 +304,7 @@ export function GmWolfAmnestyPanel() {
   const me = useSessionStore((state) => state.me);
   const instance = useSessionStore((state) => state.gmInstance);
   const gm = Boolean(me?.role === 'gm' && instance && instance.sessionId === me.sessionId && instance.uid === me.uid);
-  const { view, setView, loading, error, setError, refresh } = usePrivateAmnestyView(gm, true);
+  const { view, setView, loading, error, setError, refresh } = usePrivateAmnestyView(gm);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
