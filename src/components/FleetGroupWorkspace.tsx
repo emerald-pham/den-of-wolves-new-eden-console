@@ -11,7 +11,7 @@ import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 import { projectionNamesVisitedShip } from '@/lib/sessionReconciliation';
-import { ClientGuardError } from '@/lib/clientGuardError';
+import { ClientGuardError, isUncertainGroupAction } from '@/lib/clientGuardError';
 import { vesselName } from '@/lib/personName';
 
 const TAXI_SHUTTLES = {
@@ -57,6 +57,9 @@ function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase:
   return `Away mission arrival at ${arrival.coordinate} (${arrival.siteName}), ` +
     `from the ${vesselName(arrival.sourceShipId).toUpperCase()}, was retired: ${reason}${pick}`;
 }
+
+/** Member wording (docs/PLAYER_COPY_LEXICON.md): the shared connection is the fleet link. */
+const NOTE_NOT_SENT = 'Note not sent: the fleet link dropped. Press Send note again once reconnected; it will not post twice.';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -207,7 +210,12 @@ export default function FleetGroupWorkspace() {
       // The service re-checks that the view is live after the server committed. While the panel is held it
       // is not, so that client guard says nothing about the command: drop it, as the remount at base did.
       // A server refusal still shows, and the in-place re-read after the resume lists what was committed.
-      if (heldNow.current && error instanceof ClientGuardError) return;
+      // A note whose send failed in transport is the exception (#666 RN1): the player is told it was not
+      // sent. The draft stays, and pressing Send note again replays the same request, so it never posts twice.
+      if (heldNow.current && error instanceof ClientGuardError) {
+        if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_NOT_SENT);
+        return;
+      }
       setNotice(caughtErrorMessage(error, 'The fleet action failed.'));
     }
     finally { if (activeKey.current === key) setBusy(false); }

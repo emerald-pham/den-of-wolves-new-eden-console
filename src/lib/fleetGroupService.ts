@@ -1,4 +1,4 @@
-import { ClientGuardError } from './clientGuardError';
+import { ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE } from './clientGuardError';
 import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
 import { normalizeCommandError } from './commandErrors';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
@@ -231,7 +231,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       catch (error) {
         const code = record(error) && typeof error.code === 'string' ? error.code.replace(/^functions\//, '') : '';
         if (rejected.has(code)) { attempts.delete(action); throw new CommandFailure(normalizeCommandError(error)); }
-        throw new ClientGuardError('The group action result is uncertain. Retry the exact action while this live context remains current.');
+        throw new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE);
       }
       const valid = record(reply) && (reply.status === 'committed' || (action === 'sendScoutTaxiTransfer' && reply.status === 'replayed')) && (action === 'sendFleetGroupMessage'
         ? reply.groupId === context.groupId && reply.messageId === attempt.payload.requestId
