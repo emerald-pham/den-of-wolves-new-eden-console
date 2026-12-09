@@ -2649,7 +2649,7 @@ export const ACTION_ADMISSION = {
   },
   sendScoutTaxiCourier: {
     actor: [['active-player', 'player-role', 'not-escaping']],
-    wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
+    wolfAttack: { exception: 'A new delivery waits until the attack releases the ' +
       'fleet, unless the attack holds another part of a split fleet and the shuttle\'s dock and the ' +
       'target ship are both outside it (#651); reconcileOnly delivers nothing and is never held.' },
     revision: 'required',
@@ -2658,7 +2658,9 @@ export const ACTION_ADMISSION = {
       'the caller, printed owner role, no replacement role); pending replacement refused; ' +
       'expectedCycle must match; Coordination with airspace lifted, or the spared part\'s open airspace; ' +
       'mission craft not committed; ' +
-      'reconcileOnly path skips phase and attack checks but delivers nothing.' +
+      'reconcileOnly path skips phase and attack checks but delivers nothing. An exact replay checks only its ' +
+      'saved visit and scan (this request, actor and origin part), not the live window, pause, attack or ' +
+      'endpoints (#660).' +
       ' While a Wolf attack holds another part of a split fleet (#651), a delivery runs where the shuttle\'s dock and the target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',

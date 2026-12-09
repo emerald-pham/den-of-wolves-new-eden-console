@@ -20721,37 +20721,26 @@ export const sendScoutTaxiCourier = onCall(async request => {
       createdAt: FieldValue.serverTimestamp(),
       isReply,
       receiptWrite: 'create',
-      // A replay is confirmed against the current state and its saved visit, as before.
+      // A replay is confirmed against its own saved visit and scan: this request, this actor and the
+      // part it was sent from. #660 census 4: the live window, the pause, a Wolf attack and the
+      // endpoints' state are a new courier's checks, so an exact retry reads back what it committed.
       receiptFields: {
         replay: async () => {
           const cadence = currentCadence();
           const savedIndex = savedIndexIn(cadence);
           if (savedIndex < 0 || !audit.exists) throw new HttpsError('failed-precondition', 'The courier receipt is incomplete.');
-          if (reconcileOnly) {
-            const visit = audit.get('visit');
-            const scan = cadence.scans[savedIndex];
-            if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
-                visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
-                visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
-                visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
-                visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
-                visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
-                scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
-              throw new HttpsError('failed-precondition', 'The prior courier cannot be reconciled in this audience.');
-            }
-            return;
-          }
-          requireLiveScoutingWindow();
-          requireCourierAttackReleased(attack.exists ? attack.data() : undefined);
-          const plan = planCourier(savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) });
-          requireNavigableShipsOf(plan, session);
-          const { nextCadence, ...boundVisit } = plan;
-          storedGroupNotes(await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`)),
-            plan.target.groupId);
-          const savedAudit = audit.data();
-          if (!isRecord(savedAudit) || !isDeepStrictEqual(savedAudit.visit, boundVisit) ||
-              !isDeepStrictEqual(cadence.scans[savedIndex], nextCadence.scans.at(-1))) {
-            throw new HttpsError('failed-precondition', 'The saved courier visit is incomplete or conflicts with current authority.');
+          const visit = audit.get('visit');
+          const scan = cadence.scans[savedIndex];
+          if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
+              visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
+              visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
+              visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
+              visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
+              visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
+              scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
+            throw new HttpsError('failed-precondition', reconcileOnly
+              ? 'The prior courier cannot be reconciled in this audience.'
+              : 'The saved courier visit is incomplete or conflicts with current authority.');
           }
         },
       },
