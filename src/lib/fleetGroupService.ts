@@ -257,7 +257,11 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
             (reply.retiredArrivals === undefined ||
               (Array.isArray(reply.retiredArrivals) && reply.retiredArrivals.every(isRetiredArrival))));
       if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
-      attempts.delete(action); guard(context); return reply;
+      attempts.delete(action);
+      // A committed note is sent, whatever the view did while its reply was in flight (#666). Reporting it
+      // failed would keep the draft and invite a duplicate under a fresh request id.
+      if (action !== 'sendFleetGroupMessage') guard(context);
+      return reply;
     })();
     flights.set(action, flight);
     try { return await flight; } finally { flights.delete(action); }
