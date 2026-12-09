@@ -1,22 +1,27 @@
 import { findShip, type Ship } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { Player, PlayerDiscoveryProjection } from '@/types/game';
-import { awayFromBerth, useAwayFromConsoleShip, visitedBerthId } from '@/lib/passengerBerth';
+import { awayFromBerth, consoleShipElsewhere, useAwayFromConsoleShip } from '@/lib/passengerBerth';
 
-/** The ship a member is aboard when it is not their console's own ship, with what they know of it. */
+/**
+ * A reader of a console whose ship is in another part of the fleet: the ship they are aboard, with what they know
+ * of it, or no ship for a reader aboard no ship of their own (#645 0.6.1), who knows no position.
+ */
 export interface VisitedShip {
-  readonly ship: Ship;
+  readonly ship: Ship | undefined;
   readonly coordinate: string | undefined;
 }
 
-/** #645 SP-O2: the ship a taxi passenger is aboard (`visitedBerthId`), with what they know of it. */
+/** #645 SP-O2: the ship a taxi passenger is aboard (`visitedBerthId`), or none (`consoleShipElsewhere`). */
 export function visitedShipAboard(
   me: Pick<Player, 'role' | 'fleetGroupId'> | null | undefined,
   discovery: PlayerDiscoveryProjection | undefined,
   consoleShipId: string | undefined,
 ): VisitedShip | undefined {
-  const ship = findShip(visitedBerthId(me, discovery, consoleShipId));
-  return ship ? { ship, coordinate: discovery?.currentCoordinate } : undefined;
+  const elsewhere = consoleShipElsewhere(me, discovery, consoleShipId);
+  if (!elsewhere) return undefined;
+  const ship = findShip(elsewhere.berthId);
+  return ship ? { ship, coordinate: discovery?.currentCoordinate } : { ship: undefined, coordinate: undefined };
 }
 
 export function useVisitedShipAboard(consoleShipId: string | undefined): VisitedShip | undefined {
@@ -31,7 +36,7 @@ export function useVisitedShipAboard(consoleShipId: string | undefined): Visited
  * this in place of a printed default that would read as current.
  */
 export function awayFromConsoleShip(visited: VisitedShip, consoleShipName: string): string {
-  return awayFromBerth(visited.ship.name, consoleShipName);
+  return awayFromBerth(visited.ship?.name, consoleShipName);
 }
 
 /** Where the console ship's readings stand for a taxi passenger, or undefined for its crew (`passengerBerth`). */

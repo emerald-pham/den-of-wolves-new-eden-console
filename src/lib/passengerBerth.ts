@@ -20,17 +20,41 @@ export function visitedBerthId(
   return discovery.shipId as ShipNameId;
 }
 
-/** Where a reading of the console's ship stands while its reader is aboard the named ship of another part. */
-export function awayFromBerth(berthName: string, consoleShipName: string): string {
-  return `aboard the ${berthName} // shown again when the ${consoleShipName} is in your part of the fleet`;
+/**
+ * #645 (0.6.1): the console's full ship is outside the reader's own part of the fleet, so the member session holds
+ * none of its state. `berthId` names the ship the reader is aboard (`visitedBerthId`); it is absent for a reader
+ * aboard no ship of their own (a Joint Engineering Union engineer, the Press holder), whom the server names no berth.
+ * A craft console keeps the berth reading alone. Undefined for its crew, for the facilitator, and while the reader's
+ * part is not known.
+ */
+export function consoleShipElsewhere(
+  me: Pick<Player, 'role' | 'fleetGroupId'> | null | undefined,
+  discovery: PlayerDiscoveryProjection | undefined,
+  consoleShipId: string | undefined,
+): { readonly berthId?: ShipNameId } | undefined {
+  const berthId = visitedBerthId(me, discovery, consoleShipId);
+  if (berthId) return { berthId };
+  const part = discovery?.fleetGroupVesselIds;
+  return me?.role === 'player' && me.fleetGroupId && consoleShipId && shipDisplayName(consoleShipId) &&
+    discovery?.groupId === me.fleetGroupId && part && part.length > 0 && !part.includes(consoleShipId)
+    ? {} : undefined;
 }
 
-/** Where the console ship's readings stand for a taxi passenger, or undefined for its crew. */
+/**
+ * Where a reading of the console's ship stands while its reader is aboard the named ship of another part, or,
+ * with no berth, reads it from another part of the fleet.
+ */
+export function awayFromBerth(berthName: string | undefined, consoleShipName: string): string {
+  return `${berthName ? `aboard the ${berthName}` : 'from another part of the fleet'} // shown again when the ${
+    consoleShipName} is in your part of the fleet`;
+}
+
+/** Where the console ship's readings stand for a reader in another part (`consoleShipElsewhere`), or undefined for its crew. */
 export function useAwayFromConsoleShip(consoleShipId: string | undefined, consoleShipName: string): string | undefined {
   const me = useSessionStore((state) => state.me);
   const discovery = useSessionStore((state) => state.session?.playerDiscovery);
-  const berth = visitedBerthId(me, discovery, consoleShipId);
-  return berth ? awayFromBerth(shipDisplayName(berth)!, consoleShipName) : undefined;
+  const elsewhere = consoleShipElsewhere(me, discovery, consoleShipId);
+  return elsewhere ? awayFromBerth(elsewhere.berthId && shipDisplayName(elsewhere.berthId), consoleShipName) : undefined;
 }
 
 /**
