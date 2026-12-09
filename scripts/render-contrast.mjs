@@ -105,3 +105,22 @@ export function contrastRatio(foreground, ground) {
 export function textContrast({ color, grounds }) {
   return contrastRatio(color, groundBehind(grounds));
 }
+
+/**
+ * A render check's page measurement with its `contrastSamples` (each `{ color, grounds }`, as the
+ * page read them) replaced by `minContrast`, the lowest ratio to two decimals, and the sample that
+ * gave it. No text measured gives Infinity, as the inline checks did; a measurement without
+ * samples, such as a missing view, passes through unchanged.
+ */
+export function withLowestContrast(measured) {
+  if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
+  const { contrastSamples, ...rest } = measured;
+  let lowest = null;
+  for (const sample of contrastSamples) {
+    const ratio = textContrast(sample);
+    if (!lowest || ratio < lowest.ratio) lowest = { ratio, sample };
+  }
+  if (!lowest) return { ...rest, minContrast: Infinity };
+  return { ...rest, minContrast: Math.round(lowest.ratio * 100) / 100,
+    minContrastSample: { color: lowest.sample.color, ground: groundBehind(lowest.sample.grounds) } };
+}
