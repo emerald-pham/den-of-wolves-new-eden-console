@@ -151,7 +151,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       if (tops.size > 1) problems.push(`time left "${match[0].replace(/\s+/g, ' ')}" wraps between its number and unit`);
     }
     let minContrast = Infinity, minFontPx = Infinity, columnPx = Infinity;
-    for (const element of target.querySelectorAll('p, li, span, strong')) {
+    // #530: a target that is itself a text element (the facilitator's declaration-deadline line is one
+    // `p` with no child elements) is measured too, not only its descendants.
+    const TEXT_ELEMENTS = 'p, li, span, strong';
+    for (const element of [...(target.matches(TEXT_ELEMENTS) ? [target] : []), ...target.querySelectorAll(TEXT_ELEMENTS)]) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
       columnPx = Math.min(columnPx, Math.round(rect.width));
