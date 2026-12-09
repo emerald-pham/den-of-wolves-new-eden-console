@@ -4851,3 +4851,64 @@ it.each([
   expect([...testState.documents].filter(([path]) => !path.includes('/wolfAttackProgress')))
     .toEqual(before.filter(([path]) => !path.includes('/wolfAttackProgress')));
 });
+
+// #596 (596-A12): a console's charge lasts only the cycle its reactor gave it,
+// so AEGIS with no maintenance this cycle has no charged console. Targeting
+// records each AEGIS fighter bay as uncharged and goes on, instead of holding
+// with "Correct the record named above" for a record nobody has to correct.
+it('#596 goes on from targeting when AEGIS ran no maintenance this cycle, with its fighter bays uncharged', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    maintenanceCycles: {}, fighterWingCounts: initialFighterWingCounts() });
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting' });
+  put('sessions/s1/players/wc-1', { uid: 'wc-1', role: 'player', connected: true,
+    assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+    vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
+    memberUids: ['xo-1', 'wc-1'], memberShipIds: { 'xo-1': 'aegis', 'wc-1': 'aegis' } });
+
+  await expect(getAegisFighterWingLaunch.run(request({ sessionId: 's1', wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .resolves.toMatchObject({ eligible: false, reason: 'uncharged' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.resolutionBlocker).toBeUndefined();
+  expect(state.fighterLaunchChoices).toMatchObject({
+    'fighter-wing-alpha': { status: 'unavailable', reason: 'uncharged' },
+    'fighter-wing-bravo': { status: 'unavailable', reason: 'uncharged' },
+  });
+  expect(state.currentStep).toBe('long-range');
+});
+
+// #596 (596-A12): the same reading at a range. With no AEGIS maintenance this
+// cycle the Battle Sheet weapons are uncharged, the operator is told so, and the
+// range goes on; before, the range's own read refused and the attack sat at
+// Long Range with no message to anyone.
+it('#596 goes on past a range when AEGIS ran no maintenance this cycle, with its weapons uncharged', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: {} });
+
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view.eligibleActions).toEqual([]);
+  expect(view.unavailableWeapons).toEqual([
+    { sourceId: 'aegis-missile-launchers', reason: 'uncharged' },
+    { sourceId: 'aegis-point-defence-lasers', reason: 'no-action-at-range' },
+  ]);
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    currentStep: 'medium-range', rangeDecisions: { 'long-range': { status: 'auto-passed' } },
+  });
+});
+
+// #596 (596-A12): a present AEGIS maintenance record that does not read, or one
+// dated after the current cycle, still refuses: it fails closed, as before.
+it('#596 still refuses a range when the AEGIS maintenance record is from a later cycle', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: {
+    ...(session.maintenanceCycles as Fields).aegis as Fields, turn: 2 } } });
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' })))
+    .rejects.toThrow(/AEGIS maintenance authority/);
+});
