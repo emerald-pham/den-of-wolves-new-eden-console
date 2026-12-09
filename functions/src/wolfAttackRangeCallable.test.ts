@@ -4893,7 +4893,8 @@ describe('commitWolfEscortRangeActionChoice checks its host after the exact repl
       mutinyOf(hostShipId);
       await expect(commitWolfEscortRangeActionChoice.run(request(payload, 'xo-1')))
         .rejects.toMatchObject({ code: 'permission-denied', message: (calm as Error).message });
-      const { shipUnrest: _unrest, ...session } = testState.documents.get('sessions/s1')!;
+      const session = { ...testState.documents.get('sessions/s1')! };
+      delete session.shipUnrest;
       put('sessions/s1', session);
       expect([...testState.documents]).toEqual(saved);
     });
