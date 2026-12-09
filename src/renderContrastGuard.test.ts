@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 // the 0.6.0 #596 settlement render read a color(srgb …) ground as near-black and passed 6.34:1
 // for a real 4.39:1, so the guard refuses one wherever it appears outside the shared module.
 
-const SHARED_MODULE = 'scripts/render-contrast.mjs';
+/** The shared module and its type declaration. */
+const SHARED_MODULE = new Set(['scripts/render-contrast.mjs', 'scripts/render-contrast.d.mts']);
 const SCANNED = /\.(?:[cm]?js|[cm]?ts|tsx|html)$/;
 
 /** What the guard refuses, each with the reason it prints. */
@@ -48,7 +49,7 @@ async function guard(root: string) {
   const findings: string[] = [];
   for (const file of await scriptFiles(join(root, 'scripts'))) {
     const path = relative(root, file);
-    if (path === SHARED_MODULE) continue;
+    if (SHARED_MODULE.has(path)) continue;
     findings.push(...inlineColourCode(path, await readFile(file, 'utf8')));
   }
   return findings;
