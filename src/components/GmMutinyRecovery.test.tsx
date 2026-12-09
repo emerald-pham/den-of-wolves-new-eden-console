@@ -41,7 +41,7 @@ it('shows the current base-craft holder and transfers command only to a selected
     mutiny={{ status: 'active', revision: 2, triggerUnrest: 8, triggeredAt: 'now' }}
     candidates={replacementCandidates} expectedRevision={2} writable />);
 
-  expect(screen.getByText(/Current captain.*Old Captain.*gorgoneion-captain/i)).toBeVisible();
+  expect(screen.getByText(/Current captain.*Old Captain.*Gorgoneion Captain/)).toBeVisible();
   expect(screen.getByText(/replacement eligibility/i)).toBeVisible();
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'New captain' }), 'engineer');
   await userEvent.click(screen.getByRole('button', { name: 'Install replacement captain' }));
