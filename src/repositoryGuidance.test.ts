@@ -430,7 +430,7 @@ describe('repository guidance', () => {
     expect(brief).toMatch(/RESULT line[^.]*final reply/);
     expect(brief).toMatch(/`git config dow\.privateSourceLibrary <dir>`/);
     const policy = readGuidance('docs/AGENT_EXECUTION_POLICY.md').replace(/\s+/g, ' ');
-    expect(policy).toMatch(/review[^.]*includes the `npm run lane:evidence -- <base>` block/);
+    expect(policy).toMatch(/The brief for a review that `CLAUDE\.md` requires includes the `npm run lane:evidence -- <base>` block/);
     expect(policy).toMatch(/reports a missing (?:lane:evidence )?block[^.]*as a finding/);
     expect(readGuidance('package.json')).toContain('"lane:evidence": "node scripts/lane-evidence.mjs"');
   });
