@@ -7845,6 +7845,22 @@ function shuttleOwnerRoleForPlayer(player: DocumentSnapshot): string | undefined
   return active === 'press-officer' ? active : undefined;
 }
 
+/**
+ * #596 (596-A11): what an explicit Leave (`disconnectFromSession`) leaves of a
+ * player: the record stays, with no role, seat, console or replacement role and
+ * no connection. Such a player holds no craft when a ship is destroyed, as a
+ * removed player holds none. A connected player waiting for a seat is still
+ * present, and a dropped connection keeps its role, so neither counts.
+ */
+function playerLeftSessionStation(player: DocumentSnapshot): boolean {
+  const empty = (field: string) => {
+    const value = player.get(field);
+    return value === undefined || value === null || value === '';
+  };
+  return player.get('role') === 'player' && player.get('connected') !== true &&
+    ['assignedRoleId', 'seatId', 'activeConsoleRoleId', 'replacementRoleId'].every(empty);
+}
+
 /** #611: a readable craft name for a facilitator-facing refusal. */
 function craftLabelForRefusal(shuttleId: string): string {
   return shuttleId.split('-').map((word) => word === 'snn' ? 'SNN'
@@ -7896,7 +7912,9 @@ function shuttleControlAfterRecordedMutinySwaps(
  *
  * - A craft no player holds (no custody, or a holder who has left the session)
  *   parks on the nearest of `livingHostIds` with no new custody. With no living
- *   legal host it stays docked at the wreck and is reported as stranded.
+ *   legal host it stays docked at the wreck and is reported as stranded. A
+ *   player who used Leave has left the session too (#596, 596-A11), although
+ *   their record stays: see `playerLeftSessionStation`.
  * - A craft held by a rostered player leaves in that holder's retained custody,
  *   also when its printed owner has left the session (an orphaned craft).
  * - A custody record that names a player with no record in this session, or the
@@ -7951,7 +7969,7 @@ function retainedShuttleTransitionForDestruction(
     );
   }
   const roster = players.filter((player) =>
-    player.exists && player.get('role') === 'player' && !isKickedRecord(player));
+    player.exists && player.get('role') === 'player' && !isKickedRecord(player) && !playerLeftSessionStation(player));
   const aboardShuttleIds = new Set(rawDockings
     .filter((docking) => docking.shipId === destroyedHostShipId).map((docking) => docking.shuttleId));
   const control = {
