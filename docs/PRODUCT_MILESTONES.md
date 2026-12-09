@@ -2050,3 +2050,65 @@ records 0.5.99 writes. Per-lane heads, the deploy and rollback notes (#679,
 rerun-or-waiver record are in the
 [0.5.99 execution record](RELEASE_0_5_99_EXECUTION_RECORD.md). Exact-commit
 CI, deployment and gameplay on the live site are not yet verified.
+
+### Release 0.6.0 candidate — 2026-12-07
+
+Version 0.6.0 is built as one integration branch
+(`integration/release-0600-20261207`) on the live 0.5.99 release; the 0.5.x
+patch limit is reached. It ships:
+
+- A refused scouting request says why (out of range or already used this
+  cycle, a fleet pause, or a shuttle docked with another part of the fleet),
+  and a mutinous ship's refused actions say the ship is in mutiny (#660).
+- Refusal order: `requestScout`, `setSmallShipDocking`, `setPressEnabled`,
+  the facilitator's attack-clock intervention and eight older callables admit
+  the actor, role and part of the fleet first, then answer an exact replay,
+  and only then check usability, the pursuit pause and the phase; the
+  scouting console closes a new request ahead of time and keeps "Retry same
+  request" during a pause (#660, assumption 660-A1, provisional).
+- More player messages say "facilitator" rather than "GM", and the copy guard
+  fails on any player-read "GM" in `src/` that is not reviewed in as
+  facilitator-only (#681).
+- A player whose station was taken while reconnecting reaches station select
+  instead of a read-only console (#530).
+- Large text: the DRADIS hold line, craft cards, shuttle, Fighter Wing and
+  away-mission panels, the failed-jump panel, scouting notices and 44 px
+  targets, and whole words on the Vulcan, Gorgoneion and Warrior command
+  channels and the Jump Drive power label on phones; this closes the 0.5.99
+  typography review's S1–S5 and N2–N4 (#617, assumption 617-A1, provisional).
+- Facilitators can settle a Wolf boarding held on an unreadable stored record
+  from the battle table's result with the new callable `settleWolfBoarding`,
+  within server bounds and behind an `ARE YOU SURE?` step; a craft's holder
+  reads a "Boarding defence" notice (#596, assumptions 596-A9 and A10;
+  596-A8 is still the owner's decision).
+- Not player-facing: the #530 runner reliability work and the 592 and 620
+  render repins, and the #682 N3 hook test.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+The lanes' independent risk reviews (#660 refusal order through round 2 and
+its census, #530 heartbeat reselection, the #530 runner reliability "not a
+weakening" review, #596 through round 2) are recorded with their approved
+heads; later rounds were coordinator-checked. The independent release
+security review (Opus max) is APPROVED WITH NOTES on `2aaeb328f`, with no
+must-fix; it is also #681's risk review, and its deploy (N4), rollback (N5) and
+assumptions (N6) notes are carried in the record. The independent release
+typography review (Opus xhigh) is APPROVED WITH NOTES on `7a16ca1ca`; its two
+new #596 items, the boarding defence notice at 0.78rem and the settle form at
+4.5:1 on the hold's red, were fixed red first, and a WebKit legend overflow
+at 320 px is a follow-up. Local release validation passed the CI mirror (unit
+5,469, Functions 7,603, rules 247, console large text 272 with "WebKit: 105
+ran"), P637 on a v30 ceiling after v29 failed, the browser gates and the S9
+native record. The PC10.1 reconnect runner, which #660's replay-first order
+broke, was repaired and extended under an independent "not a weakening"
+review. The S9 reruns were for a dice outcome, an emulator that did not
+start, a race in one runner's check and two render setup misses. One PC09
+crash did not recur, and the Blacksmith render was waived as stale. Four
+render checks now read `color(srgb …)` grounds; their verdicts are unchanged.
+Deploy between games with Functions before Hosting, which CI's order gives;
+a rollback to 0.5.99 must delete `settleWolfBoarding`.
+Per-lane heads, the deploy and rollback notes (#596's Functions-first order
+and rollback precaution, #660 on a Functions-only rollback), the test history
+and the native rerun-or-waiver record are in the
+[0.6.0 execution record](RELEASE_0_6_0_EXECUTION_RECORD.md). Exact-commit CI,
+deployment and gameplay on the live site are not yet verified.
