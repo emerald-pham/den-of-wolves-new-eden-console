@@ -36520,19 +36520,26 @@ function requireWolfEscortActor(session: DocumentSnapshot, player: DocumentSnaps
   groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   if (sourceId === 'maliades') requireDioneEngineer(player); else requirePdfColonel(player);
   requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, attack, sourceId);
+  requireUsableShip(session, wolfEscortHostShipId(sourceId));
+}
+
+function wolfEscortHostShipId(sourceId: WolfEscortSourceId): 'dione' | 'refinery-124' {
+  return sourceId === 'maliades' ? 'dione' : 'refinery-124';
 }
 
 /**
  * The escort owner's authority beyond its bound console: the role is active
- * in this session, the owner is aboard the current host ship, holds Maliades
- * when it is the source, and the host is usable. While the fleet is split, the
- * host must also be in the part the attack targets (#648 audience; #645 risk
- * review S1), so a spared escort owner reads and commits nothing of it.
+ * in this session, the owner is aboard the current host ship and holds Maliades
+ * when it is the source. While the fleet is split, the host must also be in the
+ * part the attack targets (#648 audience; #645 risk review S1), so a spared
+ * escort owner reads and commits nothing of it. The host's usability is the
+ * caller's to check: the view checks it with this, and a new choice after its
+ * exact replay (#660 census 3).
  */
 function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
   groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   const roleId = sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel';
-  const shipId = sourceId === 'maliades' ? 'dione' : 'refinery-124';
+  const shipId = wolfEscortHostShipId(sourceId);
   if (player.id !== uid || !sessionActiveRoleIds(session).includes(roleId)) {
     throw new HttpsError('permission-denied', 'The current printed escort owner is required.');
   }
@@ -36549,7 +36556,6 @@ function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: Docu
     }
   }
   requireWolfAttackDefenderShip(attack, shipId);
-  requireUsableShip(session, shipId);
 }
 
 function wolfEscortRangeState(session: DocumentSnapshot, attack: DocumentSnapshot,
@@ -36689,6 +36695,9 @@ export const commitWolfEscortRangeActionChoice = onCall<{
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
           requireWolfEscortOwnerAuthority(session, player, uid, group, attack, sourceId);
         },
+        // #660 census 3: the host's usability after the exact replay, so a committed choice reads
+        // back after its host goes into mutiny, while a new one is refused.
+        preconditions: () => requireUsableShip(session, wolfEscortHostShipId(sourceId)),
         // The declared attack at the requested range step; the step checks the escort launched.
         wolfAttackException: () => { rangeInputs(); },
         revision: {

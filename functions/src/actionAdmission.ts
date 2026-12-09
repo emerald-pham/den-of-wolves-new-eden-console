@@ -773,11 +773,11 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Active Dione Engineer or P.D.F. Colonel console, role active, berth aboard the ' +
-      'host ship, and for Maliades current shuttle custody; host not in mutiny; expectedTurn must ' +
-      'also match; no GM path.',
+      'host ship, and for Maliades current shuttle custody; host not in mutiny or out of play, checked ' +
+      'after the exact replay (#660); expectedTurn must also match; no GM path.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the escort role must be ' +
-      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.' +
+      'active, and the owner must be aboard the host ship, holding Maliades when it is the source.' +
       ' While the fleet is split, the host ship must be in the part the attack targets (#648 audience;' +
       ' #645 risk review S1).',
   },
