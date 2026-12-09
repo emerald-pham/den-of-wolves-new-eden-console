@@ -15,12 +15,12 @@ it('renders synthetic ready, working, successful, and spent states', () => {
   rerender(<EndeavourEcmDeviceView state={{
     status: 'successful', groupId: 'fleet-9', pursuitBefore: 8, pursuitAfter: 5,
   }} />);
-  expect(screen.getByText('Successful: Shepherd group pursuit reduced from 8 to 5.')).toBeVisible();
+  expect(screen.getByText('Successful: Shepherd pursuit reduced from 8 to 5.')).toBeVisible();
 
   rerender(<EndeavourEcmDeviceView state={{
     status: 'spent', groupId: 'fleet-9', pursuitBefore: 8, pursuitAfter: 5,
   }} />);
-  expect(screen.getByText('ECM Device spent; Shepherd group pursuit changed from 8 to 5.')).toBeVisible();
+  expect(screen.getByText('ECM Device spent; Shepherd pursuit changed from 8 to 5.')).toBeVisible();
 });
 
 // #645 (0.6.1): member copy names the Shepherd's pursuit without the lexicon's retired "group".

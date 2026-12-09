@@ -234,7 +234,7 @@ it('says what the N/O rules edition changes, including the Nebula, and when it l
   render(<CandidatePreparationPanel />);
   const selector = await screen.findByLabelText('N/O rules edition');
   expect(selector).toHaveTextContent(
-    'Sets the Ring repair needs and the Deep Nebula reach mark: Home 9 with each earlier loss adding 1, Deluxe 8 with no loss bonus. Locks once Ring work or a Nebula long jump begins in any fleet group.');
+    'Sets the Ring repair needs and the Deep Nebula reach mark: Home 9 with each earlier loss adding 1, Deluxe 8 with no loss bonus. Locks once Ring work or a Nebula long jump begins anywhere in the fleet.');
 });
 it('L2.3 replaces the pre-disconnect contribution readout with the current server workspace on reconnect', async () => {
   const partial = path('N'); partial.materials = 6;

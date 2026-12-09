@@ -103,11 +103,11 @@ it('renders every synthetic presentation state without calling a live service', 
   rerender(<EndeavourEcmDeviceView state={{
     status: 'successful', groupId: 'fleet-1', pursuitBefore: 8, pursuitAfter: 5,
   }} />);
-  expect(screen.getByText('Successful: Shepherd group pursuit reduced from 8 to 5.')).toBeVisible();
+  expect(screen.getByText('Successful: Shepherd pursuit reduced from 8 to 5.')).toBeVisible();
   rerender(<EndeavourEcmDeviceView state={{
     status: 'spent', groupId: 'fleet-1', pursuitBefore: 8, pursuitAfter: 5,
   }} />);
-  expect(screen.getByText('ECM Device spent; Shepherd group pursuit changed from 8 to 5.')).toBeVisible();
+  expect(screen.getByText('ECM Device spent; Shepherd pursuit changed from 8 to 5.')).toBeVisible();
   expect(mocks.read).not.toHaveBeenCalled();
   expect(mocks.activate).not.toHaveBeenCalled();
 });
@@ -139,9 +139,9 @@ it('shows the ready state, working feedback, success receipt, and persisted spen
   });
 
   await act(async () => { finish(committed); });
-  expect(await screen.findByText('Successful: Shepherd group pursuit reduced from 8 to 5.')).toBeVisible();
+  expect(await screen.findByText('Successful: Shepherd pursuit reduced from 8 to 5.')).toBeVisible();
   await waitFor(() => expect(screen.getByText('Status: Spent')).toBeVisible());
-  expect(screen.getByText('ECM Device spent; Shepherd group pursuit changed from 8 to 5.')).toBeVisible();
+  expect(screen.getByText('ECM Device spent; Shepherd pursuit changed from 8 to 5.')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Use ECM Device' })).not.toBeInTheDocument();
 });
 
@@ -156,7 +156,7 @@ it('keeps an unfinished device unavailable and shows the persisted spent result 
   mocks.read.mockResolvedValueOnce(usedWorkspace);
   renderPanel({ control });
   expect(await screen.findByText('Status: Spent')).toBeVisible();
-  expect(screen.getByText('ECM Device spent; Shepherd group pursuit changed from 8 to 5.')).toBeVisible();
+  expect(screen.getByText('ECM Device spent; Shepherd pursuit changed from 8 to 5.')).toBeVisible();
 });
 
 it('retries an uncertain activation with the exact original request', async () => {
@@ -188,7 +188,7 @@ it('refreshes an uncertain request, then retries the same receipt after status s
   expect(await screen.findByText('Status: Spent')).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Retry same ECM Device request' }));
   await waitFor(() => expect(activations()).toEqual([exactActivation, exactActivation]));
-  expect(await screen.findByText('Successful: Shepherd group pursuit reduced from 8 to 5.')).toBeVisible();
+  expect(await screen.findByText('Successful: Shepherd pursuit reduced from 8 to 5.')).toBeVisible();
 });
 
 it('clears a definitively rejected stale request, refreshes the spent state and shows normalised copy', async () => {
