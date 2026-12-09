@@ -1,7 +1,7 @@
 import { findShip, type Ship } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { Player, PlayerDiscoveryProjection } from '@/types/game';
-import { awayFromBerth, consoleShipElsewhere, useAwayFromConsoleShip } from '@/lib/passengerBerth';
+import { awayFromBerth, consoleShipElsewhere, useAwayFromConsoleShip, type MemberHeaderPart } from '@/lib/passengerBerth';
 
 /**
  * A reader of a console whose ship is in another part of the fleet: the ship they are aboard, with what they know
@@ -17,8 +17,9 @@ export function visitedShipAboard(
   me: Pick<Player, 'role' | 'fleetGroupId'> | null | undefined,
   discovery: PlayerDiscoveryProjection | undefined,
   consoleShipId: string | undefined,
+  header?: MemberHeaderPart | null,
 ): VisitedShip | undefined {
-  const elsewhere = consoleShipElsewhere(me, discovery, consoleShipId);
+  const elsewhere = consoleShipElsewhere(me, discovery, consoleShipId, header);
   if (!elsewhere) return undefined;
   const ship = findShip(elsewhere.berthId);
   return ship ? { ship, coordinate: discovery?.currentCoordinate } : { ship: undefined, coordinate: undefined };
@@ -26,8 +27,8 @@ export function visitedShipAboard(
 
 export function useVisitedShipAboard(consoleShipId: string | undefined): VisitedShip | undefined {
   const me = useSessionStore((state) => state.me);
-  const discovery = useSessionStore((state) => state.session?.playerDiscovery);
-  return visitedShipAboard(me, discovery, consoleShipId);
+  const session = useSessionStore((state) => state.session);
+  return visitedShipAboard(me, session?.playerDiscovery, consoleShipId, session);
 }
 
 /**

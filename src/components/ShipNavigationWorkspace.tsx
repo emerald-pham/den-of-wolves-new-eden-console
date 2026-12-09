@@ -34,7 +34,7 @@ export default function ShipNavigationWorkspace({
   const partShipIds = readerFleetPartShipIds(session);
   // #645 SP-O2: a taxi passenger's own ship is in another part of the fleet. The server names the
   // ship they are aboard instead, so the chart and log are that ship's, and the console says why.
-  const visited = visitedShipAboard(me, discovery, consoleShipId);
+  const visited = visitedShipAboard(me, discovery, consoleShipId, session);
   const aboardShip = visited?.ship;
   // #645 (0.6.1): a reader aboard no ship of their own holds neither this ship's chart nor a ship of their own.
   if (visited && !aboardShip) {

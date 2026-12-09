@@ -1,6 +1,7 @@
 import { shipDisplayName, type ShipNameId } from '@/data/shipNames';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { Player, PlayerDiscoveryProjection } from '@/types/game';
+import type { GameSession, Player, PlayerDiscoveryProjection } from '@/types/game';
+import { readerFleetPartShipIds } from '@/lib/fleetPart';
 
 /**
  * #645 SP-O2: a taxi passenger's own ship is in another part of the fleet. The server names the ship
@@ -25,19 +26,24 @@ export function visitedBerthId(
  * none of its state. `berthId` names the ship the reader is aboard (`visitedBerthId`); it is absent for a reader
  * aboard no ship of their own (a Joint Engineering Union engineer, the Press holder), whom the server names no berth.
  * A craft console keeps the berth reading alone. Undefined for its crew, for the facilitator, and while the reader's
- * part is not known.
+ * part is not known. The client stores no discovery projection for a reader with no ship (`projectedShipShown`), so
+ * their part is the member header's (`readerFleetPartShipIds`), read only while its scope is the reader's own group.
  */
+export type MemberHeaderPart = Pick<GameSession,
+  'activeVesselIds' | 'fleetPartitionRevision' | 'broadcastAudience' | 'memberSessionScope'>;
+
 export function consoleShipElsewhere(
   me: Pick<Player, 'role' | 'fleetGroupId'> | null | undefined,
   discovery: PlayerDiscoveryProjection | undefined,
   consoleShipId: string | undefined,
+  header?: MemberHeaderPart | null,
 ): { readonly berthId?: ShipNameId } | undefined {
   const berthId = visitedBerthId(me, discovery, consoleShipId);
   if (berthId) return { berthId };
-  const part = discovery?.fleetGroupVesselIds;
-  return me?.role === 'player' && me.fleetGroupId && consoleShipId && shipDisplayName(consoleShipId) &&
-    discovery?.groupId === me.fleetGroupId && part && part.length > 0 && !part.includes(consoleShipId)
-    ? {} : undefined;
+  if (me?.role !== 'player' || !me.fleetGroupId || !consoleShipId || !shipDisplayName(consoleShipId)) return undefined;
+  const part = discovery?.groupId === me.fleetGroupId ? discovery.fleetGroupVesselIds
+    : header?.memberSessionScope?.groupId === me.fleetGroupId ? readerFleetPartShipIds(header) : undefined;
+  return part && part.length > 0 && !part.includes(consoleShipId) ? {} : undefined;
 }
 
 /**
@@ -52,8 +58,8 @@ export function awayFromBerth(berthName: string | undefined, consoleShipName: st
 /** Where the console ship's readings stand for a reader in another part (`consoleShipElsewhere`), or undefined for its crew. */
 export function useAwayFromConsoleShip(consoleShipId: string | undefined, consoleShipName: string): string | undefined {
   const me = useSessionStore((state) => state.me);
-  const discovery = useSessionStore((state) => state.session?.playerDiscovery);
-  const elsewhere = consoleShipElsewhere(me, discovery, consoleShipId);
+  const session = useSessionStore((state) => state.session);
+  const elsewhere = consoleShipElsewhere(me, session?.playerDiscovery, consoleShipId, session);
   return elsewhere ? awayFromBerth(elsewhere.berthId && shipDisplayName(elsewhere.berthId), consoleShipName) : undefined;
 }
 
