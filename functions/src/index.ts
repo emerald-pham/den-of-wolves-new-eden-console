@@ -33594,6 +33594,22 @@ function aegisCommandAndControlView(
   return { type: 'aegis-command-and-control-view', sessionId, turn, revision, ...options };
 }
 
+/**
+ * #596 (596-A12): the consoles AEGIS charged this cycle. A console's charge lasts
+ * only the cycle its reactor step gave it, so no AEGIS maintenance record, or one
+ * from an earlier cycle, means nothing is charged. A present record that does not
+ * read, or one dated after this cycle, is undefined: its reader fails closed.
+ */
+function aegisChargesThisCycle(session: DocumentSnapshot, turn: number): readonly string[] | undefined {
+  const rawCycles = session.get('maintenanceCycles');
+  if (rawCycles !== undefined && !isRecord(rawCycles)) return undefined;
+  const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
+  if (rawCycle === undefined) return [];
+  const cycle = parseMaintenanceCycle(rawCycle);
+  if (!cycle || cycle.turn === undefined || cycle.turn > turn) return undefined;
+  return cycle.turn === turn ? cycle.charges : [];
+}
+
 function aegisCommandAndControlChargeState(session: DocumentSnapshot, turn: number): boolean {
   const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
   const cycle = parseMaintenanceCycle(cycles.aegis);
@@ -34983,13 +34999,12 @@ function aegisFighterWingLaunchView(
     throw commandError('failed-precondition', 'Current AEGIS bay charge and damage authority is unavailable.', 'conflict');
   }
   if (damage.destroyed) return { ...view, reason: 'destroyed' };
-  const cycles = session.get('maintenanceCycles');
-  const cycle = parseMaintenanceCycle(isRecord(cycles) ? cycles.aegis : undefined);
-  if (!cycle || cycle.turn !== turn) {
+  const charges = aegisChargesThisCycle(session, turn);
+  if (!charges) {
     throw commandError('failed-precondition', 'Current AEGIS bay charge and damage authority is unavailable.', 'conflict');
   }
   if ((damage.damagedSystemIds as string[]).includes(bayId)) return { ...view, reason: 'damaged' };
-  if (!cycle.charges.includes(bayId)) return { ...view, reason: 'uncharged' };
+  if (!charges.includes(bayId)) return { ...view, reason: 'uncharged' };
   const eligibleView = { ...view };
   delete eligibleView.reason;
   return { ...eligibleView, eligible: true };
@@ -35414,10 +35429,11 @@ function requireWolfRangeState(
       typeof rawDamage.destroyed !== 'boolean') {
     throw commandError('failed-precondition', 'The current AEGIS damage authority is malformed.', 'conflict');
   }
-  const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
-  const rawCycle = isRecord(cycles) ? cycles.aegis : undefined;
-  const cycle = parseMaintenanceCycle(rawCycle);
-  if ((rawCycle !== undefined && !cycle) || (!rawDamage.destroyed && (!cycle || cycle.turn !== turn))) {
+  // A destroyed AEGIS fires nothing, so only an unreadable record refuses it, as before #596.
+  const charges = aegisChargesThisCycle(session, turn as number);
+  const rawCycles = session.get('maintenanceCycles');
+  const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
+  if ((rawCycle !== undefined && !parseMaintenanceCycle(rawCycle)) || (!rawDamage.destroyed && !charges)) {
     throw commandError('failed-precondition', 'The current AEGIS maintenance authority is unavailable.', 'conflict');
   }
   const upgradesRoot = session.get('shipUpgrades');
@@ -35428,7 +35444,7 @@ function requireWolfRangeState(
   }
   const actions = aegisWolfRangeActions({
     range,
-    charges: rawDamage.destroyed ? [] : cycle!.charges,
+    charges: rawDamage.destroyed ? [] : charges!,
     damagedSystemIds: rawDamage.damagedSystemIds as string[],
     destroyed: rawDamage.destroyed,
     upgrades: (rawUpgrades ?? []) as string[],
@@ -35436,7 +35452,7 @@ function requireWolfRangeState(
   });
   const unavailableWeapons = aegisWolfRangeUnavailableWeapons({
     range,
-    charges: rawDamage.destroyed ? [] : cycle!.charges,
+    charges: rawDamage.destroyed ? [] : charges!,
     damagedSystemIds: rawDamage.damagedSystemIds as string[],
     destroyed: rawDamage.destroyed,
   });
