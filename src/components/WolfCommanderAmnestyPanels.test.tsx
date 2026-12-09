@@ -98,12 +98,17 @@ it('requires a live address before offering the printed condition to an active s
   expect(screen.queryByText(/targetUid|damage capacity|fleet composition/i)).not.toBeInTheDocument();
 });
 
+// #672: the private read comes back outdated as often as the panel's re-read budget allows (three reads), so
+// the load alert still shows and the committed address must still replace it.
 it('shows the committed address when the initial private read loses its authority checkpoint', async () => {
-  mocks.get.mockRejectedValueOnce(new ClientGuardError('The session or player authority changed before this private view arrived.'));
+  for (let read = 0; read < 3; read += 1) {
+    mocks.get.mockRejectedValueOnce(new ClientGuardError('The session or player authority changed before this private view arrived.'));
+  }
   const user = userEvent.setup();
   render(<WolfCommanderAddressAmnestyPanel />);
 
-  expect(await screen.findByRole('alert')).toHaveTextContent(/authority changed before this private view arrived/i);
+  expect(await screen.findByRole('alert', {}, { timeout: 3000 }))
+    .toHaveTextContent(/authority changed before this private view arrived/i);
   await user.type(screen.getByRole('textbox', { name: 'Fleet address' }), 'The fleet has one chance to yield.');
   await user.click(screen.getByRole('button', { name: 'Address fleet for 30 seconds' }));
   await waitFor(() => expect(mocks.address).toHaveBeenCalledWith('The fleet has one chance to yield.', 4));
