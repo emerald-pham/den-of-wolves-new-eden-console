@@ -64,10 +64,16 @@ Before handing back, run `git fetch origin && git merge origin/<base>`, resolve
 conflicts, rerun the checks the merge affected and push. Checks are done when
 the pushed branch contains `origin/<base>` and each check you ran has a result.
 
-When the change touches `functions/`, Firestore rules or configuration, or a
-proof runner, run `npm run proofs:affected -- origin/<base>` after that merge
-and put its list in the evidence file; the coordinator reruns or waives each
-runner ([native proofs a change affects](AGENT_EXECUTION_POLICY.md#native-proofs-a-change-affects)).
+After that merge, run `npm run lane:evidence -- origin/<base>` on the pushed
+head and put its whole block in the evidence file. Its RESULT line goes in the
+final reply. [Lane evidence](AGENT_EXECUTION_POLICY.md#lane-evidence) describes
+the block. It carries the `proofs:affected` list, and the coordinator reruns or
+waives each runner it names
+([native proofs a change affects](AGENT_EXECUTION_POLICY.md#native-proofs-a-change-affects)).
+Fix a FAIL before handing back, or name it as a decision for the coordinator.
+The private-source section reads the library path from local configuration
+(`git config dow.privateSourceLibrary <dir>`, set once on a machine that holds
+the library). Report a SKIPPED section as an open item; it is not a pass.
 
 ## Handback
 
