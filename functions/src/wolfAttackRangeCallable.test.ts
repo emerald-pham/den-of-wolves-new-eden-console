@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
@@ -4850,4 +4850,51 @@ it.each([
     sourceId: 'fighter-wing-bravo', expectedRevision: 5 }, 'wc-1'))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect([...testState.documents].filter(([path]) => !path.includes('/wolfAttackProgress')))
     .toEqual(before.filter(([path]) => !path.includes('/wolfAttackProgress')));
+});
+
+// #660 census 3: the escort's host usability is checked after the exact replay. A committed
+// choice reads back after its host goes into mutiny; a new one is refused with the mutiny line;
+// a caller who is not the escort owner is refused for the console whatever the host's state.
+describe('commitWolfEscortRangeActionChoice checks its host after the exact replay (#660)', () => {
+  const mutiny = { code: 'failed-precondition',
+    message: 'This ship is in mutiny and stays out of use until the facilitator installs a new captain.' };
+  const sources = [
+    ['pdf-escort-fighter-wing', 'colonel-1', 'refinery-124', { actions: [{ fighterIndex: 0, kind: 'attack', targetContactId: 'contact-1' }] }],
+    ['maliades', 'engineer-1', 'dione', { actions: [{ kind: 'attack', targetContactId: 'contact-1' }] }],
+  ] as const;
+  const mutinyOf = (shipId: string) => put('sessions/s1', { ...testState.documents.get('sessions/s1')!, shipUnrest: { [shipId]: 8 } });
+
+  it.each(sources)('replays a committed %s choice after its host goes into mutiny, and refuses a new one with the mutiny line',
+    async (sourceId, uid, hostShipId, choice) => {
+      admitEscortRange();
+      const payload = { sessionId: 's1', sourceId, range: 'medium-range', requestId: `escort-660-${sourceId}`,
+        expectedTurn: 1, expectedRevision: 4, ...choice };
+      const committed = await commitWolfEscortRangeActionChoice.run(request(payload, uid));
+      expect(committed).toMatchObject({ status: 'committed', revision: 5 });
+      mutinyOf(hostShipId);
+      const saved = structuredClone([...testState.documents]);
+      await expect(commitWolfEscortRangeActionChoice.run(request(payload, uid)))
+        .resolves.toEqual({ ...committed, status: 'replayed' });
+      await expect(commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'short-range',
+        requestId: `escort-660-new-${sourceId}`, expectedTurn: 1, expectedRevision: 5,
+        ...(sourceId === 'maliades' ? { targetContactIds: [] } : { fighterIndexes: [] }) }, uid)))
+        .rejects.toMatchObject(mutiny);
+      expect([...testState.documents]).toEqual(saved);
+    });
+
+  it.each(sources)('refuses the %s choice from another role for the console whether or not its host is in mutiny',
+    async (sourceId, _uid, hostShipId, choice) => {
+      admitEscortRange();
+      const payload = { sessionId: 's1', sourceId, range: 'medium-range', requestId: `escort-660-xo-${sourceId}`,
+        expectedTurn: 1, expectedRevision: 4, ...choice };
+      const saved = structuredClone([...testState.documents]);
+      const calm = await commitWolfEscortRangeActionChoice.run(request(payload, 'xo-1')).catch((error: unknown) => error);
+      expect(calm).toMatchObject({ code: 'permission-denied' });
+      mutinyOf(hostShipId);
+      await expect(commitWolfEscortRangeActionChoice.run(request(payload, 'xo-1')))
+        .rejects.toMatchObject({ code: 'permission-denied', message: (calm as Error).message });
+      const { shipUnrest: _unrest, ...session } = testState.documents.get('sessions/s1')!;
+      put('sessions/s1', session);
+      expect([...testState.documents]).toEqual(saved);
+    });
 });
