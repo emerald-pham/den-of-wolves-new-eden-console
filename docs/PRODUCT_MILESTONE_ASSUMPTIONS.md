@@ -854,6 +854,28 @@ authority and receipt replay remain. See [owner feedback](PRODUCT_MILESTONE_FEED
 | Effect and limits | A craft whose teams the crew did not commit gets no notice. The notice changes no ledger and decides nothing. [596-A8](#596-a4-to-596-a8--a-boarded-ship-may-defend-with-the-security-teams-of-craft-docked-at-it-provisional) stays the owner's question and is unchanged. |
 | Review state | **Provisional: chosen by the implementer. The #596 independent risk review covered it (round 2 re-check APPROVED WITH NOTES on `2e71c1f08`), and so did the 0.6.0 release security review (APPROVED WITH NOTES on `2aaeb328f`), whose N1 names one more path: a craft that passes into its holder's custody when its host is boarded and destroyed carries its notice to that holder in the other part of a split fleet within the same cycle. The owner question stays open: accept that path as the craft being back with its holder, or filter retained craft as lost craft are.** |
 
+### 596-A11 — A player who used Leave holds no craft when a ship is destroyed
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | 596-A11; candidate #596, release 0.6.1 lane `596-attack-stalls-0601`, 2026-12-09, from the ticket's first acceptance item (a destroyed ship carrying an unowned craft completes). |
+| Source | Through [private source routing](#private-source-routing): the core rules on a destroyed ship. Paraphrase: the crew leave the wreck and keep their shuttles. The sources say nothing about a player who has left the game. No source wording is reproduced here. |
+| Ambiguity and alternatives | Since PC10.5 (PC10.5-596-A1) and #611 a craft nobody holds parks on the nearest living ship of its fleet group, and a craft whose printed owner was removed from the session stays with its holder. "Removed" meant a kicked player record. Leave (`disconnectFromSession`) keeps the player record but clears its role, seat, console and replacement role. A craft held or owned by such a player therefore failed the custody check, and a Wolf attack that destroyed its host held at boarding until the facilitator reclaimed the craft. Readings: (a) keep refusing, with the facilitator's Reclaim control as the remedy; (b) treat a player who used Leave as gone, as a removed player is. |
+| Chosen reading | Reading (b). At every ship destruction (Wolf attack finalization, facilitator damage, a maintenance riot, jump damage), a player record with no role, seat, console or replacement role and no connection has left the session. A craft they hold is unheld and parks as PC10.5-596-A1 describes, with no new custody. A craft they own but another rostered player holds stays with that holder, as an orphaned craft does. |
+| Effect and limits | A dropped connection keeps the player's role, so it never counts; neither does a connected player waiting for a seat. A custody record naming a uid with no player record still refuses, as before. Tests: `functions/src/wolfBoardingCallable.test.ts` ("#596 finalizes a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left", "#596 keeps the SNN Press shuttle with its holder when the Press Officer who owns it left"). |
+| Review state | **Provisional: chosen by the implementer. Pending the lane's independent risk review.** |
+
+### 596-A12 — AEGIS with no maintenance this cycle has nothing charged for a Wolf attack
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | 596-A12; candidate #596, release 0.6.1 lane `596-attack-stalls-0601`, 2026-12-09, from the ticket's second acceptance item (a missing maintenance authority does not silently stop targeting). |
+| Source | Through [private source routing](#private-source-routing): the core rules on maintenance and charging. Paraphrase: the reactor step of a ship's maintenance charges its consoles, and a charge left unused is lost when the turn ends. No source wording is reproduced here. |
+| Ambiguity and alternatives | PC10.5-596-A2 read a missing Dione maintenance record as an uncharged Fighter Bay, and AEGIS Command and Control and Enriched Warheads already needed this cycle's charge. The AEGIS fighter bays at targeting and the AEGIS Battle Sheet weapons at each range instead refused when AEGIS had no maintenance record for the current cycle: targeting held with "Correct the record named above" for a record nobody had to correct, and a range held with no message at all. Readings: (a) hold and tell the facilitator what is missing; (b) read the console as uncharged, as the rules do. |
+| Chosen reading | Reading (b). No AEGIS maintenance record, or one from an earlier cycle, means nothing on AEGIS is charged this cycle. Each fighter bay is recorded uncharged and targeting goes on; each Battle Sheet weapon is reported uncharged to the operator, and the range goes on. |
+| Effect and limits | A present AEGIS maintenance record that does not read, or one dated after the current cycle, still refuses (it fails closed), as before. A range held that way still has no facilitator message (follow-up). Tests: `functions/src/wolfAttackRangeCallable.test.ts` ("#596 goes on from targeting when AEGIS ran no maintenance this cycle, with its fighter bays uncharged", "#596 goes on past a range when AEGIS ran no maintenance this cycle, with its weapons uncharged", "#596 still refuses a range when the AEGIS maintenance record is from a later cycle"). |
+| Review state | **Provisional: chosen by the implementer, following the rules' charge lifetime and PC10.5-596-A2. Pending the lane's independent risk review.** |
+
 ### 617-A1 — A Wolf attack deadline's time left is a display of the server's deadline, never a decision
 
 | Field | Record |
