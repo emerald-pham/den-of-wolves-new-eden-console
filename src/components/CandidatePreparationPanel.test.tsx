@@ -349,3 +349,11 @@ it('tells a player before the start that the facilitator starts candidate operat
   expect(lines[0]).toBeVisible();
   expect(screen.queryByText(/\bGM\b/)).not.toBeInTheDocument();
 });
+
+// #645 (0.6.1): the edition lock reads in the lexicon's words, never "fleet group".
+it('says the N/O rules edition locks once that work begins anywhere in the fleet', async () => {
+  render(<CandidatePreparationPanel />);
+  const selector = await screen.findByLabelText('N/O rules edition');
+  expect(selector).toHaveTextContent('Locks once Ring work or a Nebula long jump begins anywhere in the fleet.');
+  expect(selector.textContent).not.toMatch(/fleet group/i);
+});
