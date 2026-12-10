@@ -360,10 +360,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
     });
     const sharedText = await viewOn('gm-shared-role-held', HELD_SHARED, async (page) =>
       (await page.locator(HELD_SHARED).count()) > 0);
-    check('sharedHeldNamesHolders', sharedText.includes(`${(await nameOf(sharedA.localId)).trim()} and ` +
-      `${(await nameOf(sharedB.localId)).trim()} each hold the Capybara Recycler role`) &&
-      sharedText.includes('Record all but one of them removed in Facilitator replacement roles, then assign each a ' +
-        'replacement role. The range then reads one holder.'), sharedText);
+    // Round 2 (risk review B1): one holder is offline, so the section shows each holder's presence and says no
+    // control ends the offline holder's claim, that the remedy works once they rejoin, and not to re-role the
+    // connected holder; it gives no promise that the range then reads one holder.
+    const nameA = (await nameOf(sharedA.localId)).trim();
+    const nameB = (await nameOf(sharedB.localId)).trim();
+    check('sharedHeldNamesHolders', sharedText.includes(`${nameA} and ${nameB} each hold the Capybara Recycler role`) &&
+      sharedText.includes(`${nameA} // Connected at last server update`) && sharedText.includes(`${nameB} // Offline`) &&
+      sharedText.includes('no control in the app ends it') &&
+      sharedText.includes('Once every holder has rejoined, record all but one of them removed in Facilitator ' +
+        'replacement roles, then assign each a replacement role.') &&
+      sharedText.includes('Do not give the connected holder a replacement role first') &&
+      !sharedText.includes('The range then reads one holder.'), sharedText);
 
     // ---- 7. A Maliades state that does not read holds Short Range (B4). ----
     await driver.stateRef.update({
