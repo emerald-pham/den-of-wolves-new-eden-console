@@ -99,8 +99,8 @@ reservation until it is explicitly released. Do not run a status/heartbeat
 polling loop. Optional goals belong in chat or the normal session record; no
 immutable goal artifact, digest comparison, one-shot provenance chain, or
 exact-SHA ancestry ritual is required. Close an entry with
-`coordination:finish` when one was opened, recording landed, preserved, or
-discarded truthfully. When a lane's worktree has already been removed and its
+`coordination:finish` when one was opened, recording landed, preserved,
+discarded or, for a removed lane, closed-landed truthfully. When a lane's worktree has already been removed and its
 branch landed through an integration branch, run
 `npm run coordination:finish -- --id <entry-id>` from any checkout of this
 repository: it records the entry as landed once `main` contains the lane's
@@ -124,10 +124,14 @@ check plan. Once `main` contains its branch, close it instead with
 from any checkout. The entry is recorded as `closed-landed`, not `landed`, and
 its `closure` field keeps the reason, whether the lane's own validation passed,
 and the profile derived from its diff, so it claims no lane validation. It
-needs the same checks as a removed-lane landed finish (the worktree is gone,
-`main` contains the branch, one commit names what landed, the profile can be
-derived) except the passing validation. A lane whose profile needs the
-exact-head security review receipt below still needs that receipt. Unlike
+refuses while the worktree exists, while `main` lacks the branch, when the
+local and `origin/` refs differ, or when the profile cannot be derived. It is
+stricter than a removed-lane landed finish in one way: it takes no
+`--branch-sha`, because no recorded validation ties a supplied commit to the
+lane. The landed commit must come from a surviving lane ref, local or
+`origin/`; when both are gone, the owner decides how to retire the entry. A lane
+whose profile needs the exact-head security review receipt below still needs
+that receipt. Unlike
 `landed`, it does not clean up the lane branch. It is refused from the lane's own
 checkout, which validates and finishes as usual.
 
