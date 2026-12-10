@@ -3,6 +3,7 @@
 // performance hint whose cache it may discard, so this file runs the panel under a `useMemo` whose cache the test can
 // discard once, as React may: the resend must still replay the uncertain note's request id and store the note once.
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type * as ReactModule from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient } from '@/lib/commandClient';
@@ -12,9 +13,9 @@ import FleetGroupWorkspace from './FleetGroupWorkspace';
 
 const memo = vi.hoisted(() => ({ evictions: 0 }));
 vi.mock('react', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('react')>();
+  const actual = await importOriginal<typeof ReactModule>();
   // Every memoised value is computed again on the first render after an eviction, and kept otherwise.
-  const evictable = <T,>(factory: () => T, deps?: import('react').DependencyList): T =>
+  const evictable = <T,>(factory: () => T, deps?: ReactModule.DependencyList): T =>
     actual.useMemo(factory, [...(deps ?? []), memo.evictions]);
   return { ...actual, default: { ...actual, useMemo: evictable }, useMemo: evictable };
 });
