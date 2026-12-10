@@ -448,3 +448,38 @@ describe('contributeAncientStationReactor refuses outside the Station\'s part be
     expect(mock.update).not.toHaveBeenCalled();
   });
 });
+
+// #660 risk review NB1 and NB2: each clause of the Station-part check refuses on its own, and a
+// stored Station record that does not parse answers with its own line ahead of the part line.
+describe('contributeAncientStationReactor checks each part clause and the Station record (#660)', () => {
+  const stationPart = { code: 'permission-denied',
+    message: 'Only the current crew of a ship in the Station\'s fleet group may commit its Reactor.' };
+
+  it('refuses a crew member carried out of the Station\'s part while their ship stays in it, changing nothing', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+      vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd'], memberUids: [] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['refinery-124'], memberUids: ['dione-crew'] });
+    crew('dione-crew', 'dione-engineer', { fleetGroupId: 'fleet-2' });
+    const before = structuredClone([...mock.documents.entries()]);
+    await expect(contribute().run(request(command))).rejects.toMatchObject(stationPart);
+    expect([...mock.documents.entries()]).toEqual(before);
+  });
+
+  it('refuses a ship outside the Station\'s part whose crew member was carried into it, changing nothing', async () => {
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+      vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd'], memberUids: ['dione-crew', 'refinery-crew'] });
+    crew('refinery-crew', 'refinery-124-engineer', { fleetGroupId: 'fleet-1' });
+    const before = structuredClone([...mock.documents.entries()]);
+    await expect(contribute().run(request({ ...command, requestId: 'reactor-refinery-660', shipId: 'refinery-124' },
+      'refinery-crew'))).rejects.toMatchObject(stationPart);
+    expect([...mock.documents.entries()]).toEqual(before);
+  });
+
+  it('refuses with the malformed-Station line when the stored Station does not parse, changing nothing', async () => {
+    put(stationPath, { ...liberatedStation, revision: 0 });
+    const before = structuredClone([...mock.documents.entries()]);
+    await expect(contribute().run(request(command))).rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'The Station authority is malformed.' });
+    expect([...mock.documents.entries()]).toEqual(before);
+  });
+});
