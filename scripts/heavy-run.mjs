@@ -16,6 +16,12 @@
 // and whether that owner process is still running, so a dead owner is visible; the coordinator, not
 // a lane, reclaims a dead owner's slot.
 //
+// The command runs in its own process group, and every signal goes to the whole group, so a suite's
+// own children (Vitest workers under `npm test`, emulators under a runner) stop too. When the command
+// exits, anything it left running in its group gets SIGTERM, then SIGKILL after a grace period, and
+// the slot is released only once the group is empty. Its standard input is closed: a suite in a
+// background group must not wait on the terminal.
+//
 // Options (environment fallbacks in brackets):
 //   --slots-dir DIR    [DOW_HEAVY_SLOTS_DIR] shared slot folder; default `heavy-slots` in the
 //                      repository's common Git folder, which every worktree shares
@@ -58,6 +64,15 @@ const parseOwner = line => ({
   started: / started (.+)$/.exec(line.trim())?.[1] ?? null,
 });
 
+/** Whether any process of group `group` still runs. */
+function groupAlive(group) {
+  try { process.kill(-group, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+function signalGroup(group, signal) {
+  try { process.kill(-group, signal); } catch { /* the group already ended */ }
+}
+
 /** One line per slot: its owner line and whether that owner process is running. */
 function slotReport(slotsDir, slots) {
   const lines = [];
@@ -92,6 +107,7 @@ export function defaultSlotsDir(cwd = process.cwd()) {
 export async function runHeavy({
   command, args = [], slotsDir, slots = 2, maxLoad = 8, pollMs = 30_000, label,
   readLoad = () => loadavg()[0], log = line => process.stderr.write(`${line}\n`), signals = process,
+  stopGraceMs = 10_000,
 }) {
   if (!command) throw new Error('heavy-run: give the command after --.');
   if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('heavy-run: --slots must be a positive whole number.');
@@ -128,14 +144,29 @@ export async function runHeavy({
   };
   const onSignal = signal => {
     interrupted ??= signal;
-    if (child && child.exitCode === null && child.signalCode === null) child.kill(signal);
+    if (child?.pid) signalGroup(child.pid, signal);
     wake?.();
   };
   const listeners = STOP_SIGNALS.map(signal => [signal, () => onSignal(signal)]);
   for (const [signal, listener] of listeners) signals.on(signal, listener);
   // A last resort if the process ends some other way while it holds the slot.
-  const onExit = () => release();
+  const onExit = () => { if (child?.pid) signalGroup(child.pid, 'SIGTERM'); release(); };
   process.on('exit', onExit);
+  // Stop whatever the command left running in its group, then wait until the group is empty.
+  const stopLeftovers = async () => {
+    const group = child?.pid;
+    if (!group || !groupAlive(group)) return;
+    log(`heavy-run: the command left processes running in its group; sending SIGTERM.`);
+    signalGroup(group, 'SIGTERM');
+    const deadline = Date.now() + stopGraceMs;
+    while (groupAlive(group) && Date.now() < deadline) await delay(50);
+    if (!groupAlive(group)) return;
+    log(`heavy-run: processes in the group outlived ${stopGraceMs} ms after SIGTERM; sending SIGKILL.`);
+    signalGroup(group, 'SIGKILL');
+    const killDeadline = Date.now() + 10_000;
+    while (groupAlive(group) && Date.now() < killDeadline) await delay(50);
+    if (groupAlive(group)) log(`heavy-run: group ${group} still has processes 10 s after SIGKILL; releasing the slot anyway.`);
+  };
   const pause = async () => {
     const controller = new AbortController();
     wake = () => controller.abort();
@@ -175,11 +206,12 @@ export async function runHeavy({
     }
     if (interrupted) return signalExit(interrupted);
     log(`heavy-run: ${slot} running at nice 19: ${[command, ...args].join(' ')}`);
-    return await new Promise(resolvePromise => {
+    const code = await new Promise(resolvePromise => {
       // `nice -n` adds to this process's own niceness, so a wrapper that already runs niced (as under
-      // another `nice`) would push the suite past 19; add only what reaches 19.
+      // another `nice`) would push the suite past 19; add only what reaches 19. `nice` replaces itself
+      // with the command, which leads the new group.
       const increment = String(Math.max(0, 19 - getPriority()));
-      child = spawn('nice', ['-n', increment, command, ...args], { stdio: 'inherit' });
+      child = spawn('nice', ['-n', increment, command, ...args], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
       child.on('error', error => { log(`heavy-run: could not start: ${error.message}`); resolvePromise(127); });
       child.on('exit', (code, signal) => {
         if (interrupted) resolvePromise(signalExit(interrupted));
@@ -188,6 +220,8 @@ export async function runHeavy({
         else resolvePromise(code ?? 1);
       });
     });
+    await stopLeftovers();
+    return code;
   } finally {
     release();
     process.off('exit', onExit);
