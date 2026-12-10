@@ -283,3 +283,13 @@ it('offers no exact retry after the server confirms it rejected the Boa choice (
   expect(within(panel).queryByRole('button', { name: 'Retry exact Boa mission choice' })).not.toBeInTheDocument();
   expect(within(panel).getByRole('button', { name: /Apply Boa reclamation to L-1/ })).toBeEnabled();
 });
+
+// #645 (0.6.1): with nothing waiting, the Recycler is told to return once Boa reaches a new system, never "the group".
+it('tells the Recycler to return after Boa reaches a new system', async () => {
+  workspaceReplies.push(workspace({ opportunities: [] }));
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  expect(await within(panel).findByText(/No unstarted mission-card opportunity/)).toHaveTextContent(
+    'No unstarted mission-card opportunity is waiting at Boa’s current fleet location. Return after Boa reaches a new system.');
+  expect(panel.textContent).not.toMatch(/\bgroup\b/i);
+});

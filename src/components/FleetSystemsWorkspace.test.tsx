@@ -264,7 +264,7 @@ describe('fleet system reference workspaces', () => {
 
     const wing = screen.getByRole('region', { name: 'PDF Escort Fighter Wing' });
     expect(within(wing).getAllByRole('heading', { name: 'PDF Escort Fighter Wing' })).toHaveLength(2);
-    expect(wing).toHaveTextContent(/owner.*refinery-124-pdf-colonel/i);
+    expect(wing).toHaveTextContent(/owner.*Refinery 124 P\.D\.F\. Colonel/i);
     expect(wing).toHaveTextContent(/fighter cap.*up to 4 fighters.*PDF wing cap/i);
     expect(wing).toHaveTextContent(/away mission reference.*fuel-free participation.*\+2 search & rescue.*\+1 salvage.*server applies.*participant contributes/i);
     expect(wing).toHaveTextContent(/combat launch.*fighter bay.*charged and undamaged.*wolf attack/i);
