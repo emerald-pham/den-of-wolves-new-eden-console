@@ -3050,6 +3050,24 @@ describe('players', () => {
       }),
     );
   });
+
+  // #596 (0.6.2): only disconnectFromSession writes the explicit Leave marker, and only join and resume clear
+  // it. A client can neither mark itself or another player as gone (which would cost them a craft at a
+  // destruction) nor clear the marker on a record that left. Regression pin: the player-record rule already
+  // admits only a connected player's own displayName.
+  it('cannot write or clear the server Leave marker on any player record (regression pin)', async () => {
+    await assertFails(updateDoc(doc(as('alice'), `${SESSION}/players/alice`), { leftSessionGeneration: 1 }));
+    await assertFails(updateDoc(doc(as('alice'), `${SESSION}/players/press`), { leftSessionGeneration: 1 }));
+    await assertFails(updateDoc(doc(as('gm1'), `${SESSION}/players/press`), { leftSessionGeneration: 1 }));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `${SESSION}/players/alice`), {
+        connected: false, connectionGeneration: 2, leftSessionGeneration: 2,
+      });
+    });
+    await assertFails(updateDoc(doc(as('alice'), `${SESSION}/players/alice`), { leftSessionGeneration: deleteField() }));
+    await assertFails(updateDoc(doc(as('alice'), `${SESSION}/players/alice`), { displayName: 'Back' }));
+    await assertFails(updateDoc(doc(as('gm1'), `${SESSION}/players/alice`), { leftSessionGeneration: deleteField() }));
+  });
 });
 
 describe('shuttle departure privacy', () => {

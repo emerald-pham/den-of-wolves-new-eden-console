@@ -2575,3 +2575,106 @@ describe('#623 periodic heartbeats stay out of the contended reconciliation path
     expect(mock.runTransaction).not.toHaveBeenCalled();
   });
 });
+
+// #596 (0.6.2, the 0.6.1 risk review's B2): an explicit Leave writes a server-owned marker on the leaving
+// player's record, naming the connection generation it left at, so a ship destruction can tell a player who
+// left from one who merely dropped. Every path that brings the player back clears it; a dropped connection,
+// a lapsed lease, the presence sweep and a released Press console never write it.
+describe('#596 the explicit Leave marker', () => {
+  it.each([
+    ['a player with no role', {}],
+    ['a core station holder', { assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' }],
+    ['a Press Officer', { activeConsoleRoleId: 'press-officer' }],
+    ['a player awaiting a re-role', { replacementStatus: 'awaiting-re-role' }],
+  ])('marks %s who used Leave with the generation they left at', async (_name, fields) => {
+    session({ phase: 'active', currentTurn: 2, activeRoleIds: [...recommendedRoleIds(8)], pressEnabled: true,
+      pressHolderUid: 'u1', turnPhase: ACTIVE_TURN_PHASE });
+    player({ connectionGeneration: 3, ...fields });
+    livePlayer('u2');
+    put('activeMemberships/u1', { sessionId: 's1' });
+    if ('seatId' in fields) {
+      put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'claimed', holderUid: 'u1',
+        claimedAt: mock.Timestamp.fromDate(NOW) });
+    }
+
+    await disconnectFromSession.run(request({ sessionId: 's1', connectionGeneration: 3 }));
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({ connected: false, leftSessionGeneration: 3 });
+  });
+
+  it('writes no marker for a delayed Leave from an earlier connection (regression pin)', async () => {
+    session({ phase: 'active', currentTurn: 2, activeRoleIds: [...recommendedRoleIds(8)] });
+    player({ connectionGeneration: 4 });
+    put('activeMemberships/u1', { sessionId: 's1' });
+
+    await disconnectFromSession.run(request({ sessionId: 's1', connectionGeneration: 3 }));
+
+    expect(read('sessions/s1/players/u1')).not.toHaveProperty('leftSessionGeneration');
+  });
+
+  it('writes no marker when one GM browser leaves while a sibling stays live (regression pin)', async () => {
+    session();
+    player({ role: 'gm' });
+    for (const id of ['bridge', 'old-tab']) {
+      put(`sessions/s1/gmInstances/${id}`, { uid: 'u1', sessionId: 's1', connected: true,
+        lastSeenAt: mock.Timestamp.fromDate(NOW), claimedAt: mock.Timestamp.fromDate(NOW) });
+    }
+
+    await disconnectFromSession.run(request({ sessionId: 's1', instanceId: 'old-tab' }));
+
+    expect(read('sessions/s1/players/u1')).not.toHaveProperty('leftSessionGeneration');
+  });
+
+  it.each([
+    ['a player with no role', {}],
+    ['a core station holder', { assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' }],
+    ['a Press Officer', { activeConsoleRoleId: 'press-officer' }],
+  ])('writes no marker when the presence sweep lapses %s (regression pin)', async (_name, fields) => {
+    session({ phase: 'active', currentTurn: 2, activeRoleIds: [...recommendedRoleIds(8)], pressEnabled: true,
+      pressHolderUid: 'u1', turnPhase: ACTIVE_TURN_PHASE });
+    player({ ...fields, lastSeenAt: mock.Timestamp.fromMillis(NOW.getTime() - PRESENCE_LEASE_MS) });
+    livePlayer('u2');
+    put('activeMemberships/u1', { sessionId: 's1' });
+
+    await expireStalePlayers.run(scheduledEvent());
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({ connected: false });
+    expect(read('sessions/s1/players/u1')).not.toHaveProperty('leftSessionGeneration');
+  });
+
+  it('writes no marker when a Press Officer releases the Press console (regression pin)', async () => {
+    session({ pressEnabled: true, pressHolderUid: 'u1' });
+    player({ activeConsoleRoleId: 'press-officer' });
+
+    await refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: null }));
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({ connected: true, activeConsoleRoleId: null });
+    expect(read('sessions/s1/players/u1')).not.toHaveProperty('leftSessionGeneration');
+  });
+
+  it('clears the marker when the player who left resumes the session', async () => {
+    session({ phase: 'active', currentTurn: 2, activeRoleIds: [...recommendedRoleIds(8)],
+      turnPhase: ACTIVE_TURN_PHASE });
+    player({ connected: false, connectionGeneration: 3, leftSessionGeneration: 3 });
+    livePlayer('u2');
+
+    await resumeSession.run(request({ sessionId: 's1' }));
+
+    expect(read('sessions/s1/players/u1')).toMatchObject({ connected: true });
+    expect(read('sessions/s1/players/u1')).not.toHaveProperty('leftSessionGeneration');
+  });
+
+  it('wakes a held Wolf attack when only the Leave marker changes', async () => {
+    const before = { uid: 'u1', role: 'player', connected: false, fleetGroupId: 'fleet-1', lastSeenAt: 'earlier' };
+    const after = { ...before, leftSessionGeneration: 2 };
+    mock.runTransaction.mockClear();
+
+    await (refreshWolfAttackDecisionSummaryOnPlayerChange as unknown as {
+      run: (event: unknown) => Promise<void> }).run({
+      params: { sessionId: 's1', playerUid: 'u1' },
+      data: { before: { data: () => before }, after: { data: () => after } },
+    });
+
+    expect(mock.runTransaction).toHaveBeenCalled();
+  });
+});

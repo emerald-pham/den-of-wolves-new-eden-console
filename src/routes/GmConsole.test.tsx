@@ -5470,6 +5470,117 @@ it('#596 shows the facilitator a range held on a support record the server canno
   expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
 });
 
+// #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): every cause that holds a range gives the facilitator a section
+// that names it and the remedy, from the range hold itself, beside any operator reason the summary shows.
+describe('#596 a held range always says why', () => {
+  const showHold = (summaryRange: Record<string, unknown>, rangeHold: Record<string, unknown>) => {
+    const activeSession = useSessionStore.getState().session;
+    if (!activeSession) throw new Error('Expected the test session.');
+    useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([
+        { uid: 'recycler-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'capybara-recycler',
+          assignedRoleId: 'capybara-recycler', activeConsoleRoleId: 'capybara-recycler', connected: true,
+          joinedAt: '2026-01-01T00:01:00.000Z' },
+        { uid: 'recycler-2', sessionId: 's1', displayName: 'Tovah', role: 'player', assignedRoleId: 'capybara-recycler',
+          connected: false, joinedAt: '2026-01-01T00:02:00.000Z' },
+      ] as never);
+      return vi.fn();
+    });
+    vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+      onState({
+        status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'short-range',
+        deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+        decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+          commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+          range: { range: 'short-range', status: 'pending', actors: [], ...summaryRange } },
+        rangeHold: { range: 'short-range', ...rangeHold },
+      } as never);
+      return vi.fn();
+    });
+    renderConsole();
+  };
+
+  it('shows the support record section beside a missing Executive Officer (R2-N2, probe O1)', async () => {
+    showHold({ actionCount: 1, reason: 'no-current-executive-officer' }, { reason: 'support-record-unreadable' });
+    const hold = await screen.findByRole('region', { name: 'Range held on a support record' });
+    expect(hold).toHaveTextContent('A support choice recorded for this range cannot be read');
+  });
+
+  it('names an AEGIS maintenance record that holds the range', async () => {
+    showHold({ reason: 'aegis-maintenance-unreadable' }, { reason: 'aegis-maintenance-unreadable' });
+    const hold = await screen.findByRole('region', { name: 'Range held on the AEGIS maintenance record' });
+    expect(hold).toHaveTextContent('Range held // short range');
+    expect(hold).toHaveTextContent('The AEGIS maintenance record cannot be read, or is dated after the current ' +
+      'cycle, so the server cannot tell which AEGIS weapons are charged and the attack stays here.');
+    expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+  });
+
+  it.each([
+    ['maliades', 'Maliades'], ['pdf-escort-fighter-wing', 'P.D.F. Escort Fighter Wing'],
+    ['aegis-fighter-wings', 'AEGIS fighter wing'],
+  ])('names a %s state that holds the range', async (sourceId, name) => {
+    showHold({ actionCount: 0, reason: 'support-state-unreadable' }, { reason: 'support-state-unreadable', sourceId });
+    const hold = await screen.findByRole('region', { name: 'Range held on a support state' });
+    expect(hold).toHaveTextContent(`The ${name} state for this attack cannot be read, so the server cannot ` +
+      'resolve the range and the attack stays here.');
+    expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+  });
+
+  // Round 2 (risk review B1): this row now has every holder connected, the only case the replacement-role remedy
+  // settles; the offline case below has its own copy. The row's own assertions are unchanged.
+  it('names the players who share a support role and how to settle it', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: true }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira and Tovah each hold the Capybara Recycler role, so the server cannot ' +
+      'tell whose support choice it is and the attack stays here.');
+    expect(hold).toHaveTextContent('Mira // Connected at last server update');
+    expect(hold).toHaveTextContent('Tovah // Connected at last server update');
+    expect(hold).toHaveTextContent('Record all but one of them removed in Facilitator replacement roles, then ' +
+      'assign each a replacement role. The range then reads one holder.');
+  });
+
+  // #596 round 3 (risk review R2-B1, probes N3b to N3g; replaces the round-2 row, whose copy said no control ends an
+  // offline holder's claim): Facilitator replacement roles refuses only a holder whose station record is out of
+  // date, not an offline one, so the facilitator tries the offline holder first and waits for them only if refused.
+  // Presence uses the decision row's words (R2-N5).
+  const OFFLINE_REMEDY = 'Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
+    'unless it refuses them because their station record is out of date. Try them first: record all but one holder ' +
+    'removed there, starting with those whose reconnect is pending, then assign each a replacement role.';
+  const OFFLINE_REFUSED = 'If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin; ' +
+    'try again once they have.';
+  it('says to try the offline holder first, to wait only if refused, and not to re-role the connected holder', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira // Connected at last server update');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent(OFFLINE_REMEDY);
+    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
+      'wait for a holder whose reconnect is pending.');
+    expect(hold).not.toHaveTextContent('The range then reads one holder.');
+    expect(hold).not.toHaveTextContent('no control in the app ends it');
+  });
+
+  // #596 round 3 (risk review R2-N1, probe N3h): with every holder offline there is no connected holder to warn about.
+  it('names no connected holder when every holder is offline', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: false }, { uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira // Reconnect pending');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent(OFFLINE_REMEDY);
+    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).not.toHaveTextContent('connected holder');
+  });
+});
+
 // #596 (596-A1, 596-A2): the facilitator reads what happened to the AEGIS
 // weapons at each range, in the attack module, not only in the private receipt.
 it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', async () => {

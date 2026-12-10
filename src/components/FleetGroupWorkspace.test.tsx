@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
-import { ClientGuardError } from '@/lib/clientGuardError';
+import {
+  ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE, UNCONFIRMED_GROUP_ACTION_MESSAGE, UncertainActionPendingError,
+} from '@/lib/clientGuardError';
 import { CommandFailure } from '@/lib/commandClient';
 const mocks = vi.hoisted(() => ({ read: vi.fn(), send: vi.fn(), confirm: vi.fn(), readNavigation: vi.fn(), share: vi.fn(), transferTaxi: vi.fn(),
   roster: [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'quellon-engineer' }] }));
@@ -298,7 +300,10 @@ it('still shows a server refusal that arrives while the panel is held', async ()
 
 // #666 re-check RS1: only a held panel drops a client guard. On a live panel the same kind of error, here
 // the service's uncertain-result guard after a transport failure, is the player's to see.
-it('still shows a client guard error on a live panel', async () => {
+// 0.6.2 (#666 review R2-3): for a note, the player sees it in member words, not the service's developer line.
+// 0.6.2 round 2 (review N8): "its reply was lost" could read as another member's reply, so the line says the fleet
+// link dropped before the member's note was confirmed.
+it('still shows a client guard error on a live panel, in member words for a note', async () => {
   mocks.send.mockRejectedValue(new ClientGuardError(
     'The group action result is uncertain. Retry the exact action while this live context remains current.'));
   seed(); render(<FleetGroupWorkspace />);
@@ -306,8 +311,8 @@ it('still shows a client guard error on a live panel', async () => {
   fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
 
-  expect(await screen.findByText(
-    'The group action result is uncertain. Retry the exact action while this live context remains current.')).toBeVisible();
+  expect(await screen.findByText('Note may not have been sent: the fleet link dropped before your note was confirmed. ' +
+    'Press Send note again; it will not post twice.')).toBeVisible();
 });
 
 // #666 review S2: the in-place re-read after a confirmed resume also re-samples the plot, so a shuttle that
@@ -562,4 +567,38 @@ it('tells a member a note whose send failed in transport during a hold may not h
   expect(screen.getByText(/^Note may not have been sent:/)).toBeVisible();
   expect(screen.getByLabelText('Note to the whole fleet')).toHaveValue('Stay together.');
   expect(bareGroupWords(container)).toEqual([]);
+});
+
+// Pins from the 0.6.2 risk review (N3, probe M; N5): the member wording is for notes only, and the generic catch path
+// still shows a client guard on a live panel. A share whose reply was lost, whose reply did not confirm it, or that is
+// refused while an earlier share is kept shows the service's line, never a note's line or "your last note" with the
+// share's JSON. Mutants W-RS1-LIVE-DROP-OTHER, W-LOST-ANYKIND and W-KEPT-ANYKIND survived without these.
+const PENDING_SHARE = 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.';
+it.each([
+  ['its reply was lost', new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE), UNCERTAIN_GROUP_ACTION_MESSAGE],
+  ['its reply did not confirm it', new ClientGuardError(UNCONFIRMED_GROUP_ACTION_MESSAGE), UNCONFIRMED_GROUP_ACTION_MESSAGE],
+  ['an earlier share is kept', new UncertainActionPendingError(PENDING_SHARE,
+    JSON.stringify({ coordinate: '1413', recipientShipIds: ['quellon'] })), PENDING_SHARE],
+])('shows a share\'s client guard on a live panel, not a note\'s wording, when %s', async (_case, error, shown) => {
+  mocks.share.mockRejectedValue(error);
+  seed(); render(<FleetGroupWorkspace />);
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+
+  expect(await screen.findByText(shown)).toBeVisible();
+  expect(screen.queryByText(/may not have been sent|your last note/i)).toBeNull();
+});
+
+// Pin (0.6.2 risk review N3; mutant W-RS1-LIVE-DROP-OTHER survived the share pins above, which use only the guards the
+// note copy names): any other client guard on a live panel, here a share's post-commit check that the member's place
+// changed as its reply landed, is shown too, not dropped.
+it('shows any other client guard a share gives on a live panel', async () => {
+  mocks.share.mockRejectedValue(new ClientGuardError('Your place in the fleet or your station changed. Refresh to continue.'));
+  seed(); render(<FleetGroupWorkspace />);
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+
+  expect(await screen.findByText('Your place in the fleet or your station changed. Refresh to continue.')).toBeVisible();
 });

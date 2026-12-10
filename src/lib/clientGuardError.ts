@@ -28,3 +28,30 @@ export const UNCERTAIN_GROUP_ACTION_MESSAGE =
 export function isUncertainGroupAction(cause: unknown): boolean {
   return cause instanceof ClientGuardError && cause.message === UNCERTAIN_GROUP_ACTION_MESSAGE;
 }
+
+/** The guard a fleet command gives when a reply came back but did not confirm this request; its attempt is kept. */
+export const UNCONFIRMED_GROUP_ACTION_MESSAGE = 'The group action result is uncertain. Retry the exact action.';
+
+/** Whether a fleet command's reply did not confirm it; retrying the same action replays the same request (#666 N9). */
+export function isUnconfirmedGroupAction(cause: unknown): boolean {
+  return cause instanceof ClientGuardError && cause.message === UNCONFIRMED_GROUP_ACTION_MESSAGE;
+}
+
+/**
+ * The refusal a fleet command gives while an earlier uncertain attempt of the same kind is kept: only that exact
+ * attempt may be sent again, so it cannot post twice. It carries the kept attempt's text, so a panel can name it
+ * in member words (#666 review R2-3).
+ */
+export class UncertainActionPendingError extends ClientGuardError {
+  readonly pendingText: string | undefined;
+  constructor(message: string, pendingText: string | undefined) {
+    super(message);
+    this.name = 'UncertainActionPendingError';
+    this.pendingText = pendingText;
+  }
+}
+
+/** The kept attempt's text when a fleet command was refused because that attempt is still uncertain. */
+export function pendingUncertainActionText(cause: unknown): string | undefined {
+  return cause instanceof UncertainActionPendingError ? cause.pendingText : undefined;
+}

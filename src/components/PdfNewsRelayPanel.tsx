@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createCurrentFleetGroupActions } from '@/lib/fleetGroupService';
 import { useCommandClient } from '@/lib/commandClientContext';
+import type { CommandTransport } from '@/lib/commandClient';
 import {
   clearSessionDraft,
   readSessionDraft,
@@ -11,6 +12,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import './PdfNewsRelayPanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { isUncertainGroupAction, isUnconfirmedGroupAction, pendingUncertainActionText } from '@/lib/clientGuardError';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { fleetPartShipNames, readerFleetAudience } from '@/lib/fleetPartName';
 
@@ -36,6 +38,48 @@ function writeDraft(scope: SessionDraftScope | null, text: string): void {
   else clearSessionDraft(scope);
 }
 
+/** Member wording (docs/PLAYER_COPY_LEXICON.md) for a relay the server may have taken (#666 0.6.2 review N9). */
+const RELAY_REPLY_LOST = 'News may not have been relayed: the fleet link dropped before it was confirmed. ' +
+  'Press Relay again; it will not be relayed twice. Your draft is kept.';
+const RELAY_NOT_CONFIRMED = 'News may not have been relayed: the fleet link could not confirm it. ' +
+  'Press Relay again; it will not be relayed twice. Your draft is kept.';
+/** While a relay that may not have been relayed is kept, only it may be relayed again; this names it. */
+function keptRelayNotice(pending: string): string {
+  let text = '';
+  try {
+    const parsed: unknown = JSON.parse(pending);
+    if (typeof parsed === 'object' && parsed !== null && 'text' in parsed && typeof parsed.text === 'string') text = parsed.text;
+  } catch { /* the kept relay is always the service's JSON; without it the line names no text */ }
+  return 'Your last news may not have been relayed. Relay it again unchanged, with the same Press choice, before new news; ' +
+    `it will not be relayed twice.${text ? ` It read: “${text}”` : ''}`;
+}
+function relayFailureMessage(cause: unknown): string {
+  if (isUncertainGroupAction(cause)) return RELAY_REPLY_LOST;
+  if (isUnconfirmedGroupAction(cause)) return RELAY_NOT_CONFIRMED;
+  const kept = pendingUncertainActionText(cause);
+  if (kept !== undefined) return keptRelayNotice(kept);
+  return caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.');
+}
+
+type RelayActions = ReturnType<typeof createCurrentFleetGroupActions>;
+/**
+ * The relay's actions, per command transport and draft scope, outlive the panel: the draft is kept in the tab's
+ * session storage, so a Colonel who leaves the console and comes back sees it restored. Its kept attempt lives as long
+ * (in this page), so relaying a restored draft whose reply was lost replays the same request id (#666 0.6.2 review N6).
+ */
+const relayActions = new WeakMap<CommandTransport, Map<string, RelayActions>>();
+function relayActionsFor(transport: CommandTransport, key: string | null): RelayActions {
+  let byKey = relayActions.get(transport);
+  if (!byKey) { byKey = new Map(); relayActions.set(transport, byKey); }
+  const id = key ?? '';
+  let actions = byKey.get(id);
+  if (!actions) {
+    actions = createCurrentFleetGroupActions(transport);
+    byKey.set(id, actions);
+  }
+  return actions;
+}
+
 /** The P.D.F. Colonel relays news to the current fleet group; a Press hand-off is a separate explicit choice. */
 export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boolean }>) {
   const session = useSessionStore(state => state.session);
@@ -58,14 +102,14 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
   const draftKey = draftScope ? JSON.stringify(draftScope) : null;
   // A new audience gets fresh actions, so an uncertain attempt never retries into another group.
   const { transport } = useCommandClient();
-  const actionsFor = useRef<{ key: string | null; actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
-  if (actionsFor.current?.key !== draftKey) {
-    actionsFor.current = { key: draftKey, actions: createCurrentFleetGroupActions(transport) };
-  }
-  const actions = actionsFor.current.actions;
+  const actions = relayActionsFor(transport, draftKey);
   const activeKey = useRef(draftKey);
   activeKey.current = draftKey;
   const [draft, setDraft] = useState(() => readDraft(draftScope));
+  // The shown draft as of the last render; the box is disabled while a relay is out, so it is the relayed text
+  // unless the Colonel edited it after the reply landed elsewhere.
+  const draftNow = useRef(draft);
+  draftNow.current = draft;
   const [handToPress, setHandToPress] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -88,15 +132,24 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
 
   const relay = async () => {
     const key = draftKey;
+    const scope = draftScope;
+    const sent = draft;
     const pressChoice = pressAvailable && handToPress;
     setBusy(true);
     setNotice('');
     setError('');
     try {
-      const reply = await actions.relayPdfNews(draft, pressChoice);
+      const reply = await actions.relayPdfNews(sent, pressChoice);
+      // The server relayed it, so the group's kept draft of this text is forgotten, even if the Colonel moved
+      // meanwhile: a return to the group cannot relay it a second time under a fresh request id (#666, review N3).
+      // A draft edited since the relay left is the Colonel's new text, and stays. The stored clear follows the stored
+      // text; the shown reset follows the shown text, so it holds when the tab's session storage cannot be used (B1).
+      if (readDraft(scope) === sent) writeDraft(scope, '');
       if (activeKey.current !== key) return;
-      updateDraft('');
-      setHandToPress(false);
+      if (draftNow.current === sent) {
+        setDraft('');
+        setHandToPress(false);
+      }
       // #645: the confirmation names the audience the field and button named.
       const relayedTo = `Relayed to ${readerFleetAudience(partShipIds !== undefined)}.`;
       setNotice(reply.handedToPress
@@ -104,7 +157,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
         : `${relayedTo} Not handed to the Press.`);
     } catch (cause) {
       if (activeKey.current !== key) return;
-      setError(caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.'));
+      setError(relayFailureMessage(cause));
     } finally {
       if (activeKey.current === key) setBusy(false);
     }

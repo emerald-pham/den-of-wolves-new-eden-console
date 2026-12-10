@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { selectResumingLiveView, useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { fleetGroupPartName, fleetGroupPartPhrase } from '@/lib/fleetPartName';
@@ -11,7 +11,9 @@ import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 import { projectionNamesVisitedShip } from '@/lib/sessionReconciliation';
-import { ClientGuardError, isUncertainGroupAction } from '@/lib/clientGuardError';
+import {
+  ClientGuardError, isUncertainGroupAction, isUnconfirmedGroupAction, pendingUncertainActionText,
+} from '@/lib/clientGuardError';
 import { vesselName } from '@/lib/personName';
 
 const TAXI_SHUTTLES = {
@@ -64,6 +66,23 @@ function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase:
  */
 const NOTE_MAY_NOT_BE_SENT = 'Note may not have been sent: the fleet link dropped. Press Send note again once reconnected; ' +
   'it will not post twice.';
+/**
+ * The same outcome on a live panel, where the link held but the note's reply was lost (#666 review R2-3). The line
+ * names the member's own note, so it cannot read as another member's reply (0.6.2 review N8).
+ */
+const NOTE_REPLY_LOST = 'Note may not have been sent: the fleet link dropped before your note was confirmed. ' +
+  'Press Send note again; it will not post twice.';
+/** A reply came back but did not confirm the note; its attempt is kept, so the resend replays it (0.6.2 review N9). */
+const NOTE_NOT_CONFIRMED = 'Note may not have been sent: the fleet link could not confirm it. ' +
+  'Press Send note again; it will not post twice.';
+/**
+ * While a note that may not have been sent is kept, the service sends only that exact note again, so it cannot post
+ * twice. A different draft is refused; this names the kept note instead of the service's developer line (R2-3). The
+ * quote ends the line, so a note with no closing punctuation does not run on into the next sentence (N8).
+ */
+function keptNoteNotice(text: string): string {
+  return `Your last note may not have been sent. Send it again unchanged before a new note; it will not post twice. It read: “${text}”`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -102,14 +121,25 @@ export default function FleetGroupWorkspace() {
   const shown = ready || held;
   const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
+  // A committed note's draft belongs to its audience, whether or not the panel is shown when the reply lands (#666 R2-2).
+  // The audience, not the audience key: a role ending or a placement change keeps the draft, so it keeps this too (N1).
+  const activeAudience = useRef(audience); activeAudience.current = audience;
   // A command's reply can land while the panel is held (#666 review S1). Its closure predates the hold,
   // so it reads the current held state here.
   const heldNow = useRef(held); heldNow.current = held;
   const { transport } = useCommandClient();
   // The actions belong to the audience, not to whether the panel is shown: an uncertain note keeps its attempt and
   // request id while the panel hides for an offline spell, so a resend after reconnecting replays it (#666 review B1).
-  // The service refuses to replay an attempt into another audience, or without a live, fresh view.
-  const actions = useMemo(() => createCurrentFleetGroupActions(transport), [audienceKey, transport]);
+  // The service refuses to replay an attempt into another audience, or without a live, fresh view. A ref holds them,
+  // not `useMemo`, whose cache React may discard: the replay needs this lifetime as a guarantee (#666 review R2-6).
+  // They live as long as the draft, which is kept per audience: a role ending or a placement change keeps a kept
+  // note's attempt with its draft, so the resend cannot post it twice (#666 0.6.2 review N1).
+  const actionsFor = useRef<{ audience: string; transport: typeof transport;
+    actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
+  if (actionsFor.current?.audience !== audience || actionsFor.current.transport !== transport) {
+    actionsFor.current = { audience, transport, actions: createCurrentFleetGroupActions(transport) };
+  }
+  const actions = actionsFor.current.actions;
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
   const [loadedNavigation, setLoadedNavigation] = useState<{ key: string; projection: FleetGroupNavigationProjection } | null>(null);
   const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);
@@ -189,7 +219,17 @@ export default function FleetGroupWorkspace() {
     if (held) return;
     setBusy(true); setNotice('');
     try {
-      if (kind === 'send') { await actions.send(draft); if (activeKey.current !== key) return; setDraft(''); setNotice('Note sent.'); }
+      if (kind === 'send') {
+        const sent = draft;
+        await actions.send(sent);
+        // The server stored the note. While the audience is unchanged its draft is cleared, even if the panel hid
+        // while the reply was in flight, so a later press cannot post it again (#666 R2-2). A draft edited since
+        // the send is the member's new text, and stays.
+        if (activeAudience.current !== audience) return;
+        setDraft(current => current === sent ? '' : current);
+        if (activeKey.current !== key) return;
+        setNotice('Note sent.');
+      }
       if (kind === 'partition') {
         const reply = await actions.confirmPartition(); if (activeKey.current !== key) return;
         setNotice(['Current ship positions confirmed. Colocated groups merge automatically and keep the highest prior pursuit score.',
@@ -223,6 +263,10 @@ export default function FleetGroupWorkspace() {
         if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_MAY_NOT_BE_SENT);
         return;
       }
+      if (kind === 'send' && isUncertainGroupAction(error)) { setNotice(NOTE_REPLY_LOST); return; }
+      if (kind === 'send' && isUnconfirmedGroupAction(error)) { setNotice(NOTE_NOT_CONFIRMED); return; }
+      const keptNote = kind === 'send' ? pendingUncertainActionText(error) : undefined;
+      if (keptNote !== undefined) { setNotice(keptNoteNotice(keptNote)); return; }
       setNotice(caughtErrorMessage(error, 'The fleet action failed.'));
     }
     finally { if (activeKey.current === key) setBusy(false); }

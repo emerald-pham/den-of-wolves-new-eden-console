@@ -6595,6 +6595,31 @@ it('marks a stored escape record that no longer reads on the GM roster, and only
   expect(cleared).not.toHaveProperty('escapeStateMalformed');
 });
 
+// #596 (0.6.2, deploy window): Functions deploy before Hosting, so a GM tab built at 0.6.1 reads player records
+// that carry the server's Leave marker. Its roster reads such a record as it reads any departed player, and
+// drops nobody. Regression pin: the roster takes only the fields it knows.
+it('reads a departed player whose record carries the Leave marker on the GM roster (deploy-window pin)', () => {
+  const callbacks: Array<(snapshot: unknown) => void> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {
+    callbacks.push(callback as (snapshot: unknown) => void);
+    return vi.fn();
+  }) as never);
+  const onPlayers = vi.fn();
+  subscribeSessionPlayers('leave-marker', onPlayers, vi.fn());
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    docs: [
+      { id: 'left', data: () => ({ role: 'player', displayName: 'Left', connected: false,
+        connectionGeneration: 2, leftSessionGeneration: 2, assignedRoleId: null, seatId: null }) },
+      { id: 'here', data: () => ({ role: 'player', displayName: 'Here', connected: true, connectionGeneration: 1 }) },
+    ],
+  });
+  const roster = onPlayers.mock.lastCall?.[0] as Record<string, unknown>[];
+  expect(roster.map(({ uid }) => uid)).toEqual(['left', 'here']);
+  expect(roster[0]).toMatchObject({ uid: 'left', displayName: 'Left', connected: false, role: 'player' });
+  expect(roster[0]).not.toHaveProperty('leftSessionGeneration');
+});
+
 // Review 8 N1/N2 (#620): the roster reads escape records with the server's own
 // parser, and carries the facilitator's last repair of one.
 it('flags exactly the escape records the server refuses and carries the last repair', () => {
@@ -7754,5 +7779,58 @@ describe('#596 range notes keep the reasons they are not for', () => {
     deliver(uncharged, { range: 'short-range', reason: 'support-record-unreadable' });
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: expect.objectContaining({
       range: expect.objectContaining({ status: 'pending', reason: 'support-record-unreadable' }) }) }));
+  });
+
+  // #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): each cause that holds a pending range travels to the
+  // facilitator as a range hold, beside any operator reason, and relabels only the general reason. The 0.6.1
+  // client changed nothing for these notes, so it kept the attack and its summary (deploy window).
+  const general = { ...base, range: { range: 'short-range', status: 'pending',
+    actors: [{ uid: 'xo-1', connected: true }], actionCount: 0, reason: 'automatic-progress-pending' } };
+  const pendingNoReason = { ...base, range: { range: 'short-range', status: 'pending',
+    actors: [{ uid: 'xo-1', connected: true }] } };
+  it.each([
+    [{ range: 'short-range', reason: 'aegis-maintenance-unreadable' }, pendingNoReason],
+    [{ range: 'short-range', reason: 'support-state-unreadable', sourceId: 'maliades' }, general],
+    [{ range: 'short-range', reason: 'support-state-unreadable', sourceId: 'pdf-escort-fighter-wing' }, general],
+    [{ range: 'short-range', reason: 'support-state-unreadable', sourceId: 'aegis-fighter-wings' }, general],
+    [{ range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'capybara-recycler',
+      holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] }, general],
+  ] as const)('reads the range hold %j and names it on the range', (note, summary) => {
+    const { onState, deliver } = listen();
+    deliver(summary, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'declared', rangeHold: note,
+      decisionSummary: { ...summary, range: { ...summary.range, reason: note.reason } } }));
+  });
+
+  it.each(['no-current-executive-officer', 'lock-holder-away'])(
+    'keeps the operator reason %s and still reads the support record that holds the range (R2-N2)', (reason) => {
+      const { onState, deliver } = listen();
+      const pending = { ...base, range: { range: 'short-range', status: 'pending',
+        actors: [], actionCount: 1, reason } };
+      deliver(pending, { range: 'short-range', reason: 'support-record-unreadable' });
+      expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: pending,
+        rangeHold: { range: 'short-range', reason: 'support-record-unreadable' } }));
+    });
+
+  it.each([
+    ['a range that is no longer pending', { ...base, range: { range: 'short-range', status: 'targets-required',
+      actors: [{ uid: 'xo-1', connected: true }], actionCount: 1, selectedActionCount: 1 } },
+    { range: 'short-range', reason: 'aegis-maintenance-unreadable' }],
+    ['another range', general, { range: 'medium-range', reason: 'aegis-maintenance-unreadable' }],
+    ['an unknown support state', general, { range: 'short-range', reason: 'support-state-unreadable', sourceId: 'ram' }],
+    ['an unknown shared role', general, { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'admiral',
+      holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
+    // The Gorgoneion Captain is a replacement role, so the replacement-role remedy does not settle it (0.6.2).
+    ['a shared Gorgoneion Captain role', general, { range: 'short-range', reason: 'support-holder-ambiguous',
+      roleId: 'gorgoneion-captain', holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
+    ['a shared role with one holder', general, { range: 'short-range', reason: 'support-holder-ambiguous',
+      roleId: 'capybara-recycler', holders: [{ uid: 'a', connected: true }] }],
+    ['a shared role with a holder that does not read', general, { range: 'short-range',
+      reason: 'support-holder-ambiguous', roleId: 'capybara-recycler', holders: [{ uid: 'a', connected: true }, { uid: '' }] }],
+  ] as const)('reads no range hold for %s', (_name, summary, note) => {
+    const { onState, deliver } = listen();
+    deliver(summary, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+    expect(onState.mock.lastCall?.[0]).not.toHaveProperty('rangeHold');
   });
 });

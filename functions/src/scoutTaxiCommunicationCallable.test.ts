@@ -907,3 +907,37 @@ it('refuses an exact courier retry and its reconcile after a consistent move to 
     code: 'failed-precondition', message: 'The prior courier cannot be reconciled in this audience.' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
+
+// #666 (0.6.2), review N3: after a committed reply, the client may report a share or a taxi as failed (its post-commit
+// audience guard) and has already forgotten the request id, so a retry goes out under a fresh one. The client relies
+// on these server checks to refuse such a retry while it still carries the pre-commit revisions. Pins, pass at base.
+it('refuses a fresh-id fuel taxi retry that carries the revisions from before a committed taxi, with no write', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  Object.assign(session, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12 },
+    shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12 },
+  } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '5143',
+  } });
+  expect(await calls.sendScoutTaxiTransfer.run(request(transferData, 'explorer'))).toMatchObject({ status: 'committed' });
+  mock.writes.mockClear();
+  await expect(calls.sendScoutTaxiTransfer.run(request({ ...transferData, requestId: 'transfer-retry' }, 'explorer')))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Fleet membership or navigation changed/) });
+  expect(mock.writes).not.toHaveBeenCalled();
+  expect(mock.documents.get('sessions/s1')!.shipResources).toMatchObject({ quellon: { fuel: 2 }, shepherd: { fuel: 3 } });
+});
+
+it('refuses a fresh-id share retry that carries the navigation revision from before a committed share, with no write', async () => {
+  seedSplitNavigation();
+  const requestData = { sessionId: 's1', requestId: 'share-1', expectedGroupId: 'fleet-2',
+    expectedNavigationRevision: 2, coordinate: '1413', recipientShipIds: ['shepherd'] };
+  expect(await calls.shareKnownSystemDetails.run(request(requestData))).toMatchObject({ status: 'committed', navigationRevision: 3 });
+  mock.writes.mockClear();
+  await expect(calls.shareKnownSystemDetails.run(request({ ...requestData, requestId: 'share-retry' })))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/Navigation changed/) });
+  expect(mock.writes).not.toHaveBeenCalled();
+  expect(mock.documents.get('sessions/s1/fleetGroupShareAudits/share-retry')).toBeUndefined();
+});

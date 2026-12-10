@@ -3402,17 +3402,71 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
-              {/* #596 (0.6.1): a support choice record the server cannot read holds the range. */}
-              {wolfAttackState?.status === 'declared' &&
-                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
-                wolfAttackState.decisionSummary.range.reason === 'support-record-unreadable' && (
-                <section className="gm-event-alert gm-event-alert--critical" aria-label="Range held on a support record">
-                  <p>Range held // {wolfAttackState.decisionSummary.range.range.replace('-range', ' range')}</p>
-                  <p>A support choice recorded for this range cannot be read, so the server cannot resolve the range
-                    and the attack stays here.</p>
-                  <p>No facilitator control in the app corrects this record.</p>
-                </section>
-              )}
+              {/* #596 (0.6.1, 0.6.2): what holds the current range, from the range hold itself, so it shows beside
+                  an operator reason too (the 0.6.1 review's R2-N2, probe O1). */}
+              {wolfAttackState?.status === 'declared' && (() => {
+                const summaryRange = wolfAttackState.decisionSummary?.range;
+                const hold = wolfAttackState.rangeHold?.range === wolfAttackState.currentStep ? wolfAttackState.rangeHold
+                  : summaryRange?.range === wolfAttackState.currentStep && summaryRange.reason === 'support-record-unreadable'
+                    ? { range: summaryRange.range, reason: 'support-record-unreadable' as const } : undefined;
+                if (!hold) return null;
+                const heading = <p>Range held // {hold.range.replace('-range', ' range')}</p>;
+                const noControl = <p>No facilitator control in the app corrects this record.</p>;
+                if (hold.reason === 'support-record-unreadable') {
+                  return <section className="gm-event-alert gm-event-alert--critical" aria-label="Range held on a support record">
+                    {heading}
+                    <p>A support choice recorded for this range cannot be read, so the server cannot resolve the range
+                      and the attack stays here.</p>
+                    {noControl}
+                  </section>;
+                }
+                if (hold.reason === 'aegis-maintenance-unreadable') {
+                  return <section className="gm-event-alert gm-event-alert--critical"
+                    aria-label="Range held on the AEGIS maintenance record">
+                    {heading}
+                    <p>The AEGIS maintenance record cannot be read, or is dated after the current cycle, so the server
+                      cannot tell which AEGIS weapons are charged and the attack stays here.</p>
+                    {noControl}
+                  </section>;
+                }
+                if (hold.reason === 'support-state-unreadable') {
+                  const source = { maliades: 'Maliades', 'pdf-escort-fighter-wing': 'P.D.F. Escort Fighter Wing',
+                    'aegis-fighter-wings': 'AEGIS fighter wing' }[hold.sourceId];
+                  return <section className="gm-event-alert gm-event-alert--critical" aria-label="Range held on a support state">
+                    {heading}
+                    <p>The {source} state for this attack cannot be read, so the server cannot resolve the range and
+                      the attack stays here.</p>
+                    {noControl}
+                  </section>;
+                }
+                const names = hold.holders.map((holder) => {
+                  const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
+                  return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
+                });
+                return <section className="gm-event-alert gm-event-alert--critical"
+                  aria-label="Range held on a shared support role">
+                  {heading}
+                  <p>{`${names.slice(0, -1).join(', ')} and ${names.at(-1)}`} each hold
+                    the {castingRoleLabel(hold.roleId)} role, so the server cannot tell whose support choice it is and
+                    the attack stays here.</p>
+                  {hold.holders.map((holder, index) => <p key={holder.uid}>
+                    {names[index]} // {holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
+                  </p>)}
+                  {/* Round 3 (risk review R2-B1): Facilitator replacement roles refuses only a holder whose station
+                      pointer is stale, not an offline one, so the facilitator tries the offline holder first. */}
+                  {hold.holders.some((holder) => !holder.connected) ? <>
+                    <p>Facilitator replacement roles can end the claim of a holder whose reconnect is pending, unless
+                      it refuses them because their station record is out of date. Try them first: record all but one
+                      holder removed there, starting with those whose reconnect is pending, then assign each a
+                      replacement role.</p>
+                    <p>If it refuses a holder, no control in the app ends that holder's claim until they rejoin; try
+                      again once they have.</p>
+                    {hold.holders.some((holder) => holder.connected) && <p>Do not give the connected holder a
+                      replacement role first: the range would still wait for a holder whose reconnect is pending.</p>}
+                  </> : <p>Record all but one of them removed in Facilitator replacement roles, then assign each a
+                    replacement role. The range then reads one holder.</p>}
+                </section>;
+              })()}
               {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat:
                   to choose the AEGIS weapons, or (range-wait review N3) with none to fire, to assign the hits of
                   support that has no fixed target. A 0.5.97 server names that wait 'support-targets-pending'
