@@ -5298,3 +5298,45 @@ it('#596 names a P.D.F. Escort Fighter Wing state that does not read as what hol
     decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-state-unreadable',
       sourceId: 'pdf-escort-fighter-wing' } });
 });
+
+// #596 round 2 (risk review N1, probe N3a): a shared-role hold names only a role whose source takes part in the range,
+// as the range reads it: the P.D.F. Colonel and Dione Engineer at Medium and Short Range, the Icebreaker Miner and
+// Capybara Recycler only while their craft is registered for the battle table. Two Gorgoneion Captains (which name
+// nothing) hold each range below; a role that takes no part must not be named as the cause.
+function secondPlayerAs(uid: string, base: string, shipId: string): void {
+  put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${base}`)!, uid });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [...(group.memberUids as string[]), uid],
+    memberShipIds: { ...(group.memberShipIds as Fields), [uid]: shipId } });
+}
+
+it('#596 names no Dione Engineers as what holds Long Range, where no escort acts', async () => {
+  admitRangeSupportChoices();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'long-range', rangeReceipts: [] });
+  secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
+  for (const uid of ['engineer-1', 'engineer-2']) {
+    put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, assignedRoleId: 'dione-engineer',
+      activeConsoleRoleId: 'dione-engineer', fleetGroupId: 'fleet-1' });
+    const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+    put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [...(group.memberUids as string[]), uid],
+      memberShipIds: { ...(group.memberShipIds as Fields), [uid]: 'dione' } });
+  }
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('long-range');
+  expect(state.decisionSummaryRangeReason ?? null).toBeNull();
+});
+
+it('#596 names no Recyclers whose Boa is not registered for the battle table', async () => {
+  await useSupportWeaponsAtShortRange();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, battleTableCraftActions:
+    (attack.battleTableCraftActions as Fields[]).filter((action) => action.craftId !== 'boa') });
+  secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
+  secondPlayerAs('recycler-2', 'recycler-1', 'capybara');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('short-range');
+  expect(state.decisionSummaryRangeReason ?? null).toBeNull();
+});
