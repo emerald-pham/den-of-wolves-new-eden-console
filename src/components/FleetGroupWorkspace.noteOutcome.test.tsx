@@ -147,3 +147,16 @@ it('keeps the notice\'s promise when the resend\'s committed reply lands while t
   expect(await screen.findAllByText('Stay together.')).toHaveLength(1);
   expect(stored).toHaveLength(1);
 });
+
+// Review R2-2, red first: once the panel is back, the member may edit the draft while the earlier send is still in
+// flight. That send's committed reply then clears nothing the member wrote since: the new text stays.
+it('keeps a draft edited after the panel returned when the earlier note\'s committed reply lands', async () => {
+  await typeAndSend();
+  offline();
+  live();
+  fireEvent.change(await field(), { target: { value: 'A second thought.' } });
+  await commit(0);
+
+  expect((await field()).value).toBe('A second thought.');
+  expect(stored).toHaveLength(1);
+});
