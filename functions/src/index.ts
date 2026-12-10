@@ -11240,7 +11240,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       // The bound Scientist with no replacement role is the declared after-receipt rule.
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !activeRoleIds.includes('shepherd-scientist') ||
@@ -11250,7 +11250,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
           !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
-          !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
+          !fuelled) {
         throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
       }
       return {
