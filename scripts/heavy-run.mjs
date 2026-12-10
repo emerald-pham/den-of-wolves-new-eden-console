@@ -59,10 +59,13 @@ function ownerAlive(pid, started) {
   return !started || processStart(pid) === started;
 }
 
-const parseOwner = line => ({
-  pid: Number(/ pid (\d+)/.exec(line)?.[1] ?? Number.NaN),
-  started: / started (.+)$/.exec(line.trim())?.[1] ?? null,
-});
+// The process and its start time end the line, after the label and time, so they are read from the
+// end: a label that itself says " started " or " pid N" cannot change them.
+const OWNER_TAIL = / pid (\d+)(?: started ((?:(?! pid ).)+))?$/;
+const parseOwner = line => {
+  const match = OWNER_TAIL.exec(line.trim());
+  return { pid: Number(match?.[1] ?? Number.NaN), started: match?.[2] ?? null };
+};
 
 /** Whether any process of group `group` still runs. */
 function groupAlive(group) {
@@ -128,17 +131,22 @@ export async function runHeavy({
     ticket = join(slotsDir, ticketName);
     writeFileSync(ticket, ownerLine(), { flag: 'wx' });
   };
+  // The live tickets ahead of this one, each with its report line.
   const waitersAhead = () => {
-    let ahead = 0;
+    const ahead = [];
     for (const name of readdirSync(slotsDir).filter(entry => TICKET.test(entry)).sort()) {
       if (name >= ticketName) break;
       let text = '';
-      try { text = readFileSync(join(slotsDir, name), 'utf8'); } catch { continue; }
-      // A ticket still being written has no line yet; count it as alive.
-      const { started: since } = parseOwner(text);
-      if (!text || ownerAlive(Number(TICKET.exec(name)[1]), since)) { ahead += 1; continue; }
+      try { text = readFileSync(join(slotsDir, name), 'utf8').trim(); } catch { continue; }
+      // The process in the ticket's name owns it. A ticket still being written has no line yet, so
+      // it counts only while that process runs; a written one must also match its start time.
+      const pid = Number(TICKET.exec(name)[1]);
+      if (ownerAlive(pid, text ? parseOwner(text).started : null)) {
+        ahead.push(`heavy-run:   ${name}: ${text || 'no owner line yet'} (process ${pid} is running)`);
+        continue;
+      }
       rmSync(join(slotsDir, name), { force: true });
-      log(`heavy-run: passed over a waiter that is no longer running: ${text.trim()}`);
+      log(`heavy-run: passed over a waiter that is no longer running: ${name}${text ? ` ${text}` : ''}`);
     }
     return ahead;
   };
@@ -177,7 +185,8 @@ export async function runHeavy({
     let waitingSince = null, reported = '';
     takeTicket();
     while (!slot && !interrupted) {
-      const ahead = waitersAhead();
+      const waiting = waitersAhead();
+      const ahead = waiting.length;
       for (let n = 1; n <= slots && !slot && ahead === 0; n += 1) {
         const candidate = join(slotsDir, `slot-${n}`);
         try {
@@ -191,7 +200,7 @@ export async function runHeavy({
       if (slot) { rmSync(ticket, { force: true }); ticket = null; break; }
       waitingSince ??= Date.now();
       const report = [ahead > 0 ? `heavy-run: ${ahead} earlier waiter${ahead === 1 ? ' is' : 's are'} ahead in ${slotsDir}; waiting.`
-        : `heavy-run: all ${slots} slots in ${slotsDir} are taken; waiting.`, ...slotReport(slotsDir, slots)].join('\n');
+        : `heavy-run: all ${slots} slots in ${slotsDir} are taken; waiting.`, ...waiting, ...slotReport(slotsDir, slots)].join('\n');
       // Log again only when something changed, so a long wait stays readable.
       if (report !== reported) { reported = report; log(report); }
       await pause();
