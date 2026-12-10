@@ -217,7 +217,7 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
         Boa’s {cleared.taskOpportunityId} choice for {cleared.siteName} // {cleared.coordinate} was cleared because {CLEAR_EXPLANATIONS[cleared.reason](EVERY_CYCLE_OPPORTUNITY.test(cleared.missionOpportunityId) ? ' this cycle' : '')}.
       </p>)}
     {authorityReady && !loading && !error && workspace?.opportunities.length === 0 &&
-      <p role="status">No unstarted mission-card opportunity is waiting at Boa’s current fleet location. Return after the group reaches a new system.</p>}
+      <p role="status">No unstarted mission-card opportunity is waiting at Boa’s current fleet location. Return after Boa reaches a new system.</p>}
     {authorityReady && !loading && !error && workspace && workspace.opportunities.length > 0 && !selectedOpportunity && (
       <section aria-label="Current fleet mission locations">
         <ul>
