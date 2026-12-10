@@ -1468,9 +1468,10 @@ it('refuses a new repairAllShipDamage that omits its expected revision, before a
   expect(mock.set).not.toHaveBeenCalled();
 });
 
-// #596 (0.6.1 risk review B2, B3): who still holds a craft when facilitator damage destroys its host. The server
-// writes no Leave marker, so a disconnected player with no role reads the same after Leave as after a lapsed lease;
-// every such holder keeps the craft. Adopted from the review's probe rows C1 to C8 (C6 and C6b corrected).
+// #596 (0.6.1 risk review B2, B3): who still holds a craft when facilitator damage destroys its host. These rows
+// carry no Leave marker: a disconnected player with no role is a lapsed lease or a Leave from before 0.6.2, and
+// every such holder keeps the craft. A holder with the current Leave marker (0.6.2, 596-A11) does not; see the
+// rows that follow. Adopted from the review's probe rows C1 to C8 (C6 and C6b corrected).
 function aegisLossWithStarlightHeldBy(holderFields: Record<string, unknown>) {
   mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false } };
   mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];

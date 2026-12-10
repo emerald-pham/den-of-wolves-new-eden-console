@@ -1053,13 +1053,14 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
 });
 
 // #596 (596-A11, corrected in the 0.6.1 risk review B2): a Press Officer who
-// took the SNN Press shuttle and then used Leave keeps their player record with
-// no role or seat. The server writes no Leave marker, and a player who merely
-// dropped reads the same, so the destruction cannot treat them as gone: the
+// took the SNN Press shuttle and then left before 0.6.2 keeps their player
+// record with no role or seat and no Leave marker, which reads the same as a
+// player who merely dropped, so the destruction cannot treat them as gone: the
 // custody no longer matches the printed owner's role and the boarding holds,
-// naming the craft and the facilitator's custody remedy (follow-up: a Leave
-// marker written by disconnectFromSession).
-it('#596 holds a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left, naming the craft', async () => {
+// naming the craft and the facilitator's custody remedy. A Leave since 0.6.2
+// writes the marker, and the craft parks instead (the rows after
+// dioneBoardingWithPressShuttle).
+it('#596 holds a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left with no Leave marker, naming the craft', async () => {
   let die = 0;
   const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
   const dioneRoster = wolfCombatRoster(dioneTargeting);
