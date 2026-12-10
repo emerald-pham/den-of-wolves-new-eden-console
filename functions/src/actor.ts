@@ -207,6 +207,21 @@ export function isKickedRecord(player: ActorRecord): boolean {
   return player.exists && player.get('kickedAt') != null;
 }
 
+/**
+ * #596 (596-A11): a domain fact about another player's record, never an
+ * admission. The record carries the server's explicit Leave marker for the
+ * connection it left at (`disconnectFromSession` writes it; a rejoin or resume
+ * clears it), and the player has not connected since. A dropped connection,
+ * a lapsed lease and the presence sweep never write the marker, so they never
+ * read as a Leave. A marker from an earlier connection, or one on a connected
+ * record, means the player came back.
+ */
+export function hasLeftSession(player: ActorRecord): boolean {
+  const marker = player.get('leftSessionGeneration');
+  return player.exists && player.get('connected') !== true &&
+    Number.isSafeInteger(marker) && marker === player.get('connectionGeneration');
+}
+
 /** The sign-in wording shared by every action that names none of its own. */
 const SIGN_IN_TO_JOIN = 'Sign in before joining a session.';
 

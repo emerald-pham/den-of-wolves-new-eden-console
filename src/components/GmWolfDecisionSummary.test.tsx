@@ -211,3 +211,17 @@ it('names a support-only range that waits for the operator to aim the support we
   expect(row).toHaveTextContent('Support weapons need targets from the Battle Sheet operator');
   expect(row).not.toHaveTextContent('The server is committing legal progress');
 });
+
+// #596 (0.6.2, N3 and B4): the decision row names each cause that holds the range, not automatic progress.
+it.each([
+  ['aegis-maintenance-unreadable', 'The AEGIS maintenance record cannot be read // the range is held'],
+  ['support-state-unreadable', 'A support state for this attack cannot be read // the range is held'],
+  ['support-holder-ambiguous', 'Two players hold one support role // the range is held'],
+] as const)('names the range hold %s in the decision row', (reason, text) => {
+  render(<GmWolfDecisionSummary summary={{ ...pending,
+    range: { range: 'short-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }], reason },
+  }} currentStep="short-range" players={players} available />);
+  const row = screen.getByRole('group', { name: 'Short Range decisions' });
+  expect(row).toHaveTextContent(text);
+  expect(row).not.toHaveTextContent('The server is committing legal progress');
+});

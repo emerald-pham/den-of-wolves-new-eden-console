@@ -1468,9 +1468,10 @@ it('refuses a new repairAllShipDamage that omits its expected revision, before a
   expect(mock.set).not.toHaveBeenCalled();
 });
 
-// #596 (0.6.1 risk review B2, B3): who still holds a craft when facilitator damage destroys its host. The server
-// writes no Leave marker, so a disconnected player with no role reads the same after Leave as after a lapsed lease;
-// every such holder keeps the craft. Adopted from the review's probe rows C1 to C8 (C6 and C6b corrected).
+// #596 (0.6.1 risk review B2, B3): who still holds a craft when facilitator damage destroys its host. These rows
+// carry no Leave marker: a disconnected player with no role is a lapsed lease or a Leave from before 0.6.2, and
+// every such holder keeps the craft. A holder with the current Leave marker (0.6.2, 596-A11) does not; see the
+// rows that follow. Adopted from the review's probe rows C1 to C8 (C6 and C6b corrected).
 function aegisLossWithStarlightHeldBy(holderFields: Record<string, unknown>) {
   mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false } };
   mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];
@@ -1536,4 +1537,48 @@ it('#596 still refuses a destruction whose craft custody names a player with no 
   mock.players = mock.players.filter(({ id }) => id !== 'holder');
   await expect(addShipDamage.run(damageRequest(data))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+// #596 (0.6.2, 596-A11 on the Leave marker): a holder who used Leave, and has not come back, is gone for a
+// destruction. The craft they held is unheld: it parks on the nearest living ship of the group, or is lost
+// with no living host (#630). The marker counts only for the connection it was written at, and never for a
+// connected player.
+const DEPARTED = { role: 'player', connected: false, connectionGeneration: 2, leftSessionGeneration: 2 };
+
+it('#596 parks the Starlight on a living ship when AEGIS is destroyed and its holder used Leave', async () => {
+  aegisLossWithStarlightHeldBy(DEPARTED);
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+  const session = destroyedSessionWrite();
+  expect(session.shuttleDockings).toEqual([expect.objectContaining({ shuttleId: 'starlight', shipId: 'shepherd' })]);
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('starlight');
+});
+
+it('#596 loses the Starlight with AEGIS when its holder used Leave and no other living host remains', async () => {
+  aegisLossWithStarlightHeldBy(DEPARTED);
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'] }];
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+  const session = destroyedSessionWrite();
+  expect(session.lostShuttles).toHaveProperty('starlight');
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('starlight');
+});
+
+it('#596 keeps the Starlight with its holder when the Wing Commander who owns it used Leave', async () => {
+  aegisLossWithStarlightHeldBy({ role: 'player', connected: true });
+  mock.players = [{ id: 'wing', fields: DEPARTED }, { id: 'holder', fields: { role: 'player', connected: true } }];
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+  expect((destroyedSessionWrite().retainedShuttles as Record<string, Record<string, unknown>>).starlight)
+    .toMatchObject({ status: 'retained', holderUid: 'holder', destroyedHostShipId: 'aegis' });
+});
+
+it.each([
+  ['a marker from an earlier connection (they came back and later dropped)',
+    { ...DEPARTED, connectionGeneration: 3 }],
+  ['a marker on a connected record', { ...DEPARTED, connected: true }],
+  ['a marker on a record with no connection generation',
+    { role: 'player', connected: false, leftSessionGeneration: 2 }],
+])('#596 keeps the Starlight retained with its holder despite %s (regression pin)', async (_name, holderFields) => {
+  aegisLossWithStarlightHeldBy(holderFields);
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+  expect((destroyedSessionWrite().retainedShuttles as Record<string, Record<string, unknown>>).starlight)
+    .toMatchObject({ status: 'retained', holderUid: 'holder' });
 });

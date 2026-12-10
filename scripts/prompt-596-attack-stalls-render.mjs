@@ -11,6 +11,12 @@
 //      craft and presence), not on automatic progress.
 //   3. "Range held on a support record": a support choice record the server
 //      cannot read holds the range.
+//   0.6.2 lane `596-leave-0602` (the 0.6.1 review's N3, B4 and R2-N2):
+//   4. the same section beside a missing Executive Officer's operator reason;
+//   5. "Range held on the AEGIS maintenance record" at Long Range;
+//   6. "Range held on a shared support role", naming two players who each hold
+//      the Capybara Recycler role and the replacement-role remedy;
+//   7. "Range held on a support state" for a Maliades state that does not read.
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for words
@@ -70,6 +76,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
   const WAIT = 'section[aria-label="Range waiting for an offline operator"]';
   const SUMMARY_ROW = 'section[aria-label="Current attack choices"] [role="group"][aria-label="Short Range decisions"]';
   const HELD = 'section[aria-label="Range held on a support record"]';
+  const HELD_AEGIS = 'section[aria-label="Range held on the AEGIS maintenance record"]';
+  const HELD_SHARED = 'section[aria-label="Range held on a shared support role"]';
+  const HELD_STATE = 'section[aria-label="Range held on a support state"]';
   let app, browsers = {}, sessions = [];
 
   /**
@@ -310,6 +319,71 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
       heldText.includes('No facilitator control in the app corrects this record.'), heldText);
     const rowHeld = await gms.chromium.page.locator(SUMMARY_ROW).innerText().catch(() => '');
     check('rowSaysHeld', rowHeld.includes('A support choice record for this range cannot be read // the range is held'), rowHeld);
+
+    // ---- 4. The same held section beside a missing Executive Officer (0.6.1 review R2-N2, probe O1). ----
+    await driver.stateRef.update({
+      decisionSummary: { ...summary, battleSheetOperator: 'executive-officer',
+        range: { range: 'short-range', status: 'pending', actors: [], actionCount: 1,
+          reason: 'no-current-executive-officer' } },
+      decisionSummaryRangeReason: { range: 'short-range', reason: 'support-record-unreadable' },
+    });
+    const heldBesideText = await viewOn('gm-support-record-held-no-eo', HELD, async (page) =>
+      (await page.locator(HELD).count()) > 0 && (await page.locator(SUMMARY_ROW)
+        .filter({ hasText: 'No Executive Officer at the current AEGIS command post' }).count()) > 0);
+    check('heldShowsBesideOperatorReason', heldBesideText.includes('A support choice recorded for this range cannot be read'),
+      heldBesideText);
+
+    // ---- 5. An AEGIS maintenance record that does not read holds Long Range (N3, 596-A12). ----
+    await driver.stateRef.update({
+      currentStep: 'long-range',
+      decisionSummary: { ...summary, battleSheetOperator: 'executive-officer',
+        range: { range: 'long-range', status: 'pending', actors: [{ uid: eo.localId, connected: true }] } },
+      decisionSummaryRangeReason: { range: 'long-range', reason: 'aegis-maintenance-unreadable' },
+    });
+    const aegisText = await viewOn('gm-aegis-maintenance-held', HELD_AEGIS, async (page) =>
+      (await page.locator(HELD_AEGIS).count()) > 0);
+    check('aegisHeldSaysWhy', aegisText.toLowerCase().includes('range held // long range') &&
+      aegisText.includes('The AEGIS maintenance record cannot be read, or is dated after the current cycle, so the ' +
+        'server cannot tell which AEGIS weapons are charged and the attack stays here.') &&
+      aegisText.includes('No facilitator control in the app corrects this record.'), aegisText);
+
+    // ---- 6. Two players hold the Capybara Recycler role (B4); two real table members stand in. ----
+    const sharedA = f.byRole('dione-engineer');
+    const sharedB = f.byRole('icebreaker-engineer');
+    await driver.stateRef.update({
+      currentStep: 'short-range',
+      decisionSummary: { ...summary, battleSheetOperator: 'executive-officer',
+        range: { range: 'short-range', status: 'pending', actors: [{ uid: eo.localId, connected: true }], actionCount: 0,
+          reason: 'automatic-progress-pending' } },
+      decisionSummaryRangeReason: { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'capybara-recycler',
+        holders: [{ uid: sharedA.localId, connected: true }, { uid: sharedB.localId, connected: false }] },
+    });
+    const sharedText = await viewOn('gm-shared-role-held', HELD_SHARED, async (page) =>
+      (await page.locator(HELD_SHARED).count()) > 0);
+    // Round 3 (risk review R2-B1): one holder is offline, so the section shows each holder's presence, tells the
+    // facilitator to try Facilitator replacement roles on the offline holder first and to wait only if refused, and
+    // not to re-role the connected holder; it gives no promise that the range then reads one holder.
+    const nameA = (await nameOf(sharedA.localId)).trim();
+    const nameB = (await nameOf(sharedB.localId)).trim();
+    check('sharedHeldNamesHolders', sharedText.includes(`${nameA} and ${nameB} each hold the Capybara Recycler role`) &&
+      sharedText.includes(`${nameA} // Connected at last server update`) &&
+      sharedText.includes(`${nameB} // Reconnect pending`) &&
+      sharedText.includes('Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
+        'unless it refuses them because their station record is out of date. Try them first') &&
+      sharedText.includes('If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin') &&
+      sharedText.includes('Do not give the connected holder a replacement role first') &&
+      !sharedText.includes('The range then reads one holder.'), sharedText);
+
+    // ---- 7. A Maliades state that does not read holds Short Range (B4). ----
+    await driver.stateRef.update({
+      decisionSummaryRangeReason: { range: 'short-range', reason: 'support-state-unreadable', sourceId: 'maliades' },
+    });
+    const stateText = await viewOn('gm-support-state-held', HELD_STATE, async (page) =>
+      (await page.locator(HELD_STATE).count()) > 0);
+    check('stateHeldSaysWhy', stateText.includes('The Maliades state for this attack cannot be read, so the server ' +
+      'cannot resolve the range and the attack stays here.'), stateText);
+    const rowState = await gms.chromium.page.locator(SUMMARY_ROW).innerText().catch(() => '');
+    check('rowSaysStateHeld', rowState.includes('A support state for this attack cannot be read // the range is held'), rowState);
 
     check('noSplitWords', evidence.views.every((view) => view.splitWords.length === 0),
       evidence.views.filter((view) => view.splitWords.length).map(({ view, engine, viewport, text, splitWords }) =>

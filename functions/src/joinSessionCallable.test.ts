@@ -1480,3 +1480,30 @@ it.each([
   const both = [{ code: 'O', title: 'Deep Nebula' }, { code: 'P', title: 'Ancient Space Station' }];
   expect({ u1: reveals('u1'), u2: reveals('u2'), u3: reveals('u3') }).toEqual({ u1: both, u2: both, u3: both });
 });
+
+// #596 (0.6.2): a player who used Leave and joins their table again by its code is back, so the join clears
+// the server's Leave marker on their record.
+it('#596 clears the Leave marker when a player who left joins their table again', async () => {
+  mock.get.mockImplementation(({ path }: { path: string }) => {
+    if (path === 'sessions/s1/fleetGroups/fleet-1') return snapshot({}, false);
+    if (path === 'joinAttemptLimits/u1') return snapshot({}, false);
+    if (path === 'joinCodes/482109') return snapshot({ sessionId: 's1' });
+    if (path === 'sessions/s1') return snapshot({ name: 'Table one', phase: 'lobby', ownerUid: 'owner' });
+    if (path === 'sessions/s1/players/u1') return snapshot({
+      connectionGeneration: 3, leftSessionGeneration: 3, connected: false,
+      displayName: 'Returning player', role: 'player', seatId: null, activeConsoleRoleId: null,
+    });
+    if (path === 'sessions/s1/players') return snapshot({}, true);
+    if (path === 'activeMemberships/u1') return snapshot({}, false);
+    if (path.startsWith('sessions/s1/seats/')) return snapshot({}, false);
+    if (path === 'sessions/s1/wolfAttackState/current') return snapshot({}, false);
+    if (path === 'sessions/s1/serverState/navigation') return snapshot({}, false);
+    if (path === 'sessions/s1/serverState/voyage33Movement') return snapshot({}, false);
+    throw new Error('Unexpected read: ' + path);
+  });
+
+  await expect(joinSession.run(request('482109'))).resolves.toMatchObject({ session: { id: 's1' } });
+
+  expect(mock.committedWrites.get('sessions/s1/players/u1')?.fields)
+    .toMatchObject({ connected: true, leftSessionGeneration: 'delete-field' });
+});
