@@ -102,6 +102,8 @@ export default function FleetGroupWorkspace() {
   const shown = ready || held;
   const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
+  // A committed note's draft belongs to its audience, whether or not the panel is shown when the reply lands (#666 R2-2).
+  const activeAudienceKey = useRef(audienceKey); activeAudienceKey.current = audienceKey;
   // A command's reply can land while the panel is held (#666 review S1). Its closure predates the hold,
   // so it reads the current held state here.
   const heldNow = useRef(held); heldNow.current = held;
@@ -195,7 +197,17 @@ export default function FleetGroupWorkspace() {
     if (held) return;
     setBusy(true); setNotice('');
     try {
-      if (kind === 'send') { await actions.send(draft); if (activeKey.current !== key) return; setDraft(''); setNotice('Note sent.'); }
+      if (kind === 'send') {
+        const sent = draft;
+        await actions.send(sent);
+        // The server stored the note. While the audience is unchanged its draft is cleared, even if the panel hid
+        // while the reply was in flight, so a later press cannot post it again (#666 R2-2). A draft edited since
+        // the send is the member's new text, and stays.
+        if (activeAudienceKey.current !== audienceKey) return;
+        setDraft(current => current === sent ? '' : current);
+        if (activeKey.current !== key) return;
+        setNotice('Note sent.');
+      }
       if (kind === 'partition') {
         const reply = await actions.confirmPartition(); if (activeKey.current !== key) return;
         setNotice(['Current ship positions confirmed. Colocated groups merge automatically and keep the highest prior pursuit score.',
