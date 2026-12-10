@@ -685,6 +685,8 @@ it('keeps the old seat when the returning player still holds it', async () => {
       connectionGeneration: 1,
       fleetGroupId: 'fleet-1',
       lastSeenAt: 'server-time',
+      // #596 (596-A11): resume clears the explicit Leave marker; this fake's FieldValue.delete() sentinel.
+      leftSessionGeneration: 'delete-field',
     },
   );
 });
