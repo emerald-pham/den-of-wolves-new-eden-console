@@ -37,7 +37,8 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
-import { awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, singleOpenCommitProblem } from './native-runner-checks.mjs';
+import { awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, singleOpenCommitProblem, singleWriteProblem }
+  from './native-runner-checks.mjs';
 
 const script = 'node scripts/test-pc10-3-all-player-disconnect.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
@@ -388,18 +389,25 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
       // request since the handoff has its reply, the event and the turn phase are still the first ones.
       const { requests: openRequests } = await awaitRequestsAnswered([explorer, miner],
         { name: 'beginOpenAirspacePhase', since: handoffStart, timeoutMs: 60_000 });
-      const laterOpenEvent = await openEvent();
+      const laterOpenSnapshot = await f.db.doc(`sessions/${f.sessionId}/events/airspace-opened-${lifted.turn}`).get();
+      const laterOpenEvent = laterOpenSnapshot.data();
       const laterPhase = (await sessionData()).turnPhase;
       const rewritten = singleOpenCommitProblem({ firstEvent: firstOpenEvent, laterEvent: laterOpenEvent,
         liftedPhase: lifted, laterPhase });
       assert.equal(rewritten, null, rewritten ?? undefined);
+      // #530 (review N-1): a second commit before the first read above still leaves the event's update
+      // time after its create time. Both are compared exactly, as seconds.nanoseconds.
+      const exact = time => time ? `${time.seconds}.${String(time.nanoseconds).padStart(9, '0')}` : undefined;
+      const openEventWrites = { createTime: exact(laterOpenSnapshot.createTime), updateTime: exact(laterOpenSnapshot.updateTime) };
+      const overwritten = singleWriteProblem(openEventWrites);
+      assert.equal(overwritten, null, overwritten ?? undefined);
       assert.equal((await events('airspace-opened')).length, 1, 'Coordination opened once.');
       // #530 (review N4): when the lift was seen and how long the first success took after it; a long lag
       // is a warning in the evidence, not a failure.
       const lag = liftReplyLag({ handoffStart, liftObservedAt, replies });
       if (lag.warning) console.warn(`PC10.3 warning: ${lag.warning}`);
       evidence.coordination = { openedBy: opened, replies, openAirspaceEndsAt: lifted.openAirspaceEndsAt,
-        ...lag, openRequests, openEventServerTime: firstOpenEvent?.serverTime ?? null };
+        ...lag, openRequests, openEventServerTime: firstOpenEvent?.serverTime ?? null, openEventWrites };
 
       // An ordinary role action by a returning member commits: the Explorer loads the Hummingbird.
       const page = explorer.page;

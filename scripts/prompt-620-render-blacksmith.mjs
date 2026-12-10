@@ -101,7 +101,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`panel spans ${Math.round(box.left)}-${Math.round(box.right)}`);
     const contrastSamples = [];
     let minFontPx = Infinity;
-    for (const element of panel.querySelectorAll('h2, h3, p, li, span, strong, label, legend, button, dt, dd')) {
+    for (const element of panel.querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
       if (rect.left < box.left - 1 || rect.right > box.right + 1 || element.scrollWidth > element.clientWidth + 1) {
@@ -254,6 +254,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
 
   const target = (button) => Boolean(button && button.height >= 44 && button.width >= 44);
 
+  /** The browser records each reply after reading its body; wait, with a bound, until `count` are in. */
+  const repliesIn = async (replies, count, what) => {
+    const deadline = Date.now() + 15_000;
+    while (replies.length < count) {
+      assert.ok(Date.now() < deadline, `The browser recorded ${replies.length} of ${count} repair replies (${what}).`);
+      await delay(100);
+    }
+  };
+
   /** 2. A real stale repair, the waiting notice, the retry in the actions row, and its commit. */
   const recoveryLeg = async ({ f, member, holder }, engine) => {
     const { page } = member;
@@ -275,12 +284,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       assert.equal(second.status, 'committed', 'The second request commits its repair.');
       await page.locator(PANEL).getByRole('button', { name: REPAIR, exact: true }).click();
       await page.locator(PANEL).getByText(WAITING, { exact: true }).waitFor({ timeout: 15_000 });
+      await repliesIn(replies, 1, 'the stale reply');
       assert.equal(replies[0]?.status, 'stale', 'The browser repair was answered as stale by the server.');
       await measureRecovery(page, engine, 'waiting', (result, where) => {
         if (!result.notice.includes(WAITING)) problem(where, 'the waiting notice is not shown');
         if (result.retry) problem(where, 'the retry button is offered before the live projection caught up');
         if (!target(result.repair)) problem(where, `the repair button is under 44 px: ${JSON.stringify(result.repair)}`);
       });
+      // The page's listener was held by the proxy, not merely slow (review N-3).
+      const held = proxy.heldBytes();
+      evidence[`heldBytes-${engine}`] = held;
+      assert.ok(held > 0, 'The proxy held the Firestore listener\'s bytes while the waiting state was measured.');
     } finally {
       proxy.resume();
     }
@@ -299,10 +313,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     await retry.click();
     // The console's status line sits outside the repair panel.
     await page.getByText(/^Repaired 1 console \/\/ \d+ materials remain\.$/).waitFor({ timeout: 30_000 });
+    await repliesIn(replies, 2, 'the retry reply');
     const after = (await f.session.get()).data();
     const repaired = (after.blacksmithRepairs?.hosts ?? []).find((host) => host.shipId === 'icebreaker')?.systemIds ?? [];
     assert.deepEqual([...repaired].sort(), ['jump-drive', 'reactor'], 'Both repairs are on the server ledger.');
-    assert.equal(replies.at(-1)?.status, 'committed', 'The retry committed.');
+    assert.equal(replies.length, 2, 'The browser sent the stale repair and one retry.');
+    assert.equal(replies[1]?.status, 'committed', 'The retry committed.');
+    // The holder is still the live, server-fresh Blacksmith holder after the commit (review N-3).
+    await liveHolder(member, f, holder);
     await page.locator(PANEL).screenshot({ path: join(directory, `recovery-committed-${engine}.png`) });
     evidence[`committed-${engine}`] = { replies, repaired, materials: after.shipResources.icebreaker.materials };
   };
