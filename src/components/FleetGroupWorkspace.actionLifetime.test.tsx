@@ -14,8 +14,8 @@ const memo = vi.hoisted(() => ({ evictions: 0 }));
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   // Every memoised value is computed again on the first render after an eviction, and kept otherwise.
-  const evictable = <T,>(factory: () => T, deps: readonly unknown[] | undefined): T =>
-    actual.useMemo(factory, deps === undefined ? undefined : [...deps, memo.evictions]);
+  const evictable = <T,>(factory: () => T, deps?: import('react').DependencyList): T =>
+    actual.useMemo(factory, [...(deps ?? []), memo.evictions]);
   return { ...actual, default: { ...actual, useMemo: evictable }, useMemo: evictable };
 });
 vi.mock('@/lib/firestore', () => ({ subscribeConnectedPlayers: () => vi.fn(), subscribeSessionPlayers: () => vi.fn() }));
@@ -57,7 +57,7 @@ it('replays an uncertain note\'s request id on resend even when React discards i
     useSessionStore.getState().setConnection('connecting', { resumingLiveView: true });
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
   });
-  await act(async () => { replies[0].reject(Object.assign(new Error('network'), { code: 'functions/unavailable' })); });
+  await act(async () => { replies[0]!.reject(Object.assign(new Error('network'), { code: 'functions/unavailable' })); });
   expect(screen.getByText(/^Note may not have been sent:/)).toBeVisible();
   // React discards its memoised values once, as it may; the next render computes them again.
   memo.evictions += 1;
@@ -68,9 +68,10 @@ it('replays an uncertain note\'s request id on resend even when React discards i
 
   fireEvent.click(await screen.findByRole('button', { name: 'Send note' }));
   await waitFor(() => expect(replies).toHaveLength(2));
-  await act(async () => { replies[1].resolve({ status: 'committed', groupId: 'fleet-2', messageId: replies[1].requestId }); });
+  const [first, second] = replies as [typeof replies[number], typeof replies[number]];
+  await act(async () => { second.resolve({ status: 'committed', groupId: 'fleet-2', messageId: second.requestId }); });
 
-  expect(replies[1].requestId).toBe(replies[0].requestId);
+  expect(second.requestId).toBe(first.requestId);
   expect(stored).toHaveLength(1);
   expect(await screen.findByText('Note sent.')).toBeVisible();
 });

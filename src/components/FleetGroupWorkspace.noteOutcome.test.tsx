@@ -70,11 +70,12 @@ function offline() { act(() => { useSessionStore.getState().setConnection('offli
 const sendIds = () => transport.calls.filter((call) => call.callable === 'sendFleetGroupMessage')
   .map((call) => call.payload.requestId);
 async function lose(index: number) {
-  await act(async () => { pending[index].reject(Object.assign(new Error('network'), { code: 'functions/unavailable' })); });
+  await act(async () => { pending[index]!.reject(Object.assign(new Error('network'), { code: 'functions/unavailable' })); });
 }
 async function commit(index: number) {
   await act(async () => {
-    pending[index].resolve({ status: 'committed', groupId: pending[index].groupId, messageId: pending[index].requestId });
+    const reply = pending[index]!;
+    reply.resolve({ status: 'committed', groupId: reply.groupId, messageId: reply.requestId });
   });
 }
 async function pressSend(expectedSends: number) {
@@ -111,4 +112,38 @@ it('clears the draft after a move to another part of the fleet, and sends a new 
   expect(await screen.findByText('Note sent.')).toBeVisible();
   expect(sendIds()[1]).not.toBe(sendIds()[0]);
   expect(stored.filter((note) => note.groupId === 'fleet-3').map((note) => note.text)).toEqual(['New part, new note.']);
+});
+
+// Review R2-2 and N2 (probe F), red first: the fleet link drops (no tab return, so the panel hides rather than holds)
+// and the note's committed reply lands while the panel is hidden. The note was sent, so its draft is cleared; on return
+// the note is listed once and there is nothing left to post a second time.
+it('clears the draft of a note whose committed reply lands while the panel is hidden, so it is stored once', async () => {
+  await typeAndSend();
+  offline();
+  expect(screen.queryByLabelText('Note to the whole fleet')).toBeNull();
+  await commit(0);
+  live();
+
+  expect((await field()).value).toBe('');
+  expect(screen.getByRole('button', { name: 'Send note' })).toBeDisabled();
+  expect(await screen.findAllByText('Stay together.')).toHaveLength(1);
+  expect(stored).toHaveLength(1);
+});
+
+// Review R2-2 (probe G), red first: the notice's own path. The member presses Send note again as the notice says,
+// and that replay's committed reply lands while the link is down again. The draft is cleared, so the promise that the
+// note will not post twice holds: one request id, one stored note.
+it('keeps the notice\'s promise when the resend\'s committed reply lands while the panel is hidden', async () => {
+  await uncertainDuringHold();
+  live();
+  await pressSend(2);
+  offline();
+  await commit(1);
+  live();
+
+  expect((await field()).value).toBe('');
+  expect(screen.getByRole('button', { name: 'Send note' })).toBeDisabled();
+  expect(sendIds()[1]).toBe(sendIds()[0]);
+  expect(await screen.findAllByText('Stay together.')).toHaveLength(1);
+  expect(stored).toHaveLength(1);
 });
