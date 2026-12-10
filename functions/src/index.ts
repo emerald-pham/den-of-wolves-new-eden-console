@@ -29787,8 +29787,8 @@ function wolfRangeSupportShuttleHost(
     throw commandError('failed-precondition', `The ${shuttleId} custody authority is malformed.`, 'conflict');
   }
   if (shuttleId === 'highwall') {
-    const fuelled = session.get('shuttleFuelled');
-    if (!isRecord(fuelled) || (fuelled.highwall !== undefined && typeof fuelled.highwall !== 'boolean')) {
+    const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+    if (!fuelled) {
       throw commandError('failed-precondition', 'The Highwall fuel authority is malformed.', 'conflict');
     }
     return { hostShipId: dockings[0].shipId, controlRevision: control.revision,
