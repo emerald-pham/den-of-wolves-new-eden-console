@@ -282,3 +282,20 @@ it('keeps the page-long hold for a relay whose connection dropped (the SDK\'s in
 
   expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
 });
+
+// Pin (mutant R2D-NO-FORGET): once the kept Press relay is relayed, its Press choice is forgotten with it, so leaving
+// the console and coming back shows the Press tick off, its default.
+it('forgets a kept relay\'s Press choice once it is relayed, so a later remount shows the Press tick off', async () => {
+  const user = userEvent.setup();
+  const view = render(panel());
+  await user.type(box(), 'Outer marker clear.');
+  await user.click(screen.getByRole('checkbox', { name: 'Also hand to the Press' }));
+  await pressRelay(1);
+  await lose(0);
+  await pressRelay(2);
+  await reply(1);
+  view.unmount();
+  render(panel());
+
+  expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
+});
