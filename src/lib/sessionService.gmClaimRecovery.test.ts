@@ -345,4 +345,3 @@ describe('GM claim recovery after a reload', () => {
       .toEqual(['other', 'logoutGmAccess']);
   });
 });
-
