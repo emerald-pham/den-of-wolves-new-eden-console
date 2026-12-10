@@ -8367,3 +8367,41 @@ for (const engineName of ['chromium', 'webkit']) {
       });
   }
 }
+
+// #617 (0.6.0 typography review S3): with a destination locked, the AEGIS Jump Drive header sets the
+// DESTINATION LOCKED badge beside its title. On a 320 px phone at default text the drive is wider than
+// the 9.5rem wrap query, so the header stayed on one row and squeezed the title column to about 60 px:
+// Chromium split "contr / ol", WebKit "Driv / e", "cont / rol", "navigatio / n" and "coordinat / e".
+// On 320 and 390 px phones at default text, and on a 320 px phone with 200% text, every word in the
+// header stays whole, in Chromium and in WebKit.
+async function openLockedDestination(page) {
+  const now = Date.now();
+  await applyLiveState(page, {session: {...AEGIS_JUMP_RETRY.state.session, turnPhase: {turn: 3,
+    teamPhaseEndsAt: new Date(now - 1_800_000).toISOString(), openAirspaceEndsAt: new Date(now + 3_600_000).toISOString(),
+    airspace: {state: 'lifted', tickerActive: true, pressAccess: false}}}});
+  const region = page.getByRole('region', {name: 'AEGIS Jump Drive control', exact: true});
+  await region.getByRole('button', {name: 'Increase coordinate digit 1'}).click();
+  await region.getByRole('button', {name: /lock destination coordinates/i}).click();
+  await region.getByText('DESTINATION LOCKED', {exact: true}).waitFor({state: 'visible', timeout: 15_000});
+  return region;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, the AEGIS Jump Drive header keeps every word whole beside DESTINATION LOCKED (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '16px'], [PHONE, '16px'], [NARROW_PHONE, '32px']]) {
+        const size = `${viewport.width}px at ${rootFontSize === '16px' ? 'default' : '200%'} text`;
+        await withConsolePage(AEGIS_JUMP_RETRY, viewport, async (page) => {
+          await openLockedDestination(page);
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const header = page.locator('.jump-drive__header').first();
+          await header.scrollIntoViewIfNeeded();
+          await header.screenshot({path: `${EVIDENCE}/jump-drive-header-locked-${engineName}-${viewport.width}-root${parseInt(rootFontSize, 10)}.png`});
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.jump-drive__header'))
+            .map((split) => `${size}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}

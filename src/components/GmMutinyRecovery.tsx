@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { resolveShipMutiny } from '@/lib/sessionService';
 import { normalizeCommandError } from '@/lib/commandErrors';
+import { inlineRoleTitle } from '@/lib/personName';
 import type { GameSession } from '@/types/game';
 
 export interface MutinyCaptainCandidate {
@@ -64,7 +65,7 @@ export default function GmMutinyRecovery({
   return <section className="gm-mutiny-recovery cic-frame" aria-label={`${shipName} mutiny recovery`}>
     <h4>{shipName} mutiny // new captain required</h4>
     {mode === 'replacement-transfer' && currentCaptain && (
-      <p>Current captain // {currentCaptain.displayName} // {currentCaptain.roleId}</p>
+      <p>Current captain // {currentCaptain.displayName} // {inlineRoleTitle(currentCaptain.roleId) ?? 'no current role'}</p>
     )}
     <p>{crewAttestation
       ? 'Confirm that the crew has installed a new in-world captain, then choose the printed 1–3 unrest reduction. This attestation does not create a player identity or grant a player role.'
@@ -78,7 +79,7 @@ export default function GmMutinyRecovery({
             onChange={event => setNewCaptainUid(event.target.value)}>
             <option value="">Choose an officer</option>
             {candidates.map(candidate => <option key={candidate.uid} value={candidate.uid}>
-              {candidate.displayName} // {candidate.roleId}
+              {candidate.displayName} // {inlineRoleTitle(candidate.roleId) ?? 'no current role'}
             </option>)}
           </select>
         </label>}

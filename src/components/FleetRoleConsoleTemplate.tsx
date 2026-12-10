@@ -50,7 +50,8 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
     ? { pages, activePage, onPageChange }
     : {};
   // #645: a taxi passenger stands aboard a ship of another part. Their part does not hold this console's
-  // ship, so where they are is that ship, and this ship's fuel and damage are not theirs to read.
+  // ship, so where they are is that ship, and this ship's fuel and damage are not theirs to read. A reader
+  // aboard no ship (0.6.1) reads no position at all.
   const visited = useVisitedShipAboard(shipId);
   return (
     <RoleConsoleTemplate
@@ -58,7 +59,7 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
       eyebrow={`${shipName} command console // ${roleName}`}
       title={title}
       telemetry={<>
-        {visited && <div><dt>Aboard</dt><dd>{visited.ship.name}</dd></div>}
+        {visited?.ship && <div><dt>Aboard</dt><dd>{visited.ship.name}</dd></div>}
         <div><dt>Galactic coordinates</dt><dd>{visited ? visited.coordinate ?? 'Unavailable' : galacticCoordinate}</dd></div>
         <div><dt>Fuel in stores</dt><dd>{visited ? 'Unavailable' : fuel}</dd></div>
         <div><dt>Reactor capacity</dt><dd>{reactorCapacity} consoles</dd></div>
@@ -74,8 +75,10 @@ export default function FleetRoleConsoleTemplate<Page extends string>({
     >
       <div className="console-workspace__status">
         {visited && <p className="console-workspace__aboard" role="status">
-          You are aboard the {visited.ship.name}. The {shipName} is in another part of the fleet, so its fuel and
-          {' '}damage are unavailable here.
+          {visited.ship
+            ? `You are aboard the ${visited.ship.name}. The ${shipName} is in another part of the fleet, so its fuel and damage are unavailable here.`
+            // #645 (0.6.1): a reader aboard no ship of their own knows no position to show in its place.
+            : `The ${shipName} is in another part of the fleet, so its position, fuel and damage are unavailable here.`}
         </p>}
         <p>Jump requirement // Short {short} // Medium {medium} // Long {long}</p>
         <p>{jumpDriveUpgraded
