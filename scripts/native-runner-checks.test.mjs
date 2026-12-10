@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, startPausableProxy } from './native-runner-checks.mjs';
+  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
 // Executive Officer's member read had no `maliadesState`. Absent, or carrying dice, is a failed claim.
@@ -245,4 +246,24 @@ test('a paused proxy holds the server\'s bytes without closing the connection, t
     await proxy.close();
     await new Promise(resolve => upstream.close(resolve));
   }
+});
+
+// #530 review N-1: a missing serverTime on both reads is not "unchanged", and a second commit that
+// landed before the runner's first read still shows: Firestore keeps a document's createTime when a
+// later `set` overwrites it, so an event written once has createTime equal to updateTime.
+test('an open event without a serverTime string is a named failure, even when both reads agree', () => {
+  const phase = { turn: 2, airspace: { state: 'lifted' } };
+  const event = { type: 'airspace-opened', transition: 'restricted-to-lifted' };
+  assert.match(singleOpenCommitProblem({ firstEvent: event, laterEvent: { ...event }, liftedPhase: phase, laterPhase: phase }),
+    /serverTime/);
+  assert.match(singleOpenCommitProblem({ firstEvent: { ...event, serverTime: 5 }, laterEvent: { ...event, serverTime: 5 },
+    liftedPhase: phase, laterPhase: phase }), /serverTime/);
+});
+
+test('an open event overwritten at any time after it was created is a named failure', () => {
+  assert.equal(singleWriteProblem({ createTime: '2026-12-10T00:00:00.123456Z', updateTime: '2026-12-10T00:00:00.123456Z' }), null);
+  assert.match(singleWriteProblem({ createTime: '2026-12-10T00:00:00.123456Z', updateTime: '2026-12-10T00:00:00.170000Z' }),
+    /overwritten.*00:00:00.123456Z.*00:00:00.170000Z/);
+  assert.match(singleWriteProblem({ createTime: undefined, updateTime: undefined }), /write times/);
+  assert.match(singleWriteProblem(undefined), /write times/);
 });
