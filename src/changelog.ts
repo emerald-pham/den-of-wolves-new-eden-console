@@ -27,6 +27,21 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
     },
     changes: [
+      'Large text: on a phone, the Jump Drive\'s DESTINATION LOCKED badge moves below its title instead of splitting the title\'s words.',
+      'Crew whose role has no ship of their own now see that a ship in another part of the fleet has its position, fuel and damage unavailable, instead of 0000; a few more screens name consoles, ships, roles and Wolf contacts by their printed names and no longer say \'fleet group\'.',
+      'Refusals for the Deep Nebula jump and the Station Reactor now say first when you are outside that ship\'s crew or part of the fleet, and a repeated escort choice or scout taxi message returns its first result.',
+      'Facilitators: a Wolf attack range that is waiting now names the support holders it waits for and whether each is connected, says what the server does when an offline operator\'s seat is released, and shows when a range is held because a support choice recorded for it cannot be read. An attack no longer stops when AEGIS ran no maintenance that cycle; its weapons count as uncharged.',
+      'Fleet notes: if the reply to a note was lost while the console was waiting to resume after you returned to it, the console now says the note may not have been sent, and sending it again repeats the same request. The Wolf Commander\'s and captains\' amnesty panels no longer flash an error when the session changes mid-load, and a facilitator who reloads right after joining is still linked as the facilitator.',
+      '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
+    ],
+  },
+  {
+    version: '0.6.0',
+    implementationProgress: {
+      completed: 738, total: 751, percentage: '98.27%',
+      done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
+    },
+    changes: [
       'A refused scouting request now says why: the system is out of the scout\'s range or its request for this cycle is already used, the fleet is paused, or the shuttle is docked with another part of the fleet. A mutinous ship\'s refused actions now say the ship is in mutiny instead of a generic retry message.',
       'The scouting console now says when a fleet pause, or a shuttle away with another part of the fleet, closes a new request. A request whose outcome was unknown can still be retried during a pause, and an exact retry of a request recorded before its window closed returns the recorded result instead of a refusal.',
       'More player messages now say "facilitator" rather than "GM": the candidate request recovery notes, and a Commissar purge held by an undismissed alert.',
