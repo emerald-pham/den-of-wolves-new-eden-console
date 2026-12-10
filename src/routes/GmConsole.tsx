@@ -3911,7 +3911,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 {gmCivilUnrestResolution && (
                   <p className="gm-console__hint" aria-label="Current Civil Unrest grievance links">
                     Current grievance links // {gmCivilUnrestResolution.grievanceRevisions.map((entry) =>
-                      `${entry.shipId}: ${entry.revision === null ? 'absent' : `revision ${entry.revision}`}`,
+                      `${vesselName(entry.shipId)}: ${entry.revision === null ? 'absent' : `revision ${entry.revision}`}`,
                     ).join(' // ')}
                   </p>
                 )}
@@ -5548,7 +5548,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   </button>
                   <p className="gm-player-roster__note" role="status" aria-live="polite">
                     {arbourVisionMessage ?? (gmArbourVision
-                      ? `Current call // revision ${gmArbourVision.revision} // ${gmArbourVision.recipientUid}`
+                      ? `Current call // revision ${gmArbourVision.revision} // ${playerName(gmArbourVision.recipientUid)}`
                       : 'No facilitator call published yet.')}
                   </p>
                 </div>

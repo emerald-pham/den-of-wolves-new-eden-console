@@ -23,6 +23,19 @@ async function freeLoopbackPort() {
 }
 
 /**
+ * Wait until the dev server's first dependency scan and bundle have finished (#617).
+ * Vite starts them on listen. A close() during the scan cancels the scan but not the
+ * bundle that follows it, so the bundle used to write `deps_temp_*` into the cache
+ * folder after the caller had removed it.
+ */
+async function settleDependencyOptimizer(server) {
+  const optimizer = server.environments?.client?.depsOptimizer;
+  if (!optimizer) return;
+  await optimizer.scanProcessing;
+  await Promise.all(Object.values(optimizer.metadata?.discovered ?? {}).map((dep) => dep.processing));
+}
+
+/**
  * Start a Vite dev server for one typography reference root, loading Vite
  * from `repositoryRoot` and the root's own vite.config.ts. Returns the
  * server, its URL, its private cache directory and the resolved config paths.
@@ -58,6 +71,7 @@ export async function startTypographyViteServer({ root, repositoryRoot = root, p
       `Vite resolved ${server.config.configFile} instead of the root-owned config ${expectedConfigFile}`,
     );
     await server.listen();
+    await settleDependencyOptimizer(server);
     const address = server.httpServer?.address();
     assert.ok(address && typeof address !== 'string', `Vite did not open for ${root}`);
     return {

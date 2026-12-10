@@ -7305,6 +7305,11 @@ body {
    the rail, status readouts take one column and the title takes its own line.
    The four 44px digit steppers wrap two by two when a narrow phone has no room. */
 .jump-drive { container: jump-drive / inline-size; }
+/* Ticket 617 (0.6.0 typography review S3): the mode badge takes its own row whenever it would squeeze
+   the title column below its longest word, at any text size. The title column grows into the row as
+   before; its min-content counts whole words, even under the phone's anywhere-wrapping workspace. */
+.jump-drive__header { flex-wrap: wrap; }
+.jump-drive__header > div { flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; }
 @container jump-drive (width < 9.5rem) {
   .jump-drive__header { flex-wrap: wrap; }
   /* Ticket 617: the power reading takes its own line when the label and 100% no longer fit side by

@@ -29,6 +29,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { GameSession, Player, ShuttleControlEntry, ShuttleMovementState } from '@/types/game';
 import { findShip } from '@/data/ships';
+import { shipSystemName, vesselName } from '@/lib/personName';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
@@ -1303,7 +1304,7 @@ export default function ShuttleControl({ control }: Props) {
       {rechargedThisCycle && rechargeEntry && <p>
         {rechargeEntry.redacted === true || !('hostShipId' in rechargeEntry)
           ? 'Recharge already used this cycle.'
-          : <>Recharged {rechargeEntry.consoleId} on {findShip(rechargeEntry.hostShipId)?.name ?? rechargeEntry.hostShipId} this cycle.</>}
+          : <>Recharged {shipSystemName(rechargeEntry.hostShipId, rechargeEntry.consoleId)} on {vesselName(rechargeEntry.hostShipId)} this cycle.</>}
       </p>}
       <label htmlFor={`service-recharge-console-${control.shuttleId}`}>Host console</label>
       <select className="shuttle-control__touch-target" id={`service-recharge-console-${control.shuttleId}`} value={rechargeConsoleId}

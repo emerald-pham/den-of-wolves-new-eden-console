@@ -461,3 +461,15 @@ describe('PDF Escort Wing reference', () => {
     expect(mocks.launch).not.toHaveBeenCalled();
   });
 });
+
+// #645 (0.6.1): the escort wing's owner reads as the printed role, never its role id.
+it('names the escort wing owner by ship and printed role', () => {
+  useSessionStore.getState().setIdentity({
+    id: 's1', name: 'Table one', joinCode: '4821', phase: 'lobby', currentTurn: 0,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }, { uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player', seatId: null,
+    joinedAt: '2026-01-01T00:00:00.000Z' });
+  render(<PdfEscortWingReference />);
+
+  expect(screen.getByText('Owner', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^Refinery 124 P\.D\.F\. Colonel$/);
+});

@@ -1292,7 +1292,10 @@ enlarged text, or after a rotation or resize; titles that already fit keep
 their size. The jump drive is
 a `jump-drive` inline-size container measured in rem: when enlarged text no
 longer fits, its stage labels stack in place along the rail, its status readouts
-take one column and its title takes its own line. When a narrow phone cannot
+take one column and its title takes its own line. At any text size its mode
+badge (DESTINATION LOCKED) moves to its own row wherever it would squeeze the
+title column below its longest word, so CONTROL and NAVIGATION stay whole on a
+320px phone at default text. When a narrow phone cannot
 hold four 44px digit steppers in a row, they wrap two by two. The ration table
 keeps whole header words and scrolls inside its own frame; where it scrolls, the
 frame is a named region with a Tab stop, so the keyboard reaches and scrolls it in

@@ -144,7 +144,7 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
       } else if (choice.action === 'warrior-salvage') {
         setMessage(`Salvage Drones committed // ${result.materialsGained ?? 0} materials recovered.`);
       } else {
-        setMessage(`${choice.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} collected 1 Scrap from ${choice.targetShipId.toUpperCase()}.`);
+        setMessage(`${choice.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} collected 1 Scrap from ${vesselName(choice.targetShipId).toUpperCase()}.`);
       }
     } finally {
       setBusy(false);
