@@ -5037,3 +5037,176 @@ it.each<[string, () => void]>([
   expect(entropy.randomInt).not.toHaveBeenCalled();
   expect(testState.update).not.toHaveBeenCalled();
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// #596 (0.6.1 risk review B3): regression pins adopted from the review's probe rows. They pass on the round-1
+// fix and kill the charge and note mutants its own rows missed (MA2, MA3, MA5, MA6, MA8, MA9, MN5, MN8, MN10).
+// ---------------------------------------------------------------------------------------------------------
+const r2AegisCycle = { turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' },
+  charges: ['missile-launchers', 'point-defence-lasers'], refuelled: [] };
+const r2UndatedCycle = Object.fromEntries(Object.entries(r2AegisCycle).filter(([key]) => key !== 'turn'));
+const r2RefusedRecords = [
+  ['an undated AEGIS record', { aegis: r2UndatedCycle }],
+  ['a maintenance root that is not a record', 'corrupt'],
+  ['an AEGIS record that does not read', { aegis: { ...r2AegisCycle, charges: 'missile-launchers' } }],
+  ['an AEGIS record from a later cycle', { aegis: { ...r2AegisCycle, turn: 2 } }],
+] as const;
+
+/** The targeting fixture of "#596 goes on from targeting…", with a chosen maintenance root. */
+function r2TargetingWith(maintenanceCycles: unknown): void {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
+    maintenanceCycles, fighterWingCounts: initialFighterWingCounts() });
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting' });
+  put('sessions/s1/players/wc-1', { uid: 'wc-1', role: 'player', connected: true,
+    assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+    vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
+    memberUids: ['xo-1', 'wc-1'], memberShipIds: { 'xo-1': 'aegis', 'wc-1': 'aegis' } });
+}
+
+it.each(r2RefusedRecords)('#596 still refuses the range read with %s', async (_name, maintenanceCycles) => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles });
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' }))).rejects.toThrow(/AEGIS maintenance authority/);
+});
+
+it.each(r2RefusedRecords)('#596 still refuses the AEGIS fighter-bay view at targeting with %s', async (_name, maintenanceCycles) => {
+  r2TargetingWith(maintenanceCycles);
+  await expect(getAegisFighterWingLaunch.run(request({ sessionId: 's1', wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toThrow(/Current AEGIS bay charge and damage authority/);
+});
+
+it('#596 charges nothing this cycle from an earlier-cycle AEGIS record that still lists charges', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, turn: 0 } } });
+  const view = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  expect(view.eligibleActions).toEqual([]);
+  expect(view.unavailableWeapons).toContainEqual({ sourceId: 'aegis-missile-launchers', reason: 'uncharged' });
+});
+
+it('#596 goes on from targeting with an earlier-cycle AEGIS record whose charges the turn end cleared', async () => {
+  r2TargetingWith({ aegis: { ...r2AegisCycle, turn: 0, charges: [] } });
+  await expect(getAegisFighterWingLaunch.run(request({ sessionId: 's1', wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .resolves.toMatchObject({ eligible: false, reason: 'uncharged' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.resolutionBlocker).toBeUndefined();
+  expect(state.currentStep).toBe('long-range');
+});
+
+it('#596 still launches a fighter bay charged this cycle', async () => {
+  r2TargetingWith({ aegis: { ...r2AegisCycle, charges: ['fighter-bay-alpha'] } });
+  await expect(getAegisFighterWingLaunch.run(request({ sessionId: 's1', wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .resolves.toMatchObject({ eligible: true });
+});
+
+it('#596 still refuses the range read for a destroyed AEGIS whose maintenance record does not read', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, shipDamage: { aegis: { damagedSystemIds: [], destroyed: true } },
+    maintenanceCycles: { aegis: { ...r2AegisCycle, charges: 'missile-launchers' } } });
+  await expect(getWolfRangeActionChoice.run(request({ sessionId: 's1' }))).rejects.toThrow(/AEGIS maintenance authority/);
+});
+
+// The stored summary keeps only what a 0.6.0 GM tab's strict parser reads, and the member view carries no note.
+const R2_OLD_RANGE_KEYS = ['range', 'status', 'actors', 'actionCount', 'selectedActionCount', 'reason'];
+const R2_OLD_RANGE_REASONS = ['automatic-progress-pending', 'no-configured-executive-officer', 'no-configured-admiral',
+  'no-current-executive-officer', 'no-current-admiral', 'malformed-current-range', 'aegis-in-other-part',
+  'lock-holder-not-operator', 'lock-holder-away', 'support-targets-pending'];
+function r2ExpectOldTabSummaryAndNoMemberNote(): void {
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const range = (state.decisionSummary as Fields).range as Fields;
+  expect(Object.keys(range).filter((key) => !R2_OLD_RANGE_KEYS.includes(key))).toEqual([]);
+  expect(range.reason === undefined || R2_OLD_RANGE_REASONS.includes(String(range.reason))).toBe(true);
+  const view = JSON.stringify(projectWolfAttackMemberView({ sessionId: 's1', state, serverTime: new Date().toISOString() }));
+  expect(view).not.toMatch(/support-choices-pending|support-record-unreadable|holders|supportNote|decisionSummaryRangeReason/);
+  const stored = testState.documents.get('sessions/s1/wolfAttackAudience/current');
+  if (stored) expect(JSON.stringify(stored)).not.toMatch(/support-choices-pending|support-record-unreadable|holders/);
+}
+
+it('#596 keeps the stored summary readable by 0.6.0 GM tabs and the note out of the member view (support choices pending)', async () => {
+  admitRangeSupportChoices();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { ...session.maintenanceCycles as Fields,
+    aegis: { turn: 1, step: 7, revision: 2, results: { '5': 'Reactor powered up.' }, charges: [], refuelled: [] } } });
+  put('sessions/s1/players/recycler-1', { ...testState.documents.get('sessions/s1/players/recycler-1')!, connected: false });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    decisionSummaryRangeReason: { reason: 'support-choices-pending' } });
+  r2ExpectOldTabSummaryAndNoMemberNote();
+});
+
+it('#596 keeps the stored summary readable by 0.6.0 GM tabs and the note out of the member view (support record unreadable)', async () => {
+  await useSupportWeaponsAtShortRange();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack,
+    rangeSupportChoices: { ...(attack.rangeSupportChoices as Fields), 'short-range': 'not a choice map' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    decisionSummaryRangeReason: { reason: 'support-record-unreadable' } });
+  r2ExpectOldTabSummaryAndNoMemberNote();
+});
+
+it('#596 names the Dione Engineer a Medium Range waits for once the P.D.F. Colonel has chosen', async () => {
+  admitEscortRange();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  const view = await getWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId: 'pdf-escort-fighter-wing',
+    range: 'medium-range' }, 'colonel-1'));
+  await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId: 'pdf-escort-fighter-wing',
+    range: 'medium-range', requestId: 'r2-n3b-pdf', expectedTurn: 1, expectedRevision: view.revision, actions: [] }, 'colonel-1'));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'engineer-1', connected: true, sourceId: 'maliades' }] } });
+});
+
+it('#596 names the Wing Commander a support-only Medium Range waits for, for a launched AEGIS wing', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  for (const [sourceId, uid] of [['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range',
+      requestId: `r2-n4-${sourceId}`, expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision,
+      actions: [] }, uid));
+  }
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'wc-1', connected: true, sourceId: 'fighter-wing-alpha' }] } });
+});
+
+it('#596 tells the facilitator a range is held on one malformed support choice', async () => {
+  await useSupportWeaponsAtShortRange();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const choices = attack.rangeSupportChoices as Fields;
+  put('sessions/s1/wolfAttackState/current', { ...attack, rangeSupportChoices: { ...choices,
+    'short-range': { ...(choices['short-range'] as Fields), highwall: 'not a choice' } } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-record-unreadable' } });
+});
+
+// #596 (0.6.1 risk review B4): only a support choice record that does not read is named so. Other support state the
+// range cannot settle (a Maliades state that does not read, two current Recyclers, which casting fixes) is no
+// support choice record, and the "no facilitator control corrects it" copy would be false for it.
+it.each([
+  ['a Maliades state that does not read', () => {
+    put('sessions/s1', { ...testState.documents.get('sessions/s1')!, maliadesState: 'corrupt' });
+  }],
+  ['two current Recyclers', () => {
+    put('sessions/s1/players/recycler-2', { ...testState.documents.get('sessions/s1/players/recycler-1')!, uid: 'recycler-2' });
+    const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+    put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [...(group.memberUids as string[]), 'recycler-2'],
+      memberShipIds: { ...(group.memberShipIds as Fields), 'recycler-2': 'capybara' } });
+  }],
+] as const)('#596 does not name %s as a support choice record that holds the range', async (_name, arrange) => {
+  await useSupportWeaponsAtShortRange();
+  arrange();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('short-range');
+  expect((state.decisionSummaryRangeReason as Fields | null | undefined)?.reason).not.toBe('support-record-unreadable');
+});
