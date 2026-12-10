@@ -29695,6 +29695,16 @@ function wolfRangeSupportChoiceMap(attack: DocumentSnapshot, range: WolfCombatRa
   return result;
 }
 
+/** #596 (0.6.1): whether the range's committed support choice records themselves do not read. */
+function wolfRangeSupportChoicesUnreadable(attack: DocumentSnapshot, range: WolfCombatRange): boolean {
+  try {
+    wolfRangeSupportChoiceMap(attack, range);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function wolfRangeSupportShuttleHost(
   session: DocumentSnapshot,
   shuttleId: 'highwall' | 'boa',
@@ -30588,7 +30598,9 @@ function wolfAttackDecisionSummary(
           fleetGroups: fleetGroupSnapshots, range: currentStep, turn: rangeInputs.turn, inputs: rangeInputs });
       } catch { bundles = undefined; }
       if (!bundles || bundles.status === 'unsupported') {
-        supportNote = { reason: 'support-record-unreadable' };
+        // Risk review B4: only a support choice record that does not read is named so. Other support state the
+        // range cannot settle (a Maliades or fighter state, an ambiguous holder, which casting may fix) is not.
+        if (wolfRangeSupportChoicesUnreadable(state, currentStep)) supportNote = { reason: 'support-record-unreadable' };
       } else if (actionCount === 0 && bundles.status === 'waiting' && bundles.waitingFor.length > 0) {
         supportNote = { reason: 'support-choices-pending', holders: bundles.waitingFor.map(({ sourceId, uid }) => {
           const holder = players.find((player) => player.id === uid);
