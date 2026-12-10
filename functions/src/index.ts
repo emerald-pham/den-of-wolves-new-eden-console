@@ -47525,9 +47525,8 @@ async function requireHighwallMiningAuthority(
       'conflict',
     );
   }
-  const fuelledState = session.get('shuttleFuelled');
-  if (!isRecord(fuelledState) ||
-      (fuelledState.highwall !== undefined && typeof fuelledState.highwall !== 'boolean')) {
+  const fuelledState = readShuttleFuelled(session.get('shuttleFuelled'));
+  if (!fuelledState) {
     throw commandError('failed-precondition', 'Highwall fuel state is unavailable.', 'conflict');
   }
   const state = parseHighwallMiningState(session.get('highwallMining'));
