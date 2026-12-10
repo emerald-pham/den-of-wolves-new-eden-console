@@ -102,11 +102,23 @@ export async function resolveLibrary({ root, library, env = process.env }) {
   return configured ? { path: resolve(configured), from: `git config ${LIBRARY_GIT_CONFIG}` } : null;
 }
 
-async function libraryFiles(directory) {
-  const entries = await readdir(directory, { withFileTypes: true });
+/** Why a library file or folder could not be read, without its path (review N4). */
+function readFailure(error) {
+  return error?.code === 'EACCES' || error?.code === 'EPERM' ? 'permission denied' : error?.code ?? 'read failed';
+}
+
+/** The Markdown and PDF files under `directory`; a folder that cannot be listed goes in `unread`. */
+async function libraryFiles(directory, unread) {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    unread.push({ kind: 'folder', reason: readFailure(error) });
+    return [];
+  }
   const nested = await Promise.all(entries.map((entry) => {
     const path = join(directory, entry.name);
-    return entry.isDirectory() ? libraryFiles(path) : [path];
+    return entry.isDirectory() ? libraryFiles(path, unread) : [path];
   }));
   return nested.flat().filter((path) => /\.(?:md|pdf)$/i.test(path)).sort();
 }
@@ -115,15 +127,20 @@ async function libraryFiles(directory) {
 async function libraryRuns(directory) {
   const runs = new Set();
   const unread = [];
-  for (const path of await libraryFiles(directory)) {
+  for (const path of await libraryFiles(directory, unread)) {
     let text;
     if (/\.md$/i.test(path)) {
-      text = await readFile(path, 'utf8');
+      try {
+        text = await readFile(path, 'utf8');
+      } catch (error) {
+        unread.push({ kind: 'file', reason: readFailure(error) });
+        continue;
+      }
     } else {
       try {
         text = (await run('pdftotext', ['-enc', 'UTF-8', path, '-'], directory)).stdout.replace(/-\n(?=[a-z])/g, '');
       } catch (error) {
-        unread.push(error.code === 'ENOENT' ? 'pdftotext not found' : 'pdftotext failed');
+        unread.push({ kind: 'file', reason: error.code === 'ENOENT' ? 'pdftotext not found' : 'pdftotext failed' });
         continue;
       }
     }
@@ -131,6 +148,16 @@ async function libraryRuns(directory) {
     for (let index = 0; index + RUN_WORDS <= tokens.length; index += 1) runs.add(tokens.slice(index, index + RUN_WORDS).join(' '));
   }
   return { runs, unread };
+}
+
+/** A count of the unreadable files and folders with their reasons, never a name (reviews N7, N4). */
+function unreadLines(unread) {
+  return ['file', 'folder'].flatMap((kind) => {
+    const of = unread.filter((entry) => entry.kind === kind);
+    if (!of.length) return [];
+    const reasons = [...new Set(of.map(({ reason }) => reason))].join(', ');
+    return [`  ${of.length} library ${kind}${of.length === 1 ? '' : 's'} could not be read (${reasons}).`];
+  });
 }
 
 /** Runs of RUN_WORDS or more shared words in one block of numbered lines: where, and how many words. */
@@ -185,7 +212,7 @@ async function privateSourceSection(root, mergeBase, commits, configured) {
     return { name, status: 'FAIL', lines: [where, '  The configured library directory was not found.'] };
   }
   const { runs, unread } = await libraryRuns(configured.path);
-  if (runs.size === 0) return { name, status: 'FAIL', lines: [where, '  The library holds no readable text.'] };
+  if (runs.size === 0) return { name, status: 'FAIL', lines: [where, '  The library holds no readable text.', ...unreadLines(unread)] };
   const diff = await git(root, 'diff', '-U0', '--no-color', '--no-ext-diff', mergeBase);
   const found = addedBlocks(diff).flatMap(({ path, entries }) => sharedRuns(path, entries, runs));
   for (const { sha, message } of commits) {
@@ -193,11 +220,8 @@ async function privateSourceSection(root, mergeBase, commits, configured) {
   }
   const lines = [where, `  ${found.length} runs of ${RUN_WORDS}+ words in added lines and commit messages` +
     `${found.length ? '; reword each in your own words (the words are not printed):' : '.'}`, ...found.map((entry) => `    ${entry}`)];
-  // A count and the reason only: a library file's name is private too (review N7).
-  if (unread.length) {
-    const reasons = [...new Set(unread)].join(', ');
-    lines.push(`  ${unread.length} library ${unread.length === 1 ? 'file' : 'files'} could not be read (${reasons}).`);
-  }
+  // A count and the reason only: a library file's or folder's name is private too (reviews N7, N4).
+  lines.push(...unreadLines(unread));
   return { name, status: found.length || unread.length ? 'FAIL' : 'PASS', lines };
 }
 
