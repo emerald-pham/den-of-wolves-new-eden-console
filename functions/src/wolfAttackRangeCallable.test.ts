@@ -4899,3 +4899,41 @@ describe('commitWolfEscortRangeActionChoice checks its host after the exact repl
       expect([...testState.documents]).toEqual(saved);
     });
 });
+
+// #660 census 3 (risk review B2): the escort view keeps its own host check now that it left the
+// shared owner authority, so the owner's view of a host in mutiny is refused with the mutiny line.
+it.each([
+  ['pdf-escort-fighter-wing', 'colonel-1', 'refinery-124'],
+  ['maliades', 'engineer-1', 'dione'],
+] as const)('refuses the %s escort view while its host is in mutiny (#660)', async (sourceId, uid, hostShipId) => {
+  admitEscortRange();
+  await expect(getWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range' }, uid)))
+    .resolves.toMatchObject({ attackId: 'wolf-attack-test-1', launched: true });
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, shipUnrest: { [hostShipId]: 8 } });
+  await expect(getWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range' }, uid)))
+    .rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'This ship is in mutiny and stays out of use until the facilitator installs a new captain.' });
+});
+
+// #660 risk review NB3: a stored Escort reply reads back only for the attack and cycle it was
+// committed in. Under another attack id, or once the session has moved to a later cycle, the
+// exact retry finds no replayable result and rolls nothing.
+it.each<[string, () => void]>([
+  ['another attack', () => put('sessions/s1/wolfAttackState/current', {
+    ...testState.documents.get('sessions/s1/wolfAttackState/current')!, attackId: 'attack-660-later' })],
+  ['a later cycle', () => put('sessions/s1', { ...testState.documents.get('sessions/s1')!, currentTurn: 2 })],
+])('refuses to replay a committed Escort choice in %s (#660)', async (_label, arrange) => {
+  admitEscortRange();
+  const payload = { sessionId: 's1', sourceId: 'pdf-escort-fighter-wing', range: 'medium-range',
+    requestId: 'escort-660-bound', expectedTurn: 1, expectedRevision: 4,
+    actions: [{ fighterIndex: 0, kind: 'attack', targetContactId: 'contact-1' }] };
+  await expect(commitWolfEscortRangeActionChoice.run(request(payload, 'colonel-1')))
+    .resolves.toMatchObject({ status: 'committed' });
+  arrange();
+  entropy.randomInt.mockClear();
+  testState.update.mockClear();
+  await expect(commitWolfEscortRangeActionChoice.run(request(payload, 'colonel-1'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'This Escort range choice request has no replayable result.' });
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+  expect(testState.update).not.toHaveBeenCalled();
+});
