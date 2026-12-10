@@ -5248,3 +5248,44 @@ it('#596 names the Wing Commander for each launched AEGIS wing a Medium Range wa
       holders: [{ uid: 'wc-1', connected: true, sourceId: 'fighter-wing-alpha' },
         { uid: 'wc-1', connected: true, sourceId: 'fighter-wing-bravo' }] } });
 });
+
+// #596 (0.6.2, the 0.6.1 review's N3 and B4): a range held on a record the server cannot read, or on support it
+// cannot match to one holder, tells the facilitator what holds it. Before, the range held with no message or with
+// the general automatic-progress reason.
+it.each(r2RefusedRecords)('#596 names the AEGIS maintenance record that holds a range: %s', async (_name, maintenanceCycles) => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummaryRangeReason: { range: 'long-range', reason: 'aegis-maintenance-unreadable' } });
+});
+
+it('#596 names the two current Recyclers a range cannot tell apart', async () => {
+  await useSupportWeaponsAtShortRange();
+  put('sessions/s1/players/recycler-2', { ...testState.documents.get('sessions/s1/players/recycler-1')!, uid: 'recycler-2',
+    connected: false });
+  const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
+  put('sessions/s1/fleetGroups/fleet-1', { ...group, memberUids: [...(group.memberUids as string[]), 'recycler-2'],
+    memberShipIds: { ...(group.memberShipIds as Fields), 'recycler-2': 'capybara' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'capybara-recycler',
+      holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] } });
+});
+
+it('#596 names a Maliades state that does not read as what holds a range', async () => {
+  await useSupportWeaponsAtShortRange();
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, maliadesState: 'corrupt' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-state-unreadable', sourceId: 'maliades' } });
+});
+
+it('#596 names an AEGIS fighter-wing state that does not read as what holds a range', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  put(f.path, { ...testState.documents.get(f.path)!, aegisFighterWingState: 'corrupt' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-state-unreadable',
+      sourceId: 'aegis-fighter-wings' } });
+});
