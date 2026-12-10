@@ -5545,21 +5545,39 @@ describe('#596 a held range always says why', () => {
       'assign each a replacement role. The range then reads one holder.');
   });
 
-  // #596 round 2 (risk review B1, probes N3b to N3e): a holder who dropped keeps their claim, and a replacement role
-  // is refused for them until they rejoin, so re-roling the connected holder only costs that player their role.
-  it('says no control ends an offline holder\'s claim, and not to re-role the connected holder', async () => {
+  // #596 round 3 (risk review R2-B1, probes N3b to N3g; replaces the round-2 row, whose copy said no control ends an
+  // offline holder's claim): Facilitator replacement roles refuses only a holder whose station record is out of
+  // date, not an offline one, so the facilitator tries the offline holder first and waits for them only if refused.
+  // Presence uses the decision row's words (R2-N5).
+  const OFFLINE_REMEDY = 'Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
+    'unless it refuses them because their station record is out of date. Try them first: record all but one holder ' +
+    'removed there, starting with those whose reconnect is pending, then assign each a replacement role.';
+  const OFFLINE_REFUSED = 'If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin; ' +
+    'try again once they have.';
+  it('says to try the offline holder first, to wait only if refused, and not to re-role the connected holder', async () => {
     showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
     const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
     expect(hold).toHaveTextContent('Mira // Connected at last server update');
-    expect(hold).toHaveTextContent('Tovah // Offline');
-    expect(hold).toHaveTextContent('The server keeps an offline holder\'s claim to the role while they are away, and ' +
-      'no control in the app ends it: Facilitator replacement roles refuses a player whose station record is out of date.');
-    expect(hold).toHaveTextContent('Once every holder has rejoined, record all but one of them removed in Facilitator ' +
-      'replacement roles, then assign each a replacement role.');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent(OFFLINE_REMEDY);
+    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
     expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
-      'wait for the offline one.');
+      'wait for a holder whose reconnect is pending.');
     expect(hold).not.toHaveTextContent('The range then reads one holder.');
+    expect(hold).not.toHaveTextContent('no control in the app ends it');
+  });
+
+  // #596 round 3 (risk review R2-N1, probe N3h): with every holder offline there is no connected holder to warn about.
+  it('names no connected holder when every holder is offline', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: false }, { uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira // Reconnect pending');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent(OFFLINE_REMEDY);
+    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).not.toHaveTextContent('connected holder');
   });
 });
 
