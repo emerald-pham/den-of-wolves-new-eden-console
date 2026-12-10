@@ -893,7 +893,7 @@ import {
 } from './commandReceipt';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
 import {
-  admitActor, callerRecordMeets, hasLeftSession, isActiveSessionMember, isKickedRecord, playerRecordMeets,
+  admitActor, callerRecordMeets, isActiveSessionMember, isKickedRecord, playerRecordMeets,
   playerRecordMeetsWithTruthyKick, requireSignedInUid,
   type ActorSnapshots,
 } from './actor';
@@ -7894,11 +7894,13 @@ function shuttleControlAfterRecordedMutinySwaps(
  * damage, a maintenance riot and jump damage) handles the craft aboard the same
  * way (assumptions PC10.5-596-A1 and PC10.7-611-A1):
  *
- * - A craft no player holds (no custody, or a holder who has left the session)
- *   parks on the nearest of `livingHostIds` with no new custody. With no living
- *   legal host it stays docked at the wreck and is reported as stranded. A
- *   player who used Leave has left the session too (#596, 596-A11), although
- *   their record stays: see `hasLeftSession` in the actor module.
+ * - A craft no player holds (no custody, or a holder who was removed from the
+ *   session) parks on the nearest of `livingHostIds` with no new custody. With
+ *   no living legal host in the group it is lost with the ship, and its custody
+ *   ends (#630). A player who used Leave keeps their record and still counts
+ *   as a holder: the server writes no Leave marker, so Leave reads the same as
+ *   a dropped connection, which never costs a player their craft (#596,
+ *   596-A11 as corrected).
  * - A craft held by a rostered player leaves in that holder's retained custody,
  *   also when its printed owner has left the session (an orphaned craft).
  * - A custody record that names a player with no record in this session, or the
@@ -7953,7 +7955,7 @@ function retainedShuttleTransitionForDestruction(
     );
   }
   const roster = players.filter((player) =>
-    player.exists && player.get('role') === 'player' && !isKickedRecord(player) && !hasLeftSession(player));
+    player.exists && player.get('role') === 'player' && !isKickedRecord(player));
   const aboardShuttleIds = new Set(rawDockings
     .filter((docking) => docking.shipId === destroyedHostShipId).map((docking) => docking.shuttleId));
   const control = {
