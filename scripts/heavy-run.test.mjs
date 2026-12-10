@@ -3,7 +3,7 @@
 // call instead of polling `uptime` and `sleep` by hand.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -289,4 +289,79 @@ test('workers a suite leaves running are stopped, even one that ignores SIGTERM,
       if (workerPid && processAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
     }
   }
+});
+
+// #530 review of the lane (N-4, N-5): a stale ticket must not stall the queue, and a label must not
+// change how an owner line or ticket is read.
+const ticketFor = (pid, sequence = 1, ageMs = 60_000) =>
+  `waiting-${String(Date.now() - ageMs).padStart(15, '0')}-${pid}-${String(sequence).padStart(6, '0')}`;
+const startOf = pid => execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+/** A test-owned signal source, so a waiter that stalls can be stopped instead of hanging the suite. */
+const signalSource = () => ({ listeners: {}, on(signal, listener) { this.listeners[signal] = listener; }, off() {} });
+
+test('an empty ticket left by a dead process does not stall the queue (review probe P1)', async () => {
+  const { dir, slotsDir } = fixture();
+  writeFileSync(join(slotsDir, ticketFor(await deadPid())), '');
+  const out = join(dir, 'ran');
+  const signals = signalSource();
+  const run = runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, out),
+    slotsDir, slots: 1, maxLoad: 8, pollMs: 50, label: 'lane-after-empty', readLoad: () => 1, log: quiet, signals });
+  const outcome = await Promise.race([run.then(code => ({ code })), delay(3_000).then(() => ({ stalled: true }))]);
+  if (outcome.stalled) { signals.listeners.SIGINT?.(); await run; }
+  assert.deepEqual(outcome, { code: 0 }, 'The waiter runs at once behind a dead empty ticket.');
+  assert.equal(existsSync(out), true);
+  assert.deepEqual(readdirSync(slotsDir), [], 'The dead empty ticket is removed.');
+});
+
+test('an empty ticket from a live process holds the queue, and the waiting log names it', async () => {
+  const { dir, slotsDir } = fixture();
+  const ahead = ticketFor(process.pid);
+  writeFileSync(join(slotsDir, ahead), '');
+  const lines = [];
+  const out = join(dir, 'ran');
+  const run = runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, out),
+    slotsDir, slots: 1, maxLoad: 8, pollMs: 20, label: 'lane-behind', readLoad: () => 1, log: line => lines.push(line) });
+  await until('the waiter reports the waiter ahead', () => lines.some(line => line.includes('ahead')));
+  await delay(200);
+  assert.equal(existsSync(out), false, 'A live waiter ahead, still writing its ticket, keeps its place.');
+  rmSync(join(slotsDir, ahead));
+  assert.equal(await run, 0);
+  assert.match(lines.join('\n'), new RegExp(`${ahead}.*process ${process.pid} is running`),
+    'The ticket ahead is named, with its process.');
+});
+
+test('a live owner whose label contains " started " and " pid N" is reported as running (review probe P2)', async () => {
+  const { dir, slotsDir } = fixture();
+  mkdirSync(join(slotsDir, 'slot-1'));
+  writeFileSync(join(slotsDir, 'slot-1', 'owner'),
+    `lane re started pid 1 tests 2026-12-09T00:00:00.000Z pid ${process.pid} started ${startOf(process.pid)}\n`);
+  const lines = [];
+  const run = runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, join(dir, 'ran')),
+    slotsDir, slots: 1, maxLoad: 8, pollMs: 20, label: 'lane-p2', readLoad: () => 1, log: line => lines.push(line) });
+  await until('the waiter reports the slot', () => lines.some(line => line.includes('slot-1:')));
+  rmSync(join(slotsDir, 'slot-1'), { recursive: true });
+  assert.equal(await run, 0);
+  const report = lines.join('\n');
+  assert.match(report, new RegExp(`slot-1: lane re started pid 1 tests .*\\(process ${process.pid} is running\\)`));
+  assert.doesNotMatch(report, /is not running|process 1 /);
+});
+
+test('a live earlier waiter whose label contains " started " and " pid N" keeps its place (review probe P3)', async () => {
+  const { dir, slotsDir } = fixture();
+  mkdirSync(join(slotsDir, 'slot-1'));
+  writeFileSync(join(slotsDir, 'slot-1', 'owner'), `other lane slot-1 pid ${process.pid}\n`);
+  const order = join(dir, 'order');
+  writeFileSync(order, '');
+  const append = name => nodeCommand(`require('node:fs').appendFileSync(process.argv[1], '${name}')`, order);
+  const first = runHeavy({ ...append('A'), slotsDir, slots: 1, maxLoad: 8, pollMs: 300,
+    label: 'lane started first pid 1', readLoad: () => 1, log: quiet });
+  await delay(100);
+  const secondLines = [];
+  const second = runHeavy({ ...append('B'), slotsDir, slots: 1, maxLoad: 8, pollMs: 10, label: 'lane-second',
+    readLoad: () => 1, log: line => secondLines.push(line) });
+  await delay(100);
+  rmSync(join(slotsDir, 'slot-1'), { recursive: true });
+  assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+  assert.equal(readFileSync(order, 'utf8'), 'AB', 'The earlier waiter runs first.');
+  assert.equal(secondLines.some(line => line.includes('passed over')), false, 'The live waiter is not passed over.');
 });
