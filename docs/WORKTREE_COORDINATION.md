@@ -117,6 +117,20 @@ read). Finish before the remote branch is deleted: once origin's ref is pruned,
 a lone local ref is trusted even when it is stale, and the entry records that
 stale commit.
 
+A removed lane whose own `coordination:validate` never passed at its landed
+commit cannot be validated again without a checkout of its branch and its whole
+check plan. Once `main` contains its branch, close it instead with
+`npm run coordination:finish -- --id <entry-id> --outcome closed-landed --reason "<where it landed and why its validation is not recorded>"`
+from any checkout. The entry is recorded as `closed-landed`, not `landed`, and
+its `closure` field keeps the reason, whether the lane's own validation passed,
+and the profile derived from its diff, so it claims no lane validation. It
+needs the same checks as a removed-lane landed finish (the worktree is gone,
+`main` contains the branch, one commit names what landed, the profile can be
+derived) except the passing validation. A lane whose profile needs the
+exact-head security review receipt below still needs that receipt. Unlike
+`landed`, it does not clean up the lane branch. It is refused from the lane's own
+checkout, which validates and finishes as usual.
+
 The runtime threat-model manifest and its validator are a narrow security-
 governance exception. A registered change to `security/threat-model.json` or
 `scripts/validate-threat-model*.mjs` cannot complete coordination validation
@@ -155,6 +169,9 @@ reservation owned by another worktree. A configured row stays unavailable while
 its worktree exists, even if no process is listening. Every configure run,
 `auto` or an explicit slot, first prunes each row whose worktree directory is
 gone and prints `Pruned emulator slot N: its worktree … no longer exists.`
+`coordination:begin`, `coordination:amend` and `coordination:claim` also drop such rows when they
+write the registry. A row is dropped only when its worktree path reports
+`ENOENT` and no live process reserves it; a path it cannot check keeps its row.
 Rerunning configure in a worktree that already holds a row regenerates that
 row's files: an explicit slot keeps the row, and `auto` keeps it too while its
 ports are free. To give back the row of a worktree that still exists, such as
