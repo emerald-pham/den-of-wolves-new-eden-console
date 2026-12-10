@@ -1052,12 +1052,14 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
     .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
 });
 
-// #596 (596-A11): a Press Officer who took the SNN Press shuttle and then left
-// the session (Leave clears their role and seat but keeps their player record)
-// holds nothing any more. The craft is unheld, as one whose holder was removed
-// is, so the boarding that destroys Dione finalizes instead of holding on its
-// custody record.
-it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left', async () => {
+// #596 (596-A11, corrected in the 0.6.1 risk review B2): a Press Officer who
+// took the SNN Press shuttle and then used Leave keeps their player record with
+// no role or seat. The server writes no Leave marker, and a player who merely
+// dropped reads the same, so the destruction cannot treat them as gone: the
+// custody no longer matches the printed owner's role and the boarding holds,
+// naming the craft and the facilitator's custody remedy (follow-up: a Leave
+// marker written by disconnectFromSession).
+it('#596 holds a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left, naming the craft', async () => {
   let die = 0;
   const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
   const dioneRoster = wolfCombatRoster(dioneTargeting);
@@ -1092,21 +1094,16 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
 
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
-  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
-  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
-  const session = fields(sessionPath);
-  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
-  expect(session.shuttleDockings).toEqual([
-    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
-    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' }),
-  ]);
-  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding',
+    resolutionBlocker: { step: 'boarding', message: expect.stringContaining('The SNN Press Shuttle custody record does not match') } });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: false });
 });
 
-// #596 (596-A11): the same Leave by the printed owner, after they handed the
-// craft to another player, leaves an orphaned craft. It stays with its holder,
-// as it does when the owner was removed from the session.
-it('#596 keeps the SNN Press shuttle with its holder when the Press Officer who owns it left', async () => {
+// #596 (596-A11, corrected in the 0.6.1 risk review B2): the same Leave by the
+// printed owner, after they handed the craft to another player, cannot be told
+// from a drop either, so the custody still does not match and the boarding
+// holds with the same remedy.
+it('#596 holds a boarding that destroys Dione while the Press Officer who owns the SNN Press shuttle left and another player holds it', async () => {
   let die = 0;
   const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
   const dioneRoster = wolfCombatRoster(dioneTargeting);
@@ -1139,12 +1136,9 @@ it('#596 keeps the SNN Press shuttle with its holder when the Press Officer who 
 
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
-  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
-  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
-  const session = fields(sessionPath);
-  expect((session.retainedShuttles as Record<string, Fields>)['snn-press-shuttle']).toMatchObject({
-    status: 'retained', shuttleId: 'snn-press-shuttle', holderUid: 'xo-1', destroyedHostShipId: 'dione',
-  });
+  expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding',
+    resolutionBlocker: { step: 'boarding', message: expect.stringContaining('The SNN Press Shuttle custody record does not match') } });
+  expect((fields(sessionPath).shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: false });
 });
 
 // R5R-B1: a Wolf attack that destroys two ships settles each ship's own craft.
