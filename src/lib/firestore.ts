@@ -102,6 +102,7 @@ import type {
   WolfAttackAftermathLedger,
   WolfAttackDecisionActor,
   WolfAttackDecisionSummary,
+  WolfRangeWaitingSourceId,
   WolfForceFieldPrivateStatus,
   WolfAttackMemberView,
   WolfAttackWindow,
@@ -1900,13 +1901,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     : wolfAttackDecisionSummary(state.decisionSummary);
   // #596: a newer range reason travels beside the summary, where GM tabs built before it ignore it. It
   // replaces only the general reason, for the same range; anything else leaves the summary as stored.
-  const rangeNote = state.decisionSummaryRangeReason;
-  const decisionSummary = parsedDecisionSummary?.range && parsedDecisionSummary.range.reason === 'automatic-progress-pending' &&
-    typeof rangeNote === 'object' && rangeNote !== null && !Array.isArray(rangeNote) &&
-    (rangeNote as Record<string, unknown>).range === parsedDecisionSummary.range.range &&
-    (rangeNote as Record<string, unknown>).reason === 'support-targets-pending'
-    ? { ...parsedDecisionSummary, range: { ...parsedDecisionSummary.range, reason: 'support-targets-pending' as const } }
-    : parsedDecisionSummary;
+  const decisionSummary = wolfDecisionSummaryWithRangeNote(parsedDecisionSummary, state.decisionSummaryRangeReason);
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
   const boardingSettlement = wolfBoardingSettlementRecord(state.boardingSettlement, state.attackId);
   const supportAssignments = rangeSupportAssignments(state);
@@ -2011,6 +2006,46 @@ function pendingAegisBoardingReroll(state: Record<string, unknown>): { lockedDic
   const rerolls = state.boardingRerollChoices;
   const rerolled = typeof rerolls === 'object' && rerolls !== null && (rerolls as Record<string, unknown>).aegis !== undefined;
   return lockedDice > 0 && !rerolled ? { lockedDice } : undefined;
+}
+
+/** #596 (0.6.1): the support sources a range may wait on, as the server names them in its note. */
+const WOLF_RANGE_WAITING_SOURCE_IDS: readonly WolfRangeWaitingSourceId[] = ['highwall', 'gorgoneion-missile-array',
+  'boa', 'fighter-wing-alpha', 'fighter-wing-bravo', 'pdf-escort-fighter-wing', 'maliades'];
+
+/**
+ * #596: the note the server sends beside the summary for the same range. A support wait the operator aims
+ * ('support-targets-pending') or one support holders still have to choose ('support-choices-pending', with
+ * each holder) relabels only the general automatic-progress reason. A support record that holds a pending
+ * range ('support-record-unreadable', 0.6.1) relabels a pending range with no reason or the general one, never
+ * an operator reason that is also true (risk review B4). A malformed or other note changes nothing.
+ */
+function wolfDecisionSummaryWithRangeNote(
+  summary: WolfAttackDecisionSummary | null | undefined,
+  rawNote: unknown,
+): WolfAttackDecisionSummary | null | undefined {
+  const range = summary?.range;
+  if (!summary || !range || typeof rawNote !== 'object' || rawNote === null || Array.isArray(rawNote)) return summary;
+  const note = rawNote as Record<string, unknown>;
+  if (note.range !== range.range) return summary;
+  const general = range.reason === 'automatic-progress-pending';
+  if (note.reason === 'support-targets-pending' && general) {
+    return { ...summary, range: { ...range, reason: 'support-targets-pending' } };
+  }
+  if (note.reason === 'support-record-unreadable' && range.status === 'pending' && (range.reason === undefined || general)) {
+    return { ...summary, range: { ...range, reason: 'support-record-unreadable' } };
+  }
+  if (note.reason !== 'support-choices-pending' || !general || !Array.isArray(note.holders) ||
+      note.holders.length === 0) return summary;
+  const holders = note.holders.map((holder) => {
+    if (typeof holder !== 'object' || holder === null || Array.isArray(holder)) return null;
+    const { uid, connected, sourceId } = holder as Record<string, unknown>;
+    return typeof uid === 'string' && uid.length > 0 && typeof connected === 'boolean' &&
+      WOLF_RANGE_WAITING_SOURCE_IDS.includes(sourceId as WolfRangeWaitingSourceId)
+      ? { uid, connected, sourceId: sourceId as WolfRangeWaitingSourceId } : null;
+  });
+  if (holders.some((holder) => holder === null)) return summary;
+  return { ...summary, range: { ...range, reason: 'support-choices-pending',
+    supportHolders: holders as { uid: string; connected: boolean; sourceId: WolfRangeWaitingSourceId }[] } };
 }
 
 /**

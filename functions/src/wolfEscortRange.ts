@@ -25,6 +25,8 @@ export interface WolfEscortRangeBundle {
   readonly shifts?: readonly WolfRangeTargetShiftChoice[];
   readonly automaticSourceIds?: readonly WolfEscortSourceId[];
   readonly sourceIds?: readonly WolfEscortSourceId[];
+  /** #596: the source whose holder the range waits for, when `status` is 'waiting'. */
+  readonly waitingSourceId?: WolfEscortSourceId;
   readonly applyLocked?: (lock: WolfRangeRollLock) => WolfEscortAppliedState;
 }
 
@@ -71,7 +73,7 @@ export function collectWolfEscortRange(input: Readonly<{
     if (resolved) return { status: 'unsupported' };
     sourceIds.push(sourceId);
     if (choice === undefined) {
-      if (input.owners[sourceId]) return { status: 'waiting' };
+      if (input.owners[sourceId]) return { status: 'waiting', waitingSourceId: sourceId };
       automaticSourceIds.push(sourceId);
       continue;
     }

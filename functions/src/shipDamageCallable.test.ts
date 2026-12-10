@@ -1467,3 +1467,73 @@ it('refuses a new repairAllShipDamage that omits its expected revision, before a
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+// #596 (0.6.1 risk review B2, B3): who still holds a craft when facilitator damage destroys its host. The server
+// writes no Leave marker, so a disconnected player with no role reads the same after Leave as after a lapsed lease;
+// every such holder keeps the craft. Adopted from the review's probe rows C1 to C8 (C6 and C6b corrected).
+function aegisLossWithStarlightHeldBy(holderFields: Record<string, unknown>) {
+  mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false } };
+  mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];
+  mock.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'holder', revision: 2 },
+  };
+  mock.players = [
+    { id: 'wing', fields: { role: 'player', connected: true, assignedRoleId: 'wing-commander' } },
+    { id: 'holder', fields: holderFields },
+  ];
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'] }];
+}
+const destroyedSessionWrite = () =>
+  mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+
+it.each([
+  ['a lapsed core holder (role kept, no seat recorded)', { role: 'player', connected: false, assignedRoleId: 'admiral' }],
+  ['a lapsed seat-only holder', { role: 'player', connected: false, seatId: 'admiral' }],
+  ['a disconnected holder still bound to a console', { role: 'player', connected: false, activeConsoleRoleId: 'admiral' }],
+  ['a disconnected replacement-role holder', { role: 'player', connected: false, replacementRoleId: 'rosal-militia-leader' }],
+  ['a connected holder with no role yet', { role: 'player', connected: true }],
+  ['a disconnected holder with no role, seat, console or replacement role', { role: 'player', connected: false }],
+])('#596 keeps the Starlight retained with its holder when AEGIS is destroyed: %s', async (_name, holderFields) => {
+  aegisLossWithStarlightHeldBy(holderFields);
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+  const session = destroyedSessionWrite();
+  expect(session.shuttleDockings).toEqual([]);
+  expect((session.retainedShuttles as Record<string, Record<string, unknown>>).starlight)
+    .toMatchObject({ status: 'retained', holderUid: 'holder', destroyedHostShipId: 'aegis' });
+});
+
+it.each([
+  ['a connected holder', true],
+  ['a disconnected holder with no role, seat, console or replacement role', false],
+])('#596 keeps the Starlight retained, not lost, when AEGIS is destroyed with no other living host: %s',
+  async (_name, connected) => {
+    aegisLossWithStarlightHeldBy({ role: 'player', connected });
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'] }];
+    await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+    const session = destroyedSessionWrite();
+    expect((session.retainedShuttles as Record<string, Record<string, unknown>>).starlight)
+      .toMatchObject({ status: 'retained', holderUid: 'holder' });
+    expect(session.lostShuttles ?? {}).not.toHaveProperty('starlight');
+  });
+
+it('#596 keeps the SNN Press shuttle with a disconnected Press Officer whose press console the sweep kept', async () => {
+  mock.grantShip = 'dione';
+  mock.damage = { dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(card => card.systemId), destroyed: false } };
+  mock.shuttleDockings = [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }];
+  mock.shuttleControl = { 'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer',
+    ownerUid: 'press-1', holderUid: 'press-1', revision: 1 } };
+  mock.players = [{ id: 'press-1', fields: { role: 'player', connected: false, activeConsoleRoleId: 'press-officer' } }];
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'] }];
+  await expect(addShipDamage.run(damageRequest({ ...data, shipId: 'dione' }))).resolves.toMatchObject({ destroyed: true });
+  const session = destroyedSessionWrite();
+  expect(session.shuttleDockings).toEqual([]);
+  expect((session.retainedShuttles as Record<string, Record<string, unknown>>)['snn-press-shuttle'])
+    .toMatchObject({ status: 'retained', holderUid: 'press-1', destroyedHostShipId: 'dione' });
+});
+
+it('#596 still refuses a destruction whose craft custody names a player with no record, writing nothing', async () => {
+  aegisLossWithStarlightHeldBy({ role: 'player', connected: false });
+  mock.players = mock.players.filter(({ id }) => id !== 'holder');
+  await expect(addShipDamage.run(damageRequest(data))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+});

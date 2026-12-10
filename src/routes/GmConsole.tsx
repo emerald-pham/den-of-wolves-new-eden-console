@@ -3402,6 +3402,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>Kick works only on a connected player.</p>
                 </section>;
               })()}
+              {/* #596 (0.6.1): a support choice record the server cannot read holds the range. */}
+              {wolfAttackState?.status === 'declared' &&
+                wolfAttackState.decisionSummary?.range?.range === wolfAttackState.currentStep &&
+                wolfAttackState.decisionSummary.range.reason === 'support-record-unreadable' && (
+                <section className="gm-event-alert gm-event-alert--critical" aria-label="Range held on a support record">
+                  <p>Range held // {wolfAttackState.decisionSummary.range.range.replace('-range', ' range')}</p>
+                  <p>A support choice recorded for this range cannot be read, so the server cannot resolve the range
+                    and the attack stays here.</p>
+                  <p>No facilitator control in the app corrects this record.</p>
+                </section>
+              )}
               {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat:
                   to choose the AEGIS weapons, or (range-wait review N3) with none to fire, to assign the hits of
                   support that has no fixed target. A 0.5.97 server names that wait 'support-targets-pending'
@@ -3432,7 +3443,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {support.length === 0 ? <>
                     <p>The range waits while the server still holds their seat, so a short drop never costs the fleet
                       its AEGIS weapons.</p>
-                    {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. */}
+                    {/* 596-A2: no remedy here; the server refuses a replacement once it released the seat. The
+                        lease sweep keeps the operator's role, so #628's fail-closed rule keeps them as the operator,
+                        even with an Admiral at the AEGIS console (0.6.1 risk review B1). */}
                     <p>If they do not reconnect, the server releases their seat within about a minute and the range goes
                       on without the AEGIS weapons. The fleet, and the operator when they return, read why.</p>
                   </> : <>
@@ -3440,14 +3453,10 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                       support.length === 1 ? support[0] : `${support.slice(0, -1).join(', ')} and ${support.at(-1)}`}.`}</p>
                     <p>The range waits while the server still holds their seat, so a short drop never takes the choice
                       of targets from them.</p>
-                    {/* Once the seat opens, an Admiral at the AEGIS console takes the Battle Sheet (#628); with
-                        nobody to operate it, the server assigns the support hits itself. */}
-                    <p>{summary.battleSheetOperator === 'admiral'
-                      ? 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
-                        'those hits itself, and the range goes on.'
-                      : 'If they do not reconnect, the server releases their seat within about a minute. An Admiral ' +
-                        'at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
-                        'range goes on.'}</p>
+                    {/* Once the seat opens, the server assigns the support hits itself, even with an Admiral at the
+                        AEGIS console: the lapsed operator keeps their role (0.6.1 risk review N1, probe X3). */}
+                    <p>If they do not reconnect, the server releases their seat within about a minute, assigns those
+                      hits itself, and the range goes on.</p>
                   </>}
                 </section>;
               })()}

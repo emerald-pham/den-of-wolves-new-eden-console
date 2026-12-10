@@ -5401,6 +5401,75 @@ it.each([
   expect(wait).not.toHaveTextContent('replacement');
 });
 
+// #596 (0.6.1 risk review B1): the lease sweep keeps an offline Executive
+// Officer's role, so #628's fail-closed rule keeps them as the Battle Sheet
+// operator and the range goes on without the AEGIS weapons, even with an
+// Admiral at the AEGIS console. The copy must not say the Admiral takes over.
+it('#596 says the range goes on without the AEGIS weapons once an offline Executive Officer\'s seat is released, not that an Admiral takes it', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', connected: false,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 1 } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
+  expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute ' +
+    'and the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
+  expect(wait).not.toHaveTextContent(/Admiral/);
+});
+
+// #596 (0.6.1): a support choice record the server cannot read holds the range.
+// The facilitator sees a section that says so, instead of nothing.
+it('#596 shows the facilitator a range held on a support record the server cannot read', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'short-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'short-range', status: 'pending', actors: [{ uid: 'operator-1', connected: true }],
+          actionCount: 0, reason: 'support-record-unreadable' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range held on a support record' });
+  expect(hold).toHaveTextContent('Range held // short range');
+  expect(hold).toHaveTextContent('A support choice recorded for this range cannot be read, so the server cannot ' +
+    'resolve the range and the attack stays here.');
+  expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+});
+
 // #596 (596-A1, 596-A2): the facilitator reads what happened to the AEGIS
 // weapons at each range, in the attack module, not only in the private receipt.
 it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', async () => {
@@ -5539,9 +5608,10 @@ it.each([
 // fixed target (Highwall Cannon, Gorgoneion Missile Array, fighter wings at
 // Short Range), so the facilitator is told who it waits for and on what.
 it.each([
+  // 0.6.1 risk review N1: the lease sweep keeps the Executive Officer as the operator, so the server assigns the
+  // hits itself even with an Admiral at the AEGIS console (review probe X3).
   ['executive-officer', 'Executive Officer', 'If they do not reconnect, the server releases their seat within about ' +
-    'a minute. An Admiral at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
-    'range goes on.'],
+    'a minute, assigns those hits itself, and the range goes on.'],
   ['admiral', 'Admiral', 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
     'those hits itself, and the range goes on.'],
 ] as const)('#596 says a support-only range waits for the offline %s to assign the support hits',
@@ -5585,6 +5655,7 @@ it.each([
       'takes the choice of targets from them.');
     expect(wait).toHaveTextContent(afterLapse);
     expect(wait).not.toHaveTextContent('without the AEGIS weapons');
+    expect(wait).not.toHaveTextContent(/An Admiral/);
     expect(wait).not.toHaveTextContent('replacement');
   });
 
