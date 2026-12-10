@@ -25,10 +25,12 @@
 //      `beginOpenAirspacePhase` (scripts/dev-clock-fixture.mjs);
 //   2. the Icebreaker's damaged consoles and its materials are written with the Admin SDK, in the
 //      shapes the server stores, instead of drawing damage cards (a draw is random);
-//   3. the browser reaches the Firestore emulator through a local proxy (startPausableProxy in
-//      scripts/native-runner-checks.mjs) that holds the listener's bytes, with the connection open,
-//      from just before the second request until the waiting state is measured, then releases them;
-//      nothing in the page or its store is written by the check;
+//   3. from just before the second request until the waiting state is measured, the page's
+//      current-member-read replies (through which a member's app receives its session projection) are
+//      held and then delivered unchanged, for well under the app's 15 s read timeout, and its
+//      Firestore listener's bytes are held, with the connection open, by a local proxy
+//      (startPausableProxy in scripts/native-runner-checks.mjs); nothing in the page or its store is
+//      written by the check;
 //   4. the second request is an HTTP call with the browser member's own ID token;
 //   5. viewport, text size and motion change on a live page.
 //
@@ -291,8 +293,27 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       if (!response.url().endsWith('/repairConsolesFromBlacksmith') || response.request().method() !== 'POST') return;
       replies.push(await response.json().then((body) => body.result ?? body.error ?? null).catch(() => null));
     });
+    // A member's session projection reaches the page through the current member read, which the app
+    // polls about every 5 s (src/lib/firestore.ts), not through the Firestore listener. While the
+    // waiting state is measured, each read's reply is held, unchanged, and delivered on release; the
+    // hold stays well under the app's 15 s read timeout, so a held read never counts as failed.
+    let releaseReads = null;
+    let heldReads = 0;
+    await page.route((url) => url.pathname.endsWith('/getCurrentMemberSession'), async (route) => {
+      const gate = releaseReads;
+      if (!gate) return route.continue();
+      heldReads += 1;
+      const response = await route.fetch();
+      await gate.promise;
+      await route.fulfill({ response });
+    });
     await selectConsole(page, 'Reactor');
     const before = (await f.session.get()).data();
+    let release;
+    releaseReads = { promise: new Promise((resolvePromise) => { release = resolvePromise; }) };
+    const holdStartedAt = Date.now();
+    // Never past 12 s: a later view would then honestly show the caught-up page, not a timed-out read.
+    const holdCap = setTimeout(() => release(), 12_000);
     proxy.pause();
     try {
       // The same member's second request repairs another console first.
@@ -317,6 +338,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       assert.ok(held > 0, 'The proxy held the Firestore listener\'s bytes while the waiting state was measured.');
     } finally {
       proxy.resume();
+      clearTimeout(holdCap);
+      releaseReads = null;
+      release();
+      evidence[`memberReadHold-${engine}`] = { heldReads, heldMs: Date.now() - holdStartedAt };
     }
     const retry = page.locator(PANEL).getByRole('button', { name: RETRY, exact: true });
     await retry.waitFor({ state: 'visible', timeout: 30_000 });
@@ -357,12 +382,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     browsers.webkit = await webkit.launch({ headless: true, executablePath: webkitExecutable });
     evidence.webkitExecutable = webkitExecutable;
 
+    // Each leg has its own session. The layout leg reloads the page sixteen times, and each reload
+    // resumes the session, which the server limits to ten a minute for one member; a recovery leg
+    // after it on the same session met a refused resume and lost its live authority (0.6.2 run 2).
     const chromiumHolder = await openHolder('chromium');
-    await layoutLegs(chromiumHolder);
     await recoveryLeg(chromiumHolder, 'chromium');
     const webkitHolder = await openHolder('webkit');
     await recoveryLeg(webkitHolder, 'webkit');
-    evidence.browserErrors = { chromium: chromiumHolder.member.errors, webkit: webkitHolder.member.errors };
+    const layoutHolder = await openHolder('chromium');
+    await layoutLegs(layoutHolder);
+    evidence.browserErrors = { chromium: chromiumHolder.member.errors, webkit: webkitHolder.member.errors,
+      'chromium-layout': layoutHolder.member.errors };
     for (const [engine, errors] of Object.entries(evidence.browserErrors)) {
       if (errors.length) problem({ engine }, `browser errors: ${errors.join(' | ')}`);
     }
