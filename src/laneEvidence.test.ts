@@ -85,6 +85,10 @@ describe('lane:evidence (#685)', () => {
     ]);
     expect(result.text).toContain('Native proofs affected since base');
     expect(section(result, 'private source 7-word runs')?.lines.join('\n')).toMatch(/no library configured/i);
+    // The RESULT line is what reaches the final reply, so it names the check that did not run.
+    expect(result.text).toMatch(/^RESULT: PASS, 1 SKIPPED \(private source 7-word runs\)$/m);
+    const checked = await laneEvidence({ root, base: 'base', library: await library(), env: {} });
+    expect(checked.text).toMatch(/^RESULT: PASS$/m);
   });
 
   it('fails when proofs:affected fails', async () => {
@@ -147,6 +151,7 @@ describe('lane:evidence (#685)', () => {
     expect(result.ok).toBe(false);
     expect(section(result, 'git diff --check')?.status).toBe('FAIL');
     expect(section(result, 'git diff --check')?.lines.join('\n')).toMatch(/src\/twice\.ts:1: trailing whitespace/);
+    expect(result.text).toMatch(/^RESULT: FAIL \(git diff --check\), 1 SKIPPED \(private source 7-word runs\)$/m);
   });
 
   it('fails when an existing test changes in the same commit as code, and lists a test-only change for review', async () => {
@@ -167,6 +172,40 @@ describe('lane:evidence (#685)', () => {
     expect(section(mixed, 'existing tests modified')?.status).toBe('FAIL');
     expect(section(mixed, 'existing tests modified')?.lines.join('\n'))
       .toMatch(/commit [0-9a-f]{12} changes existing test src\/wake\.test\.ts with non-test src\/wake\.ts/);
+  });
+
+  it('lists a change to the shared contrast module and its guard for a not-a-weakening review (review N5)', async () => {
+    const root = await fixture();
+    await commit(root, 'chore: contrast module and guard', {
+      'scripts/render-contrast.mjs': 'export const contrastRatio = () => 21;\n',
+      'src/renderContrastGuard.test.ts': "it('guards', () => expect(1).toBe(1));\n",
+    });
+    await git(root, 'branch', '-f', 'base');
+    await commit(root, 'chore: loosen the contrast module (#1)', {
+      'scripts/render-contrast.mjs': 'export const contrastRatio = () => 99;\n',
+    });
+    await commit(root, 'test: relax the guard (#1)', {
+      'src/renderContrastGuard.test.ts': "it('guards', () => expect(2).toBe(2));\n",
+    });
+    const result = await laneEvidence({ root, base: 'base', env: {} });
+    const lines = section(result, 'existing tests modified')?.lines.join('\n');
+    expect(lines).toMatch(/scripts\/render-contrast\.mjs .*not-a-weakening review/);
+    expect(lines).toMatch(/src\/renderContrastGuard\.test\.ts .*not-a-weakening review/);
+  });
+
+  it('reads --library=<dir> as well as --library <dir>, and refuses an unknown option (review N6)', async () => {
+    const root = await fixture();
+    const lib = await library();
+    await commit(root, 'docs: notes (#1)', { 'docs/notes.md': `${INVENTED}\n` });
+    const env = { ...process.env, DOW_PRIVATE_SOURCE_LIBRARY: '' };
+    for (const args of [['base', `--library=${lib}`], ['base', '--library', lib]]) {
+      await expect(execFileAsync('node', [CLI, ...args], { cwd: root, env })).rejects.toMatchObject({
+        code: 1, stdout: expect.stringMatching(/== private source 7-word runs: FAIL\n {2}Library from --library\./),
+      });
+    }
+    await expect(execFileAsync('node', [CLI, 'base', `--libary=${lib}`], { cwd: root, env })).rejects.toMatchObject({
+      code: 1, stderr: expect.stringMatching(/unknown option "--libary=/i),
+    });
   });
 
   it('exits non-zero from the command line on a problem', async () => {
