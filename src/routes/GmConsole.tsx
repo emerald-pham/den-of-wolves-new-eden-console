@@ -2916,13 +2916,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         <Link className="ship-console__back cic-text-button" to="/console">
           Back to role selection
         </Link>
-        <p className="ship-console__nation">{session.name} // Game master</p>
+        <p className="ship-console__nation">{session.name} // GM</p>
         <h1 className="ship-console__name">GM Console</h1>
         <p className="ship-console__type">Fleet command oversight</p>
 
         <RoleConsoleTemplate
           label="GM operations console"
-          eyebrow="Game master // Session operations"
+          eyebrow="GM // Session operations"
           title="Fleet oversight"
           telemetry={<>
             <div><dt>Available ships</dt><dd>{availableShips.length}</dd></div>
