@@ -2396,6 +2396,22 @@ it('offers current Highwall, Gorgoneion and Boa choices through private actor vi
     .rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #691: a cycle-1 Wolf attack can come before any maintenance step stored a shuttle fuel record.
+// An unfuelled Highwall stays at the battle table without an attack; it is not malformed state.
+it('offers an unfuelled Highwall no attack, rather than refusing, before any maintenance stored a fuel record (#691)', async () => {
+  admitRangeSupportChoices();
+  const session = testState.documents.get('sessions/s1')!;
+  delete session.shuttleFuelled;
+  const highwall = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range' }, 'miner-1'));
+  expect(highwall).toMatchObject({ sourceId: 'highwall', actorRoleId: 'icebreaker-miner', eligible: true,
+    actionAvailable: false });
+  session.shuttleFuelled = [];
+  await expect(getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range' }, 'miner-1')))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(testState.update).not.toHaveBeenCalled();
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
 // #660 risk review 1, S2: a caller with no player record hears the holder
 // refusal before the session phase, a pursuit pause or the open attack range.
 it.each(['highwall', 'gorgoneion-missile-array', 'boa'] as const)(
