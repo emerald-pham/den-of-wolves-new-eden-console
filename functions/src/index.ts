@@ -4443,7 +4443,7 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
 
 /** Where the facilitator repairs an unreadable escape record (#620). */
 const ESCAPE_RECORD_REPAIR_REMEDY =
-  'A facilitator can fix it with Repair escape record in the GM console\'s Assign replacement role panel.';
+  'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
 
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
