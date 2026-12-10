@@ -242,3 +242,51 @@ test('a waiter killed while waiting does not hold up the queue', async () => {
   assert.ok(Date.now() - started < 5_000, 'The dead waiter is passed over at once.');
   assert.deepEqual(readdirSync(slotsDir), []);
 });
+
+// #530 review N8: a suite's own children (Vitest workers under `npm test`, emulators under a runner)
+// must stop before the slot is released, not only the process heavy-run started.
+/** A suite that starts one worker, writes the worker's process number, then idles or exits. */
+const suiteWithWorker = (pidFile, { suiteExits = false, workerIgnoresTerm = false } = {}) => nodeCommand(`
+  const { spawn } = require('node:child_process');
+  const worker = spawn(process.execPath, ['-e', ${JSON.stringify(
+    `${workerIgnoresTerm ? "process.on('SIGTERM', () => {});" : ''} setInterval(() => {}, 1000);`)}],
+    { stdio: 'ignore' });
+  require('node:fs').writeFileSync(process.argv[1], String(worker.pid));
+  ${suiteExits ? 'worker.unref(); process.exit(0);' : 'setInterval(() => {}, 1000);'}`, pidFile);
+
+test('an interrupt stops the suite\'s own workers before the slot is released', async () => {
+  const { dir, slotsDir } = fixture();
+  const pidFile = join(dir, 'worker.pid');
+  const suite = suiteWithWorker(pidFile);
+  const wrapper = spawn(process.execPath, [CLI, '--slots-dir', slotsDir, '--label', 'lane-g', '--max-load', '1000',
+    '--poll-seconds', '0.02', '--', suite.command, ...suite.args], { stdio: 'ignore' });
+  const exited = new Promise(resolve => wrapper.on('exit', (code, signal) => resolve({ code, signal })));
+  await until('the worker starts', () => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '');
+  const workerPid = Number(readFileSync(pidFile, 'utf8'));
+  wrapper.kill('SIGINT');
+  try {
+    assert.deepEqual(await exited, { code: 130, signal: null });
+    assert.equal(processAlive(workerPid), false, 'The worker is gone by the time the slot is released.');
+    assert.deepEqual(readdirSync(slotsDir), []);
+  } finally {
+    if (processAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
+  }
+});
+
+test('workers a suite leaves running are stopped, even one that ignores SIGTERM, before the slot is released', async () => {
+  for (const workerIgnoresTerm of [false, true]) {
+    const { dir, slotsDir } = fixture();
+    const pidFile = join(dir, 'worker.pid');
+    let workerPid = null;
+    try {
+      const code = await runHeavy({ ...suiteWithWorker(pidFile, { suiteExits: true, workerIgnoresTerm }),
+        slotsDir, slots: 2, maxLoad: 8, pollMs: 20, label: 'lane-o', readLoad: () => 1, log: quiet, stopGraceMs: 300 });
+      workerPid = Number(readFileSync(pidFile, 'utf8'));
+      assert.equal(code, 0, 'The suite\'s own exit code is kept.');
+      assert.equal(processAlive(workerPid), false, `The leftover worker is stopped (ignores SIGTERM: ${workerIgnoresTerm}).`);
+      assert.deepEqual(readdirSync(slotsDir), []);
+    } finally {
+      if (workerPid && processAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
+    }
+  }
+});
