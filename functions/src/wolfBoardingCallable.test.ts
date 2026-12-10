@@ -3875,3 +3875,55 @@ it('#596 parks the SNN Press shuttle a departed non-owner held when Dione is des
   expect(session.shuttleDockings).toEqual(expect.arrayContaining([
     expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' })]));
 });
+
+// R2-N1: after the departed non-owner's craft parks, the facilitator's Reclaim control hands it back to its
+// seated printed owner.
+it('#596 lets the facilitator reclaim the parked SNN Press shuttle of a departed non-owner for its seated Press Officer', async () => {
+  await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'left-1', revision: 3 });
+  patch(sessionPath, { activeRoleIds: ['executive-officer', 'press-officer'] });
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  put(`${sessionPath}/players/left-1`, { uid: 'left-1', ...LEFT });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const revision = ((fields(sessionPath).shuttleControl as Record<string, Fields>)['snn-press-shuttle']!.revision) as number;
+
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-parked-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: revision }, 'gm-1'));
+
+  expect((fields(sessionPath).shuttleControl as Record<string, Fields>)['snn-press-shuttle'])
+    .toMatchObject({ ownerUid: 'press-1', holderUid: 'press-1' });
+});
+
+// R2-N1 (regression pin, recording what the lane found): a craft retained from a destroyed host has no dock,
+// and every Shuttle control transfer moves a docked craft, so the facilitator cannot reclaim a retained craft,
+// whoever holds it. The Leave marker's remedy is that a destruction no longer retains a craft with a holder who
+// left: it parks, and the facilitator can reclaim it (the row above). A craft retained with a holder who left
+// afterwards stays with them, as with any holder, and is theirs again if they rejoin. The transfer refuses and
+// writes nothing.
+it.each([
+  ['who used Leave', LEFT],
+  ['who is connected', { role: 'player', connected: true, fleetGroupId: 'fleet-1' }],
+])('#596 refuses the facilitator a reclaim of a retained craft whose holder %s, writing nothing (regression pin)',
+  async (_name, holderFields) => {
+    await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'left-1', revision: 3 });
+    const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+    // The Coordination Phase, when a facilitator's Shuttle control transfer is open outside a hold.
+    patch(sessionPath, { activeRoleIds: ['executive-officer', 'press-officer'],
+      turnPhase: { ...(fields(sessionPath).turnPhase as Fields),
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+      shipDamage: { ...damage, dione: { damagedSystemIds: [], destroyed: true } },
+      shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' }],
+      retainedShuttles: { 'snn-press-shuttle': { status: 'retained', shuttleId: 'snn-press-shuttle',
+        ownerRoleId: 'press-officer', holderUid: 'left-1', destroyedHostShipId: 'dione', controlRevision: 3,
+        retainedAt: '2026-10-03T12:05:00.000Z' } } });
+    patch(attackPath, { status: 'resolved', currentStep: 'resolved' });
+    put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+      assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+    put(`${sessionPath}/players/left-1`, { uid: 'left-1', ...holderFields });
+    const before = JSON.stringify(fields(sessionPath));
+
+    await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-retained-press',
+      instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: 3 }, 'gm-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'The shuttle has no unique current dock.' });
+    expect(JSON.stringify(fields(sessionPath))).toBe(before);
+  });
