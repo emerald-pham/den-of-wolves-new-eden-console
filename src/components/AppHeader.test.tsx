@@ -1173,6 +1173,30 @@ it('requires a red confirmation before disconnecting this device from its sessio
   expect(screen.getByRole('heading', { name: 'Landing fixture' })).toBeVisible();
 });
 
+// #596 round 2 (risk review N6, 596-A11): Settings Disconnect sends the same Leave as Leave session, so the server
+// no longer keeps a shuttle for a holder who disconnected this way. Table parity: the player who triggers it sees it.
+it('tells a shuttle holder what Disconnect means for their shuttle, and says nothing of it to anyone else', async () => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setMe(connectedPlayer('u1'));
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, shuttleControl: { 'snn-press-shuttle': {
+    shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u1', holderUid: 'u1', revision: 1 } } });
+  const { unmount } = render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await user.click(screen.getByRole('button', { name: /settings/i }));
+  const warning = 'Disconnect counts as leaving the session. If a ship carrying a shuttle you hold is destroyed ' +
+    'before you rejoin, the shuttle is not kept for you: it docks at another ship with no holder, or is lost with ' +
+    'its ship.';
+  expect(screen.getByRole('dialog', { name: /session settings/i })).toHaveTextContent(warning);
+  unmount();
+
+  useSessionStore.getState().setSession({ ...session, shuttleControl: { 'snn-press-shuttle': {
+    shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u2', holderUid: 'u2', revision: 1 } } });
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await user.click(screen.getByRole('button', { name: /settings/i }));
+  expect(screen.getByRole('dialog', { name: /session settings/i })).toHaveTextContent('Disconnect this device from session');
+  expect(screen.queryByText(/a shuttle you hold/i)).not.toBeInTheDocument();
+});
+
 it('cancels the disconnect confirmation when it loses focus or receives Escape', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><AppHeader /></MemoryRouter>);
