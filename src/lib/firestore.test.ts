@@ -7746,4 +7746,13 @@ describe('#596 range notes keep the reasons they are not for', () => {
       deliver(pending, { range: 'short-range', reason: 'support-record-unreadable' });
       expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: pending }));
     });
+
+  it('reads an uncharged range held on an unreadable support record as held, not as automatic progress', () => {
+    const { onState, deliver } = listen();
+    const uncharged = { ...base, range: { range: 'short-range', status: 'pending',
+      actors: [{ uid: 'xo-1', connected: true }], actionCount: 0, reason: 'automatic-progress-pending' } };
+    deliver(uncharged, { range: 'short-range', reason: 'support-record-unreadable' });
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: expect.objectContaining({
+      range: expect.objectContaining({ status: 'pending', reason: 'support-record-unreadable' }) }) }));
+  });
 });
