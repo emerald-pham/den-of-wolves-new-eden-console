@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { callableRequest } from './testing/requests';
 import { coordinationWindowCases } from './testing/coordinationWindowCases';
 import { pursuitEmergencyPauseCases } from './testing/pursuitEmergencyPauseCases';
@@ -395,4 +395,48 @@ pursuitEmergencyPauseCases({
   name: 'Ally repair', mock,
   run: (data, uid) => repairConsolesFromAlly.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
+});
+
+// #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record, and
+// until the Ally's host reaches its Reactor step the record has no Ally entry. By the table, an
+// unfuelled Ally repairs one ship; fuel only adds a second.
+describe('before maintenance stored the Ally\'s fuel (#691)', () => {
+  const cycleOneCommand = { ...command, requestId: 'cycle-one', expectedCycle: 1 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    delete session.shuttleFuelled;
+  });
+
+  it.each([
+    ['no fuel record at all', undefined],
+    ['a fuel record with no Ally entry', { blacksmith: true }],
+  ])('commits an unfuelled Ally repair on its first ship with %s', async (_label, stored) => {
+    if (stored !== undefined) mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
+    await expect(repairConsolesFromAlly.run(request(cycleOneCommand))).resolves.toMatchObject({
+      status: 'committed', hostShipId: 'shepherd', systemIds: ['reactor', 'storage'], cycle: 1,
+    });
+  });
+
+  it('still refuses a second ship in the same cycle because it needs fuel', async () => {
+    mock.documents.get('sessions/s1')!.allyRepairs = {
+      cycle: 1, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }],
+    };
+    const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+    await expect(repairConsolesFromAlly.run(request({ ...cycleOneCommand, expectedRepairRevision: 1 })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/before repairing a second ship/) });
+    expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
+
+  it.each([
+    ['a list', []],
+    ['a non-boolean Ally entry', { ally: 'yes' }],
+  ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
+    const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+    await expect(repairConsolesFromAlly.run(request(cycleOneCommand)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
 });
