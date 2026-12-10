@@ -1351,3 +1351,37 @@ describe('#589 release 2: the candidate workspace carries no Station (P) wire fi
   });
 });
 
+// #589 release 2: a live session may hold candidate state written before the
+// Station and the Deep Nebula left the candidate path, with stored O and P
+// sites. It must still load and play, and its old records must survive a Ring
+// commit untouched, so a rollback to 0.6.1 reads them as before.
+describe('#589 a session holding stored Station (P) and Deep Nebula (O) candidate sites still loads and plays', () => {
+  const STATION = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'P')![0];
+  const NEBULA = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'O')![0];
+  const storedStation = { code: 'P', coordinate: STATION, groupId: 'fleet-1', materials: 0, researchIds: [],
+    ships: {}, reactors: { aegis: 5, shepherd: 4 }, liberatedSourceId: 'wolf-attack-1',
+    activatedAt: '2026-10-04T11:00:00.000Z' };
+  const storedNebula = { code: 'O', coordinate: NEBULA, groupId: 'fleet-2', materials: 0, researchIds: [],
+    reactors: {}, ships: { dione: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+      requestId: 'dione-nebula', revision: 2, code: 'O', action: 'nebula-jump', summary: 'Nebula long jump committed.',
+      outcome: 'reached', fuelSpent: 3, remainingFuel: 7 } } };
+
+  it('reads the Ring workspace and commits a Ring passage, leaving the stored O and P sites as they were', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const candidates = documents.get('sessions/s1/serverState/candidates')!;
+    put('sessions/s1/serverState/candidates', { ...candidates, sites: { ...(candidates.sites as Fields),
+      [`fleet-1:${STATION}`]: storedStation, [NEBULA]: storedNebula } });
+
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect(member.paths.map(path => path.code)).toEqual(['N']);
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+    expect(gm.paths.map(path => path.code)).toEqual(['N']);
+
+    await expect(handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'crossed' });
+    const sites = storedCandidates().sites as Fields;
+    expect(sites[`fleet-1:${STATION}`]).toEqual(storedStation);
+    expect(sites[NEBULA]).toEqual(storedNebula);
+    expect((sites[RING] as Fields).ships).toHaveProperty('aegis');
+  });
+});
