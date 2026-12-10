@@ -54,6 +54,16 @@ describe('Wolf boarding support-craft authority', () => {
     ]));
   });
 
+  // #691: a cycle-1 Wolf attack can come before any maintenance step stored a shuttle fuel record.
+  // Every docked craft still supports its host's boarding defence, and none counts as fuelled, so no
+  // Pallas or Chepu relocation opens; the relocation callable is reached only through that stage.
+  it('derives unfuelled docked support for every craft before any maintenance stored a fuel record (#691)', () => {
+    const craft = deriveWolfBoardingSupportCraft({ ...input, fuelled: undefined });
+    expect(craft.map(({ shuttleId }) => shuttleId).sort()).toEqual(['chepu', 'macaw', 'pallas', 'philia']);
+    expect(craft.every(({ fuelled: craftFuelled }) => craftFuelled === false)).toBe(true);
+    expect(() => deriveWolfBoardingSupportCraft({ ...input, fuelled: [] })).toThrow();
+  });
+
   it('moves only a fuelled Pallas or Chepu and records exactly one departure/docking pair', () => {
     const pallas = deriveWolfBoardingSupportCraft(input).find(({ shuttleId }) => shuttleId === 'pallas')!;
     const moved = relocateWolfBoardingSupportCraft({
