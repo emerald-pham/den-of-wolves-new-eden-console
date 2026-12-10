@@ -59,7 +59,22 @@ export function parseColour(value) {
   return refuse(value, 'not rgb(), rgba(), color(srgb …) or hex');
 }
 
-const colour = (value) => (typeof value === 'string' ? parseColour(value) : value);
+/**
+ * A colour object passed in rather than parsed (a screenshot pixel, say) is checked the same way:
+ * a channel or alpha that is not a number in range is refused, because NaN compares false with
+ * everything and a NaN ratio would pass a "< 4.5" check (review N4).
+ */
+function checkedColour(value) {
+  const inRange = (number, top) => typeof number === 'number' && number >= 0 && number <= top;
+  if (!value || typeof value !== 'object' || !['r', 'g', 'b'].every((channel) => inRange(value[channel], 255)) ||
+      !inRange(value.alpha, 1)) {
+    throw new Error(`Unreadable colour ${JSON.stringify(value)}: a channel or alpha is not a number in range. ` +
+      'Read it through scripts/render-contrast.mjs only.');
+  }
+  return value;
+}
+
+const colour = (value) => (typeof value === 'string' ? parseColour(value) : checkedColour(value));
 
 function opaque(value, role) {
   const read = colour(value);
@@ -100,7 +115,9 @@ export function contrastRatio(foreground, ground) {
   const under = opaque(ground, 'ground');
   const [lighter, darker] = [relativeLuminance(composite(foreground, under)), relativeLuminance(under)]
     .sort((a, b) => b - a);
-  return (lighter + 0.05) / (darker + 0.05);
+  const ratio = (lighter + 0.05) / (darker + 0.05);
+  if (!Number.isFinite(ratio)) throw new Error(`The contrast ratio is not a number (${ratio}).`);
+  return ratio;
 }
 
 /** The contrast of one text sample: its computed `color` and its background layers from the element outward. */
