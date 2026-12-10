@@ -295,22 +295,32 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     });
     // A member's session projection reaches the page through the current member read, which the app
     // polls about every 5 s (src/lib/firestore.ts), not through the Firestore listener. While the
-    // waiting state is measured, each read's reply is held, unchanged, and delivered on release; the
-    // hold stays well under the app's 15 s read timeout, so a held read never counts as failed.
-    let releaseReads = null;
+    // waiting state is measured, each read's reply is delivered unchanged: one carrying the older repair
+    // revision (answered before the second request committed) as soon as the commit is known, since it
+    // cannot move the page forward, and one carrying the newer revision on release. The hold stays well
+    // under the app's 15 s read timeout, so a held read never counts as failed.
+    let hold = null;
     let heldReads = 0;
     await page.route((url) => url.pathname.endsWith('/getCurrentMemberSession'), async (route) => {
-      const gate = releaseReads;
+      const gate = hold;
       if (!gate) return route.continue();
       heldReads += 1;
       const response = await route.fetch();
-      await gate.promise;
+      const revision = await response.json()
+        .then((body) => body?.result?.session?.blacksmithRepairs?.revision ?? 0).catch(() => null);
+      await gate.committed;
+      if (typeof revision === 'number' && revision >= gate.serverRevision) {
+        gate.newer.push(revision);
+        await gate.released;
+      }
       await route.fulfill({ response });
     });
     await selectConsole(page, 'Reactor');
     const before = (await f.session.get()).data();
-    let release;
-    releaseReads = { promise: new Promise((resolvePromise) => { release = resolvePromise; }) };
+    let release, committed;
+    hold = { newer: [], serverRevision: Infinity,
+      released: new Promise((resolvePromise) => { release = resolvePromise; }),
+      committed: new Promise((resolvePromise) => { committed = resolvePromise; }) };
     const holdStartedAt = Date.now();
     // Never past 12 s: a later view would then honestly show the caught-up page, not a timed-out read.
     const holdCap = setTimeout(() => release(), 12_000);
@@ -323,6 +333,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         expectedRepairRevision: before.blacksmithRepairs?.revision ?? 0, expectedCycle: before.currentTurn }),
       'second request repair');
       assert.equal(second.status, 'committed', 'The second request commits its repair.');
+      hold.serverRevision = (await f.session.get()).data().blacksmithRepairs?.revision;
+      assert.ok(hold.serverRevision > (before.blacksmithRepairs?.revision ?? 0), 'The second request raised the repair revision.');
+      committed();
       await page.locator(PANEL).getByRole('button', { name: REPAIR, exact: true }).click();
       await page.locator(PANEL).getByText(WAITING, { exact: true }).waitFor({ timeout: 15_000 });
       await repliesIn(replies, 1, 'the stale reply');
@@ -332,16 +345,32 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         if (result.retry) problem(where, 'the retry button is offered before the live projection caught up');
         if (!target(result.repair)) problem(where, `the repair button is under 44 px: ${JSON.stringify(result.repair)}`);
       });
-      // The page's listener was held by the proxy, not merely slow (review N-3).
-      const held = proxy.heldBytes();
-      evidence[`heldBytes-${engine}`] = held;
-      assert.ok(held > 0, 'The proxy held the Firestore listener\'s bytes while the waiting state was measured.');
+      // The page was held, not merely slow (review N-3): a current-member read carrying the newer repair
+      // revision is held within the hold, and the page still waits. A member's Firestore listeners watch
+      // its player document, seats and away hands, not the session, so the proxy's held bytes are
+      // recorded but prove nothing about the projection: 119901 bytes over run 2's long window, none
+      // over run 3's two seconds (0.6.2).
+      const heldDeadline = holdStartedAt + 11_000;
+      while (hold.newer.length === 0) {
+        assert.ok(Date.now() < heldDeadline, `No current-member read carrying repair revision ${hold.serverRevision} ` +
+          `was held within 11 s of the hold starting (${heldReads} reads seen).`);
+        await delay(100);
+      }
+      await delay(300);
+      assert.ok(await page.locator(PANEL).getByText(WAITING, { exact: true }).isVisible(),
+        'The page still shows the waiting notice while the newer projection is held.');
+      assert.equal(await page.locator(PANEL).getByRole('button', { name: RETRY, exact: true }).count(), 0,
+        'The retry is not offered while the newer projection is held.');
+      evidence[`heldBytes-${engine}`] = proxy.heldBytes();
     } finally {
       proxy.resume();
       clearTimeout(holdCap);
-      releaseReads = null;
+      const gate = hold;
+      hold = null;
+      committed();
       release();
-      evidence[`memberReadHold-${engine}`] = { heldReads, heldMs: Date.now() - holdStartedAt };
+      evidence[`memberReadHold-${engine}`] = { heldReads, heldNewer: gate.newer, serverRevision: gate.serverRevision,
+        heldMs: Date.now() - holdStartedAt };
     }
     const retry = page.locator(PANEL).getByRole('button', { name: RETRY, exact: true });
     await retry.waitFor({ state: 'visible', timeout: 30_000 });
