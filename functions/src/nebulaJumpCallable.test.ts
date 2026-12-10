@@ -1224,8 +1224,8 @@ describe('attemptNebulaJump closes an ordinary player attempt with the Coordinat
     expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
   });
 
-  // attemptNebulaJump declares its crew rule after the receipt, so its phase
-  // preconditions answer first, as they already do for a Team Phase attempt.
+  // #660 census 1: the crew rule still runs after the receipt, so a crew member who lost the
+  // ship reads back their attempt, but a new command meets it before the phase and deadline.
   it('refuses another ship\'s crew inside the window and after the deadline without a roll or write', async () => {
     readyToReach();
     clockAt('2026-09-06T12:19:59.999Z');
@@ -1233,7 +1233,7 @@ describe('attemptNebulaJump closes an ordinary player attempt with the Coordinat
     await expect(attempt('dione-1')).rejects.toMatchObject({ code: 'permission-denied' });
     clockAt('2026-09-06T12:25:00.000Z');
     await expect(attempt('dione-1', { requestId: 'dione-late-nebula' })).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      code: 'permission-denied', message: 'An active role aboard this ship is required.',
     });
     expect(mock.randomInt).not.toHaveBeenCalled();
     expect(session().shipJumpStates).toEqual(before.shipJumpStates);
@@ -1262,5 +1262,82 @@ describe('attemptNebulaJump closes an ordinary player attempt with the Coordinat
     clockAt('2026-09-06T12:25:00.000Z');
     await expect(attempt('gm-1', { requestId: 'gm-late-nebula', instanceId: 'gm-bridge' }))
       .resolves.toMatchObject({ status: 'committed', outcome: 'reached' });
+  });
+});
+
+// #660 census 1: the crew and part admission answers before the phase, the deadline, the pause,
+// the ship's state or the Wolf attack hold, so a caller outside the ship's crew, or outside its
+// part of a split fleet, learns none of them. An exact retry still replays its committed attempt.
+describe('attemptNebulaJump refuses an outsider for the crew or part before anything else (#660)', () => {
+  const crewRefusal = { code: 'permission-denied', message: 'An active role aboard this ship is required.' };
+  const partRefusal = { code: 'permission-denied',
+    message: 'Your console’s ship is with another part of the fleet. Take a scout taxi back aboard to use it.' };
+
+  function splitAdmiralAway(): void {
+    // The Admiral was carried to the Dione's part; the AEGIS stays in the other part.
+    patchSession({ fleetPartitionRevision: 1 });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [] });
+    put('sessions/s1/fleetGroups/fleet-2', {
+      id: 'fleet-2', vesselIds: ['dione'], memberUids: ['admiral-1', 'dione-1'],
+    });
+    for (const uid of ['admiral-1', 'dione-1']) {
+      put(`sessions/s1/players/${uid}`, { ...mock.documents.get(`sessions/s1/players/${uid}`), fleetGroupId: 'fleet-2' });
+    }
+  }
+
+  const conditions: Array<[string, () => void]> = [
+    ['an open Coordination window', () => undefined],
+    ['Team Phase', () => patchSession({
+      turnPhase: { turn: 4, airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+    })],
+    ['a passed Coordination deadline', () => patchSession({
+      turnPhase: {
+        turn: 4, teamPhaseEndsAt: '2026-01-01T12:05:00.000Z', openAirspaceEndsAt: '2026-01-01T12:20:00.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+      },
+    })],
+    ['a pursuit emergency pause', () => patchSession({ pursuitEmergencyWindow: {
+      type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 4, openedAt: '2026-12-01T12:00:00.000Z',
+    } })],
+    ['the game in debrief', () => patchSession({ phase: 'debrief' })],
+    ['the AEGIS in mutiny', () => patchSession({ shipUnrest: { aegis: 8 } })],
+    ['a declared Wolf attack', () => put('sessions/s1/wolfAttackState/current', {
+      type: 'wolf-attack-state', status: 'declared', currentStep: 'targeting', airspaceLocked: true, turn: 4,
+      revision: 1, attackId: 'wolf-attack-660',
+    })],
+  ];
+
+  it.each(conditions)('refuses another ship\'s crew for the crew during %s, without a roll or write', async (_label, arrange) => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    arrange();
+    const before = structuredClone(session());
+    await expect(attempt('dione-1')).rejects.toMatchObject(crewRefusal);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(before);
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+
+  it.each(conditions)('refuses the AEGIS crew in another part for the part during %s, without a roll or write', async (_label, arrange) => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    splitAdmiralAway();
+    arrange();
+    const before = structuredClone(session());
+    await expect(attempt('admiral-1')).rejects.toMatchObject(partRefusal);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(before);
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+
+  it.each(conditions.slice(1))('replays the crew\'s exact retry of a committed attempt during %s', async (_label, arrange) => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 4);
+    const committed = await attempt('admiral-1');
+    expect(committed).toMatchObject({ status: 'committed', outcome: 'reached' });
+    arrange();
+    mock.randomInt.mockClear();
+    const before = structuredClone(session());
+    await expect(attempt('admiral-1')).resolves.toEqual({ ...committed, status: 'replayed' });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(before);
   });
 });
