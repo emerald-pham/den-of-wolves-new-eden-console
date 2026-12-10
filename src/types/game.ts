@@ -806,9 +806,12 @@ export interface WolfForceFieldPrivateStatus {
   readonly determinedAt?: string;
 }
 
-/** #596 (0.6.2): a support role a range reads one current holder for. */
+/**
+ * #596 (0.6.2): a support role a range reads one current holder for, and a replacement role settles. The
+ * Gorgoneion Captain, itself a replacement role, is not named this way.
+ */
 export type WolfRangeSupportRoleId = 'icebreaker-miner' | 'capybara-recycler' | 'refinery-124-pdf-colonel' |
-  'dione-engineer' | 'gorgoneion-captain';
+  'dione-engineer';
 
 /** #596 (0.6.2): a support state a range reads before it can resolve. */
 export type WolfRangeHeldStateId = 'maliades' | 'pdf-escort-fighter-wing' | 'aegis-fighter-wings';

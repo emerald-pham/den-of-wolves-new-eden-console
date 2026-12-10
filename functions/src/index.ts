@@ -29720,7 +29720,8 @@ const WOLF_RANGE_SUPPORT_ROLES = [
  * #596 (0.6.2, the 0.6.1 review's B4): what holds a range whose support the server cannot settle, when its support
  * choice records read. A support role two current players hold is named with both, since a replacement role for
  * all but one settles it; a Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
- * Anything else names nothing, as before.
+ * Anything else names nothing, as before: among it two Gorgoneion Captains, a replacement role that a further
+ * replacement role does not settle.
  */
 function wolfRangeSupportHoldNote(input: Readonly<{
   session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
@@ -29733,8 +29734,6 @@ function wolfRangeSupportHoldNote(input: Readonly<{
     const owners = currentWolfRoleOwners(input.players, input.fleetGroups, roleId, vesselId, input.attack);
     if (owners.length > 1) return { reason: 'support-holder-ambiguous', roleId, holders: holders(owners) };
   }
-  const captains = currentWolfGorgoneionCaptains(input.players);
-  if (captains.length > 1) return { reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain', holders: holders(captains) };
   if (input.range === 'long-range') return undefined;
   if (!parseMaliadesState(input.session.get('maliadesState'))) return { reason: 'support-state-unreadable', sourceId: 'maliades' };
   if (!parsePdfEscortWingState(input.pdfWing.exists ? input.pdfWing.data() : undefined)) {

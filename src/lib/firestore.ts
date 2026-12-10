@@ -2056,7 +2056,7 @@ function wolfDecisionSummaryWithRangeNote(
 }
 
 const WOLF_RANGE_SUPPORT_ROLE_IDS: readonly WolfRangeSupportRoleId[] = ['icebreaker-miner', 'capybara-recycler',
-  'refinery-124-pdf-colonel', 'dione-engineer', 'gorgoneion-captain'];
+  'refinery-124-pdf-colonel', 'dione-engineer'];
 const WOLF_RANGE_HELD_STATE_IDS: readonly WolfRangeHeldStateId[] = ['maliades', 'pdf-escort-fighter-wing',
   'aegis-fighter-wings'];
 
