@@ -149,3 +149,23 @@ it('keeps the draft of a relay the server refused, with no relayed notice', asyn
   expect(box().value).toBe('First news.');
   expect(storedDraft('fleet-2')).toBe('First news.');
 });
+
+// Pin (mutant N6-NO-SCOPE): the relay's kept attempt belongs to its own draft scope. After a lost relay in one part of
+// the fleet, news written in another part goes out under its own request id, not refused as pending; back in the first
+// part, its restored draft still replays the first request id.
+it('keeps a lost relay\'s attempt to its own part of the fleet: news in another part goes out under its own id', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  await lose(0);
+  act(() => { const { me } = useSessionStore.getState(); useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-3' } as never }); });
+  await user.type(box(), 'Inner marker clear.');
+  await pressRelay(2);
+  await reply(1);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+  expect(relayed()).toBe(true);
+
+  act(() => { const { me } = useSessionStore.getState(); useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-2' } as never }); });
+  expect(box().value).toBe('Outer marker clear.');
+  await pressRelay(3);
+  expect(replies[2]!.requestId).toBe(replies[0]!.requestId);
+});
