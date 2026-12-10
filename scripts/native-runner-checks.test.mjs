@@ -2,7 +2,9 @@
 // must not race the browser's own record of a reply.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { awaitRecordedSuccess, maliadesMemberReadProblem } from './native-runner-checks.mjs';
+import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
+  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
 // Executive Officer's member read had no `maliadesState`. Absent, or carrying dice, is a failed claim.
@@ -57,4 +59,211 @@ test('both members already recorded as openers are both reported', async () => {
     since: 1_000, timeoutMs: 100, pollMs: 10 });
   assert.deepEqual(result.openedBy, ['a', 'b']);
   assert.equal(result.replies.length, 2);
+});
+
+// #530 review N9: the PC09 diagnostics branch reads Firestore and writes a file before the named
+// assertion. If either fails, the run must still fail on the named assertion, and failure.json must
+// carry it rather than the diagnostics error.
+test('a failing diagnostics read or write never replaces the named Maliades assertion in failure.json', async () => {
+  const { mkdtemp, readFile, writeFile, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'dow-pc09-failure-'));
+  try {
+    for (const [cause, recordDiagnostics] of [
+      ['a failing Firestore read', async () => { throw new Error('14 UNAVAILABLE: Firestore read failed'); }],
+      ['a failing writeFile', async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); }],
+    ]) {
+      let failure;
+      try {
+        await assertMaliadesMemberRead({ session: { pdfEscortWing: {} } }, { recordDiagnostics });
+        assert.fail('A read without the Maliades state must fail.');
+      } catch (error) {
+        failure = error;
+      }
+      assert.equal(failure.name, 'AssertionError', `${cause}: the claim still fails as an assertion.`);
+      assert.match(failure.message, /no maliadesState/, `${cause}: the named assertion survives.`);
+      const failurePath = join(dir, 'pc09.json.failure.json');
+      // The catch block's own state read can fail the same way; failure.json is written regardless.
+      await recordRunnerFailure({ error: failure,
+        readState: async () => { throw new Error('14 UNAVAILABLE: Firestore read failed'); },
+        writeJson: async (path, value) => {
+          if (path === failurePath) await writeFile(path, `${JSON.stringify(value)}\n`);
+          else throw new Error('EACCES: permission denied');
+        },
+        paths: { privateState: join(dir, 'pc09.json.private-state.json'), failure: failurePath },
+        fields: state => ({ step: state?.currentStep }) });
+      const written = JSON.parse(await readFile(failurePath, 'utf8'));
+      assert.match(written.message, /no maliadesState/, `${cause}: failure.json carries the named assertion.`);
+      assert.match(written.stateReadError, /UNAVAILABLE/, 'The failed state read is recorded beside it.');
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the diagnostics run only for a failing read, and receive the named problem', async () => {
+  const seen = [];
+  await assertMaliadesMemberRead({ session: { maliadesState: { type: 'maliades-operational-view' } } },
+    { recordDiagnostics: async problem => { seen.push(problem); } });
+  assert.deepEqual(seen, [], 'A good read records no diagnostics.');
+  await assert.rejects(assertMaliadesMemberRead({ session: {} },
+    { recordDiagnostics: async problem => { seen.push(problem); } }), /no maliadesState/);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /no maliadesState/);
+});
+
+test('a failure record keeps the private state when it can be read and written', async () => {
+  const written = new Map();
+  await recordRunnerFailure({ error: new Error('boom'), readState: async () => ({ currentStep: 'short-range' }),
+    writeJson: async (path, value) => { written.set(path, value); },
+    paths: { privateState: 'state.json', failure: 'failure.json' }, fields: state => ({ step: state?.currentStep }) });
+  assert.deepEqual(written.get('state.json'), { state: { currentStep: 'short-range' } });
+  assert.equal(written.get('failure.json').message, 'boom');
+  assert.equal(written.get('failure.json').step, 'short-range');
+  assert.equal(written.get('failure.json').stateReadError, null);
+});
+
+// #530 review N10: P.D.F. Short Range destroys a fighter only on a die of 1 or 2, so four fighters
+// all rolling 3 or more is a legal 0-loss outcome (about one run in five). That is a dice miss for
+// the runner, which needs losses for its durable-loss claim; zero losses with a destroying die is not.
+const pdfShortReceipt = rolls => ({ range: 'short-range', dice: [
+  ...rolls.map((roll, index) => ({ actionId: `pdf-escort-wing-short-${index}`, sourceId: 'pdf-escort-wing',
+    range: 'short-range', rolls: [roll], successes: roll >= 3 ? 1 : 0, damage: roll >= 3 ? 1 : 0 })),
+  { actionId: 'aegis-missile-launchers-short', sourceId: 'aegis-missile-launchers', range: 'short-range', rolls: [1, 2],
+    successes: 0, damage: 0 },
+] });
+
+test('zero P.D.F. losses is a dice miss only when every P.D.F. Short die spared its fighter', () => {
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([3, 4, 6, 5]) }), true);
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([3, 2, 6, 5]) }), false,
+    'A destroying die with no recorded loss is a failure, not a miss.');
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 1, shortReceipt: pdfShortReceipt([3, 2, 6, 5]) }), false);
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([]) }), false,
+    'No P.D.F. Short die at all is a failure, not a miss.');
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: undefined }), false);
+});
+
+// #530 review N3: two members can both call beginOpenAirspacePhase. Once every call has its reply,
+// the per-turn open event and the turn phase must be the ones first observed: a second commit in the
+// same turn rewrites the event (tx.set) and would otherwise go unseen.
+const requestsAndReplies = (label, requests, responses) => ({ label, callableRequests: requests, callableResponses: responses });
+
+test('the check waits until every request since the handoff has its reply', async () => {
+  const explorer = requestsAndReplies('quellon-explorer',
+    [{ name: 'beginOpenAirspacePhase', at: 900 }, { name: 'beginOpenAirspacePhase', at: 1_100 }],
+    [{ name: 'beginOpenAirspacePhase', at: 950, sentAt: 900, httpStatus: 200 }]);
+  const miner = requestsAndReplies('icebreaker-miner', [{ name: 'beginOpenAirspacePhase', at: 1_200 }], []);
+  setTimeout(() => miner.callableResponses.push({ name: 'beginOpenAirspacePhase', at: 1_400, sentAt: 1_200, httpStatus: 200 }), 40);
+  setTimeout(() => explorer.callableResponses.push({ name: 'beginOpenAirspacePhase', at: 1_500, sentAt: 1_100, httpStatus: 200 }), 80);
+  const started = Date.now();
+  const result = await awaitRequestsAnswered([explorer, miner], { name: 'beginOpenAirspacePhase', since: 1_000,
+    timeoutMs: 2_000, pollMs: 5 });
+  assert.ok(Date.now() - started >= 70, 'It waited for the last reply.');
+  assert.equal(result.requests.length, 2, 'Only requests sent since the handoff count.');
+});
+
+test('a request with no reply fails the wait with the unanswered requests', async () => {
+  const explorer = requestsAndReplies('quellon-explorer', [{ name: 'beginOpenAirspacePhase', at: 1_100 }],
+    [{ name: 'beginOpenAirspacePhase', at: 1_050, sentAt: 900, httpStatus: 200 }]);
+  await assert.rejects(awaitRequestsAnswered([explorer], { name: 'beginOpenAirspacePhase', since: 1_000,
+    timeoutMs: 60, pollMs: 5 }), error => {
+    assert.equal(error.name, 'AssertionError');
+    assert.match(error.message, /quellon-explorer/);
+    assert.match(error.message, /1100/);
+    return true;
+  });
+});
+
+test('a rewritten open event or turn phase after every reply is a named failure', () => {
+  const phase = { turn: 2, airspace: { state: 'lifted', pressAccess: true }, openAirspaceEndsAt: '2026-12-10T00:10:00.000Z' };
+  const event = { type: 'airspace-opened', serverTime: '2026-12-10T00:00:00.000Z', transition: 'restricted-to-lifted' };
+  assert.equal(singleOpenCommitProblem({ firstEvent: event, laterEvent: { ...event }, liftedPhase: phase,
+    laterPhase: structuredClone(phase) }), null);
+  assert.match(singleOpenCommitProblem({ firstEvent: event, laterEvent: { ...event, serverTime: '2026-12-10T00:00:01.000Z' },
+    liftedPhase: phase, laterPhase: phase }), /serverTime/);
+  assert.match(singleOpenCommitProblem({ firstEvent: event, laterEvent: event, liftedPhase: phase,
+    laterPhase: { ...phase, openAirspaceEndsAt: '2026-12-10T00:10:01.000Z' } }), /turnPhase/);
+  assert.match(singleOpenCommitProblem({ firstEvent: undefined, laterEvent: event, liftedPhase: phase, laterPhase: phase }),
+    /no airspace-opened event/);
+});
+
+// #530 review N4: the evidence records when the lift was seen and when the handoff began, and warns,
+// without failing, when the first recorded success lags the lift by more than a few seconds.
+test('the lift-to-reply lag is recorded, with a warning only above the bound', () => {
+  const replies = [{ member: 'a', at: 10_400, httpStatus: 409 }, { member: 'b', at: 10_900, httpStatus: 200 }];
+  assert.deepEqual(liftReplyLag({ handoffStart: 1_000, liftObservedAt: 10_000, replies }),
+    { handoffStart: 1_000, liftObservedAt: 10_000, firstSuccessAt: 10_900, lagMs: 900, warning: null });
+  const slow = liftReplyLag({ handoffStart: 1_000, liftObservedAt: 10_000, replies: [{ member: 'b', at: 16_000, httpStatus: 200 }] });
+  assert.equal(slow.lagMs, 6_000);
+  assert.match(slow.warning, /6000 ms/);
+});
+
+// #530 review N1 and N2: the Blacksmith render shows its stale-repair recovery against an emulator
+// row. The reply to a stale repair must reach the page while its live listener still shows the older
+// projection, as on a slow listener. A proxy in front of the Firestore emulator holds what the server
+// sends while paused, with the connection open (no error, so no demotion), and delivers it in order
+// on resume; what the page sends always reaches the server.
+test('a paused proxy holds the server\'s bytes without closing the connection, then delivers them in order', async () => {
+  const net = await import('node:net');
+  const received = [];
+  const upstream = net.createServer(socket => {
+    socket.write('hello;');
+    socket.on('data', chunk => {
+      received.push(chunk.toString());
+      socket.write('pong-1;');
+      socket.write('pong-2;');
+    });
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const proxy = await startPausableProxy({ upstreamPort: upstream.address().port });
+  const client = net.connect(proxy.port, '127.0.0.1');
+  let seen = '';
+  let closed = false;
+  client.on('data', chunk => { seen += chunk.toString(); });
+  client.on('close', () => { closed = true; });
+  try {
+    const until = async (description, ready) => {
+      const deadline = Date.now() + 2_000;
+      while (!ready()) {
+        if (Date.now() > deadline) throw new Error(`Timed out: ${description}`);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    };
+    await until('the greeting arrives', () => seen === 'hello;');
+    proxy.pause();
+    client.write('ping');
+    await until('the server receives the ping while paused', () => received.join('') === 'ping');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(seen, 'hello;', 'Nothing the server sent while paused reaches the client.');
+    assert.equal(closed, false, 'The held connection stays open.');
+    assert.ok(proxy.heldBytes() > 0);
+    proxy.resume();
+    await until('the held replies arrive', () => seen === 'hello;pong-1;pong-2;');
+    assert.equal(proxy.heldBytes(), 0);
+  } finally {
+    client.destroy();
+    await proxy.close();
+    await new Promise(resolve => upstream.close(resolve));
+  }
+});
+
+// #530 review N-1: a missing serverTime on both reads is not "unchanged", and a second commit that
+// landed before the runner's first read still shows: Firestore keeps a document's createTime when a
+// later `set` overwrites it, so an event written once has createTime equal to updateTime.
+test('an open event without a serverTime string is a named failure, even when both reads agree', () => {
+  const phase = { turn: 2, airspace: { state: 'lifted' } };
+  const event = { type: 'airspace-opened', transition: 'restricted-to-lifted' };
+  assert.match(singleOpenCommitProblem({ firstEvent: event, laterEvent: { ...event }, liftedPhase: phase, laterPhase: phase }),
+    /serverTime/);
+  assert.match(singleOpenCommitProblem({ firstEvent: { ...event, serverTime: 5 }, laterEvent: { ...event, serverTime: 5 },
+    liftedPhase: phase, laterPhase: phase }), /serverTime/);
+});
+
+test('an open event overwritten at any time after it was created is a named failure', () => {
+  assert.equal(singleWriteProblem({ createTime: '2026-12-10T00:00:00.123456Z', updateTime: '2026-12-10T00:00:00.123456Z' }), null);
+  assert.match(singleWriteProblem({ createTime: '2026-12-10T00:00:00.123456Z', updateTime: '2026-12-10T00:00:00.170000Z' }),
+    /overwritten.*00:00:00.123456Z.*00:00:00.170000Z/);
+  assert.match(singleWriteProblem({ createTime: undefined, updateTime: undefined }), /write times/);
+  assert.match(singleWriteProblem(undefined), /write times/);
 });

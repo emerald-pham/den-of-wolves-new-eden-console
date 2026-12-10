@@ -4,16 +4,33 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
-import { maliadesMemberReadProblem } from './native-runner-checks.mjs';
+import { assertMaliadesMemberRead, pdfShortDiceSparedEveryFighter, recordRunnerFailure } from './native-runner-checks.mjs';
+import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
+  spawnScriptAttempt } from './dice-precondition-retry.mjs';
 
 const evidencePath = process.env.PC09_AUDIT_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_AUDIT_UI_URL;
 assert.ok(evidencePath && uiUrl, 'External evidence and the isolated app URL are required.');
 await mkdir(dirname(evidencePath), { recursive: true });
+// #530 (review N10): the durable-loss claim needs the four P.D.F. Short Range dice to destroy at
+// least one fighter, and a die destroys one only on 1 or 2, so about one ordinary run in five has none
+// to carry (0.6.1 runs 1 and 2 rolled 6, 5, 4, 6 and 5, 5, 3, 3). The parent runs the whole proof as
+// fresh child processes, each in a new session, at most this many times. An attempt whose own server
+// dice spared every fighter is recorded as "precondition not met" and every claim is asserted only on
+// the attempt that meets it; zero losses with a destroying die is a failure, and no attempt meeting
+// the precondition fails the run.
+const PC09_PDF_LOSS_ATTEMPTS = 4;
+if (freshProcessAttempt() === null) {
+  await retryInFreshProcesses({ label: 'PC09 authenticated recovery', maxAttempts: PC09_PDF_LOSS_ATTEMPTS,
+    directory: dirname(evidencePath), run: ({ env }) => spawnScriptAttempt(fileURLToPath(import.meta.url), env) });
+  process.exit(0);
+}
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const { MAINTENANCE_ORDERS } = require('../functions/lib/maintenanceOrder.js');
 const { SHIP_DAMAGE_DECKS } = require('../functions/lib/shipDamage.js');
@@ -471,6 +488,23 @@ try {
   await browserUntil('fresh connected member PDF reference', current => current.uid === eo.localId &&
     current.memberUid === eo.localId && current.sessionId === f.sessionId &&
     current.connection === 'live' && current.freshness === 'server');
+  // #530: a member's app refreshes its session by polling the current member read (every 5 s, and on
+  // each player snapshot), so a live, server-fresh store can still be one poll behind the final PDF
+  // write. Wait, with a bound, until the page holds the server's projection; then read the screen.
+  const pageWing = () => page.evaluate(async storeModuleUrl => {
+    const { useSessionStore } = await import(storeModuleUrl);
+    const wing = useSessionStore.getState().session?.pdfEscortWing;
+    return wing === undefined ? null : JSON.parse(JSON.stringify(wing));
+  }, sessionStoreModuleUrl);
+  const pageWingDeadline = Date.now() + 15_000;
+  let pageWingSeen = await pageWing();
+  while (!isDeepStrictEqual(pageWingSeen, expectedPdfMemberView) && Date.now() < pageWingDeadline) {
+    await delay(250);
+    pageWingSeen = await pageWing();
+  }
+  assert.deepEqual(pageWingSeen, expectedPdfMemberView,
+    `The page's session did not reach the server's PDF projection within 15 s: page ${JSON.stringify(pageWingSeen)}, ` +
+    `server ${JSON.stringify(expectedPdfMemberView)}.`);
   const pdfValue = async label => page.locator('dt').filter({ hasText: label }).first()
     .evaluate(element => element.parentElement?.querySelector('dd')?.textContent?.trim());
   assert.equal(await pdfValue('Fighters remaining'),
@@ -492,6 +526,13 @@ try {
       item.uidRetained && item.sessionRetained && item.roleRetained && item.connection === 'live' && item.freshness === 'server'),
     shortRollCount: expectedPdfMemberView.shortRollCount, losses: expectedPdfMemberView.losses,
   }, null, 2)}\n`);
+  const pdfShortReceipt = finalState.rangeReceipts.find(receipt => receipt.range === 'short-range');
+  if (pdfShortDiceSparedEveryFighter({ losses: expectedPdfMemberView.losses, shortReceipt: pdfShortReceipt })) {
+    throw new DicePreconditionMiss('the P.D.F. Short Range dice destroy at least one fighter', {
+      attempt: freshProcessAttempt(), losses: expectedPdfMemberView.losses,
+      pdfShortDice: pdfShortReceipt.dice.filter(die => die.actionId.startsWith('pdf-escort-wing-short-'))
+        .map(die => ({ actionId: die.actionId, rolls: die.rolls })) });
+  }
   assert.ok(expectedPdfMemberView.losses > 0, 'This ordinary short-range combat produced durable PDF losses.');
   checks.privatePdfLossesReachAllowlistedAndAuthenticatedMemberProjection = true;
   assert.equal(finalState.airspaceLocked, false);
@@ -562,8 +603,8 @@ try {
   assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
   // #530: a read with no Maliades state fails this claim as an assertion, with the read, the
   // Executive Officer's seat and role, and the stored Maliades records written beside the evidence.
-  const maliadesProblem = maliadesMemberReadProblem(member);
-  if (maliadesProblem) {
+  // A diagnostics read or write that fails never replaces the named assertion (review N9).
+  await assertMaliadesMemberRead(member, { recordDiagnostics: async maliadesProblem => {
     const stored = (await f.session.get()).data() ?? {};
     await writeFile(`${evidencePath}.member-read.json`, `${JSON.stringify({ sourceCommit, problem: maliadesProblem,
       roleId: 'executive-officer', uid: eo.localId,
@@ -575,8 +616,7 @@ try {
         maliadesControl: stored.shuttleControl?.maliades ?? null, dioneDamage: stored.shipDamage?.dione ?? null,
         lostMaliades: stored.lostShuttles?.maliades ?? null, retainedMaliades: stored.retainedShuttles?.maliades ?? null,
         fleetSplit: stored.fleetSplit ?? null } }, null, 2)}\n`);
-  }
-  assert.equal(maliadesProblem, null, maliadesProblem ?? undefined);
+  } });
   checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
   assert.deepEqual(browserErrors, []);
   assert.deepEqual(f.heartbeatFailures, []);
@@ -591,13 +631,17 @@ try {
     identitiesRetained: identityRecoveries.length > 0 && identityRecoveries.every(item => item.uidRetained && item.sessionRetained), completedAt: new Date().toISOString() }, null, 2)}\n`);
   console.log('PC09 authenticated recovery, range, and PDF projection proof passed.');
 } catch (error) {
-  const state = f ? await attackState() : undefined;
-  if (state) await writeFile(`${evidencePath}.private-state.json`, `${JSON.stringify({ sourceCommit, state }, null, 2)}\n`);
+  // A dice miss is recorded for the parent, which starts a fresh attempt; this attempt still fails.
+  const miss = await recordDicePreconditionMiss(error);
   await page.screenshot({ path: `${dirname(evidencePath)}/failure.png`, fullPage: true }).catch(() => {});
-  await writeFile(`${evidencePath}.failure.json`, `${JSON.stringify({ sourceCommit, message: error.message, checks, actions, ranges, boarding,
-    step: state?.currentStep, revision: state?.revision, status: state?.status, resolutionBlocker: state?.resolutionBlocker,
-    decisionSummary: state?.decisionSummary, observations, identityRecoveries, pdfProjectionForEvidence,
-    memberProjectionForEvidence, browserErrors, sessionStoreModuleUrl }, null, 2)}\n`);
+  // #530 (review N9): a failing state read or private-state write never stops failure.json.
+  await recordRunnerFailure({ error, readState: async () => (f ? await attackState() : undefined),
+    writeJson: (path, value) => writeFile(path, `${JSON.stringify({ sourceCommit, ...value }, null, 2)}\n`),
+    paths: { privateState: `${evidencePath}.private-state.json`, failure: `${evidencePath}.failure.json` },
+    fields: state => ({ ...(miss ? { result: 'precondition not met', dice: error.dice } : {}), checks, actions, ranges, boarding,
+      step: state?.currentStep, revision: state?.revision, status: state?.status, resolutionBlocker: state?.resolutionBlocker,
+      decisionSummary: state?.decisionSummary, observations, identityRecoveries, pdfProjectionForEvidence,
+      memberProjectionForEvidence, browserErrors, sessionStoreModuleUrl }) });
   throw error;
 } finally {
   const keepCleanupAlive = setInterval(() => {}, 1000);

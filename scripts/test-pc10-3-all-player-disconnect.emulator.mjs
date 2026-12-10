@@ -37,7 +37,8 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
-import { awaitRecordedSuccess } from './native-runner-checks.mjs';
+import { awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, singleOpenCommitProblem, singleWriteProblem }
+  from './native-runner-checks.mjs';
 
 const script = 'node scripts/test-pc10-3-all-player-disconnect.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
@@ -180,6 +181,26 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
 
       // Everyone else stays live a while longer, then goes silent: HTTP actors stop, the explorer loses the backend.
       await delay(STAGGER_MS);
+      // #530: the crew stop only once one of their heartbeats has landed more than 12 s after the miner's
+      // last one, so the staggered-expiry precondition checked below always holds. Before, the crew
+      // stopped a fixed 15 s after the miner went silent, but the fixture heartbeats every 10 s and the
+      // miner's own last heartbeat can fall just before it went silent, so the crew's last heartbeat
+      // could land only 5 to 10 s after the miner's: the 0.6.2 run failed that check on timing alone.
+      const staggerMinerUid = (await miner.observe()).uid;
+      const staggerDeadline = Date.now() + 30_000;
+      for (;;) {
+        const docs = (await f.db.collection(`sessions/${f.sessionId}/players`).where('connected', '==', true).get()).docs;
+        const minerSeen = docs.find(doc => doc.id === staggerMinerUid)?.get('lastSeenAt')?.toMillis();
+        const othersSeen = Math.max(...docs.filter(doc => doc.id !== staggerMinerUid)
+          .map(doc => doc.get('lastSeenAt')?.toMillis() ?? -Infinity));
+        if (minerSeen !== undefined && othersSeen - minerSeen > 12_000) {
+          record('crew-heartbeat-after-miner', { gapMs: othersSeen - minerSeen });
+          break;
+        }
+        assert.ok(Date.now() < staggerDeadline,
+          `No crew heartbeat landed more than 12 s after the miner's last within 30 s (miner ${minerSeen}, crew ${othersSeen}).`);
+        await delay(250);
+      }
       const disconnectedAt = Date.now();
       await f.stopHeartbeats();
       await explorer.partition();
@@ -375,13 +396,38 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
         const phase = (await sessionData()).turnPhase;
         return phase.airspace.state === 'lifted' ? phase : null;
       }, 150_000);
+      const liftObservedAt = Date.now();
+      const openEvent = async () => (await f.db.doc(`sessions/${f.sessionId}/events/airspace-opened-${lifted.turn}`).get()).data();
+      const firstOpenEvent = await openEvent();
       // #530: both members may call at once and contend; the session shows the airspace lifted before
       // either browser records its reply, so wait for a recorded 200 from either member.
       const { openedBy: opened, replies } = await awaitRecordedSuccess([explorer, miner],
         { name: 'beginOpenAirspacePhase', since: handoffStart, timeoutMs: 60_000 });
       assert.ok(opened.length >= 1, 'A returning member opened Coordination through the ordinary callable.');
+      // #530 (review N3): the open event's id is per turn and written with tx.set, so a second commit of
+      // the same transition would overwrite it and the count below could not see it. Once every open
+      // request since the handoff has its reply, the event and the turn phase are still the first ones.
+      const { requests: openRequests } = await awaitRequestsAnswered([explorer, miner],
+        { name: 'beginOpenAirspacePhase', since: handoffStart, timeoutMs: 60_000 });
+      const laterOpenSnapshot = await f.db.doc(`sessions/${f.sessionId}/events/airspace-opened-${lifted.turn}`).get();
+      const laterOpenEvent = laterOpenSnapshot.data();
+      const laterPhase = (await sessionData()).turnPhase;
+      const rewritten = singleOpenCommitProblem({ firstEvent: firstOpenEvent, laterEvent: laterOpenEvent,
+        liftedPhase: lifted, laterPhase });
+      assert.equal(rewritten, null, rewritten ?? undefined);
+      // #530 (review N-1): a second commit before the first read above still leaves the event's update
+      // time after its create time. Both are compared exactly, as seconds.nanoseconds.
+      const exact = time => time ? `${time.seconds}.${String(time.nanoseconds).padStart(9, '0')}` : undefined;
+      const openEventWrites = { createTime: exact(laterOpenSnapshot.createTime), updateTime: exact(laterOpenSnapshot.updateTime) };
+      const overwritten = singleWriteProblem(openEventWrites);
+      assert.equal(overwritten, null, overwritten ?? undefined);
       assert.equal((await events('airspace-opened')).length, 1, 'Coordination opened once.');
-      evidence.coordination = { openedBy: opened, replies, openAirspaceEndsAt: lifted.openAirspaceEndsAt };
+      // #530 (review N4): when the lift was seen and how long the first success took after it; a long lag
+      // is a warning in the evidence, not a failure.
+      const lag = liftReplyLag({ handoffStart, liftObservedAt, replies });
+      if (lag.warning) console.warn(`PC10.3 warning: ${lag.warning}`);
+      evidence.coordination = { openedBy: opened, replies, openAirspaceEndsAt: lifted.openAirspaceEndsAt,
+        ...lag, openRequests, openEventServerTime: firstOpenEvent?.serverTime ?? null, openEventWrites };
 
       // An ordinary role action by a returning member commits: the Explorer loads the Hummingbird.
       const page = explorer.page;
