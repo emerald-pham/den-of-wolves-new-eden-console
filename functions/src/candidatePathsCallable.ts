@@ -191,6 +191,9 @@ export function createCandidateCallables(d: Dependencies) {
             !['arrival', 'scout'].includes(String(found.source))) continue;
         // The Ancient Space Station (P) has its own liberation and Reactor path
         // (serverState/ancientStation); a second candidate-path store would count twice.
+        // A redundant first guard (risk review 589-669 N1): the workspace's Ring-only
+        // filter is the gate that keeps P out of the candidate path, and the action
+        // parser pairs no action with P.
         if (found.code === 'P') continue;
         // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump on
         // serverState/nebulaJumps); a second candidate-path jump would roll twice.
