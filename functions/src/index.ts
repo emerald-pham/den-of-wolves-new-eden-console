@@ -29710,6 +29710,47 @@ function wolfRangeSupportChoicesUnreadable(attack: DocumentSnapshot, range: Wolf
   }
 }
 
+/** #596 (0.6.2): the support roles a range reads one current holder for. */
+const WOLF_RANGE_SUPPORT_ROLES = [
+  ['icebreaker-miner', 'icebreaker'], ['capybara-recycler', 'capybara'],
+  ['refinery-124-pdf-colonel', 'refinery-124'], ['dione-engineer', 'dione'],
+] as const;
+
+/**
+ * #596 (0.6.2, the 0.6.1 review's B4): what holds a range whose support the server cannot settle, when its support
+ * choice records read. A support role two current players hold is named with both, since a replacement role for
+ * all but one settles it; a Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
+ * Anything else names nothing, as before.
+ */
+function wolfRangeSupportHoldNote(input: Readonly<{
+  session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
+  players: readonly DocumentSnapshot[]; fleetGroups: readonly DocumentSnapshot[];
+  range: WolfCombatRange; turn: number;
+}>): Record<string, unknown> | undefined {
+  const holders = (owners: readonly DocumentSnapshot[]) =>
+    owners.map((owner) => ({ uid: owner.id, connected: isActiveSessionMember(owner) }));
+  for (const [roleId, vesselId] of WOLF_RANGE_SUPPORT_ROLES) {
+    const owners = currentWolfRoleOwners(input.players, input.fleetGroups, roleId, vesselId, input.attack);
+    if (owners.length > 1) return { reason: 'support-holder-ambiguous', roleId, holders: holders(owners) };
+  }
+  const captains = currentWolfGorgoneionCaptains(input.players);
+  if (captains.length > 1) return { reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain', holders: holders(captains) };
+  if (input.range === 'long-range') return undefined;
+  if (!parseMaliadesState(input.session.get('maliadesState'))) return { reason: 'support-state-unreadable', sourceId: 'maliades' };
+  if (!parsePdfEscortWingState(input.pdfWing.exists ? input.pdfWing.data() : undefined)) {
+    return { reason: 'support-state-unreadable', sourceId: 'pdf-escort-fighter-wing' };
+  }
+  const attackId = input.attack.get('attackId');
+  try {
+    if (typeof attackId === 'string' && attackId) {
+      aegisFighterWingCombatStateForAttack(input.session, input.attack, input.turn, attackId);
+    }
+  } catch {
+    return { reason: 'support-state-unreadable', sourceId: 'aegis-fighter-wings' };
+  }
+  return undefined;
+}
+
 function wolfRangeSupportShuttleHost(
   session: DocumentSnapshot,
   shuttleId: 'highwall' | 'boa',
@@ -30379,16 +30420,14 @@ function applyLockedWolfFighterShortLosses(
  */
 function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined): {
   decisionSummary: Record<string, unknown> | undefined;
-  decisionSummaryRangeReason: Readonly<{ range: string; reason: WolfRangeSummaryNoteReason;
-    holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: string }>[] }> | null;
+  decisionSummaryRangeReason: WolfRangeSummaryNote | null;
 } {
   const range = summary && isRecord(summary.range) ? summary.range : undefined;
-  // #596 (0.6.1): a support wait or an unreadable support record travels in the note the same way. The note
-  // field is never stored on the summary itself, so the summary keeps only what every GM tab parses.
-  const note = range && isRecord(range.supportNote) ? range.supportNote as Readonly<{
-    reason: 'support-choices-pending' | 'support-record-unreadable';
-    holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: string }>[];
-  }> : undefined;
+  // #596 (0.6.1): a support wait or an unreadable support record travels in the note the same way, and (0.6.2)
+  // so does each other cause that holds the range. The note field is never stored on the summary itself, so the
+  // summary keeps only what every GM tab parses.
+  const note = range && isRecord(range.supportNote)
+    ? range.supportNote as Omit<WolfRangeSummaryNote, 'range'> : undefined;
   if (!summary || !range || (range.reason !== 'support-targets-pending' && !note)) {
     return { decisionSummary: summary, decisionSummaryRangeReason: null };
   }
@@ -30396,8 +30435,7 @@ function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined)
   if (note) {
     return {
       decisionSummary: { ...summary, range: storedRange },
-      decisionSummaryRangeReason: { range: String(range.range), reason: note.reason,
-        ...(note.holders ? { holders: note.holders } : {}) },
+      decisionSummaryRangeReason: { ...note, range: String(range.range) },
     };
   }
   return {
@@ -30407,7 +30445,19 @@ function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined)
 }
 
 /** #596: the range reasons that travel beside the stored summary (see `storedWolfDecisionSummary`). */
-type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-pending' | 'support-record-unreadable';
+type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-pending' | 'support-record-unreadable' |
+  /** #596 (0.6.2, N3; 596-A12): an AEGIS maintenance record the range read refuses. */
+  'aegis-maintenance-unreadable' |
+  /** #596 (0.6.2, B4): a support role two current players hold (`roleId`, `holders`). */
+  'support-holder-ambiguous' |
+  /** #596 (0.6.2, B4): a Maliades, P.D.F. or AEGIS fighter-wing state that does not read (`sourceId`). */
+  'support-state-unreadable';
+
+/** #596: the note stored beside the summary; a GM tab ignores a reason or field it does not know. */
+type WolfRangeSummaryNote = Readonly<{
+  range: string; reason: WolfRangeSummaryNoteReason; roleId?: string; sourceId?: string;
+  holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId?: string }>[];
+}>;
 
 function wolfAttackDecisionSummary(
   session: DocumentSnapshot,
@@ -30608,6 +30658,16 @@ function wolfAttackDecisionSummary(
     // #596 (0.6.1): what else the range waits for, beside the stored summary. Support choices a holder other
     // than the operator still has to make (named), or a support record the range cannot read (it holds).
     let supportNote: Record<string, unknown> | undefined;
+    // #596 (0.6.2, N3; 596-A12): an AEGIS maintenance record the range read refuses holds the range; name it.
+    if (status === 'pending' && !rangeInputs && wolfAttackDefends(state, 'aegis')) {
+      const damage = aegisCommandAndControlDamageState(session);
+      const damageRoot = session.get('shipDamage');
+      const rawAegisDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
+      const destroyed = isRecord(rawAegisDamage) && rawAegisDamage.destroyed === true;
+      if (damage !== 'unknown' && aegisRangeMaintenanceUnreadable(session, turn as number, destroyed)) {
+        supportNote = { reason: 'aegis-maintenance-unreadable' };
+      }
+    }
     if (status === 'pending' && rangeInputs && pdfWing) {
       let bundles: WolfRangeChoiceBundles | undefined;
       try {
@@ -30616,8 +30676,10 @@ function wolfAttackDecisionSummary(
       } catch { bundles = undefined; }
       if (!bundles || bundles.status === 'unsupported') {
         // Risk review B4: only a support choice record that does not read is named so. Other support state the
-        // range cannot settle (a Maliades or fighter state, an ambiguous holder, which casting may fix) is not.
-        if (wolfRangeSupportChoicesUnreadable(state, currentStep)) supportNote = { reason: 'support-record-unreadable' };
+        // range cannot settle is named by its own cause (0.6.2, N3): a role two players hold, or a state by source.
+        supportNote = wolfRangeSupportChoicesUnreadable(state, currentStep) ? { reason: 'support-record-unreadable' }
+          : wolfRangeSupportHoldNote({ session, attack: state, pdfWing, players, fleetGroups: fleetGroupSnapshots,
+            range: currentStep, turn: rangeInputs.turn });
       } else if (actionCount === 0 && bundles.status === 'waiting' && bundles.waitingFor.length > 0) {
         supportNote = { reason: 'support-choices-pending', holders: bundles.waitingFor.map(({ sourceId, uid }) => {
           const holder = players.find((player) => player.id === uid);
@@ -33677,6 +33739,18 @@ function aegisChargesThisCycle(session: DocumentSnapshot, turn: number): readonl
   return cycle.turn === turn ? cycle.charges : [];
 }
 
+/**
+ * #596 (596-A12): whether the AEGIS maintenance record refuses a Wolf range. A destroyed AEGIS fires nothing, so
+ * only a record that does not read refuses it, as before #596; otherwise a record dated after the current cycle
+ * refuses too. The range read and the facilitator's held-range note share this one reading.
+ */
+function aegisRangeMaintenanceUnreadable(session: DocumentSnapshot, turn: number, destroyed: boolean): boolean {
+  const rawCycles = session.get('maintenanceCycles');
+  const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
+  return (rawCycle !== undefined && !parseMaintenanceCycle(rawCycle)) ||
+    (!destroyed && !aegisChargesThisCycle(session, turn));
+}
+
 function aegisCommandAndControlChargeState(session: DocumentSnapshot, turn: number): boolean {
   const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
   const cycle = parseMaintenanceCycle(cycles.aegis);
@@ -35498,9 +35572,7 @@ function requireWolfRangeState(
   }
   // A destroyed AEGIS fires nothing, so only an unreadable record refuses it, as before #596.
   const charges = aegisChargesThisCycle(session, turn as number);
-  const rawCycles = session.get('maintenanceCycles');
-  const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
-  if ((rawCycle !== undefined && !parseMaintenanceCycle(rawCycle)) || (!rawDamage.destroyed && !charges)) {
+  if (aegisRangeMaintenanceUnreadable(session, turn as number, rawDamage.destroyed)) {
     throw commandError('failed-precondition', 'The current AEGIS maintenance authority is unavailable.', 'conflict');
   }
   const upgradesRoot = session.get('shipUpgrades');
