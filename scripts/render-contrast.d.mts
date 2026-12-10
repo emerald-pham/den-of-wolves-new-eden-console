@@ -35,3 +35,14 @@ export interface ContrastFields {
 export function withLowestContrast<T extends { contrastSamples: readonly unknown[] }>(measured: T):
   Omit<T, 'contrastSamples'> & ContrastFields;
 export function withLowestContrast<T extends object>(measured: T): T;
+
+/** The script measureContrast evaluates in the page to define renderContrastSample. */
+export const CONTRAST_SAMPLER_SOURCE: string;
+export function decodePng(png: Buffer): { width: number; height: number; pixel(x: number, y: number): Colour };
+/** The page a render check drives (a Playwright Page). */
+export interface ContrastPage {
+  evaluate<R, A>(fn: string | ((arg: A) => R | Promise<R>), arg?: A): Promise<R>;
+  screenshot(options: object): Promise<Buffer>;
+}
+export function measureContrast<T extends object>(page: ContrastPage, measure: () => Promise<T>):
+  Promise<T extends { contrastSamples: readonly unknown[] } ? Omit<T, 'contrastSamples'> & ContrastFields : T>;
