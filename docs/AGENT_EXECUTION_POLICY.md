@@ -359,12 +359,17 @@ how to read it:
 - **From the background colours** when they are the whole ground.
 - **From screenshot pixels**, with every glyph hidden, when they are not: a
   background image or a painted `::before` or `::after` at or above the opaque
-  ground, a painted element that is not an ancestor over the text or its
-  ground, or text it could not hit-test on screen. The module scrolls the text
-  into view and puts the page back afterwards.
+  ground, a painted element that is not an ancestor at the text or its ground,
+  or text it could not hit-test on screen. The module scrolls the text into
+  view and puts the page back afterwards. The pixels are read as ground
+  whether that paint lies beneath the text or above it. Paint above the text
+  also changes the text, which this reading cannot see, so a translucent layer
+  over the text can pass where the page fails. Check such a view by eye until
+  that is detected (#686 review N1).
 - **Refused** ("ground unreadable") when neither can read it: opacity, a filter
   or a blend mode on the text or an ancestor changes the text as well as its
-  ground.
+  ground. So does a ground painted from the text colour (`currentColor`):
+  hiding the glyphs would erase it from the pixels (#686 review B1).
 
 A view that measured no text fails, unless it declares `textless: true` on
 purpose. Before review N10 it scored Infinity and passed.
@@ -389,8 +394,12 @@ after. The before-run uses a separate clean checkout at the base, never the
 lane's own worktree mid-migration (#685 review N11):
 
 ```bash
-git worktree add --detach ../dow-worktrees/before-<lane> origin/<base>
+primary="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+git -C "$primary" worktree add --detach "$primary/../dow-worktrees/before-<lane>" origin/<base>
 ```
+
+The first line finds the primary checkout, so the command works from it or
+from a lane worktree.
 
 Its evidence must record `worktreeClean: true`. A before verdict from a dirty
 tree does not count; rerun it. A verdict that changes is reported, not
@@ -679,8 +688,9 @@ reads the diff and the commits from the merge base of `<base>` and `HEAD`:
   `--library=<dir>`), then `DOW_PRIVATE_SOURCE_LIBRARY`, then
   `git config dow.privateSourceLibrary`. With none configured, as in CI, the
   section is SKIPPED with the reason. A configured library that is missing or
-  that it cannot read fails. A library file it cannot read is counted, with
-  the reason, but never named, so private file names stay out of handbacks.
+  that it cannot read fails. A library file or folder it cannot read is
+  counted, with the reason, but never named, and the section fails. This
+  keeps private file names and the library's location out of handbacks.
   The command refuses an option it does not know.
 - **Commit messages:** closing keywords and attribution lines.
 - **`git diff --check`:** whitespace errors, working tree included.
