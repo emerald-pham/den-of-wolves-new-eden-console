@@ -29710,10 +29710,14 @@ function wolfRangeSupportChoicesUnreadable(attack: DocumentSnapshot, range: Wolf
   }
 }
 
-/** #596 (0.6.2): the support roles a range reads one current holder for. */
+/**
+ * #596 (0.6.2): the support roles a range reads one current holder for. Round 2 (risk review N1): each is read only
+ * where the range reads it: a shuttle role while its craft is registered for the battle table and its role and
+ * vessel are active (`wolfRangeSupportAvailability`), an escort role at Medium and Short Range (the escort gate).
+ */
 const WOLF_RANGE_SUPPORT_ROLES = [
-  ['icebreaker-miner', 'icebreaker'], ['capybara-recycler', 'capybara'],
-  ['refinery-124-pdf-colonel', 'refinery-124'], ['dione-engineer', 'dione'],
+  ['icebreaker-miner', 'icebreaker', 'highwall'], ['capybara-recycler', 'capybara', 'boa'],
+  ['refinery-124-pdf-colonel', 'refinery-124', undefined], ['dione-engineer', 'dione', undefined],
 ] as const;
 
 /**
@@ -29732,7 +29736,15 @@ function wolfRangeSupportHoldNote(input: Readonly<{
 }>): Record<string, unknown> | undefined {
   const holders = (owners: readonly DocumentSnapshot[]) =>
     owners.map((owner) => ({ uid: owner.id, connected: isActiveSessionMember(owner) }));
-  for (const [roleId, vesselId] of WOLF_RANGE_SUPPORT_ROLES) {
+  const activeRoles = sessionActiveRoleIds(input.session);
+  const activeVessels = wolfAttackActiveVesselIds(input.session);
+  const registeredActions = input.attack.get('battleTableCraftActions');
+  for (const [roleId, vesselId, craftId] of WOLF_RANGE_SUPPORT_ROLES) {
+    if (craftId === undefined ? input.range === 'long-range' : !activeRoles.includes(roleId) ||
+        !activeVessels.includes(vesselId) || !Array.isArray(registeredActions) || !registeredActions.some((action) =>
+          isRecord(action) && action.craftId === craftId && action.kind === 'shuttle' && action.ownerRoleId === roleId)) {
+      continue;
+    }
     const owners = currentWolfRoleOwners(input.players, input.fleetGroups, roleId, vesselId, input.attack);
     if (owners.length > 1) return { reason: 'support-holder-ambiguous', roleId, holders: holders(owners) };
   }
