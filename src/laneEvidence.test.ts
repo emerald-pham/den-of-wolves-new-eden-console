@@ -131,6 +131,19 @@ describe('lane:evidence (#685)', () => {
     expect(section(missing, 'private source 7-word runs')?.lines.join('\n')).toMatch(/not found/i);
   });
 
+  it('fails on an unreadable library file and counts it without printing its name (review N7)', async () => {
+    const root = await fixture();
+    const lib = await library();
+    // Not a PDF: pdftotext fails on it, or is not installed; either way the file is unread.
+    await put(lib, 'shelf/quiet-harbour-ledger.pdf', 'not a portable document\n');
+    await commit(root, 'docs: notes (#1)', { 'docs/notes.md': 'Nothing borrowed here.\n' });
+    const result = await laneEvidence({ root, base: 'base', library: lib, env: {} });
+    const lines = section(result, 'private source 7-word runs');
+    expect(lines?.status).toBe('FAIL');
+    expect(lines?.lines.join('\n')).toMatch(/1 library files? could not be read/);
+    expect(result.text).not.toMatch(/quiet-harbour-ledger|shelf\//);
+  });
+
   it('fails on a closing keyword or an attribution line in a commit message', async () => {
     const root = await fixture();
     await commit(root, 'feat: wake twice, fixes #12', { 'src/twice.ts': 'export const twice = () => 2;\n' });
