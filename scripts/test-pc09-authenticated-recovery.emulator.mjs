@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
@@ -487,6 +488,23 @@ try {
   await browserUntil('fresh connected member PDF reference', current => current.uid === eo.localId &&
     current.memberUid === eo.localId && current.sessionId === f.sessionId &&
     current.connection === 'live' && current.freshness === 'server');
+  // #530: a member's app refreshes its session by polling the current member read (every 5 s, and on
+  // each player snapshot), so a live, server-fresh store can still be one poll behind the final PDF
+  // write. Wait, with a bound, until the page holds the server's projection; then read the screen.
+  const pageWing = () => page.evaluate(async storeModuleUrl => {
+    const { useSessionStore } = await import(storeModuleUrl);
+    const wing = useSessionStore.getState().session?.pdfEscortWing;
+    return wing === undefined ? null : JSON.parse(JSON.stringify(wing));
+  }, sessionStoreModuleUrl);
+  const pageWingDeadline = Date.now() + 15_000;
+  let pageWingSeen = await pageWing();
+  while (!isDeepStrictEqual(pageWingSeen, expectedPdfMemberView) && Date.now() < pageWingDeadline) {
+    await delay(250);
+    pageWingSeen = await pageWing();
+  }
+  assert.deepEqual(pageWingSeen, expectedPdfMemberView,
+    `The page's session did not reach the server's PDF projection within 15 s: page ${JSON.stringify(pageWingSeen)}, ` +
+    `server ${JSON.stringify(expectedPdfMemberView)}.`);
   const pdfValue = async label => page.locator('dt').filter({ hasText: label }).first()
     .evaluate(element => element.parentElement?.querySelector('dd')?.textContent?.trim());
   assert.equal(await pdfValue('Fighters remaining'),
