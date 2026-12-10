@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { selectResumingLiveView, useSessionStore } from '@/store/useSessionStore';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { fleetGroupPartName, fleetGroupPartPhrase } from '@/lib/fleetPartName';
@@ -108,8 +108,14 @@ export default function FleetGroupWorkspace() {
   const { transport } = useCommandClient();
   // The actions belong to the audience, not to whether the panel is shown: an uncertain note keeps its attempt and
   // request id while the panel hides for an offline spell, so a resend after reconnecting replays it (#666 review B1).
-  // The service refuses to replay an attempt into another audience, or without a live, fresh view.
-  const actions = useMemo(() => createCurrentFleetGroupActions(transport), [audienceKey, transport]);
+  // The service refuses to replay an attempt into another audience, or without a live, fresh view. A ref holds them,
+  // not `useMemo`, whose cache React may discard: the replay needs this lifetime as a guarantee (#666 review R2-6).
+  const actionsFor = useRef<{ audienceKey: string; transport: typeof transport;
+    actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
+  if (actionsFor.current?.audienceKey !== audienceKey || actionsFor.current.transport !== transport) {
+    actionsFor.current = { audienceKey, transport, actions: createCurrentFleetGroupActions(transport) };
+  }
+  const actions = actionsFor.current.actions;
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
   const [loadedNavigation, setLoadedNavigation] = useState<{ key: string; projection: FleetGroupNavigationProjection } | null>(null);
   const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);
