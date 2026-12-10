@@ -345,13 +345,56 @@ A rendered contrast check reads computed colours in the page as strings and
 hands them to `scripts/render-contrast.mjs` (#686). It reads `rgb()` and
 `rgba()` in comma and space forms (`rgb(r g b / a)`), `color(srgb …)` with or
 without alpha, hex tokens and `transparent`, and throws on any other syntax.
-A change to that module is listed for a not-a-weakening review, like a change
-to an existing test. It composites translucent text and background layers over the nearest
-opaque ground and returns the WCAG ratio. A check never parses a colour or
-computes luminance itself: `src/renderContrastGuard.test.ts` fails on an inline
-colour regex or luminance function anywhere in `scripts/`. In 0.6.0 a
-digit-scraping parser read a `color(srgb …)` ground as near-black and passed
+A colour object whose channels or alpha are not numbers in range is refused the
+same way, and so is a ratio that is not a finite number: `NaN < 4.5` is false,
+so a NaN would pass. A change to that module is listed for a not-a-weakening
+review, like a change to an existing test. It composites translucent text and
+background layers over the nearest opaque ground and returns the WCAG ratio.
+
+A render check measures text with `measureContrast(page, measure)`: its own
+`page.evaluate` calls `globalThis.renderContrastSample(element)` on each text
+element. The sampler reports what the ground is made of, and the module decides
+how to read it:
+
+- **From the background colours** when they are the whole ground.
+- **From screenshot pixels**, with every glyph hidden, when they are not: a
+  background image or a painted `::before` or `::after` at or above the opaque
+  ground, a painted element that is not an ancestor over the text or its
+  ground, or text it could not hit-test on screen. The module scrolls the text
+  into view and puts the page back afterwards.
+- **Refused** ("ground unreadable") when neither can read it: opacity, a filter
+  or a blend mode on the text or an ancestor changes the text as well as its
+  ground.
+
+A view that measured no text fails, unless it declares `textless: true` on
+purpose. Before review N10 it scored Infinity and passed.
+
+A check never parses a colour or computes luminance itself.
+`src/renderContrastGuard.test.ts` fails on any of these in `scripts/` or
+`tests/`:
+
+- an inline colour regex or `RegExp` string;
+- a slice-and-split or digit-scraping parser;
+- a luminance function under any name;
+- the WCAG constants or offset.
+
+It also fails a script that reads a computed `color` or `backgroundColor`, or
+reads pixels, without importing the module. A script that only records a
+colour as a fact goes on the guard's record-only list with its reason. In 0.6.0
+a digit-scraping parser read a `color(srgb …)` ground as near-black and passed
 6.34:1 for a real 4.39:1.
+
+When a lane migrates a check to a new reading, it runs the check before and
+after. The before-run uses a separate clean checkout at the base, never the
+lane's own worktree mid-migration (#685 review N11):
+
+```bash
+git worktree add --detach ../dow-worktrees/before-<lane> origin/<base>
+```
+
+Its evidence must record `worktreeClean: true`. A before verdict from a dirty
+tree does not count; rerun it. A verdict that changes is reported, not
+adjusted.
 
 ## Browser tooling for UI proof
 
@@ -447,6 +490,25 @@ last merge. CI path filters on a pull request compare the whole PR with
 routed to the lane whose merge caused it as that lane's next round, before its
 work reaches a release branch. The coordinator closes the draft when the release
 PR lands.
+
+CI concurrency cancels an in-progress `verify` when a newer push arrives. Merges
+that land faster than a run therefore get no verdict of their own; only the
+last one runs to the end. The coordinator handles this as follows:
+
+- **Green:** the cumulative result covers every merge it includes.
+- **Red:** before the release branch is cut, the coordinator traces it to its
+  merge:
+  1. Pause lane merges: a rerun joins the draft's concurrency group, so it
+     cancels a run in progress there, or is cancelled by the next push.
+  2. Rerun the cancelled run of each earlier merge head the red run covered,
+     oldest first, until one goes red. Use `gh run rerun <run-id>`; a rerun
+     keeps its own commit.
+  3. If GitHub no longer offers the rerun, run the failing step locally on a
+     clean detached checkout at that head instead.
+  4. Route that merge's lane as above.
+- **Recording:** for every merge, the release record names the run that gave
+  its verdict, its own or the cumulative one.
+
 
 ## Closeout after turning on auto-merge
 
@@ -617,7 +679,9 @@ reads the diff and the commits from the merge base of `<base>` and `HEAD`:
   `--library=<dir>`), then `DOW_PRIVATE_SOURCE_LIBRARY`, then
   `git config dow.privateSourceLibrary`. With none configured, as in CI, the
   section is SKIPPED with the reason. A configured library that is missing or
-  that it cannot read fails. The command refuses an option it does not know.
+  that it cannot read fails. A library file it cannot read is counted, with
+  the reason, but never named, so private file names stay out of handbacks.
+  The command refuses an option it does not know.
 - **Commit messages:** closing keywords and attribution lines.
 - **`git diff --check`:** whitespace errors, working tree included.
 - **Existing tests modified:** each test file that existed at the merge base and
