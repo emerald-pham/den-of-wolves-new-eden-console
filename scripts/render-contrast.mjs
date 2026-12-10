@@ -125,31 +125,102 @@ export function textContrast({ color, grounds }) {
   return contrastRatio(color, groundBehind(grounds));
 }
 
+// --- a render check's text samples ---------------------------------------------------------------
+
+/** The format renderContrastSample gives each sample; a hand-made `{ color, grounds }` is refused. */
+export const CONTRAST_SAMPLE_FORMAT = 'render-contrast-sample/1';
+
+const paints = (value) => colour(value).alpha > 0;
+
 /**
- * A render check's page measurement with its `contrastSamples` (each `{ color, grounds }`, as the
- * page read them) replaced by `minContrast`, the lowest ratio to two decimals, and the sample that
- * gave it. A measurement without samples, such as a missing view, passes through unchanged.
- *
- * No text measured is refused (review N10): it used to score Infinity and pass, so a view whose
- * text selectors matched nothing passed its contrast check. A view with no text on purpose says
- * so with `textless: true` and gets Infinity.
+ * What stops one sample's ground being read from its background colours, as two lists: `refused`
+ * (opacity, a filter or a blend mode on the text or an ancestor change the text as well as its
+ * ground, so nothing measures it) and `pixels` (a background image, a painted pseudo-element or a
+ * painted non-ancestor at or above the opaque ground, or text not hit-tested on screen, which a
+ * pixel reading can measure). Both empty: the ground is the composited background colours (review N10).
  */
-export function withLowestContrast(measured) {
-  if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
+export function groundUnreadable(sample) {
+  if (!sample || sample.format !== CONTRAST_SAMPLE_FORMAT || !Array.isArray(sample.layers)) {
+    throw new Error('A contrast sample must come from renderContrastSample (scripts/render-contrast.mjs): a hand-made ' +
+      'walk sees background colours only, not images, pseudo-elements, opacity or overlays.');
+  }
+  const refused = [];
+  const pixels = [];
+  for (const layer of sample.layers) {
+    if (layer.opacity !== 1) refused.push(`${layer.node} has opacity ${layer.opacity}`);
+    if (layer.filter) refused.push(`${layer.node} has a filter`);
+    if (layer.blend) refused.push(`${layer.node} has a blend mode`);
+  }
+  const base = sample.layers.findIndex((layer) => colour(layer.color).alpha === 1);
+  if (base === -1) pixels.push('no opaque background colour behind the text');
+  const ground = base === -1 ? sample.layers : sample.layers.slice(0, base + 1);
+  const paintedPseudo = (node, pseudo) => pseudo.filter((part) => part.image || paints(part.color))
+    .map((part) => `${node}${part.pseudo} paints a background`);
+  for (const layer of ground) {
+    if (layer.image) pixels.push(`${layer.node} has a background image`);
+    pixels.push(...paintedPseudo(layer.node, layer.pseudo ?? []));
+  }
+  const top = base === -1 ? sample.layers.length : base;
+  for (const overlay of sample.overlays ?? []) {
+    if (!overlay.aboveText && overlay.aboveLayer > top) continue;
+    if (overlay.image || paints(overlay.color)) pixels.push(`${overlay.node} paints over the text or its ground`);
+    pixels.push(...paintedPseudo(overlay.node, overlay.pseudo ?? []));
+  }
+  if (!sample.hitTested) pixels.push('the text was not hit-tested on screen, so overlays were not checked');
+  return { refused: [...new Set(refused)], pixels: [...new Set(pixels)] };
+}
+
+function unreadableError(reasons, hint = '') {
+  return new Error(`Ground unreadable: ${reasons.join('; ')}.${hint}`);
+}
+
+/** One sample's ground from its background colours, with the ratio; refuses a ground they cannot give. */
+function layerReading(sample) {
+  const { refused, pixels } = groundUnreadable(sample);
+  if (refused.length) throw unreadableError(refused);
+  if (pixels.length) {
+    throw unreadableError(pixels, ' measureContrast(page, …) reads this ground from screenshot pixels.');
+  }
+  const ground = groundBehind(sample.layers.map((layer) => layer.color));
+  return { ratio: contrastRatio(sample.color, ground), ground, method: 'layers' };
+}
+
+/** The lowest of `readings` ({ ratio, ground, method, sample }) as a measurement's contrast fields. */
+function lowestReading(rest, readings) {
+  let lowest = null;
+  for (const reading of readings) if (!lowest || reading.ratio < lowest.ratio) lowest = reading;
+  const { ratio, ground, method, sample, unreadable } = lowest;
+  return { ...rest, minContrast: Math.round(ratio * 100) / 100,
+    minContrastSample: { color: sample.color, ground, method, ...(unreadable ? { unreadable } : {}) } };
+}
+
+/** The measurement's samples, refusing none measured unless the view declares itself textless. */
+function textSamples(measured) {
   const { contrastSamples, ...rest } = measured;
   if (measured.textless === true) {
     if (contrastSamples.length) throw new Error('A view declared textless measured text; drop the declaration.');
-    return { ...rest, minContrast: Infinity };
+    return { rest, samples: null };
   }
   if (!contrastSamples.length) {
     throw new Error('No text measured in this view, so its contrast was not checked. Measure its text, ' +
       'or declare `textless: true` if the view has no text on purpose.');
   }
-  let lowest = null;
-  for (const sample of contrastSamples) {
-    const ratio = textContrast(sample);
-    if (!lowest || ratio < lowest.ratio) lowest = { ratio, sample };
-  }
-  return { ...rest, minContrast: Math.round(lowest.ratio * 100) / 100,
-    minContrastSample: { color: lowest.sample.color, ground: groundBehind(lowest.sample.grounds) } };
+  return { rest, samples: contrastSamples };
+}
+
+/**
+ * A render check's page measurement with its `contrastSamples` (each from renderContrastSample)
+ * replaced by `minContrast`, the lowest ratio to two decimals, and the sample that gave it. A
+ * measurement without samples, such as a missing view, passes through unchanged.
+ *
+ * No text measured is refused (review N10): it used to score Infinity and pass, so a view whose
+ * text selectors matched nothing passed its contrast check. A view with no text on purpose says
+ * so with `textless: true` and gets Infinity. A ground its background colours cannot give is
+ * refused here; measureContrast reads it from pixels.
+ */
+export function withLowestContrast(measured) {
+  if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
+  const { rest, samples } = textSamples(measured);
+  if (!samples) return { ...rest, minContrast: Infinity };
+  return lowestReading(rest, samples.map((sample) => ({ ...layerReading(sample), sample })));
 }
