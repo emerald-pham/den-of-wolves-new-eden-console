@@ -1,6 +1,7 @@
 // #530 (0.6.0 S9 follow-ups): native runner checks that fail as named assertions with evidence,
 // and never race the browser's own record of a reply.
 import { AssertionError } from 'node:assert';
+import { connect, createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -145,4 +146,47 @@ export function liftReplyLag({ handoffStart, liftObservedAt, replies, warnAboveM
     warning: lagMs !== null && lagMs > warnAboveMs
       ? `The first recorded beginOpenAirspacePhase success came ${lagMs} ms after the lift was observed ` +
         `(more than ${warnAboveMs} ms).` : null };
+}
+
+/**
+ * Render checks (review N1 and N2): a TCP proxy to `upstreamPort` whose server-to-client bytes can be
+ * held. While paused, everything the server sends is kept, in order, with every connection left open,
+ * so the client sees a quiet listener rather than an error; `resume` delivers it. What the client
+ * sends always reaches the server.
+ */
+export async function startPausableProxy({ upstreamPort, host = '127.0.0.1' }) {
+  let paused = false;
+  const pipes = new Set();
+  const server = createServer(client => {
+    const upstream = connect(upstreamPort, host);
+    const pipe = { client, upstream, held: [] };
+    pipes.add(pipe);
+    client.on('data', chunk => upstream.write(chunk));
+    upstream.on('data', chunk => { if (paused || pipe.held.length) pipe.held.push(chunk); else client.write(chunk); });
+    const end = () => { pipes.delete(pipe); client.destroy(); upstream.destroy(); };
+    client.on('close', end);
+    upstream.on('close', () => { if (!pipe.held.length) end(); else pipe.closeAfterFlush = true; });
+    client.on('error', end);
+    upstream.on('error', end);
+  });
+  await new Promise((resolvePromise, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, resolvePromise);
+  });
+  return {
+    port: server.address().port,
+    pause() { paused = true; },
+    resume() {
+      paused = false;
+      for (const pipe of pipes) {
+        for (const chunk of pipe.held.splice(0)) pipe.client.write(chunk);
+        if (pipe.closeAfterFlush) pipe.client.end();
+      }
+    },
+    heldBytes: () => [...pipes].reduce((sum, pipe) => sum + pipe.held.reduce((total, chunk) => total + chunk.length, 0), 0),
+    close: () => new Promise(resolvePromise => {
+      for (const pipe of pipes) { pipe.client.destroy(); pipe.upstream.destroy(); }
+      server.close(() => resolvePromise());
+    }),
+  };
 }
