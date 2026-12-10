@@ -113,7 +113,8 @@ export default function FleetGroupWorkspace() {
   const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
   // A committed note's draft belongs to its audience, whether or not the panel is shown when the reply lands (#666 R2-2).
-  const activeAudienceKey = useRef(audienceKey); activeAudienceKey.current = audienceKey;
+  // The audience, not the audience key: a role ending or a placement change keeps the draft, so it keeps this too (N1).
+  const activeAudience = useRef(audience); activeAudience.current = audience;
   // A command's reply can land while the panel is held (#666 review S1). Its closure predates the hold,
   // so it reads the current held state here.
   const heldNow = useRef(held); heldNow.current = held;
@@ -122,10 +123,12 @@ export default function FleetGroupWorkspace() {
   // request id while the panel hides for an offline spell, so a resend after reconnecting replays it (#666 review B1).
   // The service refuses to replay an attempt into another audience, or without a live, fresh view. A ref holds them,
   // not `useMemo`, whose cache React may discard: the replay needs this lifetime as a guarantee (#666 review R2-6).
-  const actionsFor = useRef<{ audienceKey: string; transport: typeof transport;
+  // They live as long as the draft, which is kept per audience: a role ending or a placement change keeps a kept
+  // note's attempt with its draft, so the resend cannot post it twice (#666 0.6.2 review N1).
+  const actionsFor = useRef<{ audience: string; transport: typeof transport;
     actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
-  if (actionsFor.current?.audienceKey !== audienceKey || actionsFor.current.transport !== transport) {
-    actionsFor.current = { audienceKey, transport, actions: createCurrentFleetGroupActions(transport) };
+  if (actionsFor.current?.audience !== audience || actionsFor.current.transport !== transport) {
+    actionsFor.current = { audience, transport, actions: createCurrentFleetGroupActions(transport) };
   }
   const actions = actionsFor.current.actions;
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
@@ -213,7 +216,7 @@ export default function FleetGroupWorkspace() {
         // The server stored the note. While the audience is unchanged its draft is cleared, even if the panel hid
         // while the reply was in flight, so a later press cannot post it again (#666 R2-2). A draft edited since
         // the send is the member's new text, and stays.
-        if (activeAudienceKey.current !== audienceKey) return;
+        if (activeAudience.current !== audience) return;
         setDraft(current => current === sent ? '' : current);
         if (activeKey.current !== key) return;
         setNotice('Note sent.');
