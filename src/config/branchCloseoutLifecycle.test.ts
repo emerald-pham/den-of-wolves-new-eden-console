@@ -77,3 +77,58 @@ it('landed coordination finish cleans its branch automatically and preserved fin
     rmSync(directory, { recursive: true, force: true });
   }
 }, 30_000);
+
+// #625 round 2 (review B3, mutant M12): a removed lane closed as closed-landed from another
+// checkout claims no lane validation, so the CLI runs no branch cleanup for it and keeps its refs.
+it('closed-landed coordination finish of a removed lane runs no branch cleanup and keeps its branch', () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'branch-closeout-closed-landed-')));
+  try {
+    const cwd = join(parent, 'checkout');
+    const remote = join(parent, 'origin.git');
+    const bin = join(parent, 'bin');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(bin);
+    // eslint-disable-next-line no-restricted-syntax -- fixture git setup in a temporary repository
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '--bare', '--initial-branch=main', remote);
+    git('init', '--initial-branch=main');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'user.name', 'Cleanup fixture');
+    writeFileSync(join(cwd, 'README.md'), 'baseline\n');
+    git('add', '.');
+    git('commit', '-m', 'baseline');
+    const start = git('rev-parse', 'HEAD');
+    git('remote', 'add', 'origin', remote);
+    git('switch', '-c', 'lane/x');
+    writeFileSync(join(cwd, 'lane.txt'), 'lane\n');
+    git('add', '.');
+    git('commit', '-m', 'lane work');
+    const laneSha = git('rev-parse', 'HEAD');
+    git('switch', 'main');
+    git('merge', '--no-ff', '-m', 'merge lane', 'lane/x');
+    git('push', 'origin', 'main', 'lane/x');
+    git('fetch', 'origin');
+    git('remote', 'set-head', 'origin', 'main');
+    writeFileSync(join(bin, 'gh'), "#!/bin/sh\nprintf '[]\\n'\n", { mode: 0o755 });
+    const ledger = join(parent, 'coordination.json');
+    writeFileSync(ledger, JSON.stringify({ version: 1, entries: [{
+      id: 'lane-x', status: 'active', branchName: 'lane/x', worktree: join(parent, 'removed-lane-worktree'),
+      repositoryIdentity: git('rev-parse', '--path-format=absolute', '--git-common-dir'), startBranchSha: start,
+      validation: { passed: false, commitSha: laneSha, profile: { kind: 'tooling' } },
+    }], configurations: [], reservations: [] }));
+    // eslint-disable-next-line no-restricted-syntax -- one finish command, bounded by its own 10 s subprocess timeout
+    const result = spawnSync(process.execPath, [registry, 'finish', '--id', 'lane-x', '--file', ledger,
+      '--outcome', 'closed-landed', '--reason', 'landed through main; its validation never passed',
+      '--artifact-dir', join(parent, 'recovery')], {
+      cwd, encoding: 'utf8', timeout: 10_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(result.stdout.trim()).toBe('Completed coordination entry lane-x.');
+    expect(JSON.parse(readFileSync(ledger, 'utf8')).entries[0]).toMatchObject({ status: 'complete', outcome: 'closed-landed' });
+    // eslint-disable-next-line no-restricted-syntax -- one local show-ref
+    expect(spawnSync('git', ['show-ref', '--verify', 'refs/heads/lane/x'], { cwd }).status).toBe(0);
+    expect(git('ls-remote', '--heads', 'origin', 'refs/heads/lane/x')).toContain(laneSha);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}, 30_000);

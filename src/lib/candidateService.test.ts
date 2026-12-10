@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCandidateAttempt, executeCandidateAttempt, readCandidateWorkspace, recoverCandidateAttempt } from './candidateService';
+import { RING_WORKSPACE_GM_WIRE, RING_WORKSPACE_MEMBER_WIRE } from '../../tests/fixtures/candidateWorkspaceWire';
 
 const transport = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock('firebase/functions', () => ({ httpsCallable: () => transport.call }));
@@ -201,6 +202,25 @@ it('refuses a Station (P) candidate path instead of rendering it (#620)', async 
   transport.call.mockResolvedValueOnce(workspaceReply([{ ...ringWirePath(true), code: 'P', coordinate: '4888',
     title: 'Ancient Space Station' }]));
   await expect(readCandidateWorkspace('fleet-1')).rejects.toThrow(/candidate operation report/i);
+});
+
+// #589 release 2: the server stops sending the Station wire fields. This client
+// file is byte-identical in 0.6.0 (the 0.6.1 rollback floor, `fed2956a7`) and
+// 0.6.1 (`16a178e85`), so this one parse covers both. The wire fixture is the
+// one candidatePaths.test.ts pins the server's real workspace to.
+it('parses the workspace the server now sends, with no Station fields, as the 0.6.0 and 0.6.1 client (#589)', async () => {
+  transport.call.mockResolvedValueOnce({ data: structuredClone(RING_WORKSPACE_MEMBER_WIRE) });
+  const member = await readCandidateWorkspace('fleet-1');
+  expect(member.paths).toEqual([expect.objectContaining({ code: 'N', coordinate: '6798', title: 'Ancient Jump Ring',
+    materials: 4, researchCount: 2, repaired: false,
+    ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+      { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, canAct: false, blocker: 'Five fuel required.' }] })]);
+
+  useSessionStore.setState({ me: { uid: 'u1', role: 'gm', sessionId: 's1', fleetGroupId: 'fleet-1' } as never,
+    gmInstance: { id: 'slot-a', uid: 'u1', sessionId: 's1', claimedAt: '2026-10-05T11:00:00.000Z' } as never });
+  transport.call.mockResolvedValueOnce({ data: structuredClone(RING_WORKSPACE_GM_WIRE) });
+  const gm = await readCandidateWorkspace('fleet-1');
+  expect(gm.paths[0]?.ships.map(ship => ship.canAct)).toEqual([true, true]);
 });
 
 describe('a player reads the facilitator, never "GM", in candidate refusals (#681)', () => {

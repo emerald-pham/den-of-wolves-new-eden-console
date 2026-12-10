@@ -130,7 +130,8 @@ function fields(value: Record<string, unknown>, keys: readonly string[]): Record
 }
 function operationalPath(value: unknown, gm: boolean): CandidatePathView | undefined {
   const textFields = ['coordinate', 'title', 'nextActor'];
-  // The server still sends the Station wire fields until #620 release 2; they are neither required nor kept.
+  // Station wire fields are neither required nor kept: 0.6.2 stops sending them (#589 release 2), and a
+  // server rolled back to 0.6.1 or earlier sends them again.
   const counters = ['materials', 'materialsRequired', 'researchCount', 'researchRequired'];
   const booleans = ['shuttleCommitted', 'repaired', 'sabotaged', 'completed', 'canSabotage'];
   if (!record(value) || !code(value.code) || textFields.some(key => typeof value[key] !== 'string') ||
