@@ -57,9 +57,10 @@ function keptRelayNotice(pending: string): string {
     `it will not be relayed twice.${text ? ` It read: “${text}”` : ''}`;
 }
 /**
- * Whether the server itself answered a relay with a failure that is never a refusal (#666 0.6.2 re-check R2-c). The
- * Functions SDK reports a dropped connection as `internal` with HTTP status 0 (its message ends "[0]"), which stays a
- * link failure; `internal`, `unknown` or `data-loss` with any other answer came from the far end.
+ * Whether the server itself answered a relay with a failure that is never a refusal (#666 0.6.2 re-checks R2-c, R3-1):
+ * `internal`, `unknown` or `data-loss` whose message ends in a non-zero HTTP status, " [500]". Only the Functions SDK's
+ * `_errorForResponse` writes that suffix, after an HTTP answer came back. Anything else, a dropped connection ("[0]"),
+ * a 200 cut off mid-read or a message whose wording changed, stays a link failure and keeps the page-long hold.
  */
 function serverAnsweredFailure(cause: unknown): boolean {
   if (!isUncertainGroupAction(cause) || !(cause instanceof Error)) return false;
@@ -67,7 +68,7 @@ function serverAnsweredFailure(cause: unknown): boolean {
   if (typeof raw !== 'object' || raw === null || !('code' in raw) || typeof raw.code !== 'string') return false;
   const code = raw.code.replace(/^functions\//, '');
   const message = 'message' in raw && typeof raw.message === 'string' ? raw.message : '';
-  return (code === 'internal' || code === 'unknown' || code === 'data-loss') && !/\[0\]$/.test(message);
+  return (code === 'internal' || code === 'unknown' || code === 'data-loss') && /\[[1-9]\d*\]$/.test(message);
 }
 function relayFailureMessage(cause: unknown): string {
   if (serverAnsweredFailure(cause)) return RELAY_SERVER_FAILED;
