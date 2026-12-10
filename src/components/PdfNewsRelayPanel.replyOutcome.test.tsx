@@ -320,3 +320,24 @@ it('returns a panel-held relay to the page-long hold when a retry\'s fleet link 
   expect(stored.map((relay) => relay.text)).toEqual(['Outer marker clear.']);
   expect(relayed()).toBe(true);
 });
+
+// Pin (round-3 re-check R3-a, probe S8d; reviewer mutant R3-PANELHOLD-NOSCOPE): a relay held by the panel after a
+// server failure belongs to its own part of the fleet. After a move, news there goes out under its own id instead of
+// being refused as pending; back home, the restored draft goes out under a new id, as after a remount.
+it('keeps a panel-held relay to its own part of the fleet: news there goes out, and back home the draft gets a new id', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  await serverFailure(0);
+  act(() => { const { me } = useSessionStore.getState(); useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-3' } as never }); });
+  await user.type(box(), 'Fleet three news.');
+  await pressRelay(2);
+  await reply(1);
+  expect(replies[1]!.groupId).toBe('fleet-3');
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+  expect(relayed()).toBe(true);
+
+  act(() => { const { me } = useSessionStore.getState(); useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-2' } as never }); });
+  expect(box().value).toBe('Outer marker clear.');
+  await pressRelay(3);
+  expect(replies[2]!.requestId).not.toBe(replies[0]!.requestId);
+});
