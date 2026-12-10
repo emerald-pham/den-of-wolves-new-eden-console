@@ -298,7 +298,8 @@ it('still shows a server refusal that arrives while the panel is held', async ()
 
 // #666 re-check RS1: only a held panel drops a client guard. On a live panel the same kind of error, here
 // the service's uncertain-result guard after a transport failure, is the player's to see.
-it('still shows a client guard error on a live panel', async () => {
+// 0.6.2 (#666 review R2-3): for a note, the player sees it in member words, not the service's developer line.
+it('still shows a client guard error on a live panel, in member words for a note', async () => {
   mocks.send.mockRejectedValue(new ClientGuardError(
     'The group action result is uncertain. Retry the exact action while this live context remains current.'));
   seed(); render(<FleetGroupWorkspace />);
@@ -306,8 +307,8 @@ it('still shows a client guard error on a live panel', async () => {
   fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
 
-  expect(await screen.findByText(
-    'The group action result is uncertain. Retry the exact action while this live context remains current.')).toBeVisible();
+  expect(await screen.findByText('Note may not have been sent: its reply was lost on the fleet link. ' +
+    'Press Send note again; it will not post twice.')).toBeVisible();
 });
 
 // #666 review S2: the in-place re-read after a confirmed resume also re-samples the plot, so a shuttle that
