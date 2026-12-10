@@ -124,8 +124,9 @@ test('still fails a label whose text sits on a low-contrast ground beside its ch
   const result = await measure('<style>:root { color-scheme: dark; }</style>' +
     '<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(100, 100, 100)">' +
     '<label data-text style="display: block; padding: 8px; color: rgb(150, 150, 150)"><input type="checkbox" checked> Low</label></div>');
+  // The 1% black image over 100,100,100 paints 99,99,99.
   assert.equal(result.minContrastSample.method, 'pixels');
-  assert.deepEqual(result.minContrastSample.ground, { r: 100, g: 100, b: 100, alpha: 1 });
+  assert.deepEqual(result.minContrastSample.ground, { r: 99, g: 99, b: 99, alpha: 1 });
   assert.ok(result.minContrast < 4.5, `read ${result.minContrast}`);
 });
 
