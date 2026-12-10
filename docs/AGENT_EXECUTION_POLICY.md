@@ -581,9 +581,9 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
 ```
 
 - **What it does.** It takes a free slot (two by default), waits while the
-  one-minute load is 8 or more, runs the command under `nice -n 19`, and
-  removes its own slot when the command passes, fails or cannot start, or
-  when it is interrupted (SIGINT, SIGTERM or SIGHUP). It exits with the
+  one-minute load is 8 or more, runs the command at niceness 19 (the lowest
+  priority), and removes its own slot when the command passes, fails or
+  cannot start, or when it is interrupted (SIGINT, SIGTERM or SIGHUP). It exits with the
   command's own code, or 128 plus the signal number. Don't poll `uptime` or
   `sleep` by hand.
 - **Where the slots live.** By default in `heavy-slots` inside the
