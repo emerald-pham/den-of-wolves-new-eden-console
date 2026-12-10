@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { laneEvidence } from '../scripts/lane-evidence.mjs';
 
 // #685: `npm run lane:evidence -- <base>` prints a lane's mechanical evidence as one block and
@@ -58,7 +58,15 @@ async function library() {
 const section = (result: { sections: { name: string; status: string; lines: string[] }[] }, name: string) =>
   result.sections.find((entry) => entry.name === name);
 
+// Every git call here, the tool's own included, ignores the machine's global and system git
+// configuration, so a library configured there is never read and never changes a result.
+beforeEach(() => {
+  vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
