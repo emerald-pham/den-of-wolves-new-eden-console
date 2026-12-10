@@ -7689,3 +7689,61 @@ it('keeps the part\'s own well-formed pursuit receipt from the discovery project
   expect(onPlayerDiscovery.mock.lastCall?.[0]).not.toHaveProperty('pursuitChange');
   vi.mocked(doc).mockReset();
 });
+
+// #596 (0.6.1 risk review B3, B4): a range note relabels only the ranges its reason is for. A range that is no longer
+// pending is not relabelled as held (review CL1), a support-choice note never replaces an operator reason (CL2), and
+// a support record that holds the range never hides an operator reason that is also true, such as an absent lock
+// holder (B4). Adopted from the review's probe rows, with the B4 rows added.
+describe('#596 range notes keep the reasons they are not for', () => {
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['dione', 'icebreaker', 'quellon'] as const;
+  const state = {
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'short-range', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-support', memberResults: [],
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  };
+  const base = { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+    commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' } };
+  const listen = () => {
+    const { callbacks } = captureSessionListener();
+    const onState = vi.fn();
+    subscribeGmWolfAttackState('s1', onState);
+    const deliver = (summary: unknown, note: unknown) => callbacks[0]?.({ metadata: { fromCache: false },
+      exists: () => true, data: () => ({ ...state, decisionSummary: summary, decisionSummaryRangeReason: note }) });
+    return { onState, deliver };
+  };
+
+  it('does not relabel a range that is no longer pending as held on a support record', () => {
+    const { onState, deliver } = listen();
+    const locked = { ...base, range: { range: 'short-range', status: 'targets-required',
+      actors: [{ uid: 'xo-1', connected: true }], actionCount: 1, selectedActionCount: 1 } };
+    deliver(locked, { range: 'short-range', reason: 'support-record-unreadable' });
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: locked }));
+  });
+
+  it('keeps an absent lock holder\'s reason when the note names support holders', () => {
+    const { onState, deliver } = listen();
+    const away = { ...base, range: { range: 'short-range', status: 'pending', actors: [{ uid: 'xo-1', connected: false }],
+      actionCount: 0, reason: 'lock-holder-away' } };
+    deliver(away, { range: 'short-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'recycler-1', connected: true, sourceId: 'boa' }] });
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: away }));
+  });
+
+  it.each(['lock-holder-away', 'lock-holder-not-operator', 'no-current-executive-officer', 'no-configured-executive-officer'])(
+    'keeps the operator reason %s when the note says a support record holds the range', (reason) => {
+      const { onState, deliver } = listen();
+      const pending = { ...base, range: { range: 'short-range', status: 'pending',
+        actors: [{ uid: 'xo-1', connected: false }], actionCount: 1, reason } };
+      deliver(pending, { range: 'short-range', reason: 'support-record-unreadable' });
+      expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: pending }));
+    });
+});
