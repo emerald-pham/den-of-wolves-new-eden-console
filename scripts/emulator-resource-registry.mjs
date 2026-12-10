@@ -1484,7 +1484,7 @@ export async function validateCoordinationEntry(filePath, options = {}) {
   return recordValidation(validation);
 }
 
-async function laneBranchSha(entry, options, cwd) {
+async function laneBranchSha(entry, options, cwd, outcome = 'landed') {
   const resolveCommit = async (candidate) => {
     try {
       return await runGit(['rev-parse', '--verify', `${candidate}^{commit}`], cwd);
@@ -1497,11 +1497,23 @@ async function laneBranchSha(entry, options, cwd) {
   // A removed worktree leaves its local ref behind; when origin's ref has moved
   // on, the two disagree about the commit that landed, and neither is taken.
   if (localSha && originSha && localSha !== originSha) {
-    throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${entry.branchName} (${localSha}) differs from `
+    throw new Error(`Cannot finish coordination entry ${entry.id} as ${outcome}: ${entry.branchName} (${localSha}) differs from `
       + `origin/${entry.branchName} (${originSha}); delete or update the stale ref so one commit names what landed.`);
   }
   const refSha = localSha ?? originSha;
   const supplied = text(options['branch-sha']);
+  if (outcome === 'closed-landed') {
+    // closed-landed claims no lane validation, so no recorded validation pins a
+    // supplied commit to the lane: any commit main contains would pass, even one
+    // before the lane's changes or from a lane that never landed (#625 round 2).
+    if (supplied) {
+      throw new Error(`Cannot close coordination entry ${entry.id} as closed-landed: closed-landed takes no --branch-sha; `
+        + `the landed commit must come from a surviving ${entry.branchName} ref, local or origin's.`);
+    }
+    if (refSha) return refSha;
+    throw new Error(`Cannot close coordination entry ${entry.id} as closed-landed: no lane ref survives for ${entry.branchName}, `
+      + 'so nothing here names the commit that landed. The owner decides how to retire this entry.');
+  }
   if (supplied) {
     // --branch-sha stands in for the lane's refs only once both are gone.
     const suppliedSha = await resolveCommit(supplied);
@@ -1524,10 +1536,10 @@ async function laneBranchSha(entry, options, cwd) {
  * checkout. Refuse when the diff cannot be read: without it this checkout
  * cannot tell whether the lane needed an exact-head security review.
  */
-async function removedLaneValidationProfile(entry, branchSha, cwd) {
+async function removedLaneValidationProfile(entry, branchSha, cwd, outcome = 'landed') {
   const start = text(entry.startBranchSha);
   const cannotDerive = (reason) => new Error(
-    `Cannot finish coordination entry ${entry.id} as landed: cannot derive its validation profile (${reason}), ` +
+    `Cannot finish coordination entry ${entry.id} as ${outcome}: cannot derive its validation profile (${reason}), ` +
     'so this checkout cannot confirm the checks and review receipt it needs.',
   );
   if (!start) throw cannotDerive('it records no startBranchSha');
@@ -1564,7 +1576,7 @@ async function requireRemovedLaneValidation(entry, branchSha, cwd) {
  * security review receipt keeps that requirement whichever way it is closed:
  * main containing the branch does not show that the review happened.
  */
-function requireRemovedLaneReviewReceipt(entry, branchSha, profile) {
+function requireRemovedLaneReviewReceipt(entry, branchSha, profile, outcome = 'landed') {
   const requiresExactSecurityReview =
     profile.reviewReceiptKind === 'exact-head-independent-security-review' ||
     entry.validation?.profile?.reviewReceiptKind === 'exact-head-independent-security-review';
@@ -1573,7 +1585,7 @@ function requireRemovedLaneReviewReceipt(entry, branchSha, profile) {
     parseIndependentSecurityReviewReceipt(entry.validation?.review, branchSha);
   } catch (error) {
     throw new Error(
-      `Cannot finish coordination entry ${entry.id} as landed: its changes need the exact-head independent security review receipt for ${branchSha}, ` +
+      `Cannot finish coordination entry ${entry.id} as ${outcome}: its changes need the exact-head independent security review receipt for ${branchSha}, ` +
       `and none valid is recorded. ${error instanceof Error ? error.message : String(error)}`,
     );
   }
@@ -1587,9 +1599,10 @@ function requireRemovedLaneReviewReceipt(entry, branchSha, profile) {
  * - `landed` requires the same recorded validation and review receipt a
  *   normal landed finish does.
  * - `closed-landed` (#625) is for a lane whose own validation never passed and
- *   can no longer run without its checkout. It requires `--reason`, keeps the
- *   exact-head security review receipt requirement, and records in `closure`
- *   that no lane validation is claimed. It never cleans up the branch.
+ *   can no longer run without its checkout. It requires `--reason` and a
+ *   surviving lane ref (never `--branch-sha`), keeps the exact-head security
+ *   review receipt requirement, and records in `closure` that no lane
+ *   validation is claimed. It never cleans up the branch.
  */
 async function finishRemovedLaneAsLanded(entry, options, cwd) {
   const outcome = text(options.outcome, 'landed');
@@ -1604,16 +1617,16 @@ async function finishRemovedLaneAsLanded(entry, options, cwd) {
     const identity = resolve(await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd));
     if (identity !== entry.repositoryIdentity) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}: it belongs to repository ${entry.repositoryIdentity}.`);
   }
-  const branchSha = await laneBranchSha(entry, options, cwd);
+  const branchSha = await laneBranchSha(entry, options, cwd, outcome);
   const main = await readMainRef(cwd);
   if (!(await gitIsAncestor(branchSha, main.sha, cwd))) {
-    throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${main.ref} (${main.sha}) does not contain ${entry.branchName} (${branchSha}).`);
+    throw new Error(`Cannot finish coordination entry ${entry.id} as ${outcome}: ${main.ref} (${main.sha}) does not contain ${entry.branchName} (${branchSha}).`);
   }
   if (outcome === 'landed') {
     await requireRemovedLaneValidation(entry, branchSha, cwd);
   } else {
-    const profile = await removedLaneValidationProfile(entry, branchSha, cwd);
-    requireRemovedLaneReviewReceipt(entry, branchSha, profile);
+    const profile = await removedLaneValidationProfile(entry, branchSha, cwd, outcome);
+    requireRemovedLaneReviewReceipt(entry, branchSha, profile, outcome);
     entry.closure = {
       reason,
       laneValidationPassed: entry.validation?.passed === true && entry.validation.commitSha === branchSha,
