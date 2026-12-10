@@ -12,7 +12,7 @@ vi.mock('./firebase', () => ({
   functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 
-const { claimGmInstance, connect, logoutGmAccess } = await import('./sessionService');
+const { claimGmInstance, connect, loginGmAccess, logoutGmAccess } = await import('./sessionService');
 const { httpsCallable } = await import('firebase/functions');
 
 const session = { id: 's1', name: 'Table one', joinCode: '4821', phase: 'lobby' as const, ownerUid: 'gm1',
@@ -259,5 +259,72 @@ describe('GM claim recovery after a reload', () => {
     expect(state().me?.role).toBe('player');
     expect(state().gmClaimInFlight).toBeNull();
     expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmInstance).toBeNull();
+  });
+
+  // #672 (0.6.2), red first, N2 of the 0.6.2 risk review (probe Q1): the P17 fence covered only the claim answered
+  // while connected. A claim whose send failed in transport is queued; signing out of GM access offline (or GM access
+  // expiring, which signs out the same way) used to leave it queued, and its replay on reconnect installed the GM
+  // instance and role with GM access cleared. The sign-out now drops a queued claim, so the replay installs nothing.
+  it.each([
+    ['the facilitator signs out of GM access', false],
+    ['GM access expires', true],
+  ])('a queued claim installs nothing on reconnect when %s while offline', async (_case, expires) => {
+    seed({ claim: null as never, role: 'player' });
+    let claimCalls = 0;
+    let claimedId = '';
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn(async (data: { instanceId: string }) => {
+          claimCalls += 1;
+          claimedId = data.instanceId;
+          if (claimCalls === 1) throw Object.assign(new Error('network'), { code: 'functions/unavailable' });
+          return { data: { instance: instance({ id: claimedId }) } };
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'logoutGmAccess') return returning({ data: { authenticated: false } }) as never;
+      if (name === 'resumeSession') return returning({ data: { session, player } }) as never;
+      if (name === 'listGmInstances') return returning({ data: { instances: [instance({ id: claimedId })] } }) as never;
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    expect(await claimGmInstance('Bridge laptop')).toBe('queued');
+    expect(state().pendingCommands.map((command) => command.kind)).toEqual(['claimGmInstance']);
+    // App.tsx's expiry clears GM access, then signs out.
+    if (expires) state().clearGmAccess();
+    await logoutGmAccess();
+    expect(state().pendingCommands.map((command) => command.kind)).toEqual(['logoutGmAccess']);
+    await connect();
+
+    expect(claimCalls).toBe(1);
+    expect(state().gmInstance).toBeNull();
+    expect(state().me?.role).toBe('player');
+    expect(state().gmAccessAuthenticatedAt).toBeNull();
+    expect(state().pendingCommands).toEqual([]);
+  });
+
+  // #672 (0.6.2), red first, N7 of the 0.6.2 risk review (probe Q2): a fresh sign-in to GM access while the claim is
+  // in flight changes the access time but does not clear it. The claim's reply is installed: only access going from
+  // set to cleared since the claim left (a sign-out) drops it.
+  it('a claim reply that arrives after a fresh sign-in to GM access installs its instance', async () => {
+    seed({ claim: null as never, role: 'player', access: Date.now() - 60_000 });
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'loginGmAccess') return returning({ data: { authenticated: true } }) as never;
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    await loginGmAccess('test-access-value');
+    finishClaim!({ data: { instance: instance({ id: claimedId }) } });
+    await claim;
+
+    expect(state().gmInstance?.id).toBe(claimedId);
+    expect(state().me?.role).toBe('gm');
   });
 });
