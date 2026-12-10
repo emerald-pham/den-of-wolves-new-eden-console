@@ -5,9 +5,9 @@
 //   node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
 //
 // It takes a free slot (a `slot-N` folder made with an atomic mkdir, the same layout lanes
-// already share), waits while the one-minute load is at or above the limit, runs the command under
-// `nice -n 19`, and removes its own slot when the command exits, fails, cannot start, or this
-// command is interrupted (SIGINT, SIGTERM or SIGHUP). It never removes another lane's slot. Only a
+// already share), waits while the one-minute load is at or above the limit, runs the command at
+// niceness 19 (through `nice`), and removes its own slot when the command exits, fails, cannot
+// start, or this command is interrupted (SIGINT, SIGTERM or SIGHUP). It never removes another lane's slot. Only a
 // SIGKILL can leave a slot behind; its `owner` file names the label, time and process.
 //
 // Options (environment fallbacks in brackets):
