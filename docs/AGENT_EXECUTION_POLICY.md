@@ -361,7 +361,10 @@ how to read it:
   background image or a painted `::before` or `::after` at or above the opaque
   ground, a painted element that is not an ancestor at the text or its ground,
   or text it could not hit-test on screen. The module scrolls the text into
-  view and puts the page back afterwards. The pixels are read as ground
+  view, in the window and in any panel that scrolls it, and puts the page
+  back afterwards. It reads only within the line boxes of the element's own
+  text, never the boxes of a checkbox, field or bordered heading inside it
+  (#686 round 5). The pixels are read as ground
   whether that paint lies beneath the text or above it. Paint above the text
   also changes the text, which this reading cannot see, so a translucent layer
   over the text can pass where the page fails. Check such a view by eye until
