@@ -209,4 +209,28 @@ describe('GM claim recovery after a reload', () => {
     await expect(claimGmInstance('Bridge laptop')).rejects.toBeTruthy();
     expect(state().gmClaimInFlight).toBeNull();
   });
+
+  // #672 (0.6.2), pin from the 0.6.1 review's probe P16 (R2-4, mutant N4-CLEAR-AFTER-SEND): the logout forgets the
+  // pointer before it sends, so it forgets only a claim that existed when the logout started. A claim started while
+  // the logout is in flight keeps its pointer, in the store and in storage, when the logout completes.
+  it('a claim started while a logout is in flight keeps its pointer when the logout completes', async () => {
+    seed({ claim: null as never, role: 'player' });
+    let finishLogout: ((value: unknown) => void) | undefined;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'logoutGmAccess') {
+        return Object.assign(vi.fn(() => new Promise((resolve) => { finishLogout = resolve; })), { stream: vi.fn() }) as never;
+      }
+      if (name === 'claimGmInstance') return Object.assign(vi.fn(() => new Promise(() => undefined)), { stream: vi.fn() }) as never;
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const out = logoutGmAccess();
+    await vi.waitFor(() => expect(finishLogout).toBeTypeOf('function'));
+    void claimGmInstance('Bridge laptop').catch(() => undefined);
+    await vi.waitFor(() => expect(state().gmClaimInFlight).not.toBeNull());
+    const claimPointer = state().gmClaimInFlight;
+    finishLogout!({ data: { authenticated: false } });
+    await out;
+    expect(state().gmClaimInFlight).toEqual(claimPointer);
+    expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toEqual(claimPointer);
+  });
 });
