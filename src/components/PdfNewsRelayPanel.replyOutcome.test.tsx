@@ -120,3 +120,32 @@ it('names the kept relay in member words when different news is refused while th
   expect(screen.queryByText(/uncertain|exact action/i)).toBeNull();
   expect(replies).toHaveLength(1);
 });
+
+// Pins from the 0.6.2 risk review (N4, probes R2 and R5): the relay skips the post-commit guard, so the reply check
+// alone decides "relayed". A committed-looking reply for another part of the fleet, or under another request id, is
+// not relayed: the draft stays, in the box and in storage, and the resend replays the same request id. Mutants
+// V-RELAY-GROUP and V-RELAY-ID survived without these.
+it.each([
+  ['for another part of the fleet', { groupId: 'fleet-9' }],
+  ['under another request id', { messageId: 'group-someone-else' }],
+])('does not count a committed-looking relay reply %s as relayed', async (_case, change) => {
+  await relay('First news.');
+  await reply(0, change);
+
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(relayed()).toBe(false);
+  expect(box().value).toBe('First news.');
+  expect(storedDraft('fleet-2')).toBe('First news.');
+  await pressRelay(2);
+  expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
+});
+
+it('keeps the draft of a relay the server refused, with no relayed notice', async () => {
+  await relay('First news.');
+  await act(async () => { replies[0]!.reject(Object.assign(new Error('denied'), { code: 'functions/permission-denied' })); });
+
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(relayed()).toBe(false);
+  expect(box().value).toBe('First news.');
+  expect(storedDraft('fleet-2')).toBe('First news.');
+});
