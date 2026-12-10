@@ -248,6 +248,7 @@ export function withLowestContrast(measured) {
  */
 function installSampler(format) {
   const elements = [];
+  const painters = [];
   const label = (node) => node.tagName.toLowerCase() + (node.id ? `#${node.id}` : '') +
     [...node.classList].slice(0, 2).map((name) => `.${name}`).join('');
   const pseudoPaint = (node) => ['::before', '::after'].flatMap((pseudo) => {
@@ -302,9 +303,17 @@ function installSampler(format) {
           aboveLayer: Math.min(seen?.aboveLayer ?? aboveLayer, aboveLayer) });
       });
     }
+    painters.push([...ancestors, ...element.querySelectorAll('*'), ...overlays.keys()]);
     return { format, index: elements.push(element) - 1, color: getComputedStyle(element).color, layers,
       overlays: [...overlays.values()], hitTested };
   };
+
+  /** The paint each node behind or inside the sample's text gives its ground, as computed strings. */
+  const groundPaint = (index) => painters[index].flatMap((node) => ['', '::before', '::after'].flatMap((pseudo) => {
+    const style = getComputedStyle(node, pseudo || null);
+    if (pseudo && (style.content === 'none' || style.content === 'normal')) return [];
+    return [{ node: label(node) + pseudo, paint: [style.backgroundColor, style.backgroundImage, style.boxShadow].join(' | ') }];
+  }));
 
   const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   const intersect = (one, two) => ({ left: Math.max(one.left, two.left), top: Math.max(one.top, two.top),
@@ -341,14 +350,23 @@ function installSampler(format) {
   };
 
   globalThis.renderContrastPixels = {
-    /** Hides every glyph without moving anything, so a screenshot shows only the ground. */
-    hide() {
+    /**
+     * Hides every glyph without moving anything, so a screenshot shows only the ground. Hiding sets
+     * color: transparent, which also clears any paint drawn from currentColor, so it gives back,
+     * for each sample index in `indices`, the nodes whose ground paint changed (review B1).
+     */
+    hide(indices = []) {
+      const before = indices.map(groundPaint);
       const style = document.createElement('style');
       style.dataset.renderContrast = '';
       style.textContent = '*, *::before, *::after, *::marker { color: transparent !important; ' +
         '-webkit-text-fill-color: transparent !important; text-shadow: none !important; ' +
         'text-decoration-color: transparent !important; caret-color: transparent !important; transition: none !important; }';
       document.head.append(style);
+      return indices.map((index, at) => {
+        const now = groundPaint(index);
+        return [...new Set(before[at].flatMap(({ node, paint }, part) => (now[part]?.paint === paint ? [] : [node])))];
+      });
     },
     show() {
       for (const style of document.querySelectorAll('style[data-render-contrast]')) style.remove();
@@ -484,7 +502,8 @@ function area(box) {
  * cannot give (an image, a painted pseudo-element or overlay, text not hit-tested on screen) is
  * read from screenshot pixels instead of refused (review N10). Opacity, a filter or a blend mode on
  * the text or an ancestor is still refused: those change the text too, which pixels of the ground
- * cannot show.
+ * cannot show. So is a ground painted from the text colour (currentColor), which hiding the glyphs
+ * for the screenshot would erase (review B1).
  */
 export async function measureContrast(page, measure) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
@@ -501,8 +520,14 @@ export async function measureContrast(page, measure) {
     else readings.push({ ...layerReading(sample), sample });
   }
   if (fromPixels.length) {
-    await page.evaluate(() => globalThis.renderContrastPixels.hide());
+    const changed = await page.evaluate((indices) => globalThis.renderContrastPixels.hide(indices),
+      fromPixels.map(({ sample }) => sample.index));
     try {
+      const erased = [...new Set(changed.flat())];
+      if (erased.length) {
+        throw unreadableError(erased.map((node) => `${node} paints its background from the text colour, which hiding ` +
+          'the glyphs to read the ground from pixels would erase'));
+      }
       for (const { sample, unreadable } of fromPixels) readings.push({ ...await pixelReading(page, sample), sample, unreadable });
     } finally {
       await page.evaluate(() => globalThis.renderContrastPixels.show());
