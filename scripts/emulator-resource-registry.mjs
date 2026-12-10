@@ -1551,15 +1551,26 @@ async function requireRemovedLaneValidation(entry, branchSha, cwd) {
   if (entry.validation?.passed !== true || entry.validation.commitSha !== branchSha) {
     throw new Error(
       `Cannot finish coordination entry ${entry.id} as landed: it has no passing validation (coordination:validate) recorded at ${branchSha}, ` +
-      'and its worktree is gone. Validate that commit from a checkout of the lane branch, then finish.',
+      'and its worktree is gone. Validate that commit from a checkout of the lane branch, then finish, ' +
+      'or close it as closed-landed with --reason, which claims no lane validation.',
     );
   }
+  requireRemovedLaneReviewReceipt(entry, branchSha, profile);
+  return profile;
+}
+
+/**
+ * A lane whose derived or recorded profile needs the exact-head independent
+ * security review receipt keeps that requirement whichever way it is closed:
+ * main containing the branch does not show that the review happened.
+ */
+function requireRemovedLaneReviewReceipt(entry, branchSha, profile) {
   const requiresExactSecurityReview =
     profile.reviewReceiptKind === 'exact-head-independent-security-review' ||
-    entry.validation.profile?.reviewReceiptKind === 'exact-head-independent-security-review';
+    entry.validation?.profile?.reviewReceiptKind === 'exact-head-independent-security-review';
   if (!requiresExactSecurityReview) return;
   try {
-    parseIndependentSecurityReviewReceipt(entry.validation.review, branchSha);
+    parseIndependentSecurityReviewReceipt(entry.validation?.review, branchSha);
   } catch (error) {
     throw new Error(
       `Cannot finish coordination entry ${entry.id} as landed: its changes need the exact-head independent security review receipt for ${branchSha}, ` +
@@ -1571,13 +1582,24 @@ async function requireRemovedLaneValidation(entry, branchSha, cwd) {
 /**
  * Record a lane whose worktree has been removed as landed, from any checkout
  * of the same repository, once main contains its branch (for example through
- * an integration branch). It does not re-run the lane's validation plan, but
- * it requires the same recorded validation and review receipt a normal
- * landed finish does.
+ * an integration branch). It does not re-run the lane's validation plan.
+ *
+ * - `landed` requires the same recorded validation and review receipt a
+ *   normal landed finish does.
+ * - `closed-landed` (#625) is for a lane whose own validation never passed and
+ *   can no longer run without its checkout. It requires `--reason`, keeps the
+ *   exact-head security review receipt requirement, and records in `closure`
+ *   that no lane validation is claimed. It never cleans up the branch.
  */
 async function finishRemovedLaneAsLanded(entry, options, cwd) {
   const outcome = text(options.outcome, 'landed');
-  if (outcome !== 'landed') throw new Error(`Cannot finish coordination entry ${entry.id} as ${outcome}: its worktree ${entry.worktree} is gone, so only a landed branch can be recorded from another checkout.`);
+  if (!['landed', 'closed-landed'].includes(outcome)) {
+    throw new Error(`Cannot finish coordination entry ${entry.id} as ${outcome}: its worktree ${entry.worktree} is gone, so only a landed branch can be recorded from another checkout (landed or closed-landed).`);
+  }
+  const reason = text(options.reason);
+  if (outcome === 'closed-landed' && !reason) {
+    throw new Error(`Cannot close coordination entry ${entry.id} as closed-landed: --reason is required, saying where it landed and why its own validation is not recorded.`);
+  }
   if (entry.repositoryIdentity) {
     const identity = resolve(await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd));
     if (identity !== entry.repositoryIdentity) throw new Error(`Cannot finish coordination entry ${entry.id} from ${cwd}: it belongs to repository ${entry.repositoryIdentity}.`);
@@ -1587,8 +1609,18 @@ async function finishRemovedLaneAsLanded(entry, options, cwd) {
   if (!(await gitIsAncestor(branchSha, main.sha, cwd))) {
     throw new Error(`Cannot finish coordination entry ${entry.id} as landed: ${main.ref} (${main.sha}) does not contain ${entry.branchName} (${branchSha}).`);
   }
-  await requireRemovedLaneValidation(entry, branchSha, cwd);
-  entry.status = 'complete'; entry.outcome = 'landed'; entry.completedAt = isoNow();
+  if (outcome === 'landed') {
+    await requireRemovedLaneValidation(entry, branchSha, cwd);
+  } else {
+    const profile = await removedLaneValidationProfile(entry, branchSha, cwd);
+    requireRemovedLaneReviewReceipt(entry, branchSha, profile);
+    entry.closure = {
+      reason,
+      laneValidationPassed: entry.validation?.passed === true && entry.validation.commitSha === branchSha,
+      derivedProfileKind: profile.kind,
+    };
+  }
+  entry.status = 'complete'; entry.outcome = outcome; entry.completedAt = isoNow();
   if (text(options.result)) entry.result = text(options.result);
   entry.finalBranchName = entry.branchName; entry.finalBranchSha = branchSha; entry.mainSha = main.sha;
   entry.landedFromCheckout = { checkout: cwd, mainRef: main.ref };
@@ -1608,7 +1640,7 @@ export async function finishCoordinationEntry(filePath, options = {}) {
       await writeStateUnlocked(filePath, state);
       return landed;
     }
-    const outcome = text(options.outcome, 'landed'); if (!['landed', 'preserved', 'discarded'].includes(outcome)) throw new Error('coordination finish outcome must be landed, preserved, or discarded.');
+    const outcome = text(options.outcome, 'landed'); if (!['landed', 'preserved', 'discarded'].includes(outcome)) throw new Error('coordination finish outcome must be landed, preserved, or discarded; closed-landed is only for a lane whose worktree is gone, from another checkout.');
     const release = options.release ?? await readReleaseState({ cwd: process.cwd(), startBranchSha: entry.startBranchSha, validation: entry.validation });
     if (outcome === 'landed') {
       if (entry.validation?.passed !== true || entry.validation.commitSha !== release.branchSha) throw new Error(`Cannot complete coordination entry ${entry.id}: run coordination:validate on the current branch first.`);
