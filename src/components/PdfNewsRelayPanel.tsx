@@ -96,14 +96,16 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
     setError('');
     try {
       const reply = await actions.relayPdfNews(sent, pressChoice);
-      // The server relayed it. If the Colonel moved meanwhile, forget that group's kept draft of this text, so a
-      // return to the group cannot relay it a second time under a fresh request id (#666, review N3).
-      if (activeKey.current !== key) {
-        if (readDraft(scope) === sent) writeDraft(scope, '');
-        return;
+      // The server relayed it, so the group's kept draft of this text is forgotten, even if the Colonel moved
+      // meanwhile: a return to the group cannot relay it a second time under a fresh request id (#666, review N3).
+      // A draft edited since the relay left is the Colonel's new text, and stays.
+      const unchanged = readDraft(scope) === sent;
+      if (unchanged) writeDraft(scope, '');
+      if (activeKey.current !== key) return;
+      if (unchanged) {
+        setDraft('');
+        setHandToPress(false);
       }
-      updateDraft('');
-      setHandToPress(false);
       // #645: the confirmation names the audience the field and button named.
       const relayedTo = `Relayed to ${readerFleetAudience(partShipIds !== undefined)}.`;
       setNotice(reply.handedToPress
