@@ -5,6 +5,7 @@ import {
 } from './candidatePaths';
 import { endeavourResearchTrack } from './endeavourResearch';
 import { organiserSitesForChart } from './starChartLookup';
+import { RING_WORKSPACE_GM_WIRE, RING_WORKSPACE_MEMBER_WIRE } from '../../tests/fixtures/candidateWorkspaceWire';
 
 const now = '2026-10-05T12:00:00.000Z';
 const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
@@ -295,5 +296,27 @@ describe('candidate source calculations and explicit choices', () => {
     expect(() => resolveCandidateAction({ ...a, discovered: [] }, empty(), c)).toThrow(/discovery/i);
     expect(() => resolveCandidateAction(a, empty(), { ...c, expectedGroupId: 'fleet-2' })).toThrow(/group/i);
     expect(() => resolveCandidateAction({ ...a, phase: 'debrief' }, empty(), c)).toThrow(/active|terminal/i);
+  });
+});
+
+// #589 release 2: the server sends exactly the shared wire fixture, with no
+// Station (P) field; candidateService.test.ts parses the same objects with the
+// client that 0.6.0 and 0.6.1 ship.
+describe('#589 the candidate workspace wire matches the shared client contract', () => {
+  const wireAuthority = (gm: boolean): CandidateAuthority => {
+    const ship = (fuel: number) => ({ fuel, materials: 3, destroyed: false, jumpCharged: false, jumpDamaged: false,
+      longJumpCost: 3, atCandidate: true, jumpedThisCycle: false, coordinate: '6798' });
+    return { sessionId: 's1', cycle: 6, phase: 'active', coordination: true, now, groupId: 'fleet-1',
+      vesselIds: ['aegis', 'shepherd'], closedShipIds: [],
+      actor: { uid: 'u1', gm, shipIds: gm ? [] : ['aegis'], research: false, shuttleIds: [] },
+      discovered: [{ code: 'N', coordinate: '6798' }], ships: { aegis: ship(9), shepherd: ship(4) },
+      research: {}, engineeringShuttles: [] };
+  };
+  const stored = () => parseCandidateState({ revision: 3, edition: 'home', sites: { '6798': { code: 'N',
+    coordinate: '6798', groupId: 'fleet-1', materials: 4, researchIds: ['reactor', 'jump-drive'], ships: {}, reactors: {} } } });
+
+  it('builds the member and facilitator workspaces exactly as the shared wire fixture', () => {
+    expect(candidateWorkspace(wireAuthority(false), stored())).toEqual(RING_WORKSPACE_MEMBER_WIRE);
+    expect(candidateWorkspace(wireAuthority(true), stored())).toEqual(RING_WORKSPACE_GM_WIRE);
   });
 });
