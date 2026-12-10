@@ -39,22 +39,68 @@ const INLINE_COLOUR_CODE: ReadonlyArray<readonly [RegExp, string]> = [
   [/0\.0392[0-9]|0\.04045|\b12\.92\b|0\.2126|0\.7152|0\.0722/, 'inline sRGB luminance'],
   [/(?:const|let|var|function)\s+(?:relative)?[lL]uminance\b/, 'inline luminance function'],
   [/(?:const|let|var|function)\s+contrast(?:Ratio)?\b/, 'inline contrast function'],
+  // Review N4: shapes the 0.6.1 review planted that the lines above missed.
+  // Any global regex that starts with a run of digits, labelled with a colour word or not:
+  // /\d+(\.\d+)?/g, /[0-9.]+/g. A fixed count such as /\d{4}/g is not a number scraper.
+  // The class holds only digits and number punctuation, so an id pattern like [0-9a-z_-]{20,} is not one.
+  [/(?<![\\\w)\]])\/(?:\\d|\[(?:\\d|0-9|\\?[.,+\-%eE ]|\\s)+\])(?:[+*]|\{\d*,\d*\})(?:\\.|[^/\\\n])*\/[a-z]*g/,
+    'digit-scraping colour parser'],
+  [/new\s+RegExp\s*\(\s*(?:String\.raw\s*)?[`'"][^\n]*?(?:rgba?|srgb|hsla?|colou?r\\*\()/i, 'colour regex'],
+  [/(?:\.(?:color|backgroundColor|fillStyle)|\b(?:rgba?|colou?r))\b[^;\n]*\.(?:slice|substring|substr|split)\(/i,
+    'string-slicing colour parser'],
+  [/(?:const|let|var|function)\s+\w*luminance\w*\b/i, 'inline luminance function'],
+  [/\+\s*0?\.05\s*\)\s*\/\s*\(/, 'inline contrast formula'],
 ];
 
-/** Each line of a script that holds inline colour parsing or luminance code. Comment lines are prose. */
-function inlineColourCode(path: string, text: string) {
-  const findings: string[] = [];
+/**
+ * Review N4's stronger rule: a script that reads a computed `color` or `backgroundColor`, or reads
+ * pixels (a canvas repaint, getImageData, a decoded screenshot), imports the shared module.
+ */
+const COLOUR_READ = /\.(?:color|backgroundColor)\b|\[\s*['"`](?:color|backgroundColor)['"`]\s*\]|getPropertyValue\(\s*['"`](?:color|background-color)['"`]|\{[^}]*\b(?:color|backgroundColor)\b[^}]*\}\s*=\s*getComputedStyle/;
+const PIXEL_READ = /\bgetImageData\b|\btoDataURL\b|\breadPixels\b|\bfillStyle\s*=|\binflateSync\b|\bPNG\.sync\b|from\s+['"]pngjs['"]/;
+const IMPORTS_SHARED_MODULE = /(?:from\s+|import\s*\(\s*)['"][^'"]*render-contrast\.mjs['"]/;
+const IMPORT_FINDING = 'reads computed colours or pixels without importing scripts/render-contrast.mjs';
+
+/**
+ * The code lines of a script, numbered from 1. `//` lines and block comments that open at the
+ * start of a line are prose; a line that starts with `*` outside a block comment is code, such as
+ * a multiplication continued from the line above (review N4).
+ */
+function codeLines(text: string) {
+  const lines: [number, string][] = [];
+  let inBlock = false;
   text.split('\n').forEach((line, index) => {
-    if (/^\s*(?:\/\/|\/?\*)/.test(line)) return;
-    for (const [pattern, reason] of INLINE_COLOUR_CODE) {
-      if (pattern.test(line)) findings.push(`${path}:${index + 1}: ${reason}`);
+    let code = line;
+    if (inBlock || /^\s*\/\*/.test(code)) {
+      const close = code.indexOf('*/', inBlock ? 0 : code.indexOf('/*') + 2);
+      inBlock = close === -1;
+      code = inBlock ? '' : code.slice(close + 2);
     }
+    if (/^\s*\/\//.test(code) || !code.trim()) return;
+    lines.push([index + 1, code]);
   });
-  return findings;
+  return lines;
+}
+
+/** Each line of a script that holds inline colour parsing or luminance code, and whether it reads colours. */
+function inlineColourCode(text: string) {
+  const findings: [number, string][] = [];
+  const lines = codeLines(text);
+  for (const [number, line] of lines) {
+    const reasons = new Set(INLINE_COLOUR_CODE.filter(([pattern]) => pattern.test(line)).map(([, reason]) => reason));
+    for (const reason of reasons) findings.push([number, reason]);
+  }
+  const computed = /getComputedStyle/.test(text);
+  const read = lines.find(([, line]) => (computed && COLOUR_READ.test(line)) || PIXEL_READ.test(line));
+  const readsColour = Boolean(read) && !IMPORTS_SHARED_MODULE.test(text);
+  return { findings, read: readsColour ? read![0] : null };
 }
 
 async function scriptFiles(directory: string): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
   const files = await Promise.all(entries.map(async (entry) => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : scriptFiles(path);
@@ -63,13 +109,27 @@ async function scriptFiles(directory: string): Promise<string[]> {
   return files.flat().sort();
 }
 
-/** The guard: every inline colour parser or luminance function under `root`/scripts. */
-async function guard(root: string) {
+/**
+ * The guard: every inline colour parser or luminance function under `root`/scripts and
+ * `root`/tests, every script there that reads computed colours or pixels without the shared
+ * module (unless `recordOnly` lists it with a reason), and every `recordOnly` entry that is stale.
+ */
+async function guard(root: string, recordOnly: Readonly<Record<string, string>> = {}) {
   const findings: string[] = [];
-  for (const file of await scriptFiles(join(root, 'scripts'))) {
+  const listed = new Set(Object.keys(recordOnly));
+  const files = [...await scriptFiles(join(root, 'scripts')), ...await scriptFiles(join(root, 'tests'))];
+  for (const file of files) {
     const path = relative(root, file);
     if (SHARED_MODULE.has(path)) continue;
-    findings.push(...inlineColourCode(path, await readFile(file, 'utf8')));
+    const { findings: lines, read } = inlineColourCode(await readFile(file, 'utf8'));
+    if (read !== null && listed.has(path)) listed.delete(path);
+    else if (read !== null) lines.push([read, IMPORT_FINDING]);
+    lines.sort(([one], [two]) => one - two);
+    findings.push(...lines.map(([line, reason]) => `${path}:${line}: ${reason}`));
+  }
+  for (const path of listed) {
+    findings.push(`${path}: listed as a record-only colour reader, but it no longer reads computed colours or pixels ` +
+      'without the shared module; remove it from the list');
   }
   return findings;
 }
