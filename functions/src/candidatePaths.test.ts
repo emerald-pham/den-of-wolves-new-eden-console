@@ -320,3 +320,17 @@ describe('#589 the candidate workspace wire matches the shared client contract',
     expect(candidateWorkspace(wireAuthority(true), stored())).toEqual(RING_WORKSPACE_GM_WIRE);
   });
 });
+
+// Risk review 589-669 N1: the callable already skips Station (P) and Deep Nebula
+// (O) discoveries, but the workspace's own Ring-only filter is the gate that
+// keeps either from becoming a candidate path. This pins that filter alone.
+describe('#589 the candidate workspace lists only Ring (N) paths', () => {
+  it('lists no path for a discovered Station (P) or Deep Nebula (O), and still lists the Ring beside them', () => {
+    const a = authority();
+    a.discovered = [{ code: 'P', coordinate: '4888' }, { code: 'O', coordinate: '0408' }];
+    expect(candidateWorkspace(a, empty()).paths).toEqual([]);
+
+    a.discovered = [...a.discovered, { code: 'N', coordinate: '6798' }];
+    expect(candidateWorkspace(a, empty()).paths.map(path => [path.code, path.coordinate])).toEqual([['N', '6798']]);
+  });
+});
