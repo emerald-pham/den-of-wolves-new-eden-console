@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
-import { awaitRecordedSuccess } from './native-runner-checks.mjs';
+import { awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, singleOpenCommitProblem } from './native-runner-checks.mjs';
 
 const script = 'node scripts/test-pc10-3-all-player-disconnect.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
@@ -375,13 +375,31 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
         const phase = (await sessionData()).turnPhase;
         return phase.airspace.state === 'lifted' ? phase : null;
       }, 150_000);
+      const liftObservedAt = Date.now();
+      const openEvent = async () => (await f.db.doc(`sessions/${f.sessionId}/events/airspace-opened-${lifted.turn}`).get()).data();
+      const firstOpenEvent = await openEvent();
       // #530: both members may call at once and contend; the session shows the airspace lifted before
       // either browser records its reply, so wait for a recorded 200 from either member.
       const { openedBy: opened, replies } = await awaitRecordedSuccess([explorer, miner],
         { name: 'beginOpenAirspacePhase', since: handoffStart, timeoutMs: 60_000 });
       assert.ok(opened.length >= 1, 'A returning member opened Coordination through the ordinary callable.');
+      // #530 (review N3): the open event's id is per turn and written with tx.set, so a second commit of
+      // the same transition would overwrite it and the count below could not see it. Once every open
+      // request since the handoff has its reply, the event and the turn phase are still the first ones.
+      const { requests: openRequests } = await awaitRequestsAnswered([explorer, miner],
+        { name: 'beginOpenAirspacePhase', since: handoffStart, timeoutMs: 60_000 });
+      const laterOpenEvent = await openEvent();
+      const laterPhase = (await sessionData()).turnPhase;
+      const rewritten = singleOpenCommitProblem({ firstEvent: firstOpenEvent, laterEvent: laterOpenEvent,
+        liftedPhase: lifted, laterPhase });
+      assert.equal(rewritten, null, rewritten ?? undefined);
       assert.equal((await events('airspace-opened')).length, 1, 'Coordination opened once.');
-      evidence.coordination = { openedBy: opened, replies, openAirspaceEndsAt: lifted.openAirspaceEndsAt };
+      // #530 (review N4): when the lift was seen and how long the first success took after it; a long lag
+      // is a warning in the evidence, not a failure.
+      const lag = liftReplyLag({ handoffStart, liftObservedAt, replies });
+      if (lag.warning) console.warn(`PC10.3 warning: ${lag.warning}`);
+      evidence.coordination = { openedBy: opened, replies, openAirspaceEndsAt: lifted.openAirspaceEndsAt,
+        ...lag, openRequests, openEventServerTime: firstOpenEvent?.serverTime ?? null };
 
       // An ordinary role action by a returning member commits: the Explorer loads the Hummingbird.
       const page = explorer.page;
