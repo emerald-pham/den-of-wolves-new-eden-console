@@ -3776,3 +3776,25 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
       committed: 1, status: 'settled', securityTeamsAfter: 2 });
   });
 });
+
+// #596 (0.6.1 risk review B2): the hold's own remedy may hand a craft to a connected player waiting for a seat. When
+// that player then drops, the lease sweep writes only `connected: false`, which reads the same as a Leave; the craft
+// stays retained with them when the draw destroys its host. Adopted from the review's probe row C9, corrected.
+it('#596 keeps a craft the hold remedy handed to a player waiting for a seat, who then dropped, in their retained custody',
+  async () => {
+    await holdWithRealPressOfficer(true);
+    put(`${sessionPath}/players/wait-1`, { uid: 'wait-1', role: 'player', connected: true, seatId: null,
+      activeConsoleRoleId: null, fleetGroupId: 'fleet-1' });
+    await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'r2-c9-pallas',
+      instanceId: 'gm-instance', shuttleId: 'pallas', action: 'handoff', targetUid: 'wait-1', expectedRevision: 0 }, 'gm-1')))
+      .resolves.toMatchObject({ status: 'committed' });
+    expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+    patch(`${sessionPath}/players/wait-1`, { connected: false });
+    await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'r2-c9-press',
+      instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'handoff', targetUid: 'press-1',
+      expectedRevision: 2 }, 'gm-1'));
+    expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
+    const session = fields(sessionPath);
+    expect((session.shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'pallas')).toBeUndefined();
+    expect((session.retainedShuttles as Fields | undefined)?.pallas).toMatchObject({ status: 'retained', holderUid: 'wait-1' });
+  });
