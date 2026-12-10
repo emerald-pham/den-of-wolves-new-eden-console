@@ -6665,6 +6665,20 @@ it('uses the role workspace with a separate persistent GM instrument rail', asyn
   expect(screen.getByText('Role selection route')).toBeVisible();
 });
 
+// #681: the console's own headings name the facilitator one way, matching its "GM Console" title.
+it('names the facilitator as GM in every console heading, never "Game master" (#681)', () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const identity = screen.getByRole('region', { name: 'GM command' });
+  expect(within(identity).getByRole('heading', { level: 1, name: 'GM Console' })).toBeVisible();
+  expect(within(identity).getByText('Table one // GM')).toBeVisible();
+  const workspace = screen.getByRole('region', { name: 'GM operations console' });
+  expect(within(workspace).getByText('GM // Session operations')).toBeVisible();
+  expect(screen.queryByText(/game master/i)).not.toBeInTheDocument();
+});
+
 it('shows one-GM dual responsibility lanes and confirms the whole setup tuple', async () => {
   const user = userEvent.setup();
   const activeRoleIds = recommendedRoleIds(8);
