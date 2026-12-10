@@ -4,7 +4,11 @@
 //   npm run lane:evidence -- <base> [--library <dir>]
 //
 // <base> is the branch the lane merges into, such as origin/integration/release-0601-20261209.
-// The block has five sections, each PASS, FAIL or SKIPPED, and the command exits 1 on any FAIL:
+// The block has five sections, each PASS, FAIL or SKIPPED, and the command exits 1 on any FAIL.
+// The closing RESULT line names every SKIPPED section, since a skipped check is not a pass:
+//
+//   RESULT: PASS, 1 SKIPPED (private source 7-word runs)
+//
 //
 //   proofs:affected             its own report (scripts/proofs-affected.mjs); FAIL if it errors.
 //   private source 7-word runs  runs of seven or more words shared by the lane's added lines or
@@ -18,7 +22,8 @@
 //                               attribution lines.
 //   git diff --check            whitespace errors against the merge base, working tree included.
 //   existing tests modified     each test file that existed at the merge base and that a lane
-//                               commit changes. A test-only commit is listed for a
+//                               commit changes, counting the shared contrast module every
+//                               render check imports as a test file. A test-only commit is listed for a
 //                               not-a-weakening review; a commit that also changes a non-test
 //                               file is a FAIL (CLAUDE.md: never modify an existing test in the
 //                               code commit it covers). Merge commits are left out.
@@ -55,6 +60,8 @@ const TEST_PATHS = [
   /\.emulator(?:\.test)?\.[cm]?[jt]s$/,
   /^scripts\/(?:.+\/)?prompt-\d+[^/]*\.mjs$/,
   /^scripts\/(?:.+\/)?[^/]+-(?:render|proof)\.mjs$/,
+  // The shared colour parser and contrast calculation: every migrated contrast verdict depends on it.
+  /^scripts\/render-contrast\.(?:mjs|d\.mts)$/,
 ];
 export const isTestPath = (path) => TEST_PATHS.some((pattern) => pattern.test(path));
 
@@ -252,21 +259,40 @@ export async function laneEvidence({ root, base, library, env = process.env }) {
   ];
   const ok = sections.every(({ status }) => status !== 'FAIL');
   const failed = sections.filter(({ status }) => status === 'FAIL').map(({ name }) => name);
+  const skipped = sections.filter(({ status }) => status === 'SKIPPED').map(({ name }) => name);
   const text = [
     `lane:evidence against ${base} (merge base ${mergeBase.slice(0, 12)}, HEAD ${head.slice(0, 12)}` +
       `${dirty ? ', uncommitted changes present' : ''}; ${commits.length} commits)`,
     ...sections.flatMap(({ name, status, lines }) => ['', `== ${name}: ${status}`, ...lines]),
     '',
-    `RESULT: ${ok ? 'PASS' : `FAIL (${failed.join('; ')})`}`,
+    `RESULT: ${ok ? 'PASS' : `FAIL (${failed.join('; ')})`}${skipped.length ? `, ${skipped.length} SKIPPED (${skipped.join('; ')})` : ''}`,
   ].join('\n');
   return { ok, sections, text };
 }
 
+/** `<base> [--library <dir> | --library=<dir>]`; any other option is refused rather than ignored. */
+function parseArguments(argv) {
+  let library;
+  const positional = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--library') {
+      library = argv[index += 1];
+      if (!library) throw new Error('--library needs a directory.');
+    } else if (arg.startsWith('--library=')) {
+      library = arg.slice('--library='.length);
+      if (!library) throw new Error('--library= needs a directory.');
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option ${JSON.stringify(arg)}. Usage: npm run lane:evidence -- <base> [--library <dir>]`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { base: positional[0] ?? 'origin/main', library };
+}
+
 async function main(argv) {
-  const at = argv.indexOf('--library');
-  const library = at === -1 ? undefined : argv[at + 1];
-  const positional = argv.filter((arg, index) => !arg.startsWith('--') && (at === -1 || index !== at + 1));
-  const base = positional[0] ?? 'origin/main';
+  const { base, library } = parseArguments(argv);
   const root = (await git(process.cwd(), 'rev-parse', '--show-toplevel')).trim();
   const { ok, text } = await laneEvidence({ root, base, library });
   process.stdout.write(`${text}\n`);
