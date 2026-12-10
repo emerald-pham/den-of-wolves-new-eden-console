@@ -125,6 +125,10 @@ export async function awaitRequestsAnswered(members, { name, since, timeoutMs = 
  */
 export function singleOpenCommitProblem({ firstEvent, laterEvent, liftedPhase, laterPhase }) {
   if (!firstEvent || !laterEvent) return 'There is no airspace-opened event for this turn to compare.';
+  if (typeof firstEvent.serverTime !== 'string' || typeof laterEvent.serverTime !== 'string') {
+    return `The airspace-opened event has no serverTime string to compare (${JSON.stringify(firstEvent.serverTime)}, ` +
+      `${JSON.stringify(laterEvent.serverTime)}).`;
+  }
   if (firstEvent.serverTime !== laterEvent.serverTime) {
     return `The airspace-opened event was rewritten: serverTime ${firstEvent.serverTime} became ${laterEvent.serverTime}.`;
   }
@@ -132,6 +136,20 @@ export function singleOpenCommitProblem({ firstEvent, laterEvent, liftedPhase, l
     return `The turnPhase was rewritten after the lift: ${JSON.stringify(liftedPhase)} became ${JSON.stringify(laterPhase)}.`;
   }
   return null;
+}
+
+/**
+ * PC10.3 (review N-1): the open event was written once. Firestore keeps a document's create time when
+ * a later `set` overwrites it, so any second commit, even one before the runner's first read, leaves
+ * the update time later than the create time. Give both as ISO strings.
+ */
+export function singleWriteProblem(times) {
+  const { createTime, updateTime } = times ?? {};
+  if (typeof createTime !== 'string' || typeof updateTime !== 'string') {
+    return 'The airspace-opened event has no write times to compare.';
+  }
+  return createTime === updateTime ? null
+    : `The airspace-opened event was overwritten after it was created: createTime ${createTime}, updateTime ${updateTime}.`;
 }
 
 /**
