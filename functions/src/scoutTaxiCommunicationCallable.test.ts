@@ -510,7 +510,9 @@ it('replays the exact courier once without consuming capacity or adding notes ag
   await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
   expect(await calls.sendScoutTaxiCourier.run(request())).toMatchObject({ status: 'replayed', requestId: 'taxi-1' });
   expect(mock.writes).not.toHaveBeenCalled();
-  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, text: 'Changed note.' }))).rejects.toThrow();
+  // #660 NB4: the collision is refused by the receipt with its own line, not by any later check.
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, text: 'Changed note.' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'This scout taxi courier request id is bound to a different command.' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
@@ -521,14 +523,31 @@ it('blocks scouting after a courier consumes its attempt', async () => {
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
-it.each([
-  { expectedCycle: 2 }, { expectedControlRevision: 1 }, { expectedNavigationRevision: 1 }, { targetShipId: 'quellon' },
-  { shuttleId: 'endeavour' }, { targetGroupId: 'fleet-1' }, { targetCoordinate: '0000' },
-])('rejects stale or client-supplied taxi authority without any write: %j', async changes => {
-  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, ...changes }))).rejects.toThrow();
+// #660 NB4: each row names its refusal. Stale authority is the taxi-authority line; a shuttle that
+// carries no courier, or a client-supplied group or coordinate, fails the request shape.
+const STALE_TAXI_AUTHORITY = { code: 'failed-precondition',
+  message: 'The current taxi owner, route, capacity or movement authority is unavailable. Refresh before retrying.' };
+const INVALID_COURIER_REQUEST = { code: 'invalid-argument', message: 'Invalid scout taxi courier request.' };
+it.each<[Fields, Fields]>([
+  [{ expectedCycle: 2 }, STALE_TAXI_AUTHORITY], [{ expectedControlRevision: 1 }, STALE_TAXI_AUTHORITY],
+  [{ expectedNavigationRevision: 1 }, STALE_TAXI_AUTHORITY], [{ targetShipId: 'quellon' }, STALE_TAXI_AUTHORITY],
+  [{ shuttleId: 'endeavour' }, INVALID_COURIER_REQUEST], [{ targetGroupId: 'fleet-1' }, INVALID_COURIER_REQUEST],
+  [{ targetCoordinate: '0000' }, INVALID_COURIER_REQUEST],
+])('rejects stale or client-supplied taxi authority without any write: %j', async (changes, refusal) => {
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, ...changes }))).rejects.toMatchObject(refusal);
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+// #660 NB4: each denial names its refusal.
+const COURIER_DENIALS: Readonly<Record<string, Fields>> = {
+  'other-holder': STALE_TAXI_AUTHORITY,
+  'wrong-role': STALE_TAXI_AUTHORITY,
+  kicked: { code: 'permission-denied', message: 'A connected scout owner is required.' },
+  'closed-airspace': { code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.' },
+  'out-of-range': STALE_TAXI_AUTHORITY,
+  'in-transit': STALE_TAXI_AUTHORITY,
+  'malformed-notes': { code: 'failed-precondition', message: 'Current group notes are malformed.' },
+};
 it.each(['other-holder', 'wrong-role', 'kicked', 'closed-airspace', 'out-of-range', 'in-transit', 'malformed-notes'])(
 'denies %s before delivery, attempt consumption or any mutation', async reason => {
   const session = mock.documents.get('sessions/s1')!;
@@ -540,15 +559,24 @@ it.each(['other-holder', 'wrong-role', 'kicked', 'closed-airspace', 'out-of-rang
   if (reason === 'out-of-range') (mock.documents.get('sessions/s1/serverState/navigation')!.shipGalacticCoordinates as Fields).aegis = '4888';
   if (reason === 'in-transit') put('sessions/s1/shuttleDepartures/hummingbird', { status: 'in-transit' });
   if (reason === 'malformed-notes') put('sessions/s1/fleetGroupMessages/fleet-1', { groupId: 'fleet-1', messages: [{ privateCards: ['secret'] }] });
-  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toThrow();
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject(COURIER_DENIALS[reason]!);
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+// #660 NB4: moving only the player document trips the fleet-group consistency refusal, not the audience
+// rule this row names. The row keeps that check, with its line, and then moves the actor out of the
+// audience as a taxi transfer or repartition does (both groups rewritten), so the saved visit refuses.
 it('rechecks current actor and membership even for a prior courier receipt', async () => {
   await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
-  await expect(calls.sendScoutTaxiCourier.run(request(data, 'wing'))).rejects.toThrow();
+  await expect(calls.sendScoutTaxiCourier.run(request(data, 'wing'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'This scout taxi courier request belongs to a different actor.' });
   mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
-  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toThrow();
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'The stored fleet-group authority is incomplete or mismatched; pursuit cannot advance.' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['wing', 'explorer'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] });
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'The saved courier visit is incomplete or conflicts with current authority.' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
@@ -581,11 +609,19 @@ it('never clears an uncertain request while its delivery authority could still c
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+// #660 NB4: as above, the player-document-only move is the consistency refusal, kept with its line; the
+// consistent move out of the audience is refused by the saved visit with the reconcile's own line.
 it('denies reconciliation after the actor leaves the original audience', async () => {
   await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
   mock.documents.get('sessions/s1')!.currentTurn = 4;
   mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
-  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, reconcileOnly: true }))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, reconcileOnly: true }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'The stored fleet-group authority is incomplete or mismatched; pursuit cannot advance.' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['wing', 'explorer'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] });
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, reconcileOnly: true }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The prior courier cannot be reconciled in this audience.' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
 

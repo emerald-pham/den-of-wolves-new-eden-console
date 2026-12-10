@@ -3559,3 +3559,36 @@ it.each(launchPassClosed)('refuses a fresh $sourceId pass, not yet passed, durin
   });
   expect([...mock.documents]).toEqual(saved);
 });
+
+// #660 census N1: the host's usability and the P.D.F. wing's mission movement run after the exact replay
+// (6bdfa1607). Both directions: a committed pass still reads back once its host is in mutiny or its wing
+// is committed to a mission, and a fresh pass, not yet passed, is refused with that check's own line.
+const HOST_MUTINY_LINE = 'This ship is in mutiny and stays out of use until the facilitator installs a new captain.';
+const MISSION_MOVEMENT_LINE = 'This movement would move a craft committed to an active away mission. Finish the mission first.';
+const launchPassHeld = [
+  ...(['pdf-escort-fighter-wing', 'maliades'] as const).map(sourceId => ({ sourceId, label: 'its host in mutiny',
+    fields: { shipUnrest: { [sourceId === 'maliades' ? 'dione' : 'refinery-124']: 8 } }, line: HOST_MUTINY_LINE })),
+  { sourceId: 'pdf-escort-fighter-wing' as const, label: 'its wing committed to a mission',
+    fields: { missionCraftCommitments: { 'pdf-escort-fighter-wing': { missionId: 'overrun-660', sourceCycle: 1 } } },
+    line: MISSION_MOVEMENT_LINE },
+];
+
+it.each(launchPassHeld)('replays a committed $sourceId pass with $label (#660)', async ({ sourceId, fields }) => {
+  const { payload } = await seatLaunchPassOwner(sourceId);
+  const committed = await passWolfFighterLaunchChoice.run(request(payload));
+  expect(committed).toMatchObject({ status: 'committed', sourceId, choiceStatus: 'passed', revision: 2 });
+  patchSession(fields);
+  mock.update.mockClear(); mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request(payload))).resolves.toEqual({ ...committed, status: 'replayed' });
+  expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
+});
+
+it.each(launchPassHeld)('refuses a fresh $sourceId pass, not yet passed, with $label, writing nothing (#660)', async ({ sourceId, fields, line }) => {
+  const { payload } = await seatLaunchPassOwner(sourceId);
+  patchSession(fields);
+  const saved = structuredClone([...mock.documents]);
+  mock.update.mockClear(); mock.set.mockClear();
+  await expect(passWolfFighterLaunchChoice.run(request(payload))).rejects.toMatchObject({
+    code: 'failed-precondition', message: line });
+  expect([...mock.documents]).toEqual(saved);
+});

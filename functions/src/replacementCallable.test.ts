@@ -220,6 +220,22 @@ it('refuses a replacement over an unreadable escape record, naming the facilitat
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+// #681: a player can read this refusal, so it names the facilitator console, not the GM console.
+it('names the facilitator console, not the GM console, in the unreadable escape record refusal (#681)', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.target = { ...mock.target, replacementRoleId: 'vip-host', activeConsoleRoleId: null,
+    escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 'two' } };
+  mock.players = [{ id: 'gm-1', fields: mock.actor }, { id: 'player-1', fields: mock.target }];
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-unreadable-escape-copy',
+    targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This crew member\'s escape record cannot be read. A facilitator can fix it with ' +
+      'Repair escape record in the Assign replacement role panel of the facilitator console.' });
+});
+
 it('does not reassign an escaped replacement holder back onto the destroyed vessel', async () => {
   mock.session.activeVesselIds = ['aegis', 'dione'];
   mock.target = {

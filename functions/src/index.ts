@@ -4443,7 +4443,7 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
 
 /** Where the facilitator repairs an unreadable escape record (#620). */
 const ESCAPE_RECORD_REPAIR_REMEDY =
-  'A facilitator can fix it with Repair escape record in the GM console\'s Assign replacement role panel.';
+  'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
 
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
@@ -29725,8 +29725,9 @@ const WOLF_RANGE_SUPPORT_ROLES = [
  * choice records read. A support role two current players hold is named with each holder's presence: a replacement
  * role for all but one settles it. A holder who dropped keeps their claim, and `assignReplacementRole` refuses them
  * only while their station pointer is stale (their seat opened by the sweep or taken by another player), not for being
- * offline, so the facilitator tries an offline holder first and waits for them only if refused (round 3, risk review
- * R2-B1). A Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
+ * offline, so the facilitator tries an offline holder first and waits for them only if it still refuses a holder whose
+ * eligibility and replacement role are in order (round 3, risk review R2-B1; round 3 re-check R3-N1: a refusal for
+ * eligibility or role availability is settled without a rejoin). A Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
  * Anything else names nothing, as before: among it two Gorgoneion Captains, a replacement role that a further
  * replacement role does not settle.
  */
