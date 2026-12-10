@@ -5531,14 +5531,35 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
   });
 
+  // Round 2 (risk review B1): this row now has every holder connected, the only case the replacement-role remedy
+  // settles; the offline case below has its own copy. The row's own assertions are unchanged.
   it('names the players who share a support role and how to settle it', async () => {
     showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
-      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
+      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: true }] });
     const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
     expect(hold).toHaveTextContent('Mira and Tovah each hold the Capybara Recycler role, so the server cannot ' +
       'tell whose support choice it is and the attack stays here.');
+    expect(hold).toHaveTextContent('Mira // Connected at last server update');
+    expect(hold).toHaveTextContent('Tovah // Connected at last server update');
     expect(hold).toHaveTextContent('Record all but one of them removed in Facilitator replacement roles, then ' +
       'assign each a replacement role. The range then reads one holder.');
+  });
+
+  // #596 round 2 (risk review B1, probes N3b to N3e): a holder who dropped keeps their claim, and a replacement role
+  // is refused for them until they rejoin, so re-roling the connected holder only costs that player their role.
+  it('says no control ends an offline holder\'s claim, and not to re-role the connected holder', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira // Connected at last server update');
+    expect(hold).toHaveTextContent('Tovah // Offline');
+    expect(hold).toHaveTextContent('The server keeps an offline holder\'s claim to the role while they are away, and ' +
+      'no control in the app ends it: Facilitator replacement roles refuses a player whose station record is out of date.');
+    expect(hold).toHaveTextContent('Once every holder has rejoined, record all but one of them removed in Facilitator ' +
+      'replacement roles, then assign each a replacement role.');
+    expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
+      'wait for the offline one.');
+    expect(hold).not.toHaveTextContent('The range then reads one holder.');
   });
 });
 
