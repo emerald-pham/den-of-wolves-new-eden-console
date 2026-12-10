@@ -1,4 +1,4 @@
-import { ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE } from './clientGuardError';
+import { ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE, UncertainActionPendingError } from './clientGuardError';
 import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
 import { normalizeCommandError } from './commandErrors';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
@@ -205,9 +205,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
         (context.currentCycle ?? 0) < 1)) throw new ClientGuardError('Fresh cycle, navigation, and fleet membership authority is required for taxi transfer.');
     const previous = attempts.get(action);
     if (previous && (!sameAudience(previous.context, context) || previous.text !== text)) {
-      throw new ClientGuardError(context.role === 'gm'
+      throw new UncertainActionPendingError(context.role === 'gm'
         ? 'An uncertain action is pending. Retry the exact action from the same facilitator console and fleet group.'
-        : 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.');
+        : 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.', previous.text);
     }
     if (flights.has(action)) return flights.get(action)!;
     const basePayload: Record<string, unknown> = action === 'sendFleetGroupMessage'

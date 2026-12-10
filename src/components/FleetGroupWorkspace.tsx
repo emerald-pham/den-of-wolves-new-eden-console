@@ -11,7 +11,7 @@ import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 import { projectionNamesVisitedShip } from '@/lib/sessionReconciliation';
-import { ClientGuardError, isUncertainGroupAction } from '@/lib/clientGuardError';
+import { ClientGuardError, isUncertainGroupAction, pendingUncertainActionText } from '@/lib/clientGuardError';
 import { vesselName } from '@/lib/personName';
 
 const TAXI_SHUTTLES = {
@@ -64,6 +64,16 @@ function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase:
  */
 const NOTE_MAY_NOT_BE_SENT = 'Note may not have been sent: the fleet link dropped. Press Send note again once reconnected; ' +
   'it will not post twice.';
+/** The same outcome on a live panel, where the link held but the note's reply was lost (#666 review R2-3). */
+const NOTE_REPLY_LOST = 'Note may not have been sent: its reply was lost on the fleet link. Press Send note again; ' +
+  'it will not post twice.';
+/**
+ * While a note that may not have been sent is kept, the service sends only that exact note again, so it cannot post
+ * twice. A different draft is refused; this names the kept note instead of the service's developer line (R2-3).
+ */
+function keptNoteNotice(text: string): string {
+  return `Your last note may not have been sent: “${text}” Send it again unchanged before a new note; it will not post twice.`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -241,6 +251,9 @@ export default function FleetGroupWorkspace() {
         if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_MAY_NOT_BE_SENT);
         return;
       }
+      if (kind === 'send' && isUncertainGroupAction(error)) { setNotice(NOTE_REPLY_LOST); return; }
+      const keptNote = kind === 'send' ? pendingUncertainActionText(error) : undefined;
+      if (keptNote !== undefined) { setNotice(keptNoteNotice(keptNote)); return; }
       setNotice(caughtErrorMessage(error, 'The fleet action failed.'));
     }
     finally { if (activeKey.current === key) setBusy(false); }

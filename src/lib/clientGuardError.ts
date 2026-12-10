@@ -28,3 +28,22 @@ export const UNCERTAIN_GROUP_ACTION_MESSAGE =
 export function isUncertainGroupAction(cause: unknown): boolean {
   return cause instanceof ClientGuardError && cause.message === UNCERTAIN_GROUP_ACTION_MESSAGE;
 }
+
+/**
+ * The refusal a fleet command gives while an earlier uncertain attempt of the same kind is kept: only that exact
+ * attempt may be sent again, so it cannot post twice. It carries the kept attempt's text, so a panel can name it
+ * in member words (#666 review R2-3).
+ */
+export class UncertainActionPendingError extends ClientGuardError {
+  readonly pendingText: string | undefined;
+  constructor(message: string, pendingText: string | undefined) {
+    super(message);
+    this.name = 'UncertainActionPendingError';
+    this.pendingText = pendingText;
+  }
+}
+
+/** The kept attempt's text when a fleet command was refused because that attempt is still uncertain. */
+export function pendingUncertainActionText(cause: unknown): string | undefined {
+  return cause instanceof UncertainActionPendingError ? cause.pendingText : undefined;
+}
