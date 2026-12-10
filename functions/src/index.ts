@@ -29737,9 +29737,6 @@ function wolfRangeSupportHoldNote(input: Readonly<{
   if (captains.length > 1) return { reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain', holders: holders(captains) };
   if (input.range === 'long-range') return undefined;
   if (!parseMaliadesState(input.session.get('maliadesState'))) return { reason: 'support-state-unreadable', sourceId: 'maliades' };
-  if (!parsePdfEscortWingState(input.pdfWing.exists ? input.pdfWing.data() : undefined)) {
-    return { reason: 'support-state-unreadable', sourceId: 'pdf-escort-fighter-wing' };
-  }
   const attackId = input.attack.get('attackId');
   try {
     if (typeof attackId === 'string' && attackId) {
