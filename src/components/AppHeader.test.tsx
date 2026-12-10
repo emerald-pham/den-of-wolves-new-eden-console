@@ -1173,6 +1173,55 @@ it('requires a red confirmation before disconnecting this device from its sessio
   expect(screen.getByRole('heading', { name: 'Landing fixture' })).toBeVisible();
 });
 
+// #596 round 2 (risk review N6, 596-A11): Settings Disconnect sends the same Leave as Leave session, so the server
+// no longer keeps a shuttle for a holder who disconnected this way. Table parity: the player who triggers it sees it.
+const DISCONNECT_SHUTTLE_WARNING = 'Disconnect counts as leaving the session. If a ship carrying a shuttle you hold ' +
+  'is destroyed before you rejoin, the shuttle docks at another ship instead of staying with you, or is lost with its ship.';
+
+it('tells a shuttle holder what Disconnect means for their shuttle, and says nothing of it to anyone else', async () => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setMe(connectedPlayer('u1'));
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, shuttleControl: { 'snn-press-shuttle': {
+    shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u1', holderUid: 'u1', revision: 1 } } });
+  const { unmount } = render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await user.click(screen.getByRole('button', { name: /settings/i }));
+  // Round 3 (risk review R2-B2): a parked craft's custody still names its departed holder, so the line does not say
+  // it has no holder.
+  const warning = DISCONNECT_SHUTTLE_WARNING;
+  expect(screen.getByRole('dialog', { name: /session settings/i })).toHaveTextContent(warning);
+  unmount();
+
+  useSessionStore.getState().setSession({ ...session, shuttleControl: { 'snn-press-shuttle': {
+    shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u2', holderUid: 'u2', revision: 1 } } });
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await user.click(screen.getByRole('button', { name: /settings/i }));
+  expect(screen.getByRole('dialog', { name: /session settings/i })).toHaveTextContent('Disconnect this device from session');
+  expect(screen.queryByText(/a shuttle you hold/i)).not.toBeInTheDocument();
+});
+
+// #596 round 3 (risk review R2-N2): the line follows the holder, not the owner. An owner whose craft another player
+// holds keeps it retained with that holder (596-A11, R2), and one held craft among several is enough.
+it.each([
+  ['an owner whose craft another player holds', { 'snn-press-shuttle': {
+    shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u1', holderUid: 'u2', revision: 1 } }, false],
+  ['a holder of one of two craft, owning neither', {
+    'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'u2', holderUid: 'u2',
+      revision: 1 },
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u2', holderUid: 'u1', revision: 2 } },
+  true],
+] as const)('shows the Disconnect shuttle line to %s only if they hold a craft', async (_name, shuttleControl, shown) => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setMe(connectedPlayer('u1'));
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, shuttleControl });
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await user.click(screen.getByRole('button', { name: /settings/i }));
+  const dialog = screen.getByRole('dialog', { name: /session settings/i });
+  if (shown) expect(dialog).toHaveTextContent(DISCONNECT_SHUTTLE_WARNING);
+  else expect(dialog).not.toHaveTextContent('a shuttle you hold');
+});
+
 it('cancels the disconnect confirmation when it loses focus or receives Escape', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><AppHeader /></MemoryRouter>);

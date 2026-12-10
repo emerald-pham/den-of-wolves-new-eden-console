@@ -102,6 +102,9 @@ import type {
   WolfAttackAftermathLedger,
   WolfAttackDecisionActor,
   WolfAttackDecisionSummary,
+  WolfRangeHeldStateId,
+  WolfRangeHold,
+  WolfRangeSupportRoleId,
   WolfRangeWaitingSourceId,
   WolfForceFieldPrivateStatus,
   WolfAttackMemberView,
@@ -1902,6 +1905,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
   // #596: a newer range reason travels beside the summary, where GM tabs built before it ignore it. It
   // replaces only the general reason, for the same range; anything else leaves the summary as stored.
   const decisionSummary = wolfDecisionSummaryWithRangeNote(parsedDecisionSummary, state.decisionSummaryRangeReason);
+  const rangeHold = wolfRangeHold(parsedDecisionSummary, state.decisionSummaryRangeReason);
   const resolutionBlocker = wolfAttackResolutionBlocker(state.resolutionBlocker);
   const boardingSettlement = wolfBoardingSettlementRecord(state.boardingSettlement, state.attackId);
   const supportAssignments = rangeSupportAssignments(state);
@@ -1984,6 +1988,7 @@ function wolfAttackDeclarationState(value: unknown): WolfAttackDeclarationState 
     ...(resolutionBlocker ? { resolutionBlocker } : {}),
     ...(boardingSettlement ? { boardingSettlement } : {}),
     ...(supportAssignments ? { rangeSupportAssignments: supportAssignments } : {}),
+    ...(rangeHold ? { rangeHold } : {}),
     ...(weaponsFired ? { aegisWeaponsFired: weaponsFired } : {}),
     memberResults: memberResults as readonly unknown[],
     ...(pendingAegisReroll ? { pendingAegisBoardingReroll: pendingAegisReroll } : {}),
@@ -2015,9 +2020,10 @@ const WOLF_RANGE_WAITING_SOURCE_IDS: readonly WolfRangeWaitingSourceId[] = ['hig
 /**
  * #596: the note the server sends beside the summary for the same range. A support wait the operator aims
  * ('support-targets-pending') or one support holders still have to choose ('support-choices-pending', with
- * each holder) relabels only the general automatic-progress reason. A support record that holds a pending
- * range ('support-record-unreadable', 0.6.1) relabels a pending range with no reason or the general one, never
- * an operator reason that is also true (risk review B4). A malformed or other note changes nothing.
+ * each holder) relabels only the general automatic-progress reason. A cause that holds a pending range (a
+ * support record, 0.6.1; the AEGIS maintenance record, a support state or a shared support role, 0.6.2; see
+ * `wolfRangeHold`) relabels a pending range with no reason or the general one, never an operator reason that is
+ * also true (risk review B4). A malformed or other note changes nothing.
  */
 function wolfDecisionSummaryWithRangeNote(
   summary: WolfAttackDecisionSummary | null | undefined,
@@ -2031,8 +2037,9 @@ function wolfDecisionSummaryWithRangeNote(
   if (note.reason === 'support-targets-pending' && general) {
     return { ...summary, range: { ...range, reason: 'support-targets-pending' } };
   }
-  if (note.reason === 'support-record-unreadable' && range.status === 'pending' && (range.reason === undefined || general)) {
-    return { ...summary, range: { ...range, reason: 'support-record-unreadable' } };
+  const hold = wolfRangeHold(summary, rawNote);
+  if (hold && (range.reason === undefined || general)) {
+    return { ...summary, range: { ...range, reason: hold.reason } };
   }
   if (note.reason !== 'support-choices-pending' || !general || !Array.isArray(note.holders) ||
       note.holders.length === 0) return summary;
@@ -2046,6 +2053,40 @@ function wolfDecisionSummaryWithRangeNote(
   if (holders.some((holder) => holder === null)) return summary;
   return { ...summary, range: { ...range, reason: 'support-choices-pending',
     supportHolders: holders as { uid: string; connected: boolean; sourceId: WolfRangeWaitingSourceId }[] } };
+}
+
+const WOLF_RANGE_SUPPORT_ROLE_IDS: readonly WolfRangeSupportRoleId[] = ['icebreaker-miner', 'capybara-recycler',
+  'refinery-124-pdf-colonel', 'dione-engineer'];
+const WOLF_RANGE_HELD_STATE_IDS: readonly WolfRangeHeldStateId[] = ['maliades', 'pdf-escort-fighter-wing',
+  'aegis-fighter-wings'];
+
+/**
+ * #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): what holds the summary's pending range, from the server's
+ * note. It is read beside any operator reason the summary gives, so the facilitator learns both. A note for
+ * another range, for a range that is no longer pending, or with a cause or holder that does not read, holds nothing.
+ */
+function wolfRangeHold(summary: WolfAttackDecisionSummary | null | undefined, rawNote: unknown): WolfRangeHold | undefined {
+  const range = summary?.range;
+  const note = recordValue(rawNote);
+  if (!range || !note || note.range !== range.range || range.status !== 'pending') return undefined;
+  if (note.reason === 'support-record-unreadable' || note.reason === 'aegis-maintenance-unreadable') {
+    return { range: range.range, reason: note.reason };
+  }
+  if (note.reason === 'support-state-unreadable') {
+    return WOLF_RANGE_HELD_STATE_IDS.includes(note.sourceId as WolfRangeHeldStateId)
+      ? { range: range.range, reason: note.reason, sourceId: note.sourceId as WolfRangeHeldStateId } : undefined;
+  }
+  if (note.reason !== 'support-holder-ambiguous' ||
+      !WOLF_RANGE_SUPPORT_ROLE_IDS.includes(note.roleId as WolfRangeSupportRoleId) ||
+      !Array.isArray(note.holders) || note.holders.length < 2) return undefined;
+  const holders = note.holders.map((holder) => {
+    const entry = recordValue(holder);
+    return entry && typeof entry.uid === 'string' && entry.uid.length > 0 && typeof entry.connected === 'boolean'
+      ? { uid: entry.uid, connected: entry.connected } : null;
+  });
+  if (holders.some((holder) => holder === null)) return undefined;
+  return { range: range.range, reason: note.reason, roleId: note.roleId as WolfRangeSupportRoleId,
+    holders: holders as { uid: string; connected: boolean }[] };
 }
 
 /**
