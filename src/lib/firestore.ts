@@ -2008,15 +2008,7 @@ function pendingAegisBoardingReroll(state: Record<string, unknown>): { lockedDic
   return lockedDice > 0 && !rerolled ? { lockedDice } : undefined;
 }
 
-/**
- * #596 (range-wait review N3): committed support at the current range whose
- * hits the Battle Sheet operator assigns, read from the server's choice records
- * as its range bundles read them (functions/src/index.ts, wolfEscortRange.ts):
- * a used Highwall Cannon or Gorgoneion Missile Array at any range, and the
- * fighters each AEGIS wing or the PDF Escort Wing sends in at Short Range.
- * Fixed-target support (Boa, Medium Range fighter attacks, Maliades) needs no
- * assignment. Anything malformed reads as none, so it never hides the attack.
- */
+/** #596 (0.6.1): the support sources a range may wait on, as the server names them in its note. */
 const WOLF_RANGE_WAITING_SOURCE_IDS: readonly WolfRangeWaitingSourceId[] = ['highwall', 'gorgoneion-missile-array',
   'boa', 'fighter-wing-alpha', 'fighter-wing-bravo', 'pdf-escort-fighter-wing', 'maliades'];
 
@@ -2024,7 +2016,8 @@ const WOLF_RANGE_WAITING_SOURCE_IDS: readonly WolfRangeWaitingSourceId[] = ['hig
  * #596: the note the server sends beside the summary for the same range. A support wait the operator aims
  * ('support-targets-pending') or one support holders still have to choose ('support-choices-pending', with
  * each holder) relabels only the general automatic-progress reason. A support record that holds a pending
- * range ('support-record-unreadable', 0.6.1) relabels any pending range. A malformed or other note changes nothing.
+ * range ('support-record-unreadable', 0.6.1) relabels a pending range with no reason or the general one, never
+ * an operator reason that is also true (risk review B4). A malformed or other note changes nothing.
  */
 function wolfDecisionSummaryWithRangeNote(
   summary: WolfAttackDecisionSummary | null | undefined,
@@ -2038,7 +2031,7 @@ function wolfDecisionSummaryWithRangeNote(
   if (note.reason === 'support-targets-pending' && general) {
     return { ...summary, range: { ...range, reason: 'support-targets-pending' } };
   }
-  if (note.reason === 'support-record-unreadable' && range.status === 'pending') {
+  if (note.reason === 'support-record-unreadable' && range.status === 'pending' && (range.reason === undefined || general)) {
     return { ...summary, range: { ...range, reason: 'support-record-unreadable' } };
   }
   if (note.reason !== 'support-choices-pending' || !general || !Array.isArray(note.holders) ||
@@ -2055,6 +2048,15 @@ function wolfDecisionSummaryWithRangeNote(
     supportHolders: holders as { uid: string; connected: boolean; sourceId: WolfRangeWaitingSourceId }[] } };
 }
 
+/**
+ * #596 (range-wait review N3): committed support at the current range whose
+ * hits the Battle Sheet operator assigns, read from the server's choice records
+ * as its range bundles read them (functions/src/index.ts, wolfEscortRange.ts):
+ * a used Highwall Cannon or Gorgoneion Missile Array at any range, and the
+ * fighters each AEGIS wing or the PDF Escort Wing sends in at Short Range.
+ * Fixed-target support (Boa, Medium Range fighter attacks, Maliades) needs no
+ * assignment. Anything malformed reads as none, so it never hides the attack.
+ */
 function rangeSupportAssignments(state: Record<string, unknown>): WolfRangeAssignedSupportSourceId[] | undefined {
   const step = state.currentStep;
   if (state.status !== 'declared' || (step !== 'long-range' && step !== 'medium-range' && step !== 'short-range')) {
