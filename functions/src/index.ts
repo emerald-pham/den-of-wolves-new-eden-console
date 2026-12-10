@@ -20639,7 +20639,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
         requireScoutTaxiCourierAttackReleased(state);
       }
     };
-    // A courier plans against the current state, for a new delivery and to confirm a replay alike.
+    // A new delivery plans against the current state; a replay is checked only against its saved visit (#660).
     const planCourier = (cadence: unknown) => {
       try {
         return planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,

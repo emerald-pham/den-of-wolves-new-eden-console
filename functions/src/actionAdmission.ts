@@ -2665,8 +2665,9 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',
     actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, for a delivery, refused ' +
-      'with the failed-precondition its courier plan always gave; a replay re-runs that plan, and reconciling ' +
-      'a prior courier checks its saved audience instead.',
+      'with the failed-precondition its courier plan always gave, for a new delivery only. An exact replay ' +
+      'and a reconcile check only the saved visit and scan against this request, actor and origin part, and ' +
+      'never re-run the plan (#660).',
   },
   sendScoutTaxiTransfer: {
     actor: [['active-player', 'player-role', 'not-escaping']],
