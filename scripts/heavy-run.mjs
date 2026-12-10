@@ -20,7 +20,7 @@
 // Exit code: the command's own, 128 + signal number when interrupted, 127 if it could not start.
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { constants, loadavg } from 'node:os';
+import { constants, getPriority, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +94,10 @@ export async function runHeavy({
     if (interrupted) return signalExit(interrupted);
     log(`heavy-run: ${slot} running at nice 19: ${[command, ...args].join(' ')}`);
     return await new Promise(resolvePromise => {
-      child = spawn('nice', ['-n', '19', command, ...args], { stdio: 'inherit' });
+      // `nice -n` adds to this process's own niceness, so a wrapper that already runs niced (as under
+      // another `nice`) would push the suite past 19; add only what reaches 19.
+      const increment = String(Math.max(0, 19 - getPriority()));
+      child = spawn('nice', ['-n', increment, command, ...args], { stdio: 'inherit' });
       child.on('error', error => { log(`heavy-run: could not start: ${error.message}`); resolvePromise(127); });
       child.on('exit', (code, signal) => {
         if (interrupted) resolvePromise(signalExit(interrupted));
