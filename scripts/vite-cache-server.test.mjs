@@ -81,3 +81,44 @@ for (const [script, prefix] of [
     }
   });
 }
+
+// #617 (0.6.1 timers lane follow-up 2): Vite starts its dependency scan on listen(). A close()
+// during the scan cancels the scan but not the bundle that follows, which then writes
+// `deps_temp_*` into the cache folder after it was removed. A scene that fails straight after
+// listen(), before any page load, must still leave no cache folder. The scene runs in a child
+// process with a private temp folder, read only once the child has exited, so no late write is
+// missed. It serves the repository's own app, so the optimizer has real dependencies to bundle.
+test('the cache folder is gone once a scene that fails straight after listen() has exited', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'vite-cache-server-test-listen-'));
+  const prefix = 'vite-cache-server-listen-';
+  try {
+    const privateTmp = join(scratch, 'tmp');
+    await mkdir(privateTmp);
+    const repository = fileURLToPath(new URL('..', import.meta.url));
+    const scene = [
+      "import {createServer as createNetServer} from 'node:net';",
+      `const {withViteCacheServer} = await import(${JSON.stringify(new URL('vite-cache-server.mjs', import.meta.url).href)});`,
+      // A free loopback port: Vite reads port 0 as unset and walks into the emulator rows' ports.
+      'const probe = createNetServer();',
+      "await new Promise((done) => probe.listen({host: '127.0.0.1', port: 0}, done));",
+      'const {port} = probe.address();',
+      'await new Promise((done) => probe.close(done));',
+      `const config = {root: ${JSON.stringify(repository)}, configFile: ${JSON.stringify(join(repository, 'vite.config.ts'))}, logLevel: 'silent',`,
+      "  server: {host: '127.0.0.1', port, strictPort: true, hmr: false}};",
+      `await withViteCacheServer(${JSON.stringify(prefix)}, config, async (server) => {`,
+      '  await server.listen();',
+      "  throw new Error('scene failed before any page load');",
+      "}).then(() => { throw new Error('the scene should have failed'); }, (error) => {",
+      "  if (error.message !== 'scene failed before any page load') throw error;",
+      '});',
+    ].join('\n');
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', scene], {
+      cwd: repository, encoding: 'utf8', env: {...childEnv, TMPDIR: privateTmp}, timeout: 60_000,
+    });
+    assert.equal(run.status, 0, `the scene did not run as planned:\n${run.stdout}${run.stderr}`);
+    assert.deepEqual((await readdir(privateTmp)).filter((name) => name.startsWith(prefix)), [],
+      'a Vite cache folder outlived a scene that failed straight after listen()');
+  } finally {
+    await rm(scratch, {recursive: true, force: true});
+  }
+});
