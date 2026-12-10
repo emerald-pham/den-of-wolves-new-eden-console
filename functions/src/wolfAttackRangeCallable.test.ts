@@ -5210,3 +5210,41 @@ it.each([
   expect(state.currentStep).toBe('short-range');
   expect((state.decisionSummaryRangeReason as Fields | null | undefined)?.reason).not.toBe('support-record-unreadable');
 });
+
+// #596 (0.6.2, the 0.6.1 review's N2): the escort and fighter waits name every holder the range waits on, not
+// only the first source that waits (probe N3: the P.D.F. Colonel was named and the Dione Engineer hidden).
+it('#596 names both the P.D.F. Colonel and the Dione Engineer a Medium Range waits for', async () => {
+  admitEscortRange();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'colonel-1', connected: true, sourceId: 'pdf-escort-fighter-wing' },
+        { uid: 'engineer-1', connected: true, sourceId: 'maliades' }] } });
+});
+
+it('#596 names the Wing Commander for each launched AEGIS wing a Medium Range waits for', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  const attack = testState.documents.get(f.path)!;
+  const wingState = attack.aegisFighterWingState as Fields;
+  put(f.path, { ...attack,
+    aegisFighterWingState: { ...wingState, wings: { ...(wingState.wings as Fields),
+      'fighter-wing-bravo': { fighters: 4, launched: true, mediumResolved: false, shortResolved: false, losses: 0 } } },
+    fighterLaunchChoices: { ...attack.fighterLaunchChoices as Fields, 'fighter-wing-bravo': {
+      type: 'wolf-fighter-launch-choice', status: 'launched', sourceId: 'fighter-wing-bravo',
+      attackId: attack.attackId, turn: 1, revision: 4, actorUid: 'wc-1', actorRoleId: 'wing-commander',
+      requestId: 'ace-bravo-launch' } } });
+  for (const [sourceId, uid] of [['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range',
+      requestId: `n2-${sourceId}`, expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision,
+      actions: [] }, uid));
+  }
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'wc-1', connected: true, sourceId: 'fighter-wing-alpha' },
+        { uid: 'wc-1', connected: true, sourceId: 'fighter-wing-bravo' }] } });
+});
