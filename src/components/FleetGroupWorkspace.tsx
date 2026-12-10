@@ -11,7 +11,9 @@ import { hasEndedRole } from '../../functions/src/endedRole';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 import { projectionNamesVisitedShip } from '@/lib/sessionReconciliation';
-import { ClientGuardError, isUncertainGroupAction, pendingUncertainActionText } from '@/lib/clientGuardError';
+import {
+  ClientGuardError, isUncertainGroupAction, isUnconfirmedGroupAction, pendingUncertainActionText,
+} from '@/lib/clientGuardError';
 import { vesselName } from '@/lib/personName';
 
 const TAXI_SHUTTLES = {
@@ -64,15 +66,22 @@ function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase:
  */
 const NOTE_MAY_NOT_BE_SENT = 'Note may not have been sent: the fleet link dropped. Press Send note again once reconnected; ' +
   'it will not post twice.';
-/** The same outcome on a live panel, where the link held but the note's reply was lost (#666 review R2-3). */
-const NOTE_REPLY_LOST = 'Note may not have been sent: its reply was lost on the fleet link. Press Send note again; ' +
-  'it will not post twice.';
+/**
+ * The same outcome on a live panel, where the link held but the note's reply was lost (#666 review R2-3). The line
+ * names the member's own note, so it cannot read as another member's reply (0.6.2 review N8).
+ */
+const NOTE_REPLY_LOST = 'Note may not have been sent: the fleet link dropped before your note was confirmed. ' +
+  'Press Send note again; it will not post twice.';
+/** A reply came back but did not confirm the note; its attempt is kept, so the resend replays it (0.6.2 review N9). */
+const NOTE_NOT_CONFIRMED = 'Note may not have been sent: the fleet link could not confirm it. ' +
+  'Press Send note again; it will not post twice.';
 /**
  * While a note that may not have been sent is kept, the service sends only that exact note again, so it cannot post
- * twice. A different draft is refused; this names the kept note instead of the service's developer line (R2-3).
+ * twice. A different draft is refused; this names the kept note instead of the service's developer line (R2-3). The
+ * quote ends the line, so a note with no closing punctuation does not run on into the next sentence (N8).
  */
 function keptNoteNotice(text: string): string {
-  return `Your last note may not have been sent: “${text}” Send it again unchanged before a new note; it will not post twice.`;
+  return `Your last note may not have been sent. Send it again unchanged before a new note; it will not post twice. It read: “${text}”`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -255,6 +264,7 @@ export default function FleetGroupWorkspace() {
         return;
       }
       if (kind === 'send' && isUncertainGroupAction(error)) { setNotice(NOTE_REPLY_LOST); return; }
+      if (kind === 'send' && isUnconfirmedGroupAction(error)) { setNotice(NOTE_NOT_CONFIRMED); return; }
       const keptNote = kind === 'send' ? pendingUncertainActionText(error) : undefined;
       if (keptNote !== undefined) { setNotice(keptNoteNotice(keptNote)); return; }
       setNotice(caughtErrorMessage(error, 'The fleet action failed.'));

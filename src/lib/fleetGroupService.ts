@@ -1,4 +1,6 @@
-import { ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE, UncertainActionPendingError } from './clientGuardError';
+import {
+  ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE, UNCONFIRMED_GROUP_ACTION_MESSAGE, UncertainActionPendingError,
+} from './clientGuardError';
 import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
 import { normalizeCommandError } from './commandErrors';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
@@ -256,7 +258,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
             reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&
             (reply.retiredArrivals === undefined ||
               (Array.isArray(reply.retiredArrivals) && reply.retiredArrivals.every(isRetiredArrival))));
-      if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
+      if (!valid) throw new ClientGuardError(UNCONFIRMED_GROUP_ACTION_MESSAGE);
       attempts.delete(action);
       // A committed note or P.D.F. relay is sent, whatever the view did while its reply was in flight (#666, review
       // N3). Reporting it failed would keep the draft and invite a duplicate under a fresh request id.

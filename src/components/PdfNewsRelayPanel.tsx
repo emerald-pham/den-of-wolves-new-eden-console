@@ -12,6 +12,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import './PdfNewsRelayPanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { isUncertainGroupAction, isUnconfirmedGroupAction, pendingUncertainActionText } from '@/lib/clientGuardError';
 import { readerFleetPartShipIds } from '@/lib/fleetPart';
 import { fleetPartShipNames, readerFleetAudience } from '@/lib/fleetPartName';
 
@@ -35,6 +36,29 @@ function writeDraft(scope: SessionDraftScope | null, text: string): void {
   if (!scope) return;
   if (text) writeSessionDraft(scope, text);
   else clearSessionDraft(scope);
+}
+
+/** Member wording (docs/PLAYER_COPY_LEXICON.md) for a relay the server may have taken (#666 0.6.2 review N9). */
+const RELAY_REPLY_LOST = 'News may not have been relayed: the fleet link dropped before it was confirmed. ' +
+  'Press Relay again; it will not be relayed twice. Your draft is kept.';
+const RELAY_NOT_CONFIRMED = 'News may not have been relayed: the fleet link could not confirm it. ' +
+  'Press Relay again; it will not be relayed twice. Your draft is kept.';
+/** While a relay that may not have been relayed is kept, only it may be relayed again; this names it. */
+function keptRelayNotice(pending: string): string {
+  let text = '';
+  try {
+    const parsed: unknown = JSON.parse(pending);
+    if (typeof parsed === 'object' && parsed !== null && 'text' in parsed && typeof parsed.text === 'string') text = parsed.text;
+  } catch { /* the kept relay is always the service's JSON; without it the line names no text */ }
+  return 'Your last news may not have been relayed. Relay it again unchanged, with the same Press choice, before new news; ' +
+    `it will not be relayed twice.${text ? ` It read: “${text}”` : ''}`;
+}
+function relayFailureMessage(cause: unknown): string {
+  if (isUncertainGroupAction(cause)) return RELAY_REPLY_LOST;
+  if (isUnconfirmedGroupAction(cause)) return RELAY_NOT_CONFIRMED;
+  const kept = pendingUncertainActionText(cause);
+  if (kept !== undefined) return keptRelayNotice(kept);
+  return caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.');
 }
 
 type RelayActions = ReturnType<typeof createCurrentFleetGroupActions>;
@@ -133,7 +157,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
         : `${relayedTo} Not handed to the Press.`);
     } catch (cause) {
       if (activeKey.current !== key) return;
-      setError(caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.'));
+      setError(relayFailureMessage(cause));
     } finally {
       if (activeKey.current === key) setBusy(false);
     }
