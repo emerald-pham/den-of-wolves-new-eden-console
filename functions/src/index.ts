@@ -10433,7 +10433,7 @@ export const repairConsolesFromMacaw = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
@@ -10441,7 +10441,7 @@ export const repairConsolesFromMacaw = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           session.get('capybaraEnabled') === false ||
-          !control || !control.macaw || !isRecord(fuelled) || !ledger ||
+          !control || !control.macaw || !fuelled || !ledger ||
           !configuredRoleIds(session).includes('capybara-captain')) {
         throw commandError('failed-precondition', 'The authoritative Macaw repair state is unavailable.', 'conflict');
       }
