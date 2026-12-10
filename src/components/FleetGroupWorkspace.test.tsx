@@ -589,3 +589,16 @@ it.each([
   expect(await screen.findByText(shown)).toBeVisible();
   expect(screen.queryByText(/may not have been sent|your last note/i)).toBeNull();
 });
+
+// Pin (0.6.2 risk review N3; mutant W-RS1-LIVE-DROP-OTHER survived the share pins above, which use only the guards the
+// note copy names): any other client guard on a live panel, here a share's post-commit check that the member's place
+// changed as its reply landed, is shown too, not dropped.
+it('shows any other client guard a share gives on a live panel', async () => {
+  mocks.share.mockRejectedValue(new ClientGuardError('Your place in the fleet or your station changed. Refresh to continue.'));
+  seed(); render(<FleetGroupWorkspace />);
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+
+  expect(await screen.findByText('Your place in the fleet or your station changed. Refresh to continue.')).toBeVisible();
+});
