@@ -181,6 +181,26 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
 
       // Everyone else stays live a while longer, then goes silent: HTTP actors stop, the explorer loses the backend.
       await delay(STAGGER_MS);
+      // #530: the crew stop only once one of their heartbeats has landed more than 12 s after the miner's
+      // last one, so the staggered-expiry precondition checked below always holds. Before, the crew
+      // stopped a fixed 15 s after the miner went silent, but the fixture heartbeats every 10 s and the
+      // miner's own last heartbeat can fall just before it went silent, so the crew's last heartbeat
+      // could land only 5 to 10 s after the miner's: the 0.6.2 run failed that check on timing alone.
+      const staggerMinerUid = (await miner.observe()).uid;
+      const staggerDeadline = Date.now() + 30_000;
+      for (;;) {
+        const docs = (await f.db.collection(`sessions/${f.sessionId}/players`).where('connected', '==', true).get()).docs;
+        const minerSeen = docs.find(doc => doc.id === staggerMinerUid)?.get('lastSeenAt')?.toMillis();
+        const othersSeen = Math.max(...docs.filter(doc => doc.id !== staggerMinerUid)
+          .map(doc => doc.get('lastSeenAt')?.toMillis() ?? -Infinity));
+        if (minerSeen !== undefined && othersSeen - minerSeen > 12_000) {
+          record('crew-heartbeat-after-miner', { gapMs: othersSeen - minerSeen });
+          break;
+        }
+        assert.ok(Date.now() < staggerDeadline,
+          `No crew heartbeat landed more than 12 s after the miner's last within 30 s (miner ${minerSeen}, crew ${othersSeen}).`);
+        await delay(250);
+      }
       const disconnectedAt = Date.now();
       await f.stopHeartbeats();
       await explorer.partition();
