@@ -33,7 +33,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { findClosingReferences } from './pr-closing-keywords.mjs';
@@ -123,7 +123,7 @@ async function libraryRuns(directory) {
       try {
         text = (await run('pdftotext', ['-enc', 'UTF-8', path, '-'], directory)).stdout.replace(/-\n(?=[a-z])/g, '');
       } catch (error) {
-        unread.push(`${relative(directory, path)}: ${error.code === 'ENOENT' ? 'pdftotext not found' : 'pdftotext failed'}`);
+        unread.push(error.code === 'ENOENT' ? 'pdftotext not found' : 'pdftotext failed');
         continue;
       }
     }
@@ -193,7 +193,11 @@ async function privateSourceSection(root, mergeBase, commits, configured) {
   }
   const lines = [where, `  ${found.length} runs of ${RUN_WORDS}+ words in added lines and commit messages` +
     `${found.length ? '; reword each in your own words (the words are not printed):' : '.'}`, ...found.map((entry) => `    ${entry}`)];
-  if (unread.length) lines.push(`  ${unread.length} library files could not be read:`, ...unread.map((entry) => `    ${entry}`));
+  // A count and the reason only: a library file's name is private too (review N7).
+  if (unread.length) {
+    const reasons = [...new Set(unread)].join(', ');
+    lines.push(`  ${unread.length} library ${unread.length === 1 ? 'file' : 'files'} could not be read (${reasons}).`);
+  }
   return { name, status: found.length || unread.length ? 'FAIL' : 'PASS', lines };
 }
 
