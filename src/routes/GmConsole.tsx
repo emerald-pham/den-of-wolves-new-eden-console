@@ -3453,14 +3453,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     {names[index]} // {holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
                   </p>)}
                   {/* Round 3 (risk review R2-B1): Facilitator replacement roles refuses only a holder whose station
-                      pointer is stale, not an offline one, so the facilitator tries the offline holder first. */}
+                      pointer is stale, not an offline one, so the facilitator tries the offline holder first. The
+                      panel shows one refusal line for every cause, and a refusal for eligibility or role availability
+                      is settled without a rejoin, so the wait is for a holder whose eligibility and replacement role
+                      are in order (round 3 re-check, R3-N1). */}
                   {hold.holders.some((holder) => !holder.connected) ? <>
                     <p>Facilitator replacement roles can end the claim of a holder whose reconnect is pending, unless
                       it refuses them because their station record is out of date. Try them first: record all but one
                       holder removed there, starting with those whose reconnect is pending, then assign each a
                       replacement role.</p>
-                    <p>If it refuses a holder, no control in the app ends that holder's claim until they rejoin; try
-                      again once they have.</p>
+                    <p>If it still refuses a holder whose eligibility and replacement role are in order, no control in
+                      the app ends that holder's claim until they rejoin; try again once they have.</p>
                     {hold.holders.some((holder) => holder.connected) && <p>Do not give the connected holder a
                       replacement role first: the range would still wait for a holder whose reconnect is pending.</p>}
                   </> : <p>Record all but one of them removed in Facilitator replacement roles, then assign each a
