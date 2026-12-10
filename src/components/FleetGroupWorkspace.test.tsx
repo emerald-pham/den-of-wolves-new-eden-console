@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
-import { ClientGuardError } from '@/lib/clientGuardError';
+import {
+  ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE, UNCONFIRMED_GROUP_ACTION_MESSAGE, UncertainActionPendingError,
+} from '@/lib/clientGuardError';
 import { CommandFailure } from '@/lib/commandClient';
 const mocks = vi.hoisted(() => ({ read: vi.fn(), send: vi.fn(), confirm: vi.fn(), readNavigation: vi.fn(), share: vi.fn(), transferTaxi: vi.fn(),
   roster: [{ uid: 'crew-1', displayName: 'Pilot Mira', role: 'player', connected: true, fleetGroupId: 'fleet-2', assignedRoleId: 'quellon-engineer' }] }));
@@ -565,4 +567,25 @@ it('tells a member a note whose send failed in transport during a hold may not h
   expect(screen.getByText(/^Note may not have been sent:/)).toBeVisible();
   expect(screen.getByLabelText('Note to the whole fleet')).toHaveValue('Stay together.');
   expect(bareGroupWords(container)).toEqual([]);
+});
+
+// Pins from the 0.6.2 risk review (N3, probe M; N5): the member wording is for notes only, and the generic catch path
+// still shows a client guard on a live panel. A share whose reply was lost, whose reply did not confirm it, or that is
+// refused while an earlier share is kept shows the service's line, never a note's line or "your last note" with the
+// share's JSON. Mutants W-RS1-LIVE-DROP-OTHER, W-LOST-ANYKIND and W-KEPT-ANYKIND survived without these.
+const PENDING_SHARE = 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.';
+it.each([
+  ['its reply was lost', new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE), UNCERTAIN_GROUP_ACTION_MESSAGE],
+  ['its reply did not confirm it', new ClientGuardError(UNCONFIRMED_GROUP_ACTION_MESSAGE), UNCONFIRMED_GROUP_ACTION_MESSAGE],
+  ['an earlier share is kept', new UncertainActionPendingError(PENDING_SHARE,
+    JSON.stringify({ coordinate: '1413', recipientShipIds: ['quellon'] })), PENDING_SHARE],
+])('shows a share\'s client guard on a live panel, not a note\'s wording, when %s', async (_case, error, shown) => {
+  mocks.share.mockRejectedValue(error);
+  seed(); render(<FleetGroupWorkspace />);
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+
+  expect(await screen.findByText(shown)).toBeVisible();
+  expect(screen.queryByText(/may not have been sent|your last note/i)).toBeNull();
 });
