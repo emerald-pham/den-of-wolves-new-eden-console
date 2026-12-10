@@ -849,6 +849,21 @@ async function executeCommand(command: PendingCommand): Promise<unknown> {
     : command.payload);
 }
 
+/**
+ * 0.6.2 H1: a GM claim's reply can be dropped by the fences above when this page hydrated its own member identity
+ * while the claim was in flight (a Join as GM pressed just after opening or reloading the app). The server committed
+ * the claim and now lists this member as GM, but the device would show Join as GM with no GM instance until the next
+ * reconnect. Confirm it with the server instead: the reload recovery lists the member's instances and adopts only the
+ * one under this claim's id, with its own identity, access and claim fences. Only while the device still remembers
+ * this claim, has no instance and is GM on the server; otherwise the remembered claim waits for the next reconnect.
+ */
+function confirmDroppedGmClaim(instanceId: string): void {
+  const store = useSessionStore.getState();
+  if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null || store.me?.role !== 'gm' ||
+      store.connection !== 'live') return;
+  void recoverGmClaimInFlight();
+}
+
 function applyCommandResult(
   command: PendingCommand,
   result: unknown,
@@ -859,7 +874,10 @@ function applyCommandResult(
   claimContext?: GmClaimApplyContext,
 ): void {
   const authorityCurrent = isCleanupCommand(command) || authorityCheckpointIsCurrent(checkpoint, allowConnecting);
-  if (!authorityCurrent && !canApplyGmClaimAfterServerHydration(command, result, checkpoint, claimContext)) return;
+  if (!authorityCurrent && !canApplyGmClaimAfterServerHydration(command, result, checkpoint, claimContext)) {
+    if (command.kind === 'claimGmInstance') confirmDroppedGmClaim(command.payload.instanceId);
+    return;
+  }
   const store = useSessionStore.getState();
   if (
     (command.kind === 'authorFacilitatorRuleCall' || command.kind === 'setCandidatePlanCheckpoint' || command.kind === 'recordZealotryResponse' || command.kind === 'recordCivilUnrestResolution') &&
