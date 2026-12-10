@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { chromium } from 'playwright';
+import { contrastRatio, parseColour } from './render-contrast.mjs';
 import { installTypographyNetworkBoundary, waitForTypographyTargets } from './typography-browser-readiness.mjs';
 import { startTypographyViteServer } from './typography-vite-server.mjs';
 
@@ -368,32 +369,6 @@ function samplePng(png, requests) {
   return pixels;
 }
 
-function parseRgb(value) {
-  const rgb = value.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-  if (rgb) return { red: Number(rgb[1]), green: Number(rgb[2]), blue: Number(rgb[3]) };
-  const hex = value.match(/^#([\da-f]{3}|[\da-f]{6})$/i);
-  assert.ok(hex, `Expected a rendered RGB color, got ${value}.`);
-  const expanded = hex[1].length === 3 ? [...hex[1]].map((digit) => digit + digit).join('') : hex[1];
-  return {
-    red: Number.parseInt(expanded.slice(0, 2), 16),
-    green: Number.parseInt(expanded.slice(2, 4), 16),
-    blue: Number.parseInt(expanded.slice(4, 6), 16),
-  };
-}
-
-function relativeLuminance({ red, green, blue }) {
-  const linear = [red, green, blue].map((channel) => {
-    const normalized = channel / 255;
-    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-}
-
-function contrastRatio(first, second) {
-  const [lighter, darker] = [relativeLuminance(first), relativeLuminance(second)].sort((a, b) => b - a);
-  return round((lighter + 0.05) / (darker + 0.05));
-}
-
 async function preparePc01Reference() {
   execFileSync('git', ['cat-file', '-e', `${PC01_SHA}^{commit}`], { cwd: ROOT });
   const root = await mkdtemp(join(await realpath(tmpdir()), 'pc04-typography-pc01-'));
@@ -709,7 +684,9 @@ async function collectVoyageSurface(browser, appUrl, viewport, motion) {
       return {
         ...target,
         compositedBackground: background,
-        contrastRatio: contrastRatio(parseRgb(target.color), background),
+        // The computed colour, read by the shared parser (#686), over the composited panel pixel.
+        contrastRatio: round(contrastRatio(target.color,
+          { r: background.red, g: background.green, b: background.blue, alpha: 1 })),
       };
     });
     await page.screenshot({ path: screenshot, fullPage: true });
@@ -760,7 +737,7 @@ function auditVoyageSurface(cases) {
         `${label}: metadata casing changed from uppercase.`);
       check(target.geometry.width > 0 && target.geometry.height > 0,
         `${label}: rendered text has no bounds.`);
-      check(JSON.stringify(parseRgb(target.color)) === JSON.stringify(parseRgb(entry.tokens.amber)),
+      check(JSON.stringify(parseColour(target.color)) === JSON.stringify(parseColour(entry.tokens.amber)),
         `${label}: foreground ${target.color} does not resolve to the established full-amber label token ${entry.tokens.amber}.`);
       check(target.contrastRatio >= MIN_METADATA_CONTRAST,
         `${label}: rendered contrast ${target.contrastRatio}:1 against composited panel pixels is below ${MIN_METADATA_CONTRAST}:1.`);

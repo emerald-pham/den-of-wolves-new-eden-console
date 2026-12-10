@@ -3177,3 +3177,122 @@ it('names the member\'s pursuit track as their part of the fleet or the whole fl
   expect(tracker).toHaveTextContent('PURSUIT // THE WHOLE FLEET');
   expect(tracker.textContent).not.toMatch(/\bgroup/i);
 });
+
+// #645 (0.6.1, from the 0.5.97 aboard-ship lane): a member whose role has no ship of its own (a Joint Engineering
+// Union engineer, the Press holder) is aboard no ship, so the server names no berth. Opening the console of a
+// ship in another part read its position as 0000 and its fuel, stores, system condition and jump controls as
+// the printed defaults, because the member session holds none of that ship's state. It now says why instead.
+describe('a reader aboard no ship opening a ship console of another part (#645 0.6.1)', () => {
+  const away = 'from another part of the fleet // shown again when the Dione is in your part of the fleet';
+  function openDione(heldRoleId: string, partShipIds: readonly string[]) {
+    const state = useSessionStore.getState();
+    const session = state.session;
+    const player = state.me;
+    if (!session || !player) throw new Error('Expected the live session and player.');
+    state.setSession({
+      ...session, phase: 'active', currentTurn: 4, fleetPartitionRevision: 2,
+      activeRoleIds: [heldRoleId, 'dione-captain'], activeVesselIds: ['quellon', 'refinery-124', 'dione'],
+      playerDiscovery: {
+        groupId: 'fleet-1', fleetGroupVesselIds: [...partShipIds], knownCoordinates: ['0000'], knownSystems: {},
+        pursuitDistance: 0, pursuitValue: 3, navigationLogs: [], revision: 4,
+      },
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: heldRoleId === 'press-officer' ? [] : [...partShipIds],
+        craftIds: [] },
+    });
+    state.setMe({ ...player, role: 'player', fleetGroupId: 'fleet-1', assignedRoleId: heldRoleId, seatId: heldRoleId,
+      activeConsoleRoleId: heldRoleId, replacementStatus: null });
+    state.setConnection('live');
+    state.setSessionSnapshotFreshness('server');
+    return render(<MemoryRouter initialEntries={['/ships/dione/roles/dione-captain']}><Routes>
+      <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
+      <Route path="/console" element={<p>Fleet roster</p>} />
+    </Routes></MemoryRouter>);
+  }
+  const reading = (term: string) => screen.getByText(term, { selector: 'dt' }).nextElementSibling;
+
+  it.each([
+    ['a Joint Engineering Union engineer', 'joint-engineering-quellon-refinery'],
+    ['the Press holder', 'press-officer'],
+  ])('tells %s the Dione is in another part instead of reading 0000 and printed defaults', (_who, heldRoleId) => {
+    openDione(heldRoleId, ['quellon', 'refinery-124']);
+
+    expect(reading('Galactic coordinates')).toHaveTextContent(/^Unavailable$/);
+    expect(reading('Fuel in stores')).toHaveTextContent(/^Unavailable$/);
+    expect(reading('Damage state')).toHaveTextContent(/^Unavailable$/);
+    expect(screen.queryByText('Aboard', { selector: 'dt' })).not.toBeInTheDocument();
+    expect(screen.getByText('The Dione is in another part of the fleet, so its position, fuel and damage are '
+      + 'unavailable here.')).toBeVisible();
+    expect(screen.getByText(`Jump controls unavailable ${away}`)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Jump to 0000/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Dione resource stores' }))
+      .getByText(`Resource stores unavailable ${away}`)).toBeVisible();
+  });
+
+  it('shows a reader aboard no ship no chart of the Dione from another part', async () => {
+    openDione('joint-engineering-quellon-refinery', ['quellon', 'refinery-124']);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Navigation' }));
+
+    expect(await screen.findByText('The Dione is in another part of the fleet, so its chart and ship log are not '
+      + 'shown here.')).toBeVisible();
+    expect(screen.queryByText(/Current location/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the Dione readings for the same reader when the Dione is in their part', () => {
+    openDione('joint-engineering-quellon-refinery', ['quellon', 'refinery-124', 'dione']);
+
+    expect(reading('Fuel in stores')).not.toHaveTextContent('Unavailable');
+    expect(screen.queryByText(/another part of the fleet/)).not.toBeInTheDocument();
+  });
+});
+
+// #645 (0.6.1, real-shell render): the client's reconciliation stores no discovery projection for a member whose role
+// has no ship (`projectedShipShown`), so their part is known only from the member header: the split fleet's
+// broadcast audience and the member session scope. In that shape the other part's console still read 0000.
+describe('a reader aboard no ship, in the session shape the client stores (#645 0.6.1)', () => {
+  function openDione(heldRoleId: string, partShipIds: readonly string[]) {
+    const state = useSessionStore.getState();
+    const session = state.session;
+    const player = state.me;
+    if (!session || !player) throw new Error('Expected the live session and player.');
+    const header = { ...session };
+    delete header.playerDiscovery;
+    delete header.shipGalacticCoordinates;
+    state.setSession({
+      ...header, phase: 'active', currentTurn: 4, fleetPartitionRevision: 2,
+      activeRoleIds: [heldRoleId, 'dione-captain'], activeVesselIds: ['quellon', 'refinery-124', 'dione'],
+      broadcastAudience: { vesselIds: [...partShipIds] },
+      memberSessionScope: { groupId: 'fleet-1', vesselIds: heldRoleId === 'press-officer' ? [] : [...partShipIds],
+        craftIds: [] },
+    });
+    state.setMe({ ...player, role: 'player', fleetGroupId: 'fleet-1', assignedRoleId: heldRoleId, seatId: heldRoleId,
+      activeConsoleRoleId: heldRoleId, replacementStatus: null });
+    state.setConnection('live');
+    state.setSessionSnapshotFreshness('server');
+    return render(<MemoryRouter initialEntries={['/ships/dione/roles/dione-captain']}><Routes>
+      <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
+      <Route path="/console" element={<p>Fleet roster</p>} />
+    </Routes></MemoryRouter>);
+  }
+  const reading = (term: string) => screen.getByText(term, { selector: 'dt' }).nextElementSibling;
+
+  it.each([
+    ['a Joint Engineering Union engineer', 'joint-engineering-quellon-refinery'],
+    ['the Press holder', 'press-officer'],
+  ])('tells %s the Dione is in another part with no discovery projection held', (_who, heldRoleId) => {
+    openDione(heldRoleId, ['quellon', 'refinery-124']);
+
+    expect(useSessionStore.getState().session?.playerDiscovery).toBeUndefined();
+    expect(reading('Galactic coordinates')).toHaveTextContent(/^Unavailable$/);
+    expect(reading('Fuel in stores')).toHaveTextContent(/^Unavailable$/);
+    expect(screen.getByText('The Dione is in another part of the fleet, so its position, fuel and damage are '
+      + 'unavailable here.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Jump to 0000/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps the Dione readings when the Dione is in the same reader\'s part', () => {
+    openDione('joint-engineering-quellon-refinery', ['quellon', 'refinery-124', 'dione']);
+
+    expect(screen.queryByText(/another part of the fleet/)).not.toBeInTheDocument();
+  });
+});

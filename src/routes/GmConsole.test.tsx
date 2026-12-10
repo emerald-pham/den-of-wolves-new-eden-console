@@ -7392,3 +7392,51 @@ it('names an actor missing from the roster the same way in the census and the Wo
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('ActorCrew member 2Cover');
 });
+
+// #645 (0.6.1): the roster's current Arbour call names its holder from the roster the facilitator holds, never a uid.
+it('names the current Universal Arbour call holder by name and role', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({
+    revision: 7,
+    entries: [{ uid: 'u2', kind: 'universal-arbour', suspicion: 10 }],
+  });
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmArbourVision).mockImplementation((_sessionId, onVision) => {
+    onVision({ sessionId: 's1', recipientUid: 'u2', revision: 2, kind: 'danger', text: 'Danger at the relay.',
+      label: 'FACILITATOR CALL' });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Universal Arbour facilitator call' });
+  expect(await within(panel).findByText('Current call // revision 2 // Alice (Dione Engineer)')).toBeVisible();
+  expect(panel).not.toHaveTextContent(/\/\/ u2\b/);
+});
+
+// #645 (0.6.1): the Civil Unrest grievance links name each ship by its printed name, never its id.
+it('names the Civil Unrest grievance links by printed ship names', async () => {
+  vi.mocked(subscribeGmCrisisState).mockImplementation((_sessionId, onState) => {
+    onState({ sessionId: 's1', crisisId: 'unrest-a', state: 'debated', revision: 3,
+      title: 'Civil Unrest A', details: 'Team grievances.', crisisKind: 'civil-unrest' });
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmCivilUnrestResolution).mockImplementation((_sessionId, onResolution) => {
+    onResolution({ sessionId: 's1', crisisId: 'unrest-a', crisisRevision: 3, state: 'debated', revision: 1,
+      presidentResponse: 'Response', consequence: 'No change', rationale: 'Rationale',
+      grievanceRevisions: [{ shipId: 'dione', revision: 2 }, { shipId: 'refinery-124', revision: null }],
+      recordedBy: 'facilitator', actorUid: 'u1', updatedAt: '2026-01-01T00:00:00.000Z' });
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Private Civil Unrest resolution' });
+  expect(within(panel).getByLabelText('Current Civil Unrest grievance links'))
+    .toHaveTextContent('Current grievance links // Dione: revision 2 // Refinery 124: absent');
+});

@@ -856,3 +856,54 @@ it.each(closedGame)('replays an exact retry of a committed share during %s, and 
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
+
+// #660 census 4: an exact retry of a committed courier reads back its stored reply after the
+// scouting window, the pause, a Wolf attack or an endpoint's state moved on; only its own saved
+// visit is checked. A new courier is still refused. Another member is refused by the receipt as a
+// different actor, and a member carried to the other part (both groups rewritten, as a taxi transfer or
+// repartition does) is refused by the saved visit's origin part.
+it.each<[string, () => void]>([
+  ['the airspace closed', () => { (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace = { state: 'restricted' }; }],
+  ['the Coordination deadline passed', () => {
+    (mock.documents.get('sessions/s1')!.turnPhase as Fields).openAirspaceEndsAt = '2026-01-01T00:10:00Z';
+  }],
+  ['a pursuit emergency pause', () => { mock.documents.get('sessions/s1')!.pursuitEmergencyWindow = {
+    type: 'pursuit-emergency-window', status: 'awaiting-gm-decision', cycle: 3, openedAt: '2026-01-01T00:00:00Z' }; }],
+  ['the game in debrief', () => { mock.documents.get('sessions/s1')!.phase = 'debrief'; }],
+  ['a declared Wolf attack', () => put('sessions/s1/wolfAttackState/current', { type: 'wolf-attack-state',
+    status: 'declared', attackId: 'attack-660', turn: 3, airspaceLocked: true })],
+  ['its target ship destroyed', () => {
+    mock.documents.get('sessions/s1')!.shipDamage = { aegis: { destroyed: true, damagedSystemIds: [] } };
+  }],
+])('replays the exact courier after %s, and refuses a new one, with no write (#660)', async (_label, arrange) => {
+  const committed = await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
+  arrange();
+  expect(await calls.sendScoutTaxiCourier.run(request())).toEqual({ ...(committed as Fields), status: 'replayed' });
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId: 'taxi-660-new' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(calls.sendScoutTaxiCourier.run(request(data, 'wing'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'This scout taxi courier request belongs to a different actor.' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['wing', 'explorer'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] });
+  mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The saved courier visit is incomplete or conflicts with current authority.' });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
+// #660 census 4 (risk review B1): the origin part is the replay's only binding of its own. After the
+// sender is carried to the other part with both groups rewritten, the check before the receipt admits
+// the call, so the exact retry and the later reconcile are each refused by the saved visit, with their
+// own line, and nothing reads back.
+it('refuses an exact courier retry and its reconcile after a consistent move to another part, with no write (#660)', async () => {
+  await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['wing', 'explorer'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] });
+  mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'The saved courier visit is incomplete or conflicts with current authority.' });
+  mock.documents.get('sessions/s1')!.currentTurn = 4;
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, reconcileOnly: true }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The prior courier cannot be reconciled in this audience.' });
+  expect(mock.writes).not.toHaveBeenCalled();
+});

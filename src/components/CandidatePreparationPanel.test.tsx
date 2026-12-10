@@ -234,7 +234,7 @@ it('says what the N/O rules edition changes, including the Nebula, and when it l
   render(<CandidatePreparationPanel />);
   const selector = await screen.findByLabelText('N/O rules edition');
   expect(selector).toHaveTextContent(
-    'Sets the Ring repair needs and the Deep Nebula reach mark: Home 9 with each earlier loss adding 1, Deluxe 8 with no loss bonus. Locks once Ring work or a Nebula long jump begins in any fleet group.');
+    'Sets the Ring repair needs and the Deep Nebula reach mark: Home 9 with each earlier loss adding 1, Deluxe 8 with no loss bonus. Locks once Ring work or a Nebula long jump begins anywhere in the fleet.');
 });
 it('L2.3 replaces the pre-disconnect contribution readout with the current server workspace on reconnect', async () => {
   const partial = path('N'); partial.materials = 6;
@@ -348,4 +348,12 @@ it('tells a player before the start that the facilitator starts candidate operat
   const lines = await screen.findAllByText("Awaiting the facilitator's start // candidate operations open from Cycle 1.");
   expect(lines[0]).toBeVisible();
   expect(screen.queryByText(/\bGM\b/)).not.toBeInTheDocument();
+});
+
+// #645 (0.6.1): the edition lock reads in the lexicon's words, never "fleet group".
+it('says the N/O rules edition locks once that work begins anywhere in the fleet', async () => {
+  render(<CandidatePreparationPanel />);
+  const selector = await screen.findByLabelText('N/O rules edition');
+  expect(selector).toHaveTextContent('Locks once Ring work or a Nebula long jump begins anywhere in the fleet.');
+  expect(selector.textContent).not.toMatch(/fleet group/i);
 });

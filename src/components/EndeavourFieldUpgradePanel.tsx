@@ -427,7 +427,7 @@ export default function EndeavourFieldUpgradePanel({
         disabled={busy} onClick={() => void onRefresh?.()}>
         Refresh private research and purchase state
       </button>}
-      {aligned && options.length === 0 && <p>Current fleet-group upgrade targets are not available.</p>}
+      {aligned && options.length === 0 && <p>No upgrade targets are available on the ships travelling with you.</p>}
       <EndeavourFieldUpgradeChoices
         options={options}
         selectedKeys={selectedKeys}

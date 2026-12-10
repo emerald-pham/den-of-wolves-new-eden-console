@@ -507,8 +507,10 @@ export const ACTION_ADMISSION = {
       'jumped this cycle, with a charged undamaged Jump Drive and its printed long-jump fuel.' +
       ' While the fleet is split (#647), a player\'s console ship must be in the player\'s current part of the fleet; facilitators are exempt.',
     actorAfterReceipt: 'An active configured role aboard the named ship (pending or historical replacement ' +
-      'refused), or for a facilitator the scoped GM ship console write grant for that ship; a crew member ' +
-      'who later lost the ship still reads back their own committed attempt.',
+      'refused), or for a facilitator the scoped GM ship console write grant for that ship, with the ship in the ' +
+      'player\'s current part of a split fleet; a crew member who later lost the ship still reads back their own ' +
+      'committed attempt. A new command meets this rule first, before its phase, deadline, pause, ship state ' +
+      'and Wolf attack hold (#660).',
   },
   beginSessionDebrief: {
     actor: [['active-player', 'verified-facilitator']],
@@ -771,11 +773,11 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Active Dione Engineer or P.D.F. Colonel console, role active, berth aboard the ' +
-      'host ship, and for Maliades current shuttle custody; host not in mutiny; expectedTurn must ' +
-      'also match; no GM path.',
+      'host ship, and for Maliades current shuttle custody; host not in mutiny or out of play, checked ' +
+      'after the exact replay (#660); expectedTurn must also match; no GM path.',
     handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
       'replacement, then an escaping player (failed-precondition), is refused; the escort role must be ' +
-      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.' +
+      'active, and the owner must be aboard the host ship, holding Maliades when it is the source.' +
       ' While the fleet is split, the host ship must be in the part the attack targets (#648 audience;' +
       ' #645 risk review S1).',
   },
@@ -834,10 +836,11 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Active gameplay; refused while a pursuit emergency decision is open; the ship must pass the ' +
+    callSite: 'First, the Station must be liberated with the caller and ship in its liberating fleet group, ' +
+      'one refusal for both, so no caller learns whether another part liberated it (#660); then active ' +
+      'gameplay; refused while a pursuit emergency decision is open; the ship must pass the ' +
       'shared ship guard (not in mutiny, its fleet actions not closed, a ship that already gave its Reactor ' +
-      'hears the Station\'s own refusal); the Station must be liberated, the caller and ship in its liberating fleet ' +
-      'group, the ship at the Station, not destroyed and not already committed; capacity is derived ' +
+      'hears the Station\'s own refusal); the ship at the Station, not destroyed and not already committed; capacity is derived ' +
       'server-side from the printed Reactor, upgrade and damage. A contribution that leaves no ship in play ' +
       'commits the shared settled-fleet ending.',
     handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller must hold a ' +
@@ -2646,7 +2649,7 @@ export const ACTION_ADMISSION = {
   },
   sendScoutTaxiCourier: {
     actor: [['active-player', 'player-role', 'not-escaping']],
-    wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
+    wolfAttack: { exception: 'A new delivery waits until the attack releases the ' +
       'fleet, unless the attack holds another part of a split fleet and the shuttle\'s dock and the ' +
       'target ship are both outside it (#651); reconcileOnly delivers nothing and is never held.' },
     revision: 'required',
@@ -2655,13 +2658,16 @@ export const ACTION_ADMISSION = {
       'the caller, printed owner role, no replacement role); pending replacement refused; ' +
       'expectedCycle must match; Coordination with airspace lifted, or the spared part\'s open airspace; ' +
       'mission craft not committed; ' +
-      'reconcileOnly path skips phase and attack checks but delivers nothing.' +
+      'reconcileOnly path skips phase and attack checks but delivers nothing. An exact replay checks only its ' +
+      'saved visit and scan (this request, actor and origin part), not the live window, pause, attack or ' +
+      'endpoints (#660).' +
       ' While a Wolf attack holds another part of a split fleet (#651), a delivery runs where the shuttle\'s dock and the target ship are both outside that part.',
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',
     actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, for a delivery, refused ' +
-      'with the failed-precondition its courier plan always gave; a replay re-runs that plan, and reconciling ' +
-      'a prior courier checks its saved audience instead.',
+      'with the failed-precondition its courier plan always gave, for a new delivery only. An exact replay ' +
+      'and a reconcile check only the saved visit and scan against this request, actor and origin part, and ' +
+      'never re-run the plan (#660).',
   },
   sendScoutTaxiTransfer: {
     actor: [['active-player', 'player-role', 'not-escaping']],

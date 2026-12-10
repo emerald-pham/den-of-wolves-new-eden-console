@@ -45,6 +45,14 @@ it('requires an available opaque contact before the Boa spends Scrap', () => {
   expect(onUse).toHaveBeenCalledWith('contact-1');
 });
 
+// #645 (0.6.1): the Boa's target choice names the contact as the attack results do, never its id.
+it('names each Boa target by its Wolf contact number and the ship it attacks', () => {
+  render(<WolfRangeSupportActionPanelView view={supportView('boa')} onUse={vi.fn()} onPass={vi.fn()} />);
+
+  expect(screen.getByRole('option', { name: 'Wolf contact 1 — AEGIS' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: /contact-1/ })).not.toBeInTheDocument();
+});
+
 // #617: the attack deadline reads as a clock time, not a raw ISO timestamp that splits on a
 // narrow phone; the ISO instant stays in dateTime for machines.
 it('shows the attack deadline as a clock time', () => {

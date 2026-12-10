@@ -59,6 +59,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
+import { withLowestContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-596-boarding-lapse-render.mjs';
@@ -104,23 +105,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true };
-    // A colour as [r, g, b, a] on 0-255. Chromium reports a color-mix() ground, such as the Wolf attack hold's red, as
-    // `color(srgb r g b / a)` with channels from 0 to 1; reading those as 0-255 put a near-black ground under the
-    // hold's text (0.6.0 typography review S2).
-    const parse = (value) => {
-      const srgb = value.match(/^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)(?:\s*\/\s*([\d.e-]+))?\)$/);
-      if (srgb) return [...srgb.slice(1, 4).map((channel) => Number(channel) * 255), srgb[4] === undefined ? 1 : Number(srgb[4])];
-      return (value.match(/[\d.]+/g) ?? []).map(Number);
+    // Each text element's computed colour and background layers, from the element outward, as the engine
+    // reports them; scripts/render-contrast.mjs reads and measures them in Node (#686).
+    const grounds = (element) => {
+      const layers = [];
+      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
+      return layers;
     };
-    const luminance = ([r, g, b]) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
-      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-    const background = (element) => {
-      for (let node = element; node; node = node.parentElement) {
-        const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
-        if (a >= 0.95) return [r, g, b];
-      }
-      return [0, 0, 0];
-    };
+    const contrastSamples = [];
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
@@ -150,7 +142,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       const tops = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top)));
       if (tops.size > 1) problems.push(`time left "${match[0].replace(/\s+/g, ' ')}" wraps between its number and unit`);
     }
-    let minContrast = Infinity, minFontPx = Infinity, columnPx = Infinity;
+    let minFontPx = Infinity, columnPx = Infinity;
     // #530: a target that is itself a text element (the facilitator's declaration-deadline line is one
     // `p` with no child elements) is measured too, not only its descendants.
     const TEXT_ELEMENTS = 'p, li, span, strong';
@@ -162,12 +154,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      const [l1, l2] = [luminance(parse(style.color)), luminance(background(element))].sort((a, b) => b - a);
-      minContrast = Math.min(minContrast, (l1 + 0.05) / (l2 + 0.05));
+      contrastSamples.push({ color: style.color, grounds: grounds(element) });
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const controls = target.querySelectorAll('a[href], button, input, select, textarea, [tabindex]').length;
-    return { problems, splitWords, minContrast: Math.round(minContrast * 100) / 100, minFontPx, columnPx,
+    return { problems, splitWords, contrastSamples, minFontPx, columnPx,
       fontFamily: getComputedStyle(target.querySelector('li, p, span') ?? target).fontFamily, controls,
       text: target.innerText.replace(/\s+/g, ' ').trim() };
   }, selector);
@@ -190,7 +181,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
           await dismiss.first().click().catch(() => {});
           await delay(300);
         }
-        const result = await inspect(page, selector);
+        const result = withLowestContrast(await inspect(page, selector));
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
