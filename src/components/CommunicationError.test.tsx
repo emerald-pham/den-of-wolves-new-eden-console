@@ -72,6 +72,25 @@ it('shows a bounded retry wait without rendering the server message', () => {
   expect(screen.getByRole('alert')).not.toHaveTextContent('private limiter details');
 });
 
+// #692: a rate-limit wait outlasts the usual 6 s notice. The wait line stays up
+// until the server's retry time passes (or recovery clears it), so the player
+// is not left without it for half the wait.
+it('keeps a rate-limit wait line up until its retry time passes', () => {
+  useSessionStore.getState().setCommunicationError({
+    kind: 'rate-limited',
+    code: 'resource-exhausted',
+    message: 'private limiter details',
+    retryAfterSeconds: 40,
+  });
+  render(<CommunicationError />);
+
+  act(() => vi.advanceTimersByTime(39_000));
+  expect(screen.getByRole('alert')).toHaveTextContent('Try again in about 40 seconds.');
+
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
 // #659 (typography review 4, mn-3): the session service stores a refusal already
 // normalised, so the notice must keep its reason-specific copy instead of
 // normalising it again without the server's details.
