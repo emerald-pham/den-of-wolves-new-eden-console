@@ -241,3 +241,19 @@ it('clears the draft of a note whose committed reply lands after the member\'s r
   expect(screen.getByRole('button', { name: 'Send note' })).toBeDisabled();
   expect(stored.map((note) => note.text)).toEqual(['Stay together.']);
 });
+
+// N9 of the 0.6.2 risk review (probe L2), red first: a committed-looking reply that does not confirm this note (here,
+// under another request id) keeps the note's attempt and its draft. The member is told so in member words, never the
+// service's developer line "The group action result is uncertain. Retry the exact action.", and the resend replays the
+// same request id.
+it('tells a member in member words that a note whose reply did not confirm it may not have been sent', async () => {
+  await typeAndSend();
+  await act(async () => { pending[0]!.resolve({ status: 'committed', groupId: 'fleet-2', messageId: 'someone-else' }); });
+
+  expect(await screen.findByText('Note may not have been sent: the fleet link could not confirm it. ' +
+    'Press Send note again; it will not post twice.')).toBeVisible();
+  expect(screen.queryByText(/uncertain|exact action/i)).toBeNull();
+  expect((await field()).value).toBe('Stay together.');
+  await pressSend(2);
+  expect(sendIds()[1]).toBe(sendIds()[0]);
+});

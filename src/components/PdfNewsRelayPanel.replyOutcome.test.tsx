@@ -86,3 +86,37 @@ it('replays a relay whose reply was lost under its own request id after the pane
   expect(box().value).toBe('');
   expect(storedDraft('fleet-2')).toBeNull();
 });
+
+// N9 of the 0.6.2 risk review (probe R2), red first: a relay the fleet link could not confirm, or a different relay
+// refused while that one is kept, is explained in member words, never the service's developer lines ("The group
+// action result is uncertain…", "An uncertain action is pending…"). The draft stays either way.
+it('tells the Colonel in member words that a relay whose reply was lost may not have been relayed', async () => {
+  await relay('Outer marker clear.');
+  await lose(0);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('News may not have been relayed: the fleet link dropped before ' +
+    'it was confirmed. Press Relay again; it will not be relayed twice. Your draft is kept.');
+  expect(box().value).toBe('Outer marker clear.');
+});
+
+it('tells the Colonel in member words that a relay whose reply did not confirm it may not have been relayed', async () => {
+  await relay('Outer marker clear.');
+  await reply(0, { messageId: 'someone-else' });
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('News may not have been relayed: the fleet link could not ' +
+    'confirm it. Press Relay again; it will not be relayed twice. Your draft is kept.');
+  expect(box().value).toBe('Outer marker clear.');
+});
+
+it('names the kept relay in member words when different news is refused while that relay may not have been relayed', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  await lose(0);
+  await user.type(box(), ' Hold.');
+  await user.click(button());
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Your last news may not have been relayed. Relay it again ' +
+    'unchanged, with the same Press choice, before new news; it will not be relayed twice. It read: “Outer marker clear.”');
+  expect(screen.queryByText(/uncertain|exact action/i)).toBeNull();
+  expect(replies).toHaveLength(1);
+});
