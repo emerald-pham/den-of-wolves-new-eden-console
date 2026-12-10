@@ -357,6 +357,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   afterEach(() => vi.restoreAllMocks());
 
   const own = { ...session, id: 's-h1' };
+  const own2 = { ...session, id: 's-h1-player' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -389,5 +390,40 @@ describe('GM claim answered after the page hydrated its member identity', () => 
 
     await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
     expect(state().me?.role).toBe('gm');
+  });
+
+  // Pin (H1 mutant NO-ROLE-GUARD): if the server does not yet show this member as GM when the reply is dropped, the
+  // device does not list now (which would forget the claim); it keeps the remembered claim for the next reconnect.
+  it('keeps the remembered claim, without listing, while the server does not yet show the member as GM', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own2, { ...player, sessionId: own2.id });
+    acceptCallableSessionAuthority(own2, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => { lists += 1; return { data: { instances: [] } }; }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const later = { ...own2, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own2.id });
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own2.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(lists).toBe(0);
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toEqual({ sessionId: own2.id, uid: 'u1', instanceId: claimedId });
   });
 });
