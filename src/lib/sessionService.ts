@@ -3291,6 +3291,8 @@ export async function loginGmAccess(password: string): Promise<CommandDispositio
 
 export async function logoutGmAccess(): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
+  // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
+  store.setGmClaimInFlight(null);
   const instanceId = store.gmInstance?.id ?? null;
   const command: PendingCommand = {
     id: commandId(),
