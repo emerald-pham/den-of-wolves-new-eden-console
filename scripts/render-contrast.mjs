@@ -260,10 +260,26 @@ function installSampler(format) {
     const style = getComputedStyle(node);
     return { node: label(node), color: style.backgroundColor, image: style.backgroundImage !== 'none', pseudo: pseudoPaint(node) };
   };
+  /**
+   * The line boxes of the element's own text, one rectangle per run of a line. Only text nodes
+   * count, never the boxes of elements inside it: a checkbox, field or heading border inside a
+   * label or block is not the ground behind its text (round 5, P-rect). Text inside a control
+   * nested in the element (a button, select, option or textarea) has that control's ground, so it
+   * is left to a sample of its own.
+   */
+  const CONTROLS = 'button, select, option, textarea';
   const textRects = (element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    const rects = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (!text.data.trim()) continue;
+      const control = text.parentElement?.closest(CONTROLS);
+      if (control && control !== element && element.contains(control)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      rects.push(...[...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0));
+    }
+    return rects;
   };
   const ancestry = (element) => {
     const nodes = [];
@@ -380,14 +396,32 @@ function installSampler(format) {
       await frames();
       return parts(element);
     },
-    /** Scrolls the window so text rectangle `rect` is centred, and gives the parts again. */
+    /**
+     * Centres text rectangle `rect` in each scrolling ancestor, innermost first, then in the window,
+     * and gives the parts again. A panel that scrolls can cut off lines of text taller than it,
+     * which a window scroll alone never brings into view (round 5, R-scroll). Sideways scrolls are
+     * made only where a box cuts the rectangle off sideways.
+     */
     async centre(index, rect) {
       const element = elements[index];
-      const box = textRects(element)[rect];
-      if (box) {
-        window.scrollBy({ left: 0, top: (box.top + box.bottom - innerHeight) / 2, behavior: 'instant' });
-        await frames();
+      if (!textRects(element)[rect]) return parts(element);
+      for (let node = element.parentElement; node && node !== document.body && node !== document.documentElement;
+        node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (!/auto|scroll/.test(style.overflowX + style.overflowY)) continue;
+        const box = textRects(element)[rect];
+        const outer = node.getBoundingClientRect();
+        const left = outer.left + node.clientLeft;
+        const top = outer.top + node.clientTop;
+        const sideways = box.left < left || box.right > left + node.clientWidth;
+        node.scrollBy({ left: sideways ? (box.left + box.right) / 2 - (left + node.clientWidth / 2) : 0,
+          top: (box.top + box.bottom) / 2 - (top + node.clientHeight / 2), behavior: 'instant' });
       }
+      const box = textRects(element)[rect];
+      const sideways = box.left < 0 || box.right > innerWidth;
+      window.scrollBy({ left: sideways ? (box.left + box.right - innerWidth) / 2 : 0,
+        top: (box.top + box.bottom - innerHeight) / 2, behavior: 'instant' });
+      await frames();
       return parts(element);
     },
     async restore() {
