@@ -1,6 +1,11 @@
 import { ENDEAVOUR_RESEARCH_TRACKS, endeavourResearchTrack,
   type EndeavourResearchTrackId } from './endeavourResearch';
 
+/**
+ * A candidate site code as stored. The candidate path builds only Ring (N)
+ * sites now (#589 release 2), but a live session may still hold Deep Nebula (O)
+ * or Station (P) sites written by earlier builds, and must keep loading them.
+ */
 export type CandidateCode = 'N' | 'O' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
 export type CandidateActionName = 'contribute-materials' | 'contribute-research' |
@@ -11,7 +16,7 @@ export interface CandidateAction {
   shipId?: string; amount?: number; trackIds?: string[]; shuttleId?: string;
 }
 export interface CandidateShipAuthority {
-  fuel: number; materials: number; reactorCapacity: number; destroyed: boolean;
+  fuel: number; materials: number; destroyed: boolean;
   jumpCharged: boolean; jumpDamaged: boolean; longJumpCost: number;
   atCandidate: boolean; jumpedThisCycle: boolean; coordinate?: string;
   /** The ship's committed candidate result, when it has one (#585). */
@@ -302,8 +307,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
       ? 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.'
       : 'Ring sabotaged from the far side after a paid crossing. Ships that did not cross remain behind.';
   } else {
-    // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump). The Ancient Space Station (P)
-    // takes Reactors only on its own path (contributeAncientStationReactor), so no candidate action names it.
+    // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump).
     return fail('The Deep Nebula uses its own long-jump path.');
   }
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
@@ -335,9 +339,8 @@ export function memberCandidateSiteView(site: CandidateSiteState, vesselIds: rea
   return {
     materials: site.materials, researchCount: site.researchIds.length,
     shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
-    chargeCapacity: Object.values(site.reactors).reduce((sum, capacity) => sum + capacity, 0),
-    reactorShipIds: Object.keys(site.reactors),
-    activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,
+    // #589 release 2: no Station (P) charge, Reactor ships or activation; only a Station site held them.
+    sabotaged: !!site.sabotagedAt, completed: !!site.completed,
     shipResults: Object.fromEntries(vesselIds.flatMap(shipId => {
       const result = site.ships[shipId];
       return result ? [[shipId, { outcome: result.outcome, summary: result.summary, fuelSpent: result.fuelSpent }]] : [];
@@ -358,14 +361,15 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
   return { type: 'candidate-workspace' as const, sessionId: a.sessionId, groupId: a.groupId,
     // #669: this part's own revision; another part's commits never move it.
     cycle: a.cycle, revision: candidatePartRevision(state, a.groupId), edition, editionLocked,
-    // The Deep Nebula is shown by its own long-jump panel, never as a candidate path.
-    paths: a.discovered.filter(({ code }) => code !== 'O').map(({ code, coordinate }) => {
+    // Only the Ring is a candidate path. The Deep Nebula (O) is shown by its own long-jump panel, and the
+    // Station (P) by its own liberation and Reactor panel (#589 release 2).
+    paths: a.discovered.filter(({ code }) => code === 'N').map(({ code, coordinate }) => {
       const site = siteFor(a, state, code, coordinate);
       const view = memberCandidateSiteView(site, a.vesselIds);
       const blockers: string[] = [];
       if (a.phase !== 'active') blockers.push('Gameplay is complete. Original results remain available.');
       if (!a.coordination) blockers.push('Candidate actions open during Coordination Phase.');
-      if (code === 'N' && !view.repaired) {
+      if (!view.repaired) {
         if (view.materials < ringMaterialsRequired) blockers.push(`Contribute ${ringMaterialsRequired - view.materials} materials.`);
         if (view.researchCount < 5) blockers.push(edition === 'home'
           ? 'Commit five distinct research tracks with at least four crosses.'
@@ -377,31 +381,26 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
         const atCandidate = !!ship?.atCandidate && (ship.coordinate === undefined || ship.coordinate === coordinate);
         return { shipId, result: result?.outcome ?? (ship?.destroyed ? 'lost' : 'awaiting-choice'),
           ...(result ? { summary: result.summary, fuelSpent: result.fuelSpent } : {}),
-          fuelCost: code === 'N' ? 5 : 0,
-          reactorCapacity: code === 'P' ? ship?.reactorCapacity ?? 0 : 0,
+          fuelCost: 5,
           canAct: !view.completed && !result && !ship?.destroyed && a.phase === 'active' && a.coordination &&
             (a.actor.gm || a.actor.shipIds.includes(shipId)) && atCandidate,
           blocker: result ? 'Original result retained.' : ship?.destroyed ? 'Lost or destroyed ship.' :
-            !atCandidate ? 'Ship must arrive at this candidate.' : code === 'N' && (ship?.fuel ?? 0) < 5 ? 'Five fuel required.' : '',
+            !atCandidate ? 'Ship must arrive at this candidate.' : (ship?.fuel ?? 0) < 5 ? 'Five fuel required.' : '',
         };
       });
-      return { code, coordinate, title: code === 'N' ? 'Ancient Jump Ring' :
-        view.activated ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
-        nextActor: view.completed ? 'Outcome committed.' : code === 'N' ? view.repaired ?
+      return { code, coordinate, title: 'Ancient Jump Ring', blockers, ships,
+        nextActor: view.completed ? 'Outcome committed.' : view.repaired ?
           'Each ship chooses passage; the facilitator may choose opposite-side sabotage.' :
-          'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : 'Battle crews resolve the required Station attack.',
+          'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.',
         materials: view.materials, materialsRequired: ringMaterialsRequired, researchCount: view.researchCount,
         researchRequired: 5, shuttleCommitted: view.shuttleCommitted, repaired: view.repaired,
         // The research holder's own remaining choices: tracks are only appended, so these change with the count.
-        researchChoices: code === 'N' && (a.actor.research || a.actor.gm) ? Object.entries(a.research)
+        researchChoices: a.actor.research || a.actor.gm ? Object.entries(a.research)
           .filter(([track]) => researchEligible(track) && !site.researchIds.includes(track))
           .map(([track]) => ({ id: track, name: ENDEAVOUR_RESEARCH_TRACKS[track as keyof typeof ENDEAVOUR_RESEARCH_TRACKS].name })) : [],
-        engineeringShuttles: code === 'N' ? a.engineeringShuttles.filter(craft => craft.available &&
-          (a.actor.gm || a.actor.shuttleIds.includes(craft.id))) : [],
-        // The candidate path never builds a Station (P) site; this wire field stays until clients stop reading it.
-        liberated: false,
-        chargeCapacity: view.chargeCapacity, requiredCapacity: 18, reactorShipIds: view.reactorShipIds,
-        activated: view.activated, sabotaged: view.sabotaged, completed: view.completed,
+        engineeringShuttles: a.engineeringShuttles.filter(craft => craft.available &&
+          (a.actor.gm || a.actor.shuttleIds.includes(craft.id))),
+        sabotaged: view.sabotaged, completed: view.completed,
         // The facilitator's control reads every crossing; a member's is always false.
         canSabotage: a.actor.gm && view.repaired && !view.completed &&
           Object.values(site.ships).some(result => result.outcome === 'crossed'),

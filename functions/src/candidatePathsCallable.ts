@@ -11,7 +11,7 @@ import { fleetGroupRecord } from './fleetGroups';
 import { shipForRole } from './crewAccess';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
 import { parseShuttleControl } from './shuttleControl';
-import { parseMaintenanceCycle, MAINTENANCE_RULES } from './maintenance';
+import { parseMaintenanceCycle } from './maintenance';
 import { shipDamage } from './shipDamage';
 import { jumpFuelCost } from './jumpDrive';
 import { serviceRechargeResourceState, serviceRechargeUpgradeState } from './serviceShuttleRecharge';
@@ -225,15 +225,12 @@ export function createCandidateCallables(d: Dependencies) {
       const resources = serviceRechargeResourceState(session.get('shipResources'), ship);
       const upgrades = serviceRechargeUpgradeState(session.get('shipUpgrades'), ship) ?? [];
       const current = record(maintenance) ? parseMaintenanceCycle(maintenance[ship]) : undefined;
-      const rules = MAINTENANCE_RULES[ship];
       const settled = record(candidateOutcomes) && Object.hasOwn(candidateOutcomes, ship);
       const damaged = damage[ship];
       return [ship, { fuel: resources?.fuel ?? 0, materials: resources?.materials ?? 0,
         destroyed: damaged?.destroyed === true || settled,
         ...(settled && record(candidateOutcomes[ship]) && typeof candidateOutcomes[ship].outcome === 'string'
           ? { settledOutcome: candidateOutcomes[ship].outcome as string } : {}),
-        reactorCapacity: rules ? Math.max(0, rules.reactor + (upgrades.includes('reactor') ? 1 : 0) -
-          (damaged?.damagedSystemIds.includes('reactor') ? rules.damagedPenalty : 0)) : 0,
         jumpCharged: !!current && current.turn === cycle && current.step === 0 && current.charges.includes('jump-drive'),
         jumpDamaged: damaged?.damagedSystemIds.includes('jump-drive') === true,
         longJumpCost: (() => { try { return jumpFuelCost(ship, 'long', upgrades.includes('jump-drive')); } catch { return 0; } })(),
