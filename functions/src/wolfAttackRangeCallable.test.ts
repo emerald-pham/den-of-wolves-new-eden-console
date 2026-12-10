@@ -5289,3 +5289,12 @@ it('#596 names an AEGIS fighter-wing state that does not read as what holds a ra
     decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-state-unreadable',
       sourceId: 'aegis-fighter-wings' } });
 });
+
+it('#596 names a P.D.F. Escort Fighter Wing state that does not read as what holds a range', async () => {
+  admitEscortRange();
+  put('sessions/s1/serverState/pdfEscortWing', { corrupt: true });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-state-unreadable',
+      sourceId: 'pdf-escort-fighter-wing' } });
+});
