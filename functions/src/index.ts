@@ -436,6 +436,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
+import { readShuttleFuelled } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -9898,14 +9899,14 @@ export const repairConsolesFromBlacksmith = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseBlacksmithRepairLedger(session.get('blacksmithRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          !control || !isRecord(fuelled) || !ledger) {
+          !control || !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith repair state is unavailable.', 'conflict');
       }
       try {
