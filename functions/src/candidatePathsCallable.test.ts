@@ -1328,3 +1328,26 @@ describe('The deployed candidate callables keep each part\'s revision its own in
     expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([5, 4]);
   });
 });
+
+// #589 release 2: the candidate path builds only Ring (N) sites, and the Station
+// (P) keeps its own liberation and Reactor path, so the workspace stops sending
+// the Station wire fields #620 release 1 left in place. Every client since that
+// release (0.5.9x) neither needs nor keeps them; candidateService.test.ts parses
+// this server's real workspace with the shipped client.
+const STATION_PATH_FIELDS = ['liberated', 'chargeCapacity', 'requiredCapacity', 'reactorShipIds', 'activated'];
+describe('#589 release 2: the candidate workspace carries no Station (P) wire fields', () => {
+  it('sends a member and the facilitator a Ring path and ships without any Station field', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+
+    for (const workspace of [member, gm]) {
+      const ring = ringPath(workspace)!;
+      expect(ring).toMatchObject({ code: 'N', coordinate: RING, repaired: true });
+      for (const field of STATION_PATH_FIELDS) expect(ring).not.toHaveProperty(field);
+      expect((ring.ships as Fields[]).map(ship => ship.shipId)).toEqual(['aegis', 'shepherd']);
+      for (const ship of ring.ships as Fields[]) expect(ship).not.toHaveProperty('reactorCapacity');
+    }
+  });
+});
+

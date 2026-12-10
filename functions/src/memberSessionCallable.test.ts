@@ -677,3 +677,22 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
     expect(await cursorWith(visibleBaseline())).not.toBe(missingShips);
   });
 });
+
+// #589 release 2: the workspace no longer shows a Station charge, its ships or
+// its activation, so the member cursor, which digests exactly that view (#668),
+// no longer moves for them either. Only a Station site ever held them; a
+// stored Ring site with them is the case that would show any drift.
+describe('#589 the member cursor carries no Station (P) values', () => {
+  it('gives the same cursor when this part\'s Ring site differs only in a stored Reactor charge or activation', async () => {
+    const ring = (): Record<string, unknown> => ({ code: 'N', coordinate: '6798', groupId: 'fleet-2', materials: 4,
+      researchIds: ['reactor', 'jump-drive'], ships: {}, reactors: {} });
+    const cursorWith = async (site: Record<string, unknown>) => {
+      records['sessions/s1/serverState/candidates'] = { revision: 9, edition: 'home', sites: { 'fleet-2:6798': site } };
+      return (await read(request())).session.memberSessionCursor;
+    };
+    const before = await cursorWith(ring());
+    expect(await cursorWith({ ...ring(), reactors: { shepherd: 4, aegis: 2 } })).toBe(before);
+    expect(await cursorWith({ ...ring(), activatedAt: '2026-10-03T01:02:00.000Z' })).toBe(before);
+    expect(await cursorWith({ ...ring(), materials: 5 })).not.toBe(before);
+  });
+});
