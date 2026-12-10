@@ -13,6 +13,7 @@ vi.mock('./firebase', () => ({
 }));
 
 const { claimGmInstance, connect, loginGmAccess, logoutGmAccess } = await import('./sessionService');
+const { acceptCallableSessionAuthority } = await import('./sessionSnapshotAuthority');
 const { httpsCallable } = await import('firebase/functions');
 
 const session = { id: 's1', name: 'Table one', joinCode: '4821', phase: 'lobby' as const, ownerUid: 'gm1',
@@ -343,5 +344,50 @@ describe('GM claim recovery after a reload', () => {
 
     expect(state().pendingCommands.map((command) => command.id === 'other-command' ? 'other' : command.kind))
       .toEqual(['other', 'logoutGmAccess']);
+  });
+});
+
+// 0.6.2 H1 (the #596 WebKit renders' missed "GM joined"), red first: a facilitator who presses Join as GM while the
+// page is still hydrating its own member identity (just after opening or reloading the app) has the claim committed,
+// but the page's identity hydration and a newer server snapshot land before the reply. The reply's fence then dropped
+// it, so the server made this member GM while the device showed "Join as GM" again with no GM instance, until a
+// reconnect. The device now confirms the claim with the server and installs the instance it lists.
+describe('GM claim answered after the page hydrated its member identity', () => {
+  beforeEach(() => { localStorage.clear(); });
+  afterEach(() => vi.restoreAllMocks());
+
+  const own = { ...session, id: 's-h1' };
+
+  it('installs the claimed instance once the server lists it under the claimed id', async () => {
+    // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own, { ...player, sessionId: own.id });
+    acceptCallableSessionAuthority(own, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return returning({ data: { instances: [instance({ id: claimedId, sessionId: own.id })] } }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    // The page's own bootstrap lands while the claim is in flight: a newer server snapshot, and the same member
+    // hydrated again, now GM on the server.
+    const later = { ...own, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own.id, role: 'gm' });
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own.id }) } });
+    await claim;
+
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+    expect(state().me?.role).toBe('gm');
   });
 });
