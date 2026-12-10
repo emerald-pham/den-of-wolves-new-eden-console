@@ -7,7 +7,9 @@
 // src/renderContrastGuard.test.ts refuses inline colour parsing anywhere else in scripts/.
 //
 // A colour is { r, g, b, alpha }: r, g and b from 0 to 255 (fractions allowed), alpha from 0 to 1.
-// parseColour throws on any syntax it does not know, so a check fails rather than guesses.
+// parseColour reads rgb() and rgba() in comma and space forms (rgb(r g b / a)), color(srgb ...)
+// with or without alpha, 3-, 4-, 6- and 8-digit hex and `transparent`. It throws on any other
+// syntax, so a check fails rather than guesses.
 
 const NUMBER = String.raw`[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?`;
 const ALPHA = String.raw`${NUMBER}%?`;

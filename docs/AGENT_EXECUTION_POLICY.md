@@ -342,9 +342,11 @@ exercise; a final-state fixture or helper assertion cannot prove a consumer
 transition, emitted build or pixel contract.
 
 A rendered contrast check reads computed colours in the page as strings and
-hands them to `scripts/render-contrast.mjs` (#686). It reads `rgb()`, `rgba()`,
-`color(srgb …)` with or without alpha, and hex tokens, and throws on any other
-syntax. It composites translucent text and background layers over the nearest
+hands them to `scripts/render-contrast.mjs` (#686). It reads `rgb()` and
+`rgba()` in comma and space forms (`rgb(r g b / a)`), `color(srgb …)` with or
+without alpha, hex tokens and `transparent`, and throws on any other syntax.
+A change to that module is listed for a not-a-weakening review, like a change
+to an existing test. It composites translucent text and background layers over the nearest
 opaque ground and returns the WCAG ratio. A check never parses a colour or
 computes luminance itself: `src/renderContrastGuard.test.ts` fails on an inline
 colour regex or luminance function anywhere in `scripts/`. In 0.6.0 a
@@ -434,11 +436,14 @@ request, and CI runs only on pull requests. At the integration branch's first
 lane merge, the coordinator opens a draft PR from it into `main`, so that merge
 and every later one runs CI `verify` (#684). The draft carries no closing
 keywords and is never auto-merged: no native auto-merge and no `automerge`
-label. The release PR remains the landing PR.
+label. CI auto-fix monitoring also stays off for the draft, so a repair never
+lands on the integration branch outside a lane. The release PR remains the
+landing PR.
 
 Before the next lane merges, the coordinator reads the `verify` result of the
-last merge. A merge that changes only Markdown outside CI's listed guidance
-files starts no run. A red `verify` is traced to the merge that caused it and
+last merge. CI path filters on a pull request compare the whole PR with
+`main`, so once the draft holds any code change every later merge runs
+`verify`, a Markdown-only merge included. A red `verify` is traced to the merge that caused it and
 routed to the lane whose merge caused it as that lane's next round, before its
 work reaches a release branch. The coordinator closes the draft when the release
 PR lands.
@@ -608,20 +613,24 @@ reads the diff and the commits from the merge base of `<base>` and `HEAD`:
 - **Private source seven-word runs:** runs of seven or more words that the added
   lines or the commit messages share with the private source library. It prints
   where each run is and its length, never its words. The library path is local
-  configuration and is never committed: `--library <dir>`, then
-  `DOW_PRIVATE_SOURCE_LIBRARY`, then `git config dow.privateSourceLibrary`. With
-  none configured, as in CI, the section is SKIPPED with the reason. A
-  configured library that is missing or that it cannot read fails.
+  configuration and is never committed: `--library <dir>` (or
+  `--library=<dir>`), then `DOW_PRIVATE_SOURCE_LIBRARY`, then
+  `git config dow.privateSourceLibrary`. With none configured, as in CI, the
+  section is SKIPPED with the reason. A configured library that is missing or
+  that it cannot read fails. The command refuses an option it does not know.
 - **Commit messages:** closing keywords and attribution lines.
 - **`git diff --check`:** whitespace errors, working tree included.
 - **Existing tests modified:** each test file that existed at the merge base and
-  that a lane commit changes. A test-only commit is listed for a
+  that a lane commit changes, counting `scripts/render-contrast.mjs` as a test
+  file because every migrated contrast check depends on it. A test-only commit is listed for a
   not-a-weakening review. A commit that also changes a non-test file fails,
   because an existing test never changes in the code commit it covers. Merge
   commits are left out.
 
-Every implementer handback and every independent risk review brief carries the
-block for the candidate's head. A reviewer reports a missing lane:evidence block
+The closing RESULT line names every SKIPPED section, as in
+`RESULT: PASS, 1 SKIPPED (private source 7-word runs)`; a skipped check is an
+open item, not a pass. Every implementer handback and every independent risk
+review brief carries the block for the candidate's head. A reviewer reports a missing lane:evidence block
 as a finding, and judges each listed test-only change for weakening.
 
 ## Acceptance-loop recovery

@@ -73,7 +73,9 @@ waives each runner it names
 Fix a FAIL before handing back, or name it as a decision for the coordinator.
 The private-source section reads the library path from local configuration
 (`git config dow.privateSourceLibrary <dir>`, set once on a machine that holds
-the library). Report a SKIPPED section as an open item; it is not a pass.
+the library). The RESULT line names every SKIPPED section, as in
+`RESULT: PASS, 1 SKIPPED (private source 7-word runs)`. Report each one as an
+open item; a skipped check is not a pass.
 
 ## Handback
 
