@@ -1410,4 +1410,83 @@ describe('finishing a coordination entry whose removed lane landed through an in
       await governance.cleanup();
     }
   });
+
+  // #625 round 2 (review B3 and N2): one pin per closed-landed guard that no earlier test made
+  // fail when the guard was removed (the reviewer's mutants M2, M3, M6, M9, M10, M11 and M13).
+  async function rewriteEntry(lane: Awaited<ReturnType<typeof landedLaneFixture>>, changes: Record<string, unknown>) {
+    const entry = { ...lane.entry, ...changes };
+    await writeFile(lane.filePath, `${JSON.stringify({ version: 1, entries: [entry], reservations: [], configurations: [] }, null, 2)}\n`);
+  }
+
+  it('refuses closed-landed with an empty or blank --reason', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(lane, /--reason/, { outcome: 'closed-landed', reason: '' });
+      await expectRefusedAndStillActive(lane, /--reason/, { outcome: 'closed-landed', reason: '   ' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses to finish or close a removed lane recorded for another repository', async () => {
+    const lane = await landedLaneFixture({ validation: passedAt });
+    try {
+      await rewriteEntry(lane, { repositoryIdentity: resolve(lane.directory, 'other-repository/.git') });
+      await expectRefusedAndStillActive(lane, /belongs to repository/);
+      await expectRefusedAndStillActive(lane, /belongs to repository/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses closed-landed when the lane\'s validation profile cannot be derived', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt, recordStart: false });
+    try {
+      await expectRefusedAndStillActive(lane, /as closed-landed: cannot derive/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses closed-landed from the lane\'s own checkout, which validates and finishes as usual', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await rewriteEntry(lane, { worktree: lane.checkout });
+      await expectRefusedAndStillActive(lane, /closed-landed is only for a lane whose worktree is gone/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('records a removed lane from another checkout only as landed or closed-landed', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(lane, /only a landed branch can be recorded/, { outcome: 'discarded', reason: 'fixture' });
+      await expectRefusedAndStillActive(lane, /only a landed branch can be recorded/, { outcome: 'preserved', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses closed-landed without a receipt when only the recorded profile asks for one', async () => {
+    const lane = await landedLaneFixture({
+      validation: (laneSha) => ({ ...failedAt(laneSha), profile: { kind: 'full', reviewReceiptKind: 'exact-head-independent-security-review' } }),
+    });
+    try {
+      await expectRefusedAndStillActive(lane, /independent security review receipt/i, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('records laneValidationPassed false for a lane whose validation passed only at an earlier commit', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await rewriteEntry(lane, { validation: { passed: true, commitSha: lane.entry.startBranchSha, profile: { kind: 'tooling' } } });
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout, outcome: 'closed-landed', reason: 'fixture' });
+      expect(closed).toMatchObject({ outcome: 'closed-landed', closure: { laneValidationPassed: false } });
+    } finally {
+      await lane.cleanup();
+    }
+  });
 });
