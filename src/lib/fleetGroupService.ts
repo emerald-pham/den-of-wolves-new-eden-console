@@ -1,4 +1,6 @@
-import { ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE } from './clientGuardError';
+import {
+  ClientGuardError, UNCERTAIN_GROUP_ACTION_MESSAGE, UNCONFIRMED_GROUP_ACTION_MESSAGE, UncertainActionPendingError,
+} from './clientGuardError';
 import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
 import { normalizeCommandError } from './commandErrors';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
@@ -205,9 +207,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
         (context.currentCycle ?? 0) < 1)) throw new ClientGuardError('Fresh cycle, navigation, and fleet membership authority is required for taxi transfer.');
     const previous = attempts.get(action);
     if (previous && (!sameAudience(previous.context, context) || previous.text !== text)) {
-      throw new ClientGuardError(context.role === 'gm'
+      throw new UncertainActionPendingError(context.role === 'gm'
         ? 'An uncertain action is pending. Retry the exact action from the same facilitator console and fleet group.'
-        : 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.');
+        : 'An uncertain action is pending. Retry the exact action from the same station and place in the fleet.', previous.text);
     }
     if (flights.has(action)) return flights.get(action)!;
     const basePayload: Record<string, unknown> = action === 'sendFleetGroupMessage'
@@ -231,7 +233,8 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       catch (error) {
         const code = record(error) && typeof error.code === 'string' ? error.code.replace(/^functions\//, '') : '';
         if (rejected.has(code)) { attempts.delete(action); throw new CommandFailure(normalizeCommandError(error)); }
-        throw new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE);
+        // The raw failure rides along as the cause, so a panel can tell a server's answer from a dropped link (R2-c).
+        throw new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE, { cause: error });
       }
       const valid = record(reply) && (reply.status === 'committed' || (action === 'sendScoutTaxiTransfer' && reply.status === 'replayed')) && (action === 'sendFleetGroupMessage'
         ? reply.groupId === context.groupId && reply.messageId === attempt.payload.requestId
@@ -256,11 +259,11 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
             reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)) &&
             (reply.retiredArrivals === undefined ||
               (Array.isArray(reply.retiredArrivals) && reply.retiredArrivals.every(isRetiredArrival))));
-      if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
+      if (!valid) throw new ClientGuardError(UNCONFIRMED_GROUP_ACTION_MESSAGE);
       attempts.delete(action);
-      // A committed note is sent, whatever the view did while its reply was in flight (#666). Reporting it
-      // failed would keep the draft and invite a duplicate under a fresh request id.
-      if (action !== 'sendFleetGroupMessage') guard(context);
+      // A committed note or P.D.F. relay is sent, whatever the view did while its reply was in flight (#666, review
+      // N3). Reporting it failed would keep the draft and invite a duplicate under a fresh request id.
+      if (action !== 'sendFleetGroupMessage' && action !== 'relayPdfColonelNews') guard(context);
       return reply;
     })();
     flights.set(action, flight);

@@ -1053,13 +1053,14 @@ it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press
 });
 
 // #596 (596-A11, corrected in the 0.6.1 risk review B2): a Press Officer who
-// took the SNN Press shuttle and then used Leave keeps their player record with
-// no role or seat. The server writes no Leave marker, and a player who merely
-// dropped reads the same, so the destruction cannot treat them as gone: the
+// took the SNN Press shuttle and then left before 0.6.2 keeps their player
+// record with no role or seat and no Leave marker, which reads the same as a
+// player who merely dropped, so the destruction cannot treat them as gone: the
 // custody no longer matches the printed owner's role and the boarding holds,
-// naming the craft and the facilitator's custody remedy (follow-up: a Leave
-// marker written by disconnectFromSession).
-it('#596 holds a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left, naming the craft', async () => {
+// naming the craft and the facilitator's custody remedy. A Leave since 0.6.2
+// writes the marker, and the craft parks instead (the rows after
+// dioneBoardingWithPressShuttle).
+it('#596 holds a boarding that destroys Dione while it carries the SNN Press shuttle of a Press Officer who left with no Leave marker, naming the craft', async () => {
   let die = 0;
   const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
   const dioneRoster = wolfCombatRoster(dioneTargeting);
@@ -3307,6 +3308,33 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect([...testState.documents]).toEqual(before);
   });
 
+  // #596 (0.6.2; the 0.6.0 release security review's N2, probe PS2 and mutants MS3, MS3b, MS6). Regression pins,
+  // not test-first: they pass on the current code. Before them, only the source-level policy test pinned the
+  // settlement's game, pause and closed-session gate, and nothing pinned its docked-craft check.
+  it.each([
+    ['a pursuit emergency pause', { pursuitEmergencyWindow: { type: 'pursuit-emergency-window',
+      status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z' } }],
+    ['endgame evaluation', { phase: 'debrief' }],
+    ['a closed session', { phase: 'closed' }],
+  ])('pin: refuses a new settlement during %s, and writes nothing', async (_label, closed) => {
+    await philiaRecordHeldBeforeLock();
+    patch(sessionPath, closed as Fields);
+    const payload = settlementPayload([aegisResult]);
+    const before = snapshotDocs();
+    await expect(settle(payload)).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('pin: refuses a craft docked at another ship as not docked at the boarded ship, before reading the offer', async () => {
+    await philiaRecordHeldBeforeLock();
+    const elsewhere = (fields(sessionPath).shuttleDockings as Fields[])
+      .find((docking) => docking.shipId !== 'aegis')!.shuttleId as string;
+    const before = snapshotDocs();
+    await expect(settle(settlementPayload([{ ...aegisResult, craftSecurityTeams: { philia: 2, [elsewhere]: 1 } }])))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/ is not docked at the /) });
+    expect([...testState.documents]).toEqual(before);
+  });
+
   it('records a Militia Leader front-line death in a settlement where they chose front-line dice', async () => {
     dockedCraftFixture();
     militiaAboard();
@@ -3791,4 +3819,219 @@ it('#596 keeps a craft the hold remedy handed to a player waiting for a seat, wh
     const session = fields(sessionPath);
     expect((session.shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'pallas')).toBeUndefined();
     expect((session.retainedShuttles as Fields | undefined)?.pallas).toMatchObject({ status: 'retained', holderUid: 'wait-1' });
+  });
+
+// #596 (0.6.2, 596-A11 on the Leave marker): a player who used Leave and has not come back carries the
+// server's Leave marker for the connection they left at. A boarding that destroys Dione with the SNN Press
+// shuttle aboard then completes: a craft the departed player held is unheld and parks on the nearest living
+// ship of the group; a craft whose departed printed owner handed it to someone stays with that holder.
+const LEFT = { role: 'player', connected: false, connectionGeneration: 2, leftSessionGeneration: 2,
+  assignedRoleId: null, seatId: null, activeConsoleRoleId: null, replacementRoleId: null, fleetGroupId: 'fleet-1' };
+async function dioneBoardingWithPressShuttle(pressControl: Fields) {
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    shipDamage: { ...damage, dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId),
+      destroyed: false } },
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleVisitLog: [
+      { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleControl: {
+      pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-1', holderUid: 'xo-1', revision: 0 },
+      'snn-press-shuttle': { shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ...pressControl },
+    },
+  });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+}
+
+it('#596 completes a boarding that destroys Dione with the SNN Press shuttle of a Press Officer who used Leave, parking it', async () => {
+  await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'press-1', revision: 1 });
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', ...LEFT });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  expect(session.shuttleDockings).toEqual([
+    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' }),
+  ]);
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+});
+
+it('#596 completes a boarding that destroys Dione while the Press Officer who owns the SNN Press shuttle used Leave, leaving it with its holder', async () => {
+  await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'xo-1', revision: 2 });
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', ...LEFT });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  expect((session.retainedShuttles as Record<string, Fields>)['snn-press-shuttle'])
+    .toMatchObject({ status: 'retained', holderUid: 'xo-1', destroyedHostShipId: 'dione' });
+});
+
+// R2-N1 (the 0.6.1 re-check's probe R4): the departed player only held the craft; its printed owner is seated.
+// In 0.6.0 the craft left with the departed holder, out of everyone's reach. Now it is unheld and parks.
+it('#596 parks the SNN Press shuttle a departed non-owner held when Dione is destroyed, with its Press Officer seated', async () => {
+  await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'left-1', revision: 3 });
+  patch(sessionPath, { activeRoleIds: ['executive-officer', 'press-officer'] });
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  put(`${sessionPath}/players/left-1`, { uid: 'left-1', ...LEFT });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect(session.shuttleDockings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' })]));
+});
+
+// R2-N1: after the departed non-owner's craft parks, the facilitator's Reclaim control hands it back to its
+// seated printed owner.
+it('#596 lets the facilitator reclaim the parked SNN Press shuttle of a departed non-owner for its seated Press Officer', async () => {
+  await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'left-1', revision: 3 });
+  patch(sessionPath, { activeRoleIds: ['executive-officer', 'press-officer'] });
+  put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+    assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+  put(`${sessionPath}/players/left-1`, { uid: 'left-1', ...LEFT });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const revision = ((fields(sessionPath).shuttleControl as Record<string, Fields>)['snn-press-shuttle']!.revision) as number;
+
+  await transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-parked-press',
+    instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: revision }, 'gm-1'));
+
+  expect((fields(sessionPath).shuttleControl as Record<string, Fields>)['snn-press-shuttle'])
+    .toMatchObject({ ownerUid: 'press-1', holderUid: 'press-1' });
+});
+
+// R2-N1 (regression pin, recording what the lane found): a craft retained from a destroyed host has no dock,
+// and every Shuttle control transfer moves a docked craft, so the facilitator cannot reclaim a retained craft,
+// whoever holds it. The Leave marker's remedy is that a destruction no longer retains a craft with a holder who
+// left: it parks, and the facilitator can reclaim it (the row above). A craft retained with a holder who left
+// afterwards stays with them, as with any holder, and is theirs again if they rejoin. The transfer refuses and
+// writes nothing.
+it.each([
+  ['who used Leave', LEFT],
+  ['who is connected', { role: 'player', connected: true, fleetGroupId: 'fleet-1' }],
+])('#596 refuses the facilitator a reclaim of a retained craft whose holder %s, writing nothing (regression pin)',
+  async (_name, holderFields) => {
+    await dioneBoardingWithPressShuttle({ ownerUid: 'press-1', holderUid: 'left-1', revision: 3 });
+    const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+    // The Coordination Phase, when a facilitator's Shuttle control transfer is open outside a hold.
+    patch(sessionPath, { activeRoleIds: ['executive-officer', 'press-officer'],
+      turnPhase: { ...(fields(sessionPath).turnPhase as Fields),
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: false } },
+      shipDamage: { ...damage, dione: { damagedSystemIds: [], destroyed: true } },
+      shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' }],
+      retainedShuttles: { 'snn-press-shuttle': { status: 'retained', shuttleId: 'snn-press-shuttle',
+        ownerRoleId: 'press-officer', holderUid: 'left-1', destroyedHostShipId: 'dione', controlRevision: 3,
+        retainedAt: '2026-10-03T12:05:00.000Z' } } });
+    patch(attackPath, { status: 'resolved', currentStep: 'resolved' });
+    put(`${sessionPath}/players/press-1`, { uid: 'press-1', role: 'player', connected: true,
+      assignedRoleId: 'press-officer', activeConsoleRoleId: 'press-officer', fleetGroupId: 'fleet-1' });
+    put(`${sessionPath}/players/left-1`, { uid: 'left-1', ...holderFields });
+    const before = JSON.stringify(fields(sessionPath));
+
+    await expect(transferShuttleControlCommand.run(request({ sessionId: 's1', requestId: 'gm-reclaim-retained-press',
+      instanceId: 'gm-instance', shuttleId: 'snn-press-shuttle', action: 'reclaim', expectedRevision: 3 }, 'gm-1')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'The shuttle has no unique current dock.' });
+    expect(JSON.stringify(fields(sessionPath))).toBe(before);
+  });
+
+// #596 round 2 (risk review N4): regression pins for two custody edges a player who used Leave reaches only in a
+// rare state, a departed record that still names a role (Leave keeps it while a replacement is pending). They pass
+// on the lane's code and kill the review's surviving mutants RM10 and RM14.
+const LEFT_KEEPING_ROLE = (roleId: string) => ({ role: 'player', connected: false, connectionGeneration: 2,
+  leftSessionGeneration: 2, assignedRoleId: roleId, replacementStatus: 'pending', fleetGroupId: 'fleet-1' });
+
+it('#596 keeps a recorded AEGIS captain swap from handing the Starlight to a Wing Commander who used Leave (regression pin)',
+  async () => {
+    let die = 0;
+    const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+    const dioneRoster = wolfCombatRoster(dioneTargeting);
+    patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+      step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+      rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+        targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+    await commitSpecialFixture('commander-ruling');
+    const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+    patch(sessionPath, {
+      activeRoleIds: ['admiral', 'wing-commander'],
+      shipDamage: { ...damage,
+        aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false },
+        dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId), destroyed: false } },
+      shipMutinies: { aegis: { status: 'resolved', revision: 2, triggerUnrest: 8, triggeredAt: '2026-10-03T11:00:00.000Z',
+        reduction: 2, recoveryRequestId: 'mutiny-recovery', recoveredAt: '2026-10-03T11:01:00.000Z' } },
+      shipCommandCaptains: { aegis: 'former-wing' },
+      shuttleDockings: [
+        { shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+        { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+      ],
+      shuttleVisitLog: [
+        { id: 'initial-starlight', shuttleId: 'starlight', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+        { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      ],
+      shuttleControl: { starlight: {
+        shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'former-wing', holderUid: 'former-wing', revision: 0,
+      } },
+    });
+    // The former Wing Commander now commands as Admiral; the former Admiral, now Wing Commander, used Leave.
+    put(`${sessionPath}/players/former-wing`, { uid: 'former-wing', role: 'player', connected: true,
+      assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1' });
+    put(`${sessionPath}/players/former-admiral`, { uid: 'former-admiral', ...LEFT_KEEPING_ROLE('wing-commander') });
+    patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione', 'icebreaker'],
+      memberUids: ['xo-1', 'former-wing', 'former-admiral'],
+      memberShipIds: { 'xo-1': 'aegis', 'former-wing': 'aegis', 'former-admiral': 'aegis' } });
+
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+    const session = fields(sessionPath);
+    expect((session.shuttleControl as Record<string, Fields> | undefined)?.starlight?.holderUid).not.toBe('former-admiral');
+    expect((session.retainedShuttles as Record<string, Fields> | undefined)?.starlight?.holderUid).not.toBe('former-admiral');
+  });
+
+it('#596 still names Reclaim control for a craft whose printed owner\'s role only a player who used Leave names (regression pin)',
+  async () => {
+    await commitSpecialFixture('commander-ruling');
+    const aegisLeft = new Set(['armoured-hull-i', 'storage']);
+    const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+    patch(sessionPath, {
+      activeRoleIds: ['executive-officer', 'press-officer'],
+      shipDamage: { ...damage, aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+        .filter((systemId) => !aegisLeft.has(systemId)), destroyed: false } },
+      shuttleDockings: [
+        { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+        { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      ],
+      shuttleControl: { ...(fields(sessionPath).shuttleControl as Fields), 'snn-press-shuttle': {
+        shuttleId: 'snn-press-shuttle', ownerRoleId: 'press-officer', ownerUid: 'commander-1',
+        holderUid: 'commander-1', revision: 2 } },
+    });
+    put(`${sessionPath}/players/left-press`, { uid: 'left-press', ...LEFT_KEEPING_ROLE('press-officer') });
+    patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+    entropy.randomInt.mockImplementation((_min: number, upperBound?: number) => (upperBound ?? 1) - 1);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    entropy.randomInt.mockReset().mockReturnValue(0);
+    expect(fields(attackPath)).toMatchObject({ status: 'declared', resolutionBlocker: { step: 'boarding' } });
+    const blocker = fields(attackPath).resolutionBlocker as Fields;
+    expect(`${String(blocker.message)} ${String(blocker.remedy)}`).toMatch(/Reclaim control/);
+    expect(`${String(blocker.message)} ${String(blocker.remedy)}`).not.toMatch(/Hand off control/);
   });

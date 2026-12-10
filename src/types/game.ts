@@ -690,6 +690,8 @@ export interface WolfAttackDeclarationState {
   readonly resolutionBlocker?: WolfAttackResolutionBlocker;
   /** #596 round 2 (review S2): the facilitator's table settlement of this attack's boarding. */
   readonly boardingSettlement?: WolfBoardingSettlementRecord;
+  /** #596 (0.6.2): what holds the current pending range, read from the server's note beside the summary. */
+  readonly rangeHold?: WolfRangeHold;
   /**
    * #596 (range-wait review N3): committed support at the current range whose
    * hits the Battle Sheet operator assigns, because it has no fixed target.
@@ -804,6 +806,29 @@ export interface WolfForceFieldPrivateStatus {
   readonly determinedAt?: string;
 }
 
+/**
+ * #596 (0.6.2): a support role a range reads one current holder for, and a replacement role settles. The
+ * Gorgoneion Captain, itself a replacement role, is not named this way.
+ */
+export type WolfRangeSupportRoleId = 'icebreaker-miner' | 'capybara-recycler' | 'refinery-124-pdf-colonel' |
+  'dione-engineer';
+
+/** #596 (0.6.2): a support state a range reads before it can resolve. */
+export type WolfRangeHeldStateId = 'maliades' | 'pdf-escort-fighter-wing' | 'aegis-fighter-wings';
+
+/**
+ * #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): what holds a pending Wolf range: a support choice record or
+ * the AEGIS maintenance record that does not read, a support state that does not read, or a support role two or
+ * more current players hold.
+ */
+export type WolfRangeHold = Readonly<{ range: WolfAttackRange } & (
+  | { reason: 'support-record-unreadable' }
+  | { reason: 'aegis-maintenance-unreadable' }
+  | { reason: 'support-state-unreadable'; sourceId: WolfRangeHeldStateId }
+  | { reason: 'support-holder-ambiguous'; roleId: WolfRangeSupportRoleId;
+    holders: readonly Readonly<{ uid: string; connected: boolean }>[] }
+)>;
+
 /** #596 (0.6.1): a craft or weapon whose holder a Wolf range can wait for. */
 export type WolfRangeWaitingSourceId = 'highwall' | 'gorgoneion-missile-array' | 'boa' | 'fighter-wing-alpha' |
   'fighter-wing-bravo' | 'pdf-escort-fighter-wing' | 'maliades';
@@ -858,7 +883,9 @@ export interface WolfAttackDecisionSummary {
       /** #596 (0.6.1): a range with no AEGIS dice waits for support holders to make their own choices. */
       'support-choices-pending' |
       /** #596 (0.6.1): a support choice record the server cannot read holds the range. */
-      'support-record-unreadable';
+      'support-record-unreadable' |
+      /** #596 (0.6.2): the AEGIS maintenance record, a support state, or a shared support role holds the range. */
+      'aegis-maintenance-unreadable' | 'support-state-unreadable' | 'support-holder-ambiguous';
     /** #596 (0.6.1): with 'support-choices-pending', each holder the range waits for and their craft or weapon. */
     supportHolders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: WolfRangeWaitingSourceId }>[];
   }>;

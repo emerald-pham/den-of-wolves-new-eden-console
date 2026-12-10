@@ -499,6 +499,8 @@ it.each([
   ['restricted airspace', (session: Fields) => { session.turnPhase = { turn: 2, airspace: { state: 'restricted' } }; }],
   ['malformed current cycle', (session: Fields) => { session.currentTurn = 0; }],
   ['unset rosters', (session: Fields) => { delete session.activeRoleIds; delete session.activeVesselIds; }],
+  // #660 refusal-order N6: the pause, as the docking and Press tables have it.
+  ['a pursuit emergency pause', (session: Fields) => { session.pursuitEmergencyWindow = pursuitWindow(); }],
 ] as const)('refuses a non-member the same way during %s, with no write (#660)', async (_label, mutate) => {
   mutate(mock.documents.get('sessions/s1')!);
   await expect(requestScout.run(request({

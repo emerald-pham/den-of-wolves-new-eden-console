@@ -880,6 +880,11 @@ function applyCommandResult(
     return;
   }
   if (command.kind === 'claimGmInstance') {
+    // A claim whose reply lands after GM access was signed out since the claim left installs nothing: the device
+    // would show a GM console it cannot use (#672, review P17). The server keeps the claim. Only access going from set
+    // to cleared drops it: a fresh sign-in meanwhile still has access, so its reply is installed (0.6.2 review N7).
+    if (!claimContext) return;
+    if (claimContext.gmAccessAuthenticatedAt !== null && store.gmAccessAuthenticatedAt === null) return;
     if (
       typeof result === 'object' && result !== null && 'instance' in result &&
       typeof result.instance === 'object' && result.instance !== null
@@ -3293,6 +3298,11 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
   store.setGmClaimInFlight(null);
+  // For the same reason a claim queued while offline is dropped: replayed after this sign-out (or an expiry, which
+  // signs out the same way) it would install a GM console the device cannot use (#672 0.6.2 review N2).
+  for (const queued of store.pendingCommands) {
+    if (queued.kind === 'claimGmInstance') store.removeCommand(queued.id);
+  }
   const instanceId = store.gmInstance?.id ?? null;
   const command: PendingCommand = {
     id: commandId(),
