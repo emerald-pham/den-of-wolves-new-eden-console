@@ -647,10 +647,21 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
 
 - **What it does.** It takes a free slot (two by default), waits while the
   one-minute load is 8 or more, runs the command at niceness 19 (the lowest
-  priority), and removes its own slot when the command passes, fails or
-  cannot start, or when it is interrupted (SIGINT, SIGTERM or SIGHUP). It exits with the
-  command's own code, or 128 plus the signal number. Don't poll `uptime` or
-  `sleep` by hand.
+  priority) with no standard input, and removes its own slot when the command
+  passes, fails or cannot start (exit 127), or when it is interrupted (SIGINT,
+  SIGTERM or SIGHUP). It exits with the command's own code, or 128 plus the
+  signal number. Don't poll `uptime` or `sleep` by hand.
+- **Waiting in turn.** Waiters are served first in, first out: each waiter
+  leaves a `waiting-…` ticket beside the slots and takes a slot only when no
+  earlier live waiter is ahead of it. A waiter whose process has gone is passed
+  over and its ticket removed. While it waits, the command logs each slot's
+  `owner` line and whether that owner's process is still running, whenever
+  that changes.
+- **Workers stop with the run.** The command runs in its own process group.
+  An interrupt is passed to the whole group, and once the command exits any
+  worker it left behind is stopped (SIGTERM, then SIGKILL after a grace
+  period) before the slot is released, so a released slot never hides an
+  orphaned suite.
 - **Where the slots live.** By default in `heavy-slots` inside the
   repository's common Git folder, which every worktree shares. A release that
   keeps its slots elsewhere sets `DOW_HEAVY_SLOTS_DIR` (or `--slots-dir`) for
@@ -660,10 +671,12 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
 - **Long runs.** In an agent tool with a command time limit, run the whole
   command in the background and wait for it to finish; never split taking
   and releasing a slot across calls.
-- **Other lanes' slots.** The command never removes one. Only a killed
-  process (SIGKILL) leaves a slot behind; its `owner` file names the label,
-  start time and process. Report a slot held far longer than its run could
-  take to the coordinator rather than removing it.
+- **Other lanes' slots.** The command never removes another lane's slot.
+  Only a killed process (SIGKILL) leaves a slot behind; its `owner` file names
+  the label, start time, process and that process's start time, and a waiter
+  logs it as "not running". Report such a slot, or one held far longer than
+  its run could take, to the coordinator, who reclaims it; never remove it
+  yourself.
 
 ## Acceptance-loop recovery
 
