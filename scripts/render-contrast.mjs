@@ -128,18 +128,28 @@ export function textContrast({ color, grounds }) {
 /**
  * A render check's page measurement with its `contrastSamples` (each `{ color, grounds }`, as the
  * page read them) replaced by `minContrast`, the lowest ratio to two decimals, and the sample that
- * gave it. No text measured gives Infinity, as the inline checks did; a measurement without
- * samples, such as a missing view, passes through unchanged.
+ * gave it. A measurement without samples, such as a missing view, passes through unchanged.
+ *
+ * No text measured is refused (review N10): it used to score Infinity and pass, so a view whose
+ * text selectors matched nothing passed its contrast check. A view with no text on purpose says
+ * so with `textless: true` and gets Infinity.
  */
 export function withLowestContrast(measured) {
   if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
   const { contrastSamples, ...rest } = measured;
+  if (measured.textless === true) {
+    if (contrastSamples.length) throw new Error('A view declared textless measured text; drop the declaration.');
+    return { ...rest, minContrast: Infinity };
+  }
+  if (!contrastSamples.length) {
+    throw new Error('No text measured in this view, so its contrast was not checked. Measure its text, ' +
+      'or declare `textless: true` if the view has no text on purpose.');
+  }
   let lowest = null;
   for (const sample of contrastSamples) {
     const ratio = textContrast(sample);
     if (!lowest || ratio < lowest.ratio) lowest = { ratio, sample };
   }
-  if (!lowest) return { ...rest, minContrast: Infinity };
   return { ...rest, minContrast: Math.round(lowest.ratio * 100) / 100,
     minContrastSample: { color: lowest.sample.color, ground: groundBehind(lowest.sample.grounds) } };
 }
