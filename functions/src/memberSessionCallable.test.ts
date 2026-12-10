@@ -555,8 +555,6 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
     ['a committed Engineering Shuttle', sites => { sites['fleet-2:6798']!.shuttleId = 'engineering-1'; }],
     ['the Ring repair', sites => { sites['fleet-2:6798']!.repairedAt = '2026-10-03T01:00:00.000Z'; }],
     ['a ship of this part crossing', sites => { sites['fleet-2:6798']!.ships = { shepherd: crossed('passage-1', 7) }; }],
-    ['a Reactor charge', sites => { sites['fleet-2:6798']!.reactors = { shepherd: 4, aegis: 2 }; }],
-    ['the site activating', sites => { sites['fleet-2:6798']!.activatedAt = '2026-10-03T01:02:00.000Z'; }],
     ['the Ring being sabotaged', sites => { sites['fleet-2:6798']!.sabotagedAt = '2026-10-03T01:05:00.000Z'; }],
     ['the part’s candidate outcome', sites => {
       sites['fleet-2:6798']!.completed = outcome('2026-10-03T01:05:00.000Z', 'sabotage-1');
@@ -636,7 +634,7 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
       now: '2026-12-04T00:00:00.000Z', groupId: 'fleet-2', vesselIds: ['shepherd'], closedShipIds: [],
       actor: { uid: 'u1', gm: false, shipIds: ['shepherd'], research: false, shuttleIds: [] },
       discovered: [{ code: 'N', coordinate: '6798' }],
-      ships: { shepherd: { fuel: 9, materials: 3, reactorCapacity: 4, destroyed: false, jumpCharged: false,
+      ships: { shepherd: { fuel: 9, materials: 3, destroyed: false, jumpCharged: false,
         jumpDamaged: false, longJumpCost: 3, atCandidate: true, jumpedThisCycle: false, coordinate: '6798' } },
       research: {}, engineeringShuttles: [] };
     const workspace = (value: unknown) => {
@@ -675,5 +673,24 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
     expect(missingShips).toMatch(/^[0-9a-f]{64}$/);
     expect(await cursorWith({ 'fleet-2:6798': { ...open(), reactors: null } })).toBe(missingShips);
     expect(await cursorWith(visibleBaseline())).not.toBe(missingShips);
+  });
+});
+
+// #589 release 2: the workspace no longer shows a Station charge, its ships or
+// its activation, so the member cursor, which digests exactly that view (#668),
+// no longer moves for them either. Only a Station site ever held them; a
+// stored Ring site with them is the case that would show any drift.
+describe('#589 the member cursor carries no Station (P) values', () => {
+  it('gives the same cursor when this part\'s Ring site differs only in a stored Reactor charge or activation', async () => {
+    const ring = (): Record<string, unknown> => ({ code: 'N', coordinate: '6798', groupId: 'fleet-2', materials: 4,
+      researchIds: ['reactor', 'jump-drive'], ships: {}, reactors: {} });
+    const cursorWith = async (site: Record<string, unknown>) => {
+      records['sessions/s1/serverState/candidates'] = { revision: 9, edition: 'home', sites: { 'fleet-2:6798': site } };
+      return (await read(request())).session.memberSessionCursor;
+    };
+    const before = await cursorWith(ring());
+    expect(await cursorWith({ ...ring(), reactors: { shepherd: 4, aegis: 2 } })).toBe(before);
+    expect(await cursorWith({ ...ring(), activatedAt: '2026-10-03T01:02:00.000Z' })).toBe(before);
+    expect(await cursorWith({ ...ring(), materials: 5 })).not.toBe(before);
   });
 });
