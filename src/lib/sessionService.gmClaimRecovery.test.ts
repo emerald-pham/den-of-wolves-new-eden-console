@@ -233,4 +233,31 @@ describe('GM claim recovery after a reload', () => {
     expect(state().gmClaimInFlight).toEqual(claimPointer);
     expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toEqual(claimPointer);
   });
+
+  // #672 (0.6.2), red first, from the 0.6.1 review's probe P17: a GM claim whose reply arrives after the facilitator
+  // logged out of GM access used to install the GM instance while access stayed cleared, so the device showed a GM
+  // console it could not use. The reply now installs nothing: no instance, no GM role, and no remembered pointer.
+  it('a claim reply that arrives after a logout of GM access installs nothing', async () => {
+    seed({ claim: null as never, role: 'player' });
+    let finishClaim: ((value: unknown) => void) | undefined;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn(() => new Promise((resolve) => { finishClaim = resolve; })), { stream: vi.fn() }) as never;
+      }
+      if (name === 'logoutGmAccess') return returning({ data: { authenticated: false } }) as never;
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const id = state().gmClaimInFlight!.instanceId;
+    await logoutGmAccess();
+    expect(state().gmAccessAuthenticatedAt).toBeNull();
+    finishClaim!({ data: { instance: instance({ id }) } });
+    await claim.catch(() => undefined);
+
+    expect(state().gmInstance).toBeNull();
+    expect(state().me?.role).toBe('player');
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmInstance).toBeNull();
+  });
 });
