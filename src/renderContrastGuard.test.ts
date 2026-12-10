@@ -12,6 +12,23 @@ import { describe, expect, it } from 'vitest';
 const SHARED_MODULE = new Set(['scripts/render-contrast.mjs', 'scripts/render-contrast.d.mts']);
 const SCANNED = /\.(?:[cm]?js|[cm]?ts|tsx|html)$/;
 
+/**
+ * Scripts that read a computed colour without the shared module, each with why that is safe: each
+ * records the colour as a fact beside others and does no colour arithmetic on it. Any other script
+ * that reads computed colours or pixels must import scripts/render-contrast.mjs (review N4); an
+ * entry that no longer reads colours, or now imports the module, is reported so the list stays true.
+ */
+const RECORD_ONLY_COLOUR_READERS: Readonly<Record<string, string>> = {
+  'scripts/prompt-602-return-navigation.mjs':
+    "compares the confirm button's inline style text with var(--cic-danger); no computed colour is measured",
+  'scripts/prompt-620-render-endeavour-upgrade.mjs':
+    'prints the computed status text and panel colours in a failure message; no colour arithmetic',
+  'scripts/test-cycle-briefing-render.mjs':
+    "records each sample's computed colour beside its font facts; checks fonts and ancestor opacity only",
+  'scripts/test-site-access-browser.mjs':
+    'records the computed colour beside visibility and opacity; no colour arithmetic',
+};
+
 /** What the guard refuses, each with the reason it prints. */
 const INLINE_COLOUR_CODE: ReadonlyArray<readonly [RegExp, string]> = [
   // `[\d.]+` with /g anywhere, and any global digit match on a line that reads a colour.
@@ -59,7 +76,7 @@ async function guard(root: string) {
 
 describe('render contrast parser guard (#686)', () => {
   it('finds no inline colour parser or luminance function in scripts/', async () => {
-    expect(await guard(resolve('.'))).toEqual([]);
+    expect(await guard(resolve('.'), RECORD_ONLY_COLOUR_READERS)).toEqual([]);
   });
 
   it('fails on a planted inline parser in a render script', async () => {
@@ -92,7 +109,71 @@ describe('render contrast parser guard (#686)', () => {
         'scripts/planted-outline.mjs:1: digit-scraping colour parser',
         'scripts/planted-render.mjs:3: digit-scraping colour parser',
         'scripts/planted-render.mjs:4: inline luminance function',
+        // Added with review N4's stronger rule: it reads a computed colour without the shared module.
+        'scripts/planted-render.mjs:5: reads computed colours or pixels without importing scripts/render-contrast.mjs',
         'scripts/planted-weights.mjs:1: inline sRGB luminance',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Review N4: shapes no script used in 0.6.1 that the line- and name-based guard missed
+  // (dow-notes/release-0601/review-685-686-evidence-0601/guard-probe.txt), and the stronger rule
+  // that a script reading computed colours or pixels for a check imports the shared module.
+  it('fails on every bypass shape the 0.6.1 review planted, and on a colour reader that does not import the shared module', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'render-contrast-guard-'));
+    try {
+      await mkdir(join(root, 'scripts'));
+      const plant = (name: string, lines: string[]) => writeFile(join(root, 'scripts', name), `${lines.join('\n')}\n`);
+      await plant('bypass-regexp-string.mjs', ["export const rgb = (value) => value.match(new RegExp('^rgba?\\\\((\\\\d+)'));"]);
+      await plant('bypass-split.mjs', ["export const channels = (style) => style.color.slice(4, -1).split(',').map(Number);"]);
+      await plant('bypass-digits.mjs', ['export const channels = (value) => value.match(/\\d+(\\.\\d+)?/g).map(Number);']);
+      await plant('bypass-digit-range.mjs', ['export const parse = (value) => value.match(/[0-9.]+/g).map(Number);']);
+      await plant('bypass-named-luminance.mjs', ['export const srgbLuminance = ([r, g, b]) => r + g + b;']);
+      await plant('bypass-weights.mjs', [
+        'export const weigh = (r, g, b) => r',
+        '  * 0.2126 + g',
+        '  * 0.7152 + b',
+        '  * 0.0722;',
+      ]);
+      await plant('bypass-canvas.mjs', [
+        'export const repaint = (context, label) => {',
+        '  context.fillStyle = getComputedStyle(label).color;',
+        '  context.fillRect(0, 0, 1, 1);',
+        '  return context.getImageData(0, 0, 1, 1).data;',
+        '};',
+      ]);
+      await plant('bypass-reads-colour.mjs', [
+        '// Reads a computed colour and judges it without the shared module.',
+        'export const bright = (element) => Number(getComputedStyle(element).color.match(/\\d+/)[0]) > 128;',
+      ]);
+      await plant('record-only.mjs', ['export const note = (element) => ({ color: getComputedStyle(element).color });']);
+      await plant('control-coordinates.mjs', ['export const coordinates = (text) => text.match(/\\d{4}/g) ?? [];']);
+      await plant('control-shared.mjs', [
+        "import { textContrast } from './render-contrast.mjs';",
+        '/**',
+        ' * The 0.2126 red weight lives in the shared module; this check only reads colours.',
+        ' */',
+        'export const sample = (element) => ({ color: getComputedStyle(element).color, grounds: [] });',
+        'export const lowest = (samples) => Math.min(...samples.map(textContrast));',
+      ]);
+      const recordOnly = {
+        'scripts/record-only.mjs': 'records a computed colour beside other facts; no colour arithmetic',
+        'scripts/gone.mjs': 'a script since deleted',
+      };
+      expect(await guard(root, recordOnly)).toEqual([
+        'scripts/bypass-canvas.mjs:2: reads computed colours or pixels without importing scripts/render-contrast.mjs',
+        'scripts/bypass-digit-range.mjs:1: digit-scraping colour parser',
+        'scripts/bypass-digits.mjs:1: digit-scraping colour parser',
+        'scripts/bypass-named-luminance.mjs:1: inline luminance function',
+        'scripts/bypass-reads-colour.mjs:2: reads computed colours or pixels without importing scripts/render-contrast.mjs',
+        'scripts/bypass-regexp-string.mjs:1: colour regex',
+        'scripts/bypass-split.mjs:1: string-slicing colour parser',
+        'scripts/bypass-weights.mjs:2: inline sRGB luminance',
+        'scripts/bypass-weights.mjs:3: inline sRGB luminance',
+        'scripts/bypass-weights.mjs:4: inline sRGB luminance',
+        'scripts/gone.mjs: listed as a record-only colour reader, but it no longer reads computed colours or pixels without the shared module; remove it from the list',
       ]);
     } finally {
       await rm(root, { recursive: true, force: true });
