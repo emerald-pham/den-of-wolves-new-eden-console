@@ -6528,3 +6528,80 @@ it('sends the facilitator\'s DRADIS perspective ship with an unknown contact (#6
   expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'triggerDradisContact');
   expect(callable.mock.calls[0]).toEqual([{ sessionId: 's1', instanceId: 'instance-1', viewerShipId: 'icebreaker' }]);
 });
+
+// #672 (from the #596 range-wait re-check): this browser makes up the id of its own GM claim. If the page is
+// reloaded after the server committed the claim but before its reply was applied (WebKit reloaded on an
+// in-app route change), that id was lost: claims are not replayed after a reload, so the server held a GM
+// instance this device never heard of and the device lost its GM link. The reconnect after the reload must
+// find the claim the server committed under that id and restore it, without sending the claim again.
+describe('GM claim interrupted by a reload', () => {
+  beforeEach(() => {
+    authMockState.uid = 'u1';
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setIdentity(session, player);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('restores the GM claim the server committed when the page reloads before its reply is applied', async () => {
+    const claim = Object.assign(vi.fn<(payload: { instanceId: string }) => Promise<never>>(
+      () => new Promise<never>(() => undefined)), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'claimGmInstance'
+      ? claim as never : callableRejecting(new Error(`Unexpected callable ${name}`)));
+    void claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(claim).toHaveBeenCalled());
+    const instanceId = claim.mock.calls[0]![0].instanceId;
+    // The server committed the claim; the member snapshot names this player GM before the reply lands.
+    useSessionStore.getState().setMe({ ...player, role: 'gm' });
+
+    // Reload: the next page starts from what this one left in storage.
+    const stored = localStorage.getItem(SESSION_STORAGE_KEY);
+    useSessionStore.getState().reset();
+    localStorage.setItem(SESSION_STORAGE_KEY, stored!);
+    await useSessionStore.persist.rehydrate();
+    expect(useSessionStore.getState().gmInstance).toBeNull();
+
+    const committed = { id: instanceId, sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+      deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:05.000Z' };
+    vi.mocked(httpsCallable).mockClear();
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'resumeSession') return callableReturning({ data: { session, player: { ...player, role: 'gm' } } });
+      if (name === 'listGmInstances') return callableReturning({ data: { instances: [committed] } });
+      return callableRejecting(new Error(`Unexpected callable ${name}`));
+    });
+    await connect();
+
+    expect(useSessionStore.getState().gmInstance).toEqual(committed);
+    expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'claimGmInstance');
+  });
+
+  // Guard, not red: the reconnect adopts only the instance under this browser's own id. Another device's
+  // claim for the same member is never taken over, and an id the server does not list is forgotten.
+  it('adopts no other GM instance and forgets the id when the server lists none under it', async () => {
+    const claim = Object.assign(vi.fn<(payload: { instanceId: string }) => Promise<never>>(
+      () => new Promise<never>(() => undefined)), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'claimGmInstance'
+      ? claim as never : callableRejecting(new Error(`Unexpected callable ${name}`)));
+    void claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(claim).toHaveBeenCalled());
+    useSessionStore.getState().setMe({ ...player, role: 'gm' });
+    const stored = localStorage.getItem(SESSION_STORAGE_KEY);
+    useSessionStore.getState().reset();
+    localStorage.setItem(SESSION_STORAGE_KEY, stored!);
+    await useSessionStore.persist.rehydrate();
+
+    const otherDevice = { id: 'other-device', sessionId: 's1', uid: 'u1', name: 'Tablet',
+      deviceLabel: 'Other browser', claimedAt: '2026-01-01T00:00:05.000Z' };
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'resumeSession') return callableReturning({ data: { session, player: { ...player, role: 'gm' } } });
+      if (name === 'listGmInstances') return callableReturning({ data: { instances: [otherDevice] } });
+      return callableRejecting(new Error(`Unexpected callable ${name}`));
+    });
+    await connect();
+
+    expect(useSessionStore.getState().gmInstance).toBeNull();
+    expect(useSessionStore.getState().gmClaimInFlight).toBeNull();
+  });
+});

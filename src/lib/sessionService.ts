@@ -1760,6 +1760,8 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       } catch (cause) {
         if (!isTransientCommandError(cause)) throw cause;
       }
+    } else if (useSessionStore.getState().gmClaimInFlight) {
+      await recoverGmClaimInFlight();
     }
     // A cached snapshot may have marked the local state offline while the
     // resume request was in flight. Only the still-connecting path may be
@@ -3289,6 +3291,8 @@ export async function loginGmAccess(password: string): Promise<CommandDispositio
 
 export async function logoutGmAccess(): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
+  // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
+  store.setGmClaimInFlight(null);
   const instanceId = store.gmInstance?.id ?? null;
   const command: PendingCommand = {
     id: commandId(),
@@ -3313,19 +3317,78 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
 }
 
 export async function claimGmInstance(name: string): Promise<CommandDisposition> {
-  const session = useSessionStore.getState().session;
+  const store = useSessionStore.getState();
+  const session = store.session;
   if (!session) throw new ClientGuardError('Join a session before claiming GM.');
-  return sendOrQueue({
-    id: commandId(),
-    kind: 'claimGmInstance',
-    payload: {
-      sessionId: session.id,
-      instanceId: commandId(),
-      name: name.trim(),
-      deviceLabel: deviceLabel(),
-    },
-    createdAt: new Date().toISOString(),
-  });
+  const instanceId = commandId();
+  // Kept in storage until the reply is applied, so a reload before then can still find the claim the
+  // server committed under this id (#672). A refused or unsent claim leaves nothing to find.
+  const inFlight = store.me?.sessionId === session.id
+    ? { sessionId: session.id, uid: store.me.uid, instanceId } : null;
+  if (inFlight) store.setGmClaimInFlight(inFlight);
+  try {
+    return await sendOrQueue({
+      id: commandId(),
+      kind: 'claimGmInstance',
+      payload: {
+        sessionId: session.id,
+        instanceId,
+        name: name.trim(),
+        deviceLabel: deviceLabel(),
+      },
+      createdAt: new Date().toISOString(),
+    });
+  } catch (cause) {
+    if (inFlight && useSessionStore.getState().gmClaimInFlight === inFlight) {
+      useSessionStore.getState().setGmClaimInFlight(null);
+    }
+    throw cause;
+  }
+}
+
+/**
+ * #672: a reload between a GM claim's commit and its reply loses the claim's instance id, which only
+ * this browser knew. After the reconnect's resume, adopt the instance the server lists for this member
+ * under the remembered id, if there is one. Nothing is claimed again: the server already authorized the
+ * claim, and an id the server does not list is simply forgotten. A transient failure keeps the id for
+ * the next reconnect.
+ */
+async function recoverGmClaimInFlight(): Promise<void> {
+  const before = useSessionStore.getState();
+  const claim = before.gmClaimInFlight;
+  if (!claim) return;
+  const connectGeneration = latestConnectAttemptGeneration;
+  const stillCurrent = (): boolean => {
+    const store = useSessionStore.getState();
+    return connectGeneration === latestConnectAttemptGeneration &&
+      store.gmClaimInFlight === claim && store.gmInstance === null &&
+      store.identityHydrationRevision === before.identityHydrationRevision &&
+      store.gmAccessAuthenticatedAt === before.gmAccessAuthenticatedAt &&
+      store.session?.id === claim.sessionId && store.session.phase !== 'closed' &&
+      store.me?.sessionId === claim.sessionId && store.me.uid === claim.uid && store.me.role === 'gm' &&
+      auth().currentUser?.uid === claim.uid;
+  };
+  const wellFormed = typeof claim.sessionId === 'string' && typeof claim.uid === 'string' &&
+    typeof claim.instanceId === 'string' && claim.instanceId.length > 0;
+  if (!wellFormed || !stillCurrent() || !selectGmAccessAuthenticated(before)) {
+    if (useSessionStore.getState().gmClaimInFlight === claim) useSessionStore.getState().setGmClaimInFlight(null);
+    return;
+  }
+  let instances: readonly GmInstance[];
+  try {
+    instances = await listGmInstances();
+  } catch (cause) {
+    if (!isTransientCommandError(cause) && useSessionStore.getState().gmClaimInFlight === claim) {
+      useSessionStore.getState().setGmClaimInFlight(null);
+    }
+    return;
+  }
+  if (!stillCurrent()) return;
+  const store = useSessionStore.getState();
+  store.setGmClaimInFlight(null);
+  const committed = instances.find((instance) => instance.id === claim.instanceId &&
+    instance.sessionId === claim.sessionId && instance.uid === claim.uid);
+  if (committed) store.setGmInstance(committed);
 }
 
 export async function listGmInstances(): Promise<readonly GmInstance[]> {
