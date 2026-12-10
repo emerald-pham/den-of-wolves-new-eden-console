@@ -87,3 +87,13 @@ test('scrolls text into view to read its pixels, then puts the page back as it w
     hidden: document.querySelectorAll('style[data-render-contrast]').length }));
   assert.deepEqual(after, { scrollY: 0, color: 'rgb(0, 0, 0)', hidden: 0 });
 });
+
+test('refuses a ground painted from the text colour, which hiding the glyphs would erase from the pixels (B1)', async () => {
+  // The tint is 40% of the text colour, 140 over 20: the ground paints 68,68,68 and the text reads
+  // 2.9:1. Hiding the glyphs with color: transparent also clears the tint, so the pixels would show
+  // 20,20,20 and pass at 5.48:1. The image on the outer layer sends the sample to pixels.
+  await assert.rejects(measure('<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)">' +
+    '<div class="tint" style="color: rgb(140, 140, 140); background-color: color-mix(in srgb, currentColor 40%, transparent)">' +
+    '<p data-text>Tinted with its own colour</p></div></div>'),
+  /ground unreadable: div\.tint paints its background from the text colour/i);
+});
