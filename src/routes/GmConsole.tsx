@@ -3450,18 +3450,19 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     the {castingRoleLabel(hold.roleId)} role, so the server cannot tell whose support choice it is and
                     the attack stays here.</p>
                   {hold.holders.map((holder, index) => <p key={holder.uid}>
-                    {names[index]} // {holder.connected ? 'Connected at last server update' : 'Offline'}
+                    {names[index]} // {holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
                   </p>)}
-                  {/* Round 2 (risk review B1): a dropped holder keeps their claim, and a replacement role is refused
-                      while their station pointer is stale, so the remedy waits for them to rejoin. */}
+                  {/* Round 3 (risk review R2-B1): Facilitator replacement roles refuses only a holder whose station
+                      pointer is stale, not an offline one, so the facilitator tries the offline holder first. */}
                   {hold.holders.some((holder) => !holder.connected) ? <>
-                    <p>The server keeps an offline holder's claim to the role while they are away, and no control in
-                      the app ends it: Facilitator replacement roles refuses a player whose station record is out of
-                      date.</p>
-                    <p>Once every holder has rejoined, record all but one of them removed in Facilitator replacement
-                      roles, then assign each a replacement role.</p>
-                    <p>Do not give the connected holder a replacement role first: the range would still wait for the
-                      offline one.</p>
+                    <p>Facilitator replacement roles can end the claim of a holder whose reconnect is pending, unless
+                      it refuses them because their station record is out of date. Try them first: record all but one
+                      holder removed there, starting with those whose reconnect is pending, then assign each a
+                      replacement role.</p>
+                    <p>If it refuses a holder, no control in the app ends that holder's claim until they rejoin; try
+                      again once they have.</p>
+                    {hold.holders.some((holder) => holder.connected) && <p>Do not give the connected holder a
+                      replacement role first: the range would still wait for a holder whose reconnect is pending.</p>}
                   </> : <p>Record all but one of them removed in Facilitator replacement roles, then assign each a
                     replacement role. The range then reads one holder.</p>}
                 </section>;
