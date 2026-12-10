@@ -391,3 +391,40 @@ it.each(confettiClosed)('replays a committed Press dispenser request during %s, 
   expect(mock.set).toHaveBeenCalledTimes(writes);
   expect(mock.update).toHaveBeenCalledTimes(updates);
 });
+
+// #660 census N2: the spent-dispenser check runs after the exact replay (preconditions), so a committed Press
+// request reads back with every dispenser, the Press shuttle's included, recorded as used, and writes nothing.
+// The Press dispenser is reusable, so a new Press request still fires: the spent check never refuses it, and
+// a one-use ship dispenser keeps no receipt to replay.
+it('replays a committed Press dispenser request once the used-dispenser record names it, and a new one still fires (#660)', async () => {
+  mock.post = 'press-officer';
+  mock.full = false;
+  const receipts = new Map<string, Record<string, unknown>>();
+  const get = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref) => {
+    const path = typeof ref === 'string' ? ref : ref.path;
+    if (path.endsWith('/players')) return { docs: [] };
+    if (path.includes('/commandReceipts/')) {
+      const value = receipts.get(path);
+      return { exists: Boolean(value), get: (key: string) => value?.[key] };
+    }
+    if (path !== 'sessions/s1' && !path.includes('/players/') && !path.includes('/shipConfetti')) {
+      return { exists: false, get: () => undefined };
+    }
+    return get(ref);
+  });
+  mock.set.mockImplementation((path, value) => {
+    if (String(path).includes('/commandReceipts/')) receipts.set(String(path), value);
+  });
+  const press = { sessionId: 's1', shipId: 'snn-press-shuttle', roleId: 'press-officer', requestId: 'press-spent-1' };
+  const first = await popShipConfetti.run(callableRequest(press, 'u1'));
+  expect(first).toEqual({ shipId: 'snn-press-shuttle', status: 'fired' });
+  mock.usedShipIds = ['snn-press-shuttle', 'dione', 'capybara'];
+  const writes = mock.set.mock.calls.length;
+  const updates = mock.update.mock.calls.length;
+  await expect(popShipConfetti.run(callableRequest(press, 'u1'))).resolves.toEqual(first);
+  expect(mock.set).toHaveBeenCalledTimes(writes);
+  expect(mock.update).toHaveBeenCalledTimes(updates);
+  await expect(popShipConfetti.run(callableRequest({ ...press, requestId: 'press-spent-2' }, 'u1')))
+    .resolves.toEqual({ shipId: 'snn-press-shuttle', status: 'fired' });
+});

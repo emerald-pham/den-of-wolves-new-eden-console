@@ -233,7 +233,8 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       catch (error) {
         const code = record(error) && typeof error.code === 'string' ? error.code.replace(/^functions\//, '') : '';
         if (rejected.has(code)) { attempts.delete(action); throw new CommandFailure(normalizeCommandError(error)); }
-        throw new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE);
+        // The raw failure rides along as the cause, so a panel can tell a server's answer from a dropped link (R2-c).
+        throw new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE, { cause: error });
       }
       const valid = record(reply) && (reply.status === 'committed' || (action === 'sendScoutTaxiTransfer' && reply.status === 'replayed')) && (action === 'sendFleetGroupMessage'
         ? reply.groupId === context.groupId && reply.messageId === attempt.payload.requestId

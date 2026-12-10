@@ -5552,8 +5552,12 @@ describe('#596 a held range always says why', () => {
   const OFFLINE_REMEDY = 'Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
     'unless it refuses them because their station record is out of date. Try them first: record all but one holder ' +
     'removed there, starting with those whose reconnect is pending, then assign each a replacement role.';
-  const OFFLINE_REFUSED = 'If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin; ' +
-    'try again once they have.';
+  // Round 3 re-check (R3-N1): a refusal for eligibility or role availability is settled without a rejoin, so the wait
+  // applies only to a holder whose eligibility and replacement role are in order. Stronger than the round 3 row it
+  // replaces: it also pins that the unconditional sentence is gone.
+  const OFFLINE_REFUSED = 'If it still refuses a holder whose eligibility and replacement role are in order, no control ' +
+    'in the app ends that holder\'s claim until they rejoin; try again once they have.';
+  const UNCONDITIONAL_REFUSED = 'If it refuses a holder, no control';
   it('says to try the offline holder first, to wait only if refused, and not to re-role the connected holder', async () => {
     showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
@@ -5562,6 +5566,7 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
     expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
     expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
       'wait for a holder whose reconnect is pending.');
     expect(hold).not.toHaveTextContent('The range then reads one holder.');
@@ -5577,6 +5582,7 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
     expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
     expect(hold).not.toHaveTextContent('connected holder');
   });
 });
@@ -6663,6 +6669,20 @@ it('uses the role workspace with a separate persistent GM instrument rail', asyn
   expect(within(workspace).queryByRole('region', { name: 'Fleet DRADIS' })).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('link', { name: 'Back to role selection' }));
   expect(screen.getByText('Role selection route')).toBeVisible();
+});
+
+// #681: the console's own headings name the facilitator one way, matching its "GM Console" title.
+it('names the facilitator as GM in every console heading, never "Game master" (#681)', () => {
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const identity = screen.getByRole('region', { name: 'GM command' });
+  expect(within(identity).getByRole('heading', { level: 1, name: 'GM Console' })).toBeVisible();
+  expect(within(identity).getByText('Table one // GM')).toBeVisible();
+  const workspace = screen.getByRole('region', { name: 'GM operations console' });
+  expect(within(workspace).getByText('GM // Session operations')).toBeVisible();
+  expect(screen.queryByText(/game master/i)).not.toBeInTheDocument();
 });
 
 it('shows one-GM dual responsibility lanes and confirms the whole setup tuple', async () => {

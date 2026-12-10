@@ -218,8 +218,8 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   the connection generation, so both are a Leave. It always clears the
   replacement role. A cast player with no pending replacement and no Press
   state also loses their role, seat and console; with a pending replacement
-  they keep their role and seat, and a Press Officer's Press console is
-  released instead. Every Leave writes the Leave marker
+  they keep their role and seat pointer (Leave still opens any seat they hold
+  claimed), and a Press Officer's Press console is released instead. Every Leave writes the Leave marker
   `leftSessionGeneration` (the generation left at); a stale generation, a call
   with no generation and a live sibling GM tab write nothing. Only that callable
   writes it, the rules deny every client write, and `joinSession` and
@@ -228,8 +228,9 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   current `connectionGeneration`; a transport drop, a lapsed lease, the presence
   sweep and a released Press console never write it. Ship destruction reads it:
   a departed player holds no shuttle, so one they held parks on a living ship
-  (its custody entry still names them until the facilitator reclaims it) or is
-  lost with none (596-A11). Settings tells a shuttle holder this before they
+  (its custody entry still names them until the facilitator reclaims it, or a
+  connected printed owner reclaims or hands off the craft) or is lost with none
+  (596-A11). Settings tells a shuttle holder this before they
   disconnect.
 - The authoritative session root is readable by current GMs and is never
   listable. Ordinary players and Press receive the actor-derived current-member

@@ -366,7 +366,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
       sharedText.includes(`${nameB} // Reconnect pending`) &&
       sharedText.includes('Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
         'unless it refuses them because their station record is out of date. Try them first') &&
-      sharedText.includes('If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin') &&
+      sharedText.includes('If it still refuses a holder whose eligibility and replacement role are in order, no control ' +
+        'in the app ends that holder\'s claim until they rejoin') &&
+      !sharedText.includes('If it refuses a holder, no control') &&
       sharedText.includes('Do not give the connected holder a replacement role first') &&
       !sharedText.includes('The range then reads one holder.'), sharedText);
 

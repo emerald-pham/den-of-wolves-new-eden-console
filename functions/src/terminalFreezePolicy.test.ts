@@ -217,6 +217,18 @@ function callableBody(index: number): string {
   return source.slice(start, end);
 }
 
+/**
+ * #660 census N3: a callable's own `onCall` body, ending at its closing `});`. `callableBody` runs to the next
+ * exported callable, so it also holds any helper defined in between (for `revealAndroidProof`, the fleet note
+ * authority and its guard), and a pin read from it can pass with the callable's own guard deleted.
+ */
+function ownCallableBody(index: number): string {
+  const start = matches[index]!.index;
+  const end = source.indexOf('\n});\n', start);
+  expect(end).toBeGreaterThan(start);
+  return source.slice(start, end);
+}
+
 it('classifies every callable and requires terminal guards on normal gameplay paths', () => {
   const unclassified: string[] = [];
   const unguarded: string[] = [];
@@ -289,7 +301,8 @@ it.each([
 ])('%s uses the shared terminal-phase guard directly', (name) => {
   const index = matches.findIndex((match) => match[1] === name);
   expect(index).toBeGreaterThanOrEqual(0);
-  expect(callableBody(index)).toContain('requireActiveGameplayPhase(');
+  // #660 census N3: read the callable's own body, not the helpers after it.
+  expect(ownCallableBody(index)).toContain('requireActiveGameplayPhase(');
 });
 
 it('keeps fleet note reads and writes routed through the actual active-game authority helper', () => {
