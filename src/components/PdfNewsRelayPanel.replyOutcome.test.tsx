@@ -341,3 +341,42 @@ it('keeps a panel-held relay to its own part of the fleet: news there goes out, 
   await pressRelay(3);
   expect(replies[2]!.requestId).not.toBe(replies[0]!.requestId);
 });
+
+// Pin (lane mutant R4-REHOLD-UNCERTAIN-ONLY): a retry of a panel-held relay whose reply cannot be confirmed may have
+// been relayed too, so it also goes back to the page-long hold, and after a remount the restored draft replays its id.
+it('returns a panel-held relay to the page-long hold when a retry\'s reply cannot be confirmed, so a remount relays it once', async () => {
+  const view = await relay('Outer marker clear.');
+  await serverFailure(0);
+  await pressRelay(2);
+  await reply(1, { messageId: 'someone-else' });
+  expect(await screen.findByRole('alert')).toHaveTextContent(/^News may not have been relayed: the fleet link could not confirm/);
+  view.unmount();
+  render(panel());
+  await pressRelay(3);
+  await reply(2);
+
+  expect(replies[2]!.requestId).toBe(replies[0]!.requestId);
+  expect(stored.map((relay) => relay.text)).toEqual(['Outer marker clear.']);
+  expect(relayed()).toBe(true);
+});
+
+// Pin (lane mutant R4-REHOLD-ANY-FAILURE): refusing new text while a panel-held relay is kept does not move that relay
+// to the page-long hold; it still ends with the panel, so after a remount the new news goes out under its own id.
+it('keeps a panel-held relay with the panel when new text is refused, so after a remount the new news goes out', async () => {
+  const user = userEvent.setup();
+  const view = await relay('Outer marker clear.');
+  await serverFailure(0);
+  await user.clear(box());
+  await user.type(box(), 'New news.');
+  await user.click(button());
+  expect(await screen.findByRole('alert')).toHaveTextContent(/^Your last news may not have been relayed/);
+  expect(replies).toHaveLength(1);
+  view.unmount();
+  render(panel());
+  expect(box().value).toBe('New news.');
+  await pressRelay(2);
+  await reply(1);
+
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+  expect(relayed()).toBe(true);
+});
