@@ -258,9 +258,9 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
               (Array.isArray(reply.retiredArrivals) && reply.retiredArrivals.every(isRetiredArrival))));
       if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
       attempts.delete(action);
-      // A committed note is sent, whatever the view did while its reply was in flight (#666). Reporting it
-      // failed would keep the draft and invite a duplicate under a fresh request id.
-      if (action !== 'sendFleetGroupMessage') guard(context);
+      // A committed note or P.D.F. relay is sent, whatever the view did while its reply was in flight (#666, review
+      // N3). Reporting it failed would keep the draft and invite a duplicate under a fresh request id.
+      if (action !== 'sendFleetGroupMessage' && action !== 'relayPdfColonelNews') guard(context);
       return reply;
     })();
     flights.set(action, flight);
