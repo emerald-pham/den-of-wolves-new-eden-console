@@ -68,7 +68,7 @@ describe('contrast against the ground behind text (#686)', () => {
   it('refuses a colour whose channels are not numbers, so a NaN ratio can never pass a "< 4.5" check (review N4)', () => {
     // What a slice-and-split parser makes of color(srgb 0.5 0.1 0.1): NaN, and NaN < 4.5 is false.
     const sliced = 'color(srgb 0.5 0.1 0.1)'.slice(4, -1).split(',').map(Number);
-    const scraped = { r: sliced[0], g: sliced[1], b: sliced[2], alpha: 1 };
+    const scraped = { r: Number(sliced[0]), g: Number(sliced[1]), b: Number(sliced[2]), alpha: 1 };
     expect(() => contrastRatio(scraped, 'rgb(0, 0, 0)')).toThrow(/number/i);
     expect(() => contrastRatio('rgb(255, 255, 255)', scraped)).toThrow(/number/i);
     expect(() => composite({ r: 0, g: 0, b: 0, alpha: Number.NaN }, 'rgb(0, 0, 0)')).toThrow(/number/i);
