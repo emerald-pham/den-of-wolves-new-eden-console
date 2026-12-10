@@ -859,8 +859,9 @@ it.each(closedGame)('replays an exact retry of a committed share during %s, and 
 
 // #660 census 4: an exact retry of a committed courier reads back its stored reply after the
 // scouting window, the pause, a Wolf attack or an endpoint's state moved on; only its own saved
-// visit is checked. A new courier is still refused, and another member or a member who left the
-// original part still reads nothing back.
+// visit is checked. A new courier is still refused. Another member is refused by the receipt as a
+// different actor, and a member carried to the other part (both groups rewritten, as a taxi transfer or
+// repartition does) is refused by the saved visit's origin part.
 it.each<[string, () => void]>([
   ['the airspace closed', () => { (mock.documents.get('sessions/s1')!.turnPhase as Fields).airspace = { state: 'restricted' }; }],
   ['the Coordination deadline passed', () => {
@@ -880,8 +881,12 @@ it.each<[string, () => void]>([
   expect(await calls.sendScoutTaxiCourier.run(request())).toEqual({ ...(committed as Fields), status: 'replayed' });
   await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId: 'taxi-660-new' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
-  await expect(calls.sendScoutTaxiCourier.run(request(data, 'wing'))).rejects.toThrow();
+  await expect(calls.sendScoutTaxiCourier.run(request(data, 'wing'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'This scout taxi courier request belongs to a different actor.' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['wing', 'explorer'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] });
   mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
-  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toThrow();
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The saved courier visit is incomplete or conflicts with current authority.' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
