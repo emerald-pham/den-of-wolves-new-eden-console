@@ -5401,11 +5401,11 @@ it.each([
   expect(wait).not.toHaveTextContent('replacement');
 });
 
-// #596 (0.6.1): once the server opens an offline Executive Officer's seat, an
-// Admiral holding the AEGIS console becomes the Battle Sheet operator and the
-// range waits for them (#628), so the wait copy no longer says the range goes on
-// without the AEGIS weapons in every case.
-it('#596 says an Admiral at the AEGIS console takes the range once the offline Executive Officer\'s seat is released', async () => {
+// #596 (0.6.1 risk review B1): the lease sweep keeps an offline Executive
+// Officer's role, so #628's fail-closed rule keeps them as the Battle Sheet
+// operator and the range goes on without the AEGIS weapons, even with an
+// Admiral at the AEGIS console. The copy must not say the Admiral takes over.
+it('#596 says the range goes on without the AEGIS weapons once an offline Executive Officer\'s seat is released, not that an Admiral takes it', async () => {
   const activeSession = useSessionStore.getState().session;
   if (!activeSession) throw new Error('Expected the test session.');
   useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
@@ -5435,10 +5435,9 @@ it('#596 says an Admiral at the AEGIS console takes the range once the offline E
   renderConsole();
 
   const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
-  expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute. ' +
-    'An Admiral at the AEGIS console then operates the Battle Sheet, and the range waits for their choice; with ' +
-    'none, the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
-  expect(wait).not.toHaveTextContent('within about a minute and the range goes on without the AEGIS weapons');
+  expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute ' +
+    'and the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
+  expect(wait).not.toHaveTextContent(/Admiral/);
 });
 
 // #596 (0.6.1): a support choice record the server cannot read holds the range.
@@ -5609,9 +5608,10 @@ it.each([
 // fixed target (Highwall Cannon, Gorgoneion Missile Array, fighter wings at
 // Short Range), so the facilitator is told who it waits for and on what.
 it.each([
+  // 0.6.1 risk review N1: the lease sweep keeps the Executive Officer as the operator, so the server assigns the
+  // hits itself even with an Admiral at the AEGIS console (review probe X3).
   ['executive-officer', 'Executive Officer', 'If they do not reconnect, the server releases their seat within about ' +
-    'a minute. An Admiral at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
-    'range goes on.'],
+    'a minute, assigns those hits itself, and the range goes on.'],
   ['admiral', 'Admiral', 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
     'those hits itself, and the range goes on.'],
 ] as const)('#596 says a support-only range waits for the offline %s to assign the support hits',
@@ -5655,6 +5655,7 @@ it.each([
       'takes the choice of targets from them.');
     expect(wait).toHaveTextContent(afterLapse);
     expect(wait).not.toHaveTextContent('without the AEGIS weapons');
+    expect(wait).not.toHaveTextContent(/An Admiral/);
     expect(wait).not.toHaveTextContent('replacement');
   });
 
