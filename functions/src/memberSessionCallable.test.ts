@@ -555,8 +555,6 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
     ['a committed Engineering Shuttle', sites => { sites['fleet-2:6798']!.shuttleId = 'engineering-1'; }],
     ['the Ring repair', sites => { sites['fleet-2:6798']!.repairedAt = '2026-10-03T01:00:00.000Z'; }],
     ['a ship of this part crossing', sites => { sites['fleet-2:6798']!.ships = { shepherd: crossed('passage-1', 7) }; }],
-    ['a Reactor charge', sites => { sites['fleet-2:6798']!.reactors = { shepherd: 4, aegis: 2 }; }],
-    ['the site activating', sites => { sites['fleet-2:6798']!.activatedAt = '2026-10-03T01:02:00.000Z'; }],
     ['the Ring being sabotaged', sites => { sites['fleet-2:6798']!.sabotagedAt = '2026-10-03T01:05:00.000Z'; }],
     ['the part’s candidate outcome', sites => {
       sites['fleet-2:6798']!.completed = outcome('2026-10-03T01:05:00.000Z', 'sabotage-1');
@@ -636,7 +634,7 @@ describe('#668 the change cursor reveals nothing the member’s workspace hides'
       now: '2026-12-04T00:00:00.000Z', groupId: 'fleet-2', vesselIds: ['shepherd'], closedShipIds: [],
       actor: { uid: 'u1', gm: false, shipIds: ['shepherd'], research: false, shuttleIds: [] },
       discovered: [{ code: 'N', coordinate: '6798' }],
-      ships: { shepherd: { fuel: 9, materials: 3, reactorCapacity: 4, destroyed: false, jumpCharged: false,
+      ships: { shepherd: { fuel: 9, materials: 3, destroyed: false, jumpCharged: false,
         jumpDamaged: false, longJumpCost: 3, atCandidate: true, jumpedThisCycle: false, coordinate: '6798' } },
       research: {}, engineeringShuttles: [] };
     const workspace = (value: unknown) => {

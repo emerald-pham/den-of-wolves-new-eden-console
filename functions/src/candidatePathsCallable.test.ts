@@ -298,7 +298,7 @@ describe('R2.2 durable Ring passage outcome and its audiences', () => {
     expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toBeUndefined();
     const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
     expect((ringPath(member)!.ships as Fields[]).find(ship => ship.shipId === 'aegis')).toEqual({ shipId: 'aegis',
-      result: 'crossed', summary: crossed.summary, fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false,
+      result: 'crossed', summary: crossed.summary, fuelSpent: 5, fuelCost: 5, canAct: false,
       blocker: 'Original result retained.' });
     expect(member).not.toHaveProperty('privateCalculations');
     const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
