@@ -3307,6 +3307,33 @@ describe('#596 Security Teams of craft docked at the boarded ship', () => {
     expect([...testState.documents]).toEqual(before);
   });
 
+  // #596 (0.6.2; the 0.6.0 release security review's N2, probe PS2 and mutants MS3, MS3b, MS6). Regression pins,
+  // not test-first: they pass on the current code. Before them, only the source-level policy test pinned the
+  // settlement's game, pause and closed-session gate, and nothing pinned its docked-craft check.
+  it.each([
+    ['a pursuit emergency pause', { pursuitEmergencyWindow: { type: 'pursuit-emergency-window',
+      status: 'awaiting-gm-decision', cycle: 1, openedAt: '2026-09-06T12:00:00.000Z' } }],
+    ['endgame evaluation', { phase: 'debrief' }],
+    ['a closed session', { phase: 'closed' }],
+  ])('pin: refuses a new settlement during %s, and writes nothing', async (_label, closed) => {
+    await philiaRecordHeldBeforeLock();
+    patch(sessionPath, closed as Fields);
+    const payload = settlementPayload([aegisResult]);
+    const before = snapshotDocs();
+    await expect(settle(payload)).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...testState.documents]).toEqual(before);
+  });
+
+  it('pin: refuses a craft docked at another ship as not docked at the boarded ship, before reading the offer', async () => {
+    await philiaRecordHeldBeforeLock();
+    const elsewhere = (fields(sessionPath).shuttleDockings as Fields[])
+      .find((docking) => docking.shipId !== 'aegis')!.shuttleId as string;
+    const before = snapshotDocs();
+    await expect(settle(settlementPayload([{ ...aegisResult, craftSecurityTeams: { philia: 2, [elsewhere]: 1 } }])))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/ is not docked at the /) });
+    expect([...testState.documents]).toEqual(before);
+  });
+
   it('records a Militia Leader front-line death in a settlement where they chose front-line dice', async () => {
     dockedCraftFixture();
     militiaAboard();
