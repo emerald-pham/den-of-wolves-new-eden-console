@@ -29855,11 +29855,12 @@ function collectWolfEscortRangeChoices(input: Readonly<{
     owners: { 'pdf-escort-fighter-wing': colonels.length === 1,
       maliades: engineers.length === 1 && control?.maliades?.holderUid === engineers[0]?.id },
   });
-  // #596: name the holder the range waits for (the owners above are each the one current role holder).
-  const waitingOwner = escorts.waitingSourceId === 'maliades' ? engineers[0]
-    : escorts.waitingSourceId === 'pdf-escort-fighter-wing' ? colonels[0] : undefined;
-  return waitingOwner && escorts.waitingSourceId
-    ? { ...escorts, waitingFor: [{ sourceId: escorts.waitingSourceId, uid: waitingOwner.id }] } : escorts;
+  // #596: name every holder the range waits for (the owners above are each the one current role holder).
+  const waitingFor = (escorts.waitingSourceIds ?? []).flatMap((sourceId) => {
+    const owner = sourceId === 'maliades' ? engineers[0] : colonels[0];
+    return owner ? [{ sourceId, uid: owner.id }] : [];
+  });
+  return waitingFor.length > 0 ? { ...escorts, waitingFor } : escorts;
 }
 
 function collectWolfRangeSupportChoices(input: Readonly<{
@@ -30135,14 +30136,24 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
   const shifts: WolfRangeTargetShiftChoice[] = [];
   const automaticSourceIds: WolfFighterRangeSourceId[] = [];
   const legalTargets = new Set(wolfRangeLegalTargetInstanceIds(input.range, input.inputs.roster));
+  // #596 (N2): once one wing waits, the range waits; a later launched wing is
+  // read only to name its holder too, as the first wait always returned before it.
+  const waitingFor: WolfRangeWaitingHolder[] = [];
   for (const wingId of launchedWings) {
-    if (launchChoices[wingId]?.status !== 'launched') return { status: 'unsupported' };
     const choice = byRange[wingId];
+    if (waitingFor.length > 0) {
+      if (choice === undefined) waitingFor.push(...owners.map((owner) => ({ sourceId: wingId, uid: owner.id })));
+      continue;
+    }
+    if (launchChoices[wingId]?.status !== 'launched') return { status: 'unsupported' };
     const reservedIndex = fighterAceReservedIndex(input.attack, wingId, input.range);
     if (choice === undefined) {
       // Disconnected assigned holders remain in owners and keep the choice
       // pending. Only a genuinely absent/ineligible holder is unavailable.
-      if (owners.length > 0) return { status: 'waiting', waitingFor: owners.map((owner) => ({ sourceId: wingId, uid: owner.id })) };
+      if (owners.length > 0) {
+        waitingFor.push(...owners.map((owner) => ({ sourceId: wingId, uid: owner.id })));
+        continue;
+      }
       automaticSourceIds.push(wingId);
     } else {
       if (!isRecord(choice) || choice.type !== 'wolf-fighter-range-action-choice' ||
@@ -30205,6 +30216,7 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
     } catch { return { status: 'unsupported' }; }
     resolved.push(wingId);
   }
+  if (waitingFor.length > 0) return { status: 'waiting', waitingFor };
   return { status: 'ready', state, wingIds: resolved, automaticSourceIds, actions, actionTargets, shortFighterIndexesByWing, shifts };
 }
 

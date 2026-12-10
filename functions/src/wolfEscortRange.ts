@@ -25,8 +25,10 @@ export interface WolfEscortRangeBundle {
   readonly shifts?: readonly WolfRangeTargetShiftChoice[];
   readonly automaticSourceIds?: readonly WolfEscortSourceId[];
   readonly sourceIds?: readonly WolfEscortSourceId[];
-  /** #596: the source whose holder the range waits for, when `status` is 'waiting'. */
+  /** #596: the first source whose holder the range waits for, when `status` is 'waiting'. */
   readonly waitingSourceId?: WolfEscortSourceId;
+  /** #596 (N2): every source whose holder the range waits for, in source order. */
+  readonly waitingSourceIds?: readonly WolfEscortSourceId[];
   readonly applyLocked?: (lock: WolfRangeRollLock) => WolfEscortAppliedState;
 }
 
@@ -58,12 +60,19 @@ export function collectWolfEscortRange(input: Readonly<{
   const maliadesMedium: MaliadesMediumChoice[] = [];
   let pdfShort: number[] = [];
   let maliadesShort: string[] = [];
+  // #596 (N2): once one source waits, the range waits; a later source is read
+  // only to name its holder too, as the first wait always returned before it.
+  const waitingSourceIds: WolfEscortSourceId[] = [];
   for (const sourceId of ['pdf-escort-fighter-wing', 'maliades'] as const) {
     const active = sourceId === 'maliades' ? maliadesActive : pdfActive;
     const resolved = sourceId === 'maliades'
       ? (range === 'medium-range' ? maliades.medium !== null : maliades.short !== null)
       : (range === 'medium-range' ? pdf.mediumResolved : pdf.shortResolved);
     const choice = byRange[sourceId];
+    if (waitingSourceIds.length > 0) {
+      if (active && !resolved && choice === undefined && input.owners[sourceId]) waitingSourceIds.push(sourceId);
+      continue;
+    }
     if (!active) {
       // A craft destroyed at Medium is legitimately absent at Short; a saved
       // Short decision for an absent/unlaunched craft is still corruption.
@@ -73,7 +82,10 @@ export function collectWolfEscortRange(input: Readonly<{
     if (resolved) return { status: 'unsupported' };
     sourceIds.push(sourceId);
     if (choice === undefined) {
-      if (input.owners[sourceId]) return { status: 'waiting', waitingSourceId: sourceId };
+      if (input.owners[sourceId]) {
+        waitingSourceIds.push(sourceId);
+        continue;
+      }
       automaticSourceIds.push(sourceId);
       continue;
     }
@@ -141,6 +153,9 @@ export function collectWolfEscortRange(input: Readonly<{
       pdfShort.forEach((index) => actions.push({ actionId: `pdf-escort-wing-short-${index}`, sourceId: 'pdf-escort-wing', range,
         dice: { sides: 6, count: 1, successAt: 3, damagePerSuccess: 1 }, maxTargets: 1 }));
     }
+  }
+  if (waitingSourceIds.length > 0) {
+    return { status: 'waiting', waitingSourceId: waitingSourceIds[0], waitingSourceIds };
   }
   if (sourceIds.length === 0) return { status: 'not-applicable' };
   return { status: 'ready', sourceIds, automaticSourceIds, actions, actionTargets, shifts,
