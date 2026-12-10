@@ -207,6 +207,23 @@ export function isKickedRecord(player: ActorRecord): boolean {
   return player.exists && player.get('kickedAt') != null;
 }
 
+/**
+ * #596 (596-A11): what an explicit Leave (`disconnectFromSession`) leaves of a
+ * player: the record stays, with no role, seat, console or replacement role and
+ * no connection. A domain fact about another player's record (who holds a craft
+ * when a ship is destroyed), never an admission. A connected player waiting for
+ * a seat is still present, and a dropped connection keeps its role, so neither
+ * counts.
+ */
+export function hasLeftSession(player: ActorRecord): boolean {
+  const empty = (field: string) => {
+    const value = player.get(field);
+    return value === undefined || value === null || value === '';
+  };
+  return player.exists && player.get('role') === 'player' && player.get('connected') !== true &&
+    ['assignedRoleId', 'seatId', 'activeConsoleRoleId', 'replacementRoleId'].every(empty);
+}
+
 /** The sign-in wording shared by every action that names none of its own. */
 const SIGN_IN_TO_JOIN = 'Sign in before joining a session.';
 
