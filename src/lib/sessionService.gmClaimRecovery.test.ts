@@ -12,7 +12,7 @@ vi.mock('./firebase', () => ({
   functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 
-const { claimGmInstance, connect } = await import('./sessionService');
+const { claimGmInstance, connect, logoutGmAccess } = await import('./sessionService');
 const { httpsCallable } = await import('firebase/functions');
 
 const session = { id: 's1', name: 'Table one', joinCode: '4821', phase: 'lobby' as const, ownerUid: 'gm1',
@@ -175,6 +175,17 @@ describe('GM claim recovery after a reload', () => {
     void claimGmInstance('Bridge laptop').catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  // #672 round-2 review N4: signing out of GM access forgets the pointer at once, rather than at the next connect.
+  it('forgets the pointer when the facilitator logs out of GM access', async () => {
+    seed();
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? returning({ data: { authenticated: false } })
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+    await logoutGmAccess();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
   });
 
   it('a refused claim clears its pointer, and storage holds only the three pointer fields', async () => {
