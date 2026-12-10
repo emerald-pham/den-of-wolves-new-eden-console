@@ -4,9 +4,8 @@
 // Chromium and WebKit, on this worktree's emulator row.
 //
 //   1. "Range waiting for an offline operator" at Long Range with an offline
-//      Executive Officer: the copy says an Admiral at the AEGIS console then
-//      takes the Battle Sheet, and only with none does the range go on without
-//      the AEGIS weapons.
+//      Executive Officer: once the server releases their seat, the range goes
+//      on without the AEGIS weapons (no Admiral takes over; risk review B1).
 //   2. The "Short Range decisions" row of "Current attack choices" for a
 //      support-only range that waits on two support holders (named, with their
 //      craft and presence), not on automatic progress.
@@ -16,8 +15,9 @@
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for words
 // split across lines, overflow, clipped text and text contrast, and
-// screenshotted. Colours are read strictly: `color(srgb ...)` as 0-1 channels,
-// `rgb()`/`rgba()` as 0-255, and anything else is recorded as a problem.
+// screenshotted. Colours are read through scripts/render-contrast.mjs (#686), which
+// composites translucent layers over the opaque ground and throws on any colour it
+// cannot read, so the run fails rather than guesses.
 //
 // Evidence class: the real app shell against a real local emulator session.
 // Two facilitators (Chromium, WebKit) join through the ordinary UI; the 13 table
@@ -45,6 +45,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
+import { withLowestContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-596-attack-stalls-render.mjs';
@@ -78,28 +79,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true };
-    // A colour as [r, g, b, a] on 0-255. Chromium reports a color-mix() ground, such as the Wolf attack hold's red, as
-    // `color(srgb r g b / a)` with channels from 0 to 1; reading those as 0-255 put a near-black ground under the
-    // hold's text (0.6.0 typography review S2).
-    // Anything else (a named colour, hsl(), a wide-gamut space) is refused and recorded, never guessed (retro #686).
-    const unreadable = new Set();
-    const parse = (value) => {
-      const srgb = value.match(/^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)(?:\s*\/\s*([\d.e-]+))?\)$/);
-      if (srgb) return [...srgb.slice(1, 4).map((channel) => Number(channel) * 255), srgb[4] === undefined ? 1 : Number(srgb[4])];
-      const rgb = value.match(/^rgba?\(\s*([\d.]+)\s*,?\s*([\d.]+)\s*,?\s*([\d.]+)\s*(?:[,/]\s*([\d.]+)\s*)?\)$/);
-      if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
-      unreadable.add(value);
-      return [0, 0, 0, 0];
+    // Each text element's computed colour and background layers, from the element outward, as the engine
+    // reports them; scripts/render-contrast.mjs reads and measures them in Node (#686).
+    const grounds = (element) => {
+      const layers = [];
+      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
+      return layers;
     };
-    const luminance = ([r, g, b]) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
-      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-    const background = (element) => {
-      for (let node = element; node; node = node.parentElement) {
-        const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
-        if (a >= 0.95) return [r, g, b];
-      }
-      return [0, 0, 0];
-    };
+    const contrastSamples = [];
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
@@ -118,7 +105,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
       }
     }
     if (splitWords.length) problems.push(`words split across lines: ${splitWords.join(' ')}`);
-    let minContrast = Infinity, minFontPx = Infinity, columnPx = Infinity;
+    let minFontPx = Infinity, columnPx = Infinity;
     for (const element of target.querySelectorAll('p, li')) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
@@ -127,13 +114,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      const [l1, l2] = [luminance(parse(style.color)), luminance(background(element))].sort((a, b) => b - a);
-      minContrast = Math.min(minContrast, (l1 + 0.05) / (l2 + 0.05));
+      contrastSamples.push({ color: style.color, grounds: grounds(element) });
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
-    if (unreadable.size) problems.push(`unreadable colours: ${[...unreadable].join(' | ')}`);
     const controls = target.querySelectorAll('a[href], button, input, select, textarea, [tabindex]').length;
-    return { problems, splitWords, minContrast: Math.round(minContrast * 100) / 100, minFontPx, columnPx,
+    return { problems, splitWords, contrastSamples, minFontPx, columnPx,
       fontFamily: getComputedStyle(target.querySelector('li, p')).fontFamily, controls,
       text: target.innerText.replace(/\s+/g, ' ').trim() };
   }, selector);
@@ -156,7 +141,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
           await dismiss.first().click().catch(() => {});
           await delay(300);
         }
-        const result = await inspect(page, selector);
+        const result = withLowestContrast(await inspect(page, selector));
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
@@ -278,9 +263,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
     const waitText = await viewOn('gm-eo-offline-wait', WAIT, async (page) => (await page.locator(WAIT).count()) > 0);
     check('waitNamesOperator', waitText.includes(`${eoName}, the Executive Officer, holds the AEGIS Battle Sheet and is offline.`),
       waitText);
-    check('waitNamesAdmiralNext', waitText.includes('If they do not reconnect, the server releases their seat within about a ' +
-      'minute. An Admiral at the AEGIS console then operates the Battle Sheet, and the range waits for their choice; with ' +
-      'none, the range goes on without the AEGIS weapons.'), waitText);
+    // 0.6.1 risk review B1: the lease sweep keeps the Executive Officer as the operator, so no Admiral takes over.
+    check('waitSaysRangeGoesOnAfterSeatRelease', waitText.includes('If they do not reconnect, the server releases their ' +
+      'seat within about a minute and the range goes on without the AEGIS weapons.') && !waitText.includes('Admiral'),
+      waitText);
 
     // ---- 2. A support-only Short Range waits on two support holders (item 3). ----
     const boaHolder = f.byRole('dione-engineer');

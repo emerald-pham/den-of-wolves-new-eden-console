@@ -262,8 +262,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-gm-range-section-render'
       'and is offline.'), waitText);
     check('supportWaitNamesSupport', waitText.includes('No AEGIS weapon fires at this range. The range waits for them ' +
       'to assign the hits of the Highwall Cannon and the Alpha Fighter Wing.'), waitText);
-    check('supportWaitSaysWhatFollows', waitText.includes('An Admiral at the AEGIS console then assigns those hits; with ' +
-      'none, the server assigns them and the range goes on.'), waitText);
+    // 0.6.1 risk review N1: the lapsed operator keeps their role, so the server assigns the hits itself (probe X3).
+    check('supportWaitSaysWhatFollows', waitText.includes('If they do not reconnect, the server releases their seat ' +
+      'within about a minute, assigns those hits itself, and the range goes on.') && !waitText.includes('An Admiral'),
+      waitText);
 
     // ---- 2. The AEGIS weapons list: fired, passed and unavailable ranges. ----
     const lockedRoll = (actionId, sourceId, range, successes) => ({ actionId, sourceId, range,
