@@ -5396,12 +5396,8 @@ it.each([
   expect(wait).toHaveTextContent(`Mira, the ${operatorName}, holds the AEGIS Battle Sheet and is offline.`);
   expect(wait).toHaveTextContent('The range waits while the server still holds their seat, so a short drop never ' +
     'costs the fleet its AEGIS weapons.');
-  // #596 (0.6.1): only an Admiral's lapse ends the wait outright; the Executive Officer's copy names the Admiral
-  // who takes the Battle Sheet next, pinned in its own test below.
-  if (operatorRole === 'admiral') {
-    expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute ' +
-      'and the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
-  }
+  expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute ' +
+    'and the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
   expect(wait).not.toHaveTextContent('replacement');
 });
 
