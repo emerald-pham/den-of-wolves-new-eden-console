@@ -21,9 +21,9 @@ export default function SettingsDisconnectAction({
 
   return <>
     <p>Disconnect this device from session {joinCode}.</p>
+    {/* Round 3 (risk review R2-B2): a parked craft's custody still names its departed holder, so no "no holder". */}
     {holdsShuttle && <p>Disconnect counts as leaving the session. If a ship carrying a shuttle you hold is destroyed
-      before you rejoin, the shuttle is not kept for you: it docks at another ship with no holder, or is lost with its
-      ship.</p>}
+      before you rejoin, the shuttle docks at another ship instead of staying with you, or is lost with its ship.</p>}
     <button
       className="settings-dialog__disconnect cic-action-button cic-action-button--confirm"
       type="button"
