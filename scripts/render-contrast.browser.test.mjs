@@ -25,7 +25,7 @@ const BASE = '<style>body { margin: 0; background: #fff; font: 20px/1.5 monospac
 async function measure(html) {
   await page.setContent(`${BASE}${html}`);
   return measureContrast(page, () => page.evaluate(() => ({
-    contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => renderContrastSample(element)),
+    contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => globalThis.renderContrastSample(element)),
   })));
 }
 
@@ -46,12 +46,13 @@ test('reads a ground under a background image from pixels', async () => {
 });
 
 test('reads a ground under a painted pseudo-element from pixels', async () => {
-  // 50% black over white paints 128,128,128 (127.5 rounded by the engine): 5.32:1 for black text.
+  // 50% black is stored as alpha 128/255, so over white it paints 127,127,127: 5.24:1 for black text.
   const result = await measure('<style>.veil { position: relative; } .veil::before { content: ""; position: absolute; ' +
     'inset: 0; background: rgba(0, 0, 0, 0.5); pointer-events: none; }</style>' +
     '<div class="veil"><p data-text style="color: #000">Under a veil</p></div>');
   assert.equal(result.minContrastSample.method, 'pixels');
-  assert.equal(result.minContrast, 5.32);
+  assert.deepEqual(result.minContrastSample.ground, { r: 127, g: 127, b: 127, alpha: 1 });
+  assert.equal(result.minContrast, 5.24);
   assert.match(result.minContrastSample.unreadable.join('; '), /::before paints a background/);
 });
 
