@@ -142,3 +142,30 @@ test('an interrupt while waiting for a slot exits without running and leaves oth
   assert.equal(existsSync(out), false);
   assert.deepEqual(readdirSync(slotsDir).sort(), ['slot-1', 'slot-2']);
 });
+
+// #530 review N7: the documented exit paths, pinned. A command that cannot start exits 127 (the code
+// `nice` itself uses), and a SIGHUP stops the suite like SIGINT and SIGTERM do.
+test('a command that cannot start exits 127 and releases the slot', async () => {
+  const { dir, slotsDir } = fixture();
+  const code = await runHeavy({ command: join(dir, 'no-such-command'), args: [],
+    slotsDir, slots: 2, maxLoad: 8, pollMs: 20, label: 'lane-127', readLoad: () => 1, log: quiet });
+  assert.equal(code, 127, 'The header and the policy document exit 127 for a command that cannot start.');
+  assert.deepEqual(readdirSync(slotsDir), []);
+});
+
+test('a SIGHUP during the run stops the suite, releases the slot and exits 129', async () => {
+  const { dir, slotsDir } = fixture();
+  const pidFile = join(dir, 'child.pid');
+  const wrapper = spawn(process.execPath, [CLI, '--slots-dir', slotsDir, '--label', 'lane-h', '--max-load', '1000',
+    '--poll-seconds', '0.02', '--', process.execPath, '-e',
+    `require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);`, pidFile],
+  { stdio: 'ignore' });
+  const exited = new Promise(resolve => wrapper.on('exit', (code, signal) => resolve({ code, signal })));
+  await until('the suite starts', () => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '');
+  const childPid = Number(readFileSync(pidFile, 'utf8'));
+  assert.equal(readdirSync(slotsDir).length, 1, 'The slot is held while the suite runs.');
+  wrapper.kill('SIGHUP');
+  assert.deepEqual(await exited, { code: 129, signal: null });
+  assert.deepEqual(readdirSync(slotsDir), [], 'A hangup releases the slot.');
+  await until('the hung-up suite exits', () => !processAlive(childPid));
+});
