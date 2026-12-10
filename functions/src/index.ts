@@ -10894,7 +10894,7 @@ export const repairConsolesFromChacau = onCall(async request => {
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseChacauRepairLedger(session.get('chacauRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
@@ -10905,7 +10905,7 @@ export const repairConsolesFromChacau = onCall(async request => {
           !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
           control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
           !Number.isSafeInteger(control.chacau.revision) ||
-          !isRecord(fuelled) || !ledger) {
+          !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
       }
       return { currentCycle, group, activeVesselIds, rawDockings, control: control.chacau, fuelled, ledger };
