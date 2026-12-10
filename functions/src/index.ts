@@ -10632,7 +10632,7 @@ export const recycleWithBoa = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseBoaRecyclingLedger(session.get('boaRecycling'));
       const cargoRoot = session.get('shuttleCargo');
       const cargo = cargoRoot === undefined ? {} : isRecord(cargoRoot) ? cargoRoot.boa : null;
@@ -10645,7 +10645,7 @@ export const recycleWithBoa = onCall<{
           !activeVesselIds.includes('capybara') ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control ||
-          !control.boa || !isRecord(fuelled) || !ledger || !boaCargo) {
+          !control.boa || !fuelled || !ledger || !boaCargo) {
         throw commandError('failed-precondition', 'The authoritative Boa recycling state is unavailable.', 'conflict');
       }
       try {
