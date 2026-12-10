@@ -97,3 +97,54 @@ test('refuses a ground painted from the text colour, which hiding the glyphs wou
     '<p data-text>Tinted with its own colour</p></div></div>'),
   /ground unreadable: div\.tint paints its background from the text colour/i);
 });
+
+// Round 5 (P-rect): the text's own line boxes are its rectangles, never the boxes of other
+// elements inside it, whose paint is not the ground behind the text.
+test('reads a label\'s text on its panel, not on the checkbox or field inside it (P-rect)', async () => {
+  // Text 228,236,238 on a 20,20,20 panel under a 1% image (so it goes to pixels) is 15.5:1. The
+  // browser's checked checkbox and field paint far lighter; read as ground they gave 1.45 and 3.08.
+  const result = await measure('<style>:root { color-scheme: dark; }</style>' +
+    '<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)">' +
+    '<label data-text style="display: block; padding: 8px; color: rgb(228, 236, 238)"><input type="checkbox" checked> Confirm ' +
+    '<input type="number" value="3" style="width: 4em"> parties</label></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.deepEqual(result.minContrastSample.ground, { r: 20, g: 20, b: 20, alpha: 1 });
+  assert.ok(result.minContrast > 15, `read ${result.minContrast}`);
+});
+
+test('reads a block\'s text on its panel, not on the border of a heading inside it (P-rect)', async () => {
+  const result = await measure('<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)">' +
+    '<div data-text style="padding: 8px; color: rgb(228, 236, 238)"><h3 style="margin: 0; padding-left: 8px; ' +
+    'border-left: 2px solid rgb(70, 200, 222); color: rgb(228, 236, 238)">Long range</h3>Committed</div></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.deepEqual(result.minContrastSample.ground, { r: 20, g: 20, b: 20, alpha: 1 });
+});
+
+test('still fails a label whose text sits on a low-contrast ground beside its checkbox (P-rect)', async () => {
+  const result = await measure('<style>:root { color-scheme: dark; }</style>' +
+    '<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(100, 100, 100)">' +
+    '<label data-text style="display: block; padding: 8px; color: rgb(150, 150, 150)"><input type="checkbox" checked> Low</label></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.deepEqual(result.minContrastSample.ground, { r: 100, g: 100, b: 100, alpha: 1 });
+  assert.ok(result.minContrast < 4.5, `read ${result.minContrast}`);
+});
+
+// Round 5 (R-scroll): text taller than the scrolling panel that holds it is read line by line,
+// with the panel scrolled to each line, and every scroll position is put back.
+test('reads text taller than its scrolling panel by scrolling the panel to each line (R-scroll)', async () => {
+  const lines = Array.from({ length: 12 }, (_, line) => `Line ${line + 1} of the history`).join('<br>');
+  const result = await measure('<div class="panel" style="height: 90px; overflow: auto; ' +
+    'background: linear-gradient(#777, #777), #fff"><p data-text style="color: #000">' + lines + '</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.equal(result.minContrast, 4.69);
+  const after = await page.evaluate(() => ({ scrollY, panel: document.querySelector('.panel').scrollTop,
+    hidden: document.querySelectorAll('style[data-render-contrast]').length }));
+  assert.deepEqual(after, { scrollY: 0, panel: 0, hidden: 0 });
+});
+
+test('still refuses text an overflow: hidden box cuts off where no scroll can reach it', async () => {
+  // Text below a clip that does not scroll is not painted: it is skipped, and with nothing else to
+  // read the view refuses rather than passes.
+  await assert.rejects(measure('<div style="height: 0; overflow: clip; background: linear-gradient(#777, #777)">' +
+    '<p data-text style="color: #000">Never painted</p></div>'), /ground unreadable: none of the text is painted on screen/i);
+});
