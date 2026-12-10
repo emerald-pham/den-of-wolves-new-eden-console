@@ -327,4 +327,22 @@ describe('GM claim recovery after a reload', () => {
     expect(state().gmInstance?.id).toBe(claimedId);
     expect(state().me?.role).toBe('gm');
   });
+
+  // Pin (mutant N2-DROP-ALL): the sign-out drops only a queued GM claim. Any other command queued while offline stays
+  // queued, ahead of the sign-out, for the reconnect to replay.
+  it('a sign-out of GM access while offline drops a queued claim but keeps other queued commands', async () => {
+    seed({ claim: null as never, role: 'player' });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') return rejecting(Object.assign(new Error('network'), { code: 'functions/unavailable' })) as never;
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    expect(await claimGmInstance('Bridge laptop')).toBe('queued');
+    state().enqueueCommand({ id: 'other-command', kind: 'setDebriefMode', payload: { sessionId: 's1', enabled: true },
+      createdAt: new Date().toISOString() } as never);
+    await logoutGmAccess();
+
+    expect(state().pendingCommands.map((command) => command.id === 'other-command' ? 'other' : command.kind))
+      .toEqual(['other', 'logoutGmAccess']);
+  });
 });
+
