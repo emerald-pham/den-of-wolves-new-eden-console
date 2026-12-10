@@ -122,3 +122,45 @@ test('the cache folder is gone once a scene that fails straight after listen() h
     await rm(scratch, {recursive: true, force: true});
   }
 });
+
+// #617 round 2 (review B2, probe V7): a scene that closes its own server after listen() and then
+// throws. Vite's close() cancels the crawl-end step, so the dependencies it had discovered never
+// settle; an unbounded wait for them would hang, lose the scene's error and keep the folder. The
+// scene runs in a child process with a 60 s limit and a private temp folder, read once it has exited.
+test('a scene that closes its own server after listen() and throws keeps its error, does not hang and leaves no folder', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'vite-cache-server-test-own-close-'));
+  const prefix = 'vite-cache-server-own-close-';
+  try {
+    const privateTmp = join(scratch, 'tmp');
+    await mkdir(privateTmp);
+    const repository = fileURLToPath(new URL('..', import.meta.url));
+    const scene = [
+      "import {createServer as createNetServer} from 'node:net';",
+      `const {withViteCacheServer} = await import(${JSON.stringify(new URL('vite-cache-server.mjs', import.meta.url).href)});`,
+      'const probe = createNetServer();',
+      "await new Promise((done) => probe.listen({host: '127.0.0.1', port: 0}, done));",
+      'const {port} = probe.address();',
+      'await new Promise((done) => probe.close(done));',
+      `const config = {root: ${JSON.stringify(repository)}, configFile: ${JSON.stringify(join(repository, 'vite.config.ts'))}, logLevel: 'silent',`,
+      "  server: {host: '127.0.0.1', port, strictPort: true, hmr: false}};",
+      `await withViteCacheServer(${JSON.stringify(prefix)}, config, async (server) => {`,
+      '  await server.listen();',
+      '  await server.close();',
+      "  throw new Error('scene error after its own close');",
+      "}).then(() => { throw new Error('the scene should have failed'); }, (error) => {",
+      "  if (error.message !== 'scene error after its own close') throw error;",
+      "  console.log('scene error reached the caller');",
+      '});',
+    ].join('\n');
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', scene], {
+      cwd: repository, encoding: 'utf8', env: {...childEnv, TMPDIR: privateTmp}, timeout: 60_000,
+    });
+    assert.equal(run.signal, null, `the scene hung and was killed after 60 s:\n${run.stdout}${run.stderr}`);
+    assert.equal(run.status, 0, `the scene's own error did not reach the caller:\n${run.stdout}${run.stderr}`);
+    assert.match(run.stdout, /scene error reached the caller/);
+    assert.deepEqual((await readdir(privateTmp)).filter((name) => name.startsWith(prefix)), [],
+      'a Vite cache folder outlived a scene that closed its own server');
+  } finally {
+    await rm(scratch, {recursive: true, force: true});
+  }
+});
