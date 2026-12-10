@@ -169,3 +169,53 @@ it('keeps a lost relay\'s attempt to its own part of the fleet: news in another 
   await pressRelay(3);
   expect(replies[2]!.requestId).toBe(replies[0]!.requestId);
 });
+
+// R2-c of the 0.6.2 round-2 re-check (probe S8), red first: a relay the server answered with a failure that is never a
+// refusal (here `internal` with the server's own message, not the SDK's status-0 network signature) keeps its attempt
+// only while this panel stays open, as it did before round 2. The member is not told the fleet link dropped, a retry
+// here replays the same request id, and after leaving and coming back new news goes out.
+const serverFailure = (index: number) => act(async () => {
+  replies[index]!.reject(Object.assign(new Error('INTERNAL [500]'), { code: 'functions/internal' }));
+});
+
+it('keeps a relay the server answered with a failure only while the panel stays open, without blaming the fleet link', async () => {
+  const user = userEvent.setup();
+  const view = await relay('Outer marker clear.');
+  await serverFailure(0);
+  expect(await screen.findByRole('alert')).toHaveTextContent('News may not have been relayed: the server reported a problem. ' +
+    'Your draft is kept; press Relay again to retry it.');
+  expect(screen.queryByText(/fleet link/i)).toBeNull();
+  await pressRelay(2);
+  expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
+  await serverFailure(1);
+
+  view.unmount();
+  render(panel());
+  await user.clear(box());
+  await user.type(box(), 'New news.');
+  await pressRelay(3);
+  expect(replies[2]!.requestId).not.toBe(replies[0]!.requestId);
+  await reply(2);
+  expect(relayed()).toBe(true);
+});
+
+// R2-d of the 0.6.2 round-2 re-check (probe S7), red first: a kept relay restored after the panel is left and reopened
+// brings back its Press choice with its text, so Relay as shown replays it under the same request id.
+it('restores the Press tick with a kept relay after the panel is left and reopened', async () => {
+  const user = userEvent.setup();
+  const view = render(panel());
+  await user.type(box(), 'Outer marker clear.');
+  await user.click(screen.getByRole('checkbox', { name: 'Also hand to the Press' }));
+  await pressRelay(1);
+  await lose(0);
+  view.unmount();
+  render(panel());
+
+  expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).toBeChecked();
+  await pressRelay(2);
+  expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
+  expect(replies[1]!.handToPress).toBe(true);
+  await reply(1);
+  expect(stored.map((relay) => relay.text)).toEqual(['Outer marker clear.']);
+  expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
+});
