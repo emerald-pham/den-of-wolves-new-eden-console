@@ -219,3 +219,66 @@ it('restores the Press tick with a kept relay after the panel is left and reopen
   expect(stored.map((relay) => relay.text)).toEqual(['Outer marker clear.']);
   expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
 });
+
+// Pins (round-2 re-check R2-b, probes S1 and S2): the relay's kept attempt belongs to its session and its member, as
+// well as its part of the fleet. Holder keys of the group alone, session and group, or member and group survived the
+// relay cohort without these.
+function becomeIdentity(sessionId: string, uid: string) {
+  act(() => {
+    useSessionStore.getState().setIdentity(
+      { id: sessionId, name: 'Table', joinCode: '4821', phase: 'active', currentTurn: 2, pressEnabled: true,
+        createdAt: '2026-11-05T00:00:00.000Z', updatedAt: '2026-11-05T00:00:00.000Z' } as never,
+      { uid, sessionId, displayName: 'PDF Colonel', role: 'player', seatId: COLONEL, assignedRoleId: COLONEL,
+        activeConsoleRoleId: COLONEL, fleetGroupId: 'fleet-2', joinedAt: '2026-11-05T00:00:00.000Z' } as never,
+    );
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+  });
+}
+
+it('keeps a lost relay to its own session: news in another session goes out under its own id, and back home it replays', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  await lose(0);
+  becomeIdentity('s2', 'colonel');
+  await user.clear(box());
+  await user.type(box(), 'Inner marker clear.');
+  await pressRelay(2);
+  await reply(1);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+  expect(relayed()).toBe(true);
+
+  becomeIdentity('s1', 'colonel');
+  expect(box().value).toBe('Outer marker clear.');
+  await pressRelay(3);
+  expect(replies[2]!.requestId).toBe(replies[0]!.requestId);
+});
+
+it('keeps a lost relay to its own member: another member on the same tab relays the same words under their own id', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  await lose(0);
+  becomeIdentity('s1', 'colonel-2');
+  await user.clear(box());
+  await user.type(box(), 'Outer marker clear.');
+  await pressRelay(2);
+  await reply(1);
+
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+  expect(relayed()).toBe(true);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+// Pin (R2-c's boundary): the Functions SDK reports a dropped connection as `internal` with HTTP status 0, its message
+// ending "[0]". That is the fleet link, not the server, so the relay keeps N6's page-long hold: after leaving and
+// coming back, the restored draft replays the same request id.
+it('keeps the page-long hold for a relay whose connection dropped (the SDK\'s internal with status 0)', async () => {
+  const view = await relay('Outer marker clear.');
+  await act(async () => { replies[0]!.reject(Object.assign(new Error('internal [0]'), { code: 'functions/internal' })); });
+  expect(await screen.findByRole('alert')).toHaveTextContent(/^News may not have been relayed: the fleet link dropped/);
+  view.unmount();
+  render(panel());
+  await pressRelay(2);
+
+  expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
+});
