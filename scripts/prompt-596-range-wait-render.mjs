@@ -70,6 +70,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
+import { withLowestContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-596-range-wait-render.mjs';
@@ -109,20 +110,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     'goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.';
   let app, browsers = {}, sessions = [];
 
-  /** WCAG text contrast against the first opaque background behind each text element. */
+  /** WCAG text contrast against the layers behind each text element, measured by scripts/render-contrast.mjs. */
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true };
-    const parse = (value) => (value.match(/[\d.]+/g) ?? []).map(Number);
-    const luminance = ([r, g, b]) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
-      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-    const background = (element) => {
-      for (let node = element; node; node = node.parentElement) {
-        const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
-        if (a >= 0.95) return [r, g, b];
-      }
-      return [0, 0, 0];
+    // Each text element's computed colour and background layers, from the element outward, as the engine
+    // reports them; scripts/render-contrast.mjs reads and measures them in Node (#686).
+    const grounds = (element) => {
+      const layers = [];
+      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
+      return layers;
     };
+    const contrastSamples = [];
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
@@ -136,7 +135,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
     }
     const box = target.getBoundingClientRect();
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`${selector} spans ${Math.round(box.left)}-${Math.round(box.right)}`);
-    let minContrast = Infinity, minFontPx = Infinity;
+    let minFontPx = Infinity;
     for (const element of target.querySelectorAll('p, dt, dd, span, strong, li, h2, h3')) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
@@ -144,12 +143,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      const [l1, l2] = [luminance(parse(style.color)), luminance(background(element))].sort((a, b) => b - a);
-      minContrast = Math.min(minContrast, (l1 + 0.05) / (l2 + 0.05));
+      contrastSamples.push({ color: style.color, grounds: grounds(element) });
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const controls = target.querySelectorAll('a[href], button, input, select, textarea, [tabindex]').length;
-    return { problems, minContrast: Math.round(minContrast * 100) / 100, minFontPx, controls,
+    return { problems, contrastSamples, minFontPx, controls,
       text: target.innerText.replace(/\s+/g, ' ').trim() };
   }, selector);
 
@@ -193,7 +191,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
         }
         await target.scrollIntoViewIfNeeded();
         await delay(300);
-        const result = await inspect(page, selector);
+        const result = withLowestContrast(await inspect(page, selector));
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         // The view in place: the element with what surrounds it on screen.

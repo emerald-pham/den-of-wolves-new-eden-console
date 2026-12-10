@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
+import { withLowestContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-681-gm-wolf-clue-render.mjs';
@@ -82,23 +83,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true, problems: ['missing'], splitWords: [] };
-    // A colour as [r, g, b, a] on 0-255. Chromium reports a color-mix() ground, such as the Wolf attack hold's red, as
-    // `color(srgb r g b / a)` with channels from 0 to 1; reading those as 0-255 put a near-black ground under the
-    // hold's text (0.6.0 typography review S2).
-    const parse = (value) => {
-      const srgb = value.match(/^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)(?:\s*\/\s*([\d.e-]+))?\)$/);
-      if (srgb) return [...srgb.slice(1, 4).map((channel) => Number(channel) * 255), srgb[4] === undefined ? 1 : Number(srgb[4])];
-      return (value.match(/[\d.]+/g) ?? []).map(Number);
+    // Each text element's computed colour and background layers, from the element outward, as the engine
+    // reports them; scripts/render-contrast.mjs reads and measures them in Node (#686).
+    const grounds = (element) => {
+      const layers = [];
+      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
+      return layers;
     };
-    const luminance = ([r, g, b]) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
-      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-    const background = (element) => {
-      for (let node = element; node; node = node.parentElement) {
-        const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
-        if (a >= 0.95) return [r, g, b];
-      }
-      return [0, 0, 0];
-    };
+    const contrastSamples = [];
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
@@ -172,7 +164,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
     const clueRect = clue?.getBoundingClientRect();
     const clueInView = clueRect ? clueRect.top >= Math.max(0, box.top) - 1 && clueRect.bottom <= Math.min(innerHeight, box.bottom) + 1 &&
       clueRect.left >= box.left - 1 && clueRect.right <= box.right + 1 : null;
-    let minContrast = Infinity, minFontPx = Infinity;
+    let minFontPx = Infinity;
     for (const element of target.querySelectorAll('p, li, dt, dd, h2')) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
@@ -180,15 +172,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      const [l1, l2] = [luminance(parse(style.color)), luminance(background(element))].sort((a, b) => b - a);
-      minContrast = Math.min(minContrast, (l1 + 0.05) / (l2 + 0.05));
+      contrastSamples.push({ color: style.color, grounds: grounds(element) });
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const instruction = target.querySelector('.gm-wolf-action-receipt__instruction, .gm-wolf-clue-disclosure__instruction, .wolf-hacking-alert__clue');
     return { problems, splitWords, clueSplitWords, clueClipped, overflowers, clueInView,
       labelSplitWords, labelOverflow, labelFontPx, rootFontPx,
       targetScrollLeft: target.scrollLeft, targetBox: [Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)],
-      minContrast: Math.round(minContrast * 100) / 100, minFontPx,
+      contrastSamples, minFontPx,
       fontFamily: instruction ? getComputedStyle(instruction).fontFamily : null,
       instructionFontPx: instruction ? parseFloat(getComputedStyle(instruction).fontSize) : null,
       text: target.innerText.replace(/\s+/g, ' ').trim() };
@@ -212,7 +203,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
           await dismiss.first().click().catch(() => {});
           await delay(300);
         }
-        const result = await inspect(page, selector);
+        const result = withLowestContrast(await inspect(page, selector));
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
