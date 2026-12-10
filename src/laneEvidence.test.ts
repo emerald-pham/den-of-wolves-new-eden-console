@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -142,6 +142,34 @@ describe('lane:evidence (#685)', () => {
     expect(lines?.status).toBe('FAIL');
     expect(lines?.lines.join('\n')).toMatch(/1 library files? could not be read/);
     expect(result.text).not.toMatch(/quiet-harbour-ledger|shelf\//);
+  });
+
+  it('fails on an unreadable Markdown file or folder and counts each without naming it or the library, on stdout or stderr (review N4)', async () => {
+    const root = await fixture();
+    const lib = await library();
+    await put(lib, 'shelf/quiet-harbour-ledger.md', `${INVENTED}\n`);
+    await put(lib, 'locked-hold/tide-tables.md', `${INVENTED}\n`);
+    await chmod(join(lib, 'shelf/quiet-harbour-ledger.md'), 0o000);
+    await chmod(join(lib, 'locked-hold'), 0o000);
+    try {
+      await commit(root, 'docs: notes (#1)', { 'docs/notes.md': 'Nothing borrowed here.\n' });
+      const result = await laneEvidence({ root, base: 'base', library: lib, env: {} });
+      const lines = section(result, 'private source 7-word runs');
+      expect(result.ok).toBe(false);
+      expect(lines?.status).toBe('FAIL');
+      expect(lines?.lines.join('\n')).toMatch(/1 library file could not be read/);
+      expect(lines?.lines.join('\n')).toMatch(/1 library folder could not be read/);
+      const run = execFileAsync('node', [CLI, 'base', `--library=${lib}`], { cwd: root, env: { ...process.env, DOW_PRIVATE_SOURCE_LIBRARY: '' } });
+      const failed = await run.then(() => null, (error: { code: number; stdout: string; stderr: string }) => error);
+      expect(failed?.code).toBe(1);
+      for (const text of [result.text, failed?.stdout ?? '', failed?.stderr ?? '']) {
+        expect(text).not.toMatch(/quiet-harbour-ledger|tide-tables|locked-hold|shelf\//);
+        expect(text).not.toContain(lib);
+      }
+    } finally {
+      await chmod(join(lib, 'locked-hold'), 0o755);
+      await chmod(join(lib, 'shelf/quiet-harbour-ledger.md'), 0o644);
+    }
   });
 
   it('fails on a closing keyword or an attribution line in a commit message', async () => {
