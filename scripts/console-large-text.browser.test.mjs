@@ -4815,9 +4815,45 @@ const SIGN_IN_FACTS = `(() => {
 // outside the field with every glyph, and the field's focus outline and shadow, hidden: the hold
 // and Settings panels are .cic-frame panels, whose gradient and corner brackets a walk of
 // background colours cannot read (#686 review N10). Gives the ring pixel the border contrasts
-// least with.
+// least with. The field is first centred in the window and in every panel that scrolls it, so the
+// whole ring is painted; a field still cut off by the screen or a clipping panel fails, and the
+// scroll positions are put back afterwards (round 5, C1 C2).
 async function panelBesideField(page, fieldSelector, border) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
+  const cut = await page.evaluate(async (selector) => {
+    const field = document.querySelector(selector);
+    const ancestors = [];
+    for (let node = field.parentElement; node; node = node.parentElement) ancestors.push(node);
+    globalThis.__ringScroll = {x: scrollX, y: scrollY, nodes: ancestors.map((node) => [node, node.scrollLeft, node.scrollTop])};
+    field.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    // The ring is two pixels outside the field: it must lie inside the screen and every clipping box.
+    const rect = field.getBoundingClientRect();
+    const ring = {left: rect.left - 2, top: rect.top - 2, right: rect.right + 2, bottom: rect.bottom + 2};
+    const boxes = [{left: 0, top: 0, right: innerWidth, bottom: innerHeight, name: 'the screen'}];
+    for (const node of ancestors) {
+      if (node === document.body || node === document.documentElement) continue;
+      const style = getComputedStyle(node);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const outer = node.getBoundingClientRect();
+      const left = outer.left + node.clientLeft;
+      const top = outer.top + node.clientTop;
+      boxes.push({left, top, right: left + node.clientWidth, bottom: top + node.clientHeight,
+        name: node.tagName.toLowerCase() + [...node.classList].slice(0, 1).map((name) => `.${name}`).join('')});
+    }
+    return boxes.filter((box) => ring.left < box.left || ring.top < box.top || ring.right > box.right || ring.bottom > box.bottom)
+      .map((box) => box.name);
+  }, fieldSelector);
+  const restore = () => page.evaluate(() => {
+    const saved = globalThis.__ringScroll;
+    for (const [node, left, top] of saved.nodes) node.scrollTo({left, top, behavior: 'instant'});
+    window.scrollTo({left: saved.x, top: saved.y, behavior: 'instant'});
+    delete globalThis.__ringScroll;
+  });
+  if (cut.length) {
+    await restore();
+    assert.fail(`the ring beside ${fieldSelector} is cut off by ${cut.join(', ')}, so its panel cannot be read`);
+  }
   const box = await page.evaluate((selector) => {
     globalThis.renderContrastPixels.hide();
     const style = document.createElement('style');
@@ -4855,6 +4891,7 @@ async function panelBesideField(page, fieldSelector, border) {
     }
   } finally {
     await page.evaluate(() => globalThis.renderContrastPixels.show());
+    await restore();
   }
   assert.ok(lowest, `no panel pixels beside ${fieldSelector} are on screen`);
   return lowest;
