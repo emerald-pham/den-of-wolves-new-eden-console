@@ -154,7 +154,12 @@ describe('Y1 Ring passage recovery under Firestore emulator contention', () => {
 describe('#669 split-fleet Ring contention in the Firestore emulator', () => {
   const partHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
     requireShipAuthority: async () => undefined, serverTimestamp: () => FieldValue.serverTimestamp(), partRevisionWrites: true });
-  /** 0.5.95 as deployed, with the write gate off; the default `handlers` follow the release's gate. */
+  /**
+   * 0.5.95 as deployed, with the write gate off; the default `handlers` follow the release's gate.
+   * #669 phase 2 review N2: this is this build's code with the write flag off, not frozen 0.5.95
+   * code. It proves only how gate-off and gate-on writes contend on one document; nothing else
+   * 0.5.95 did is modelled (see `offHandlers` in candidatePathsCallable.test.ts).
+   */
   const offHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
     requireShipAuthority: async () => undefined, serverTimestamp: () => FieldValue.serverTimestamp(), partRevisionWrites: false });
   type CandidateHandlers = typeof handlers;

@@ -1116,6 +1116,14 @@ type CandidateHandlers = typeof handlers;
 /**
  * 0.5.95 as deployed: its callables write no per-part record. Once the next release turns the gate
  * on, the default `handlers` are that release, so the 0.5.95 build keeps its own explicit setting.
+ *
+ * #669 phase 2 review N2: this stands for 0.5.95 by its write flag alone, not by frozen 0.5.95 code.
+ * It runs this build's callables with `partRevisionWrites: false`, so it proves how a build that
+ * writes no per-part record mixes with one that does on the same stored candidates document. It
+ * does not prove that anything else 0.5.95 did matches this build: its refusal order, parsing,
+ * workspace fields, reveals and ending path are not modelled, and any later change to those runs
+ * here as if 0.5.95 had it. No frozen-copy differential is kept: 0.5.95 is below every current
+ * rollback floor, so no live deploy window mixes with it.
  */
 const offHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
   requireShipAuthority, commitTerminal, serverTimestamp: () => 'server-time', partRevisionWrites: false });
