@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createCurrentFleetGroupActions } from '@/lib/fleetGroupService';
 import { useCommandClient } from '@/lib/commandClientContext';
+import type { CommandTransport } from '@/lib/commandClient';
 import {
   clearSessionDraft,
   readSessionDraft,
@@ -36,6 +37,25 @@ function writeDraft(scope: SessionDraftScope | null, text: string): void {
   else clearSessionDraft(scope);
 }
 
+type RelayActions = ReturnType<typeof createCurrentFleetGroupActions>;
+/**
+ * The relay's actions, per command transport and draft scope, outlive the panel: the draft is kept in the tab's
+ * session storage, so a Colonel who leaves the console and comes back sees it restored. Its kept attempt lives as long
+ * (in this page), so relaying a restored draft whose reply was lost replays the same request id (#666 0.6.2 review N6).
+ */
+const relayActions = new WeakMap<CommandTransport, Map<string, RelayActions>>();
+function relayActionsFor(transport: CommandTransport, key: string | null): RelayActions {
+  let byKey = relayActions.get(transport);
+  if (!byKey) { byKey = new Map(); relayActions.set(transport, byKey); }
+  const id = key ?? '';
+  let actions = byKey.get(id);
+  if (!actions) {
+    actions = createCurrentFleetGroupActions(transport);
+    byKey.set(id, actions);
+  }
+  return actions;
+}
+
 /** The P.D.F. Colonel relays news to the current fleet group; a Press hand-off is a separate explicit choice. */
 export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boolean }>) {
   const session = useSessionStore(state => state.session);
@@ -58,11 +78,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
   const draftKey = draftScope ? JSON.stringify(draftScope) : null;
   // A new audience gets fresh actions, so an uncertain attempt never retries into another group.
   const { transport } = useCommandClient();
-  const actionsFor = useRef<{ key: string | null; actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
-  if (actionsFor.current?.key !== draftKey) {
-    actionsFor.current = { key: draftKey, actions: createCurrentFleetGroupActions(transport) };
-  }
-  const actions = actionsFor.current.actions;
+  const actions = relayActionsFor(transport, draftKey);
   const activeKey = useRef(draftKey);
   activeKey.current = draftKey;
   const [draft, setDraft] = useState(() => readDraft(draftScope));
