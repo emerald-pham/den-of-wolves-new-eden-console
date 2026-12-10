@@ -192,3 +192,17 @@ it('tells a member on a live panel that a note whose reply was lost may not have
   expect(stored).toHaveLength(1);
   expect(await screen.findByText('Note sent.')).toBeVisible();
 });
+
+// Pin (lane mutant R2-2-AUDIENCE-ANY): a note's committed reply clears its draft only for the audience it was sent
+// to. After a move, the same words typed for the new part are a new, unsent note, and stay.
+it('keeps the same words typed in a new part of the fleet when the old part\'s note commits after the move', async () => {
+  await typeAndSend();
+  act(() => {
+    const { me } = useSessionStore.getState();
+    useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-3' } as never });
+  });
+  fireEvent.change(await field(), { target: { value: 'Stay together.' } });
+  await commit(0);
+
+  expect((await field()).value).toBe('Stay together.');
+});
