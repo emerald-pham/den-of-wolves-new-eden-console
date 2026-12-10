@@ -7820,6 +7820,9 @@ describe('#596 range notes keep the reasons they are not for', () => {
     ['an unknown support state', general, { range: 'short-range', reason: 'support-state-unreadable', sourceId: 'ram' }],
     ['an unknown shared role', general, { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'admiral',
       holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
+    // The Gorgoneion Captain is a replacement role, so the replacement-role remedy does not settle it (0.6.2).
+    ['a shared Gorgoneion Captain role', general, { range: 'short-range', reason: 'support-holder-ambiguous',
+      roleId: 'gorgoneion-captain', holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
     ['a shared role with one holder', general, { range: 'short-range', reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'a', connected: true }] }],
     ['a shared role with a holder that does not read', general, { range: 'short-range',
