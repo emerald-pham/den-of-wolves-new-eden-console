@@ -580,3 +580,33 @@ describe('rechargeHostConsoleFromShuttle closes with the Coordination deadline (
     expect(mock.update).not.toHaveBeenCalled();
   });
 });
+
+// #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record.
+// By the table, a service shuttle recharges a console only when fuelled, so it is refused, and the
+// refusal names the missing fuel rather than unavailable state.
+describe('before any maintenance stored a shuttle fuel record (#691)', () => {
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    session.maintenanceCycles = { quellon: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } };
+    delete session.shuttleFuelled;
+  });
+
+  it('refuses a recharge because the service shuttle is not fuelled', async () => {
+    await expect(rechargeHostConsoleFromShuttle.run(request({
+      ...command, requestId: 'cycle-one', expectedCycle: 1, expectedMaintenanceRevision: 0,
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Fuel this service shuttle before recharging a console.',
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a stored fuel record that is not a record', async () => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = [];
+    await expect(rechargeHostConsoleFromShuttle.run(request({
+      ...command, requestId: 'cycle-one', expectedCycle: 1, expectedMaintenanceRevision: 0,
+    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});
