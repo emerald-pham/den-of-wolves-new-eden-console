@@ -66,6 +66,10 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
   const activeKey = useRef(draftKey);
   activeKey.current = draftKey;
   const [draft, setDraft] = useState(() => readDraft(draftScope));
+  // The shown draft as of the last render; the box is disabled while a relay is out, so it is the relayed text
+  // unless the Colonel edited it after the reply landed elsewhere.
+  const draftNow = useRef(draft);
+  draftNow.current = draft;
   const [handToPress, setHandToPress] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -98,11 +102,11 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
       const reply = await actions.relayPdfNews(sent, pressChoice);
       // The server relayed it, so the group's kept draft of this text is forgotten, even if the Colonel moved
       // meanwhile: a return to the group cannot relay it a second time under a fresh request id (#666, review N3).
-      // A draft edited since the relay left is the Colonel's new text, and stays.
-      const unchanged = readDraft(scope) === sent;
-      if (unchanged) writeDraft(scope, '');
+      // A draft edited since the relay left is the Colonel's new text, and stays. The stored clear follows the stored
+      // text; the shown reset follows the shown text, so it holds when the tab's session storage cannot be used (B1).
+      if (readDraft(scope) === sent) writeDraft(scope, '');
       if (activeKey.current !== key) return;
-      if (unchanged) {
+      if (draftNow.current === sent) {
         setDraft('');
         setHandToPress(false);
       }
