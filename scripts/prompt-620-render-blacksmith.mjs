@@ -20,8 +20,9 @@
 // joins through the ordinary UI as the Icebreaker Engineer, who holds the Blacksmith; the rest of the
 // table are authenticated HTTP actors on the production callables (scripts/pc07-authenticated-session.mjs).
 // Disclosed shortcuts:
-//   1. the Team Phase clock is ended with one Admin SDK write so Coordination opens through the
-//      ordinary `beginOpenAirspacePhase` (scripts/dev-clock-fixture.mjs);
+//   1. after the holder runs the Icebreaker's ordinary cycle 1 maintenance, the Team Phase clock is
+//      ended with one Admin SDK write so Coordination opens through the ordinary
+//      `beginOpenAirspacePhase` (scripts/dev-clock-fixture.mjs);
 //   2. the Icebreaker's damaged consoles and its materials are written with the Admin SDK, in the
 //      shapes the server stores, instead of drawing damage cards (a draw is random);
 //   3. the browser reaches the Firestore emulator through a local proxy (startPausableProxy in
@@ -39,6 +40,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -54,6 +56,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   const { chromium, webkit } = await import('playwright');
   const { createPc07AuthenticatedSession } = await import('./pc07-authenticated-session.mjs');
   const { endedTeamPhaseClock } = await import('./dev-clock-fixture.mjs');
+  const { CALLABLE_RATE_LIMIT_POLICIES } = createRequire(import.meta.url)('../functions/lib/callableRateLimit.js');
+  const maintenanceIntervalMs = Math.ceil(CALLABLE_RATE_LIMIT_POLICIES.runMaintenance.windowMs /
+    CALLABLE_RATE_LIMIT_POLICIES.runMaintenance.maxRequests) + 50;
   const directory = process.env.PROMPT_620_BLACKSMITH_EVIDENCE_DIR ?? join(tmpdir(), 'prompt-620-blacksmith-render');
   await mkdir(directory, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
@@ -140,6 +145,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       serializeFixtureCalls: true, joinBrowserPlayers: { 'icebreaker-engineer': join } });
     sessions.push(f);
     const holder = f.byRole('icebreaker-engineer');
+    // The holder runs the Icebreaker's ordinary cycle 1 maintenance in the Team Phase, as at the table.
+    // Every maintenance step stores the fleet's shuttle fuel record, which a Blacksmith repair reads;
+    // a session that has run no maintenance has none, and the repair answers that its state is
+    // unavailable (the first 0.6.2 run of this render).
+    let maintenanceRevision = (await f.session.get()).get('maintenanceCycles')?.icebreaker?.revision ?? 0;
+    for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
+      const started = Date.now();
+      const step = f.ok(await f.call(holder, 'runMaintenance', { sessionId: f.sessionId, shipId: 'icebreaker', action,
+        expectedRevision: maintenanceRevision, requestId: randomUUID(),
+        ...(action === 'rations' ? { foodLevel: 1, waterLevel: 1 } : {}),
+        ...(action === 'reactor' ? { consoles: [] } : {}), ...(action === 'bays' ? { refuels: {} } : {}) }),
+      `Icebreaker maintenance ${action}`);
+      maintenanceRevision = step.cycle.revision;
+      await delay(Math.max(0, maintenanceIntervalMs - (Date.now() - started)));
+    }
     await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 1_800_000 }));
     f.ok(await f.call(f.byRole('icebreaker-miner'), 'beginOpenAirspacePhase', { sessionId: f.sessionId, expectedTurn: 1 }),
       'open Coordination');
