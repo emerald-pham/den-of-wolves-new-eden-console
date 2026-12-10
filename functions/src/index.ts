@@ -10196,7 +10196,7 @@ export const repairConsolesFromPhilia = onCall<{
       const activeRoleIds = session.get('activeRoleIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parsePhiliaRepairLedger(session.get('philiaRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
@@ -10209,7 +10209,7 @@ export const repairConsolesFromPhilia = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           !control || !control.philia || control.philia.ownerRoleId !== 'dione-engineer' ||
-          !isRecord(fuelled) || typeof fuelled.philia !== 'boolean' || !ledger) {
+          !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Philia repair state is unavailable.', 'conflict');
       }
       try {
@@ -10230,7 +10230,7 @@ export const repairConsolesFromPhilia = onCall<{
         const currentControlRevision = control.philia.revision;
         return {
           currentCycle, currentControlRevision, ledger, control: control.philia, rawDockings,
-          fuelled: fuelled.philia, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
+          fuelled: fuelled.philia === true, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
         };
       } catch (cause) {
         throw repairRejected(cause);
