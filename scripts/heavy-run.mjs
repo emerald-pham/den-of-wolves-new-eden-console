@@ -16,11 +16,13 @@
 // and whether that owner process is still running, so a dead owner is visible; the coordinator, not
 // a lane, reclaims a dead owner's slot.
 //
-// The command runs in its own process group, and every signal goes to the whole group, so a suite's
-// own children (Vitest workers under `npm test`, emulators under a runner) stop too. When the command
-// exits, anything it left running in its group gets SIGTERM, then SIGKILL after a grace period, and
-// the slot is released only once the group is empty. Its standard input is closed: a suite in a
-// background group must not wait on the terminal.
+// The command runs in its own process group, and every signal goes to the whole group, so children
+// that stay in that group (such as Vitest workers under `npm test`) stop too. When the command exits,
+// anything it left running in its group gets SIGTERM, then SIGKILL after a grace period, and the slot
+// is released only once the group is empty. A child that starts its own group (`firebase
+// emulators:exec`, Vite, Playwright browsers) is outside this: heavy-run cannot see it, and the
+// runner's own handlers must stop it. Its standard input is closed: a suite in a background group must
+// not wait on the terminal.
 //
 // Options (environment fallbacks in brackets):
 //   --slots-dir DIR    [DOW_HEAVY_SLOTS_DIR] shared slot folder; default `heavy-slots` in the

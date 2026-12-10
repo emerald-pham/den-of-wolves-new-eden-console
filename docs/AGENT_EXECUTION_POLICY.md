@@ -652,16 +652,19 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
   SIGTERM or SIGHUP). It exits with the command's own code, or 128 plus the
   signal number. Don't poll `uptime` or `sleep` by hand.
 - **Waiting in turn.** Waiters are served first in, first out: each waiter
-  leaves a `waiting-…` ticket beside the slots and takes a slot only when no
-  earlier live waiter is ahead of it. A waiter whose process has gone is passed
-  over and its ticket removed. While it waits, the command logs each slot's
-  `owner` line and whether that owner's process is still running, whenever
-  that changes.
+  leaves a `waiting-…` ticket, named after its process, beside the slots and
+  takes a slot only when no earlier live waiter is ahead of it. A waiter whose
+  process has gone is passed over and its ticket removed, even if it never
+  wrote its owner line. While it waits, the command logs each ticket ahead and
+  each slot's `owner` line, and whether that process is still running,
+  whenever that changes.
 - **Workers stop with the run.** The command runs in its own process group.
   An interrupt is passed to the whole group, and once the command exits any
-  worker it left behind is stopped (SIGTERM, then SIGKILL after a grace
-  period) before the slot is released, so a released slot never hides an
-  orphaned suite.
+  worker it left behind in that group is stopped (SIGTERM, then SIGKILL after
+  a grace period) before the slot is released. A child that starts its own
+  group, such as `firebase emulators:exec`, Vite or a Playwright browser, is
+  outside it: heavy-run cannot see it, so the runner's own handlers must stop
+  it.
 - **Where the slots live.** By default in `heavy-slots` inside the
   repository's common Git folder, which every worktree shares. A release that
   keeps its slots elsewhere sets `DOW_HEAVY_SLOTS_DIR` (or `--slots-dir`) for

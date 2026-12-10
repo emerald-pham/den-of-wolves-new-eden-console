@@ -141,7 +141,7 @@ export function singleOpenCommitProblem({ firstEvent, laterEvent, liftedPhase, l
 /**
  * PC10.3 (review N-1): the open event was written once. Firestore keeps a document's create time when
  * a later `set` overwrites it, so any second commit, even one before the runner's first read, leaves
- * the update time later than the create time. Give both as ISO strings.
+ * the update time later than the create time. Give both as exact strings (seconds.nanoseconds).
  */
 export function singleWriteProblem(times) {
   const { createTime, updateTime } = times ?? {};
