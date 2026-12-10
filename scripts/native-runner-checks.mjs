@@ -2,6 +2,7 @@
 // and never race the browser's own record of a reply.
 import { AssertionError } from 'node:assert';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 
 /**
  * PC09 authenticated recovery: the Executive Officer's member read must carry the Maliades state,
@@ -38,4 +39,110 @@ export async function awaitRecordedSuccess(members, { name, since, timeoutMs = 6
     }
     await delay(pollMs);
   }
+}
+
+/**
+ * PC09 (review N9): fail the Maliades member-read claim as its named assertion. `recordDiagnostics`
+ * runs only for a failing read and gets the problem; if it throws (a Firestore read or a file write),
+ * the assertion still names the problem, with the diagnostics error beside it.
+ */
+export async function assertMaliadesMemberRead(member, { recordDiagnostics }) {
+  const problem = maliadesMemberReadProblem(member);
+  if (!problem) return;
+  let diagnosticsError = null;
+  try { await recordDiagnostics(problem); } catch (error) { diagnosticsError = error; }
+  throw new AssertionError({ message: diagnosticsError
+    ? `${problem} (The diagnostics could not be recorded: ${diagnosticsError.message ?? diagnosticsError})`
+    : problem });
+}
+
+/**
+ * Write a runner's failure record. A state read or private-state write that fails is recorded beside
+ * the failure and never stops `paths.failure` from carrying `error.message`.
+ */
+export async function recordRunnerFailure({ error, readState, writeJson, paths, fields = () => ({}) }) {
+  let state, stateReadError = null, privateStateWriteError = null;
+  try { state = await readState(); } catch (cause) { stateReadError = String(cause?.message ?? cause); }
+  if (state) {
+    try { await writeJson(paths.privateState, { state }); } catch (cause) {
+      privateStateWriteError = String(cause?.message ?? cause);
+    }
+  }
+  await writeJson(paths.failure, { message: error?.message ?? String(error), ...fields(state),
+    stateReadError, privateStateWriteError });
+  return state;
+}
+
+/**
+ * PC09 (review N10): P.D.F. Short Range destroys a fighter only on a die of 1 or 2. True only when
+ * the wing recorded no loss and the range receipt holds at least one P.D.F. Short die, every one of
+ * which spared its fighter: the server's own dice explain the zero. Anything else is a failure.
+ */
+export function pdfShortDiceSparedEveryFighter({ losses, shortReceipt }) {
+  const dice = (shortReceipt?.dice ?? []).filter(die => typeof die?.actionId === 'string' &&
+    die.actionId.startsWith('pdf-escort-wing-short-'));
+  return losses === 0 && dice.length > 0 && dice.every(die => Array.isArray(die.rolls) && die.rolls.length === 1 &&
+    Number.isSafeInteger(die.rolls[0]) && die.rolls[0] >= 3 && die.rolls[0] <= 6);
+}
+
+/**
+ * PC10.3 (review N3): wait until every `name` request each member's browser sent at or after `since`
+ * has its recorded reply (a reply carries the time its request was sent as `sentAt`). Fails with the
+ * unanswered requests after `timeoutMs`.
+ */
+export async function awaitRequestsAnswered(members, { name, since, timeoutMs = 60_000, pollMs = 250 }) {
+  const read = () => members.map(member => {
+    const requests = member.callableRequests.filter(request => request.name === name && request.at >= since)
+      .map(request => request.at);
+    const answered = member.callableResponses.filter(reply => reply.name === name && Number.isFinite(reply.sentAt) &&
+      reply.sentAt >= since).map(reply => reply.sentAt);
+    const unanswered = [...requests];
+    for (const sentAt of answered) {
+      const index = unanswered.indexOf(sentAt);
+      if (index !== -1) unanswered.splice(index, 1);
+    }
+    return { member: member.label, requests, unanswered };
+  });
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const state = read();
+    if (state.every(entry => entry.unanswered.length === 0)) {
+      return { requests: state.flatMap(entry => entry.requests.map(at => ({ member: entry.member, at }))) };
+    }
+    if (Date.now() >= deadline) {
+      throw new AssertionError({ message: `Some ${name} requests sent since ${since} had no recorded reply within ` +
+        `${timeoutMs} ms: ${JSON.stringify(state.filter(entry => entry.unanswered.length > 0))}` });
+    }
+    await delay(pollMs);
+  }
+}
+
+/**
+ * PC10.3 (review N3): after every open request has its reply, the per-turn open event must still
+ * carry the serverTime first observed, and the turn phase must be the one observed at the lift. A
+ * second commit of the transition in the same turn rewrites both. Returns null, or the failure.
+ */
+export function singleOpenCommitProblem({ firstEvent, laterEvent, liftedPhase, laterPhase }) {
+  if (!firstEvent || !laterEvent) return 'There is no airspace-opened event for this turn to compare.';
+  if (firstEvent.serverTime !== laterEvent.serverTime) {
+    return `The airspace-opened event was rewritten: serverTime ${firstEvent.serverTime} became ${laterEvent.serverTime}.`;
+  }
+  if (!isDeepStrictEqual(liftedPhase, laterPhase)) {
+    return `The turnPhase was rewritten after the lift: ${JSON.stringify(liftedPhase)} became ${JSON.stringify(laterPhase)}.`;
+  }
+  return null;
+}
+
+/**
+ * PC10.3 (review N4): how long after the lift was observed the first recorded success arrived. A lag
+ * above `warnAboveMs` is a warning for the evidence, never a failure.
+ */
+export function liftReplyLag({ handoffStart, liftObservedAt, replies, warnAboveMs = 5_000 }) {
+  const successes = replies.filter(reply => reply.httpStatus === 200).map(reply => reply.at);
+  const firstSuccessAt = successes.length ? Math.min(...successes) : null;
+  const lagMs = firstSuccessAt === null ? null : firstSuccessAt - liftObservedAt;
+  return { handoffStart, liftObservedAt, firstSuccessAt, lagMs,
+    warning: lagMs !== null && lagMs > warnAboveMs
+      ? `The first recorded beginOpenAirspacePhase success came ${lagMs} ms after the lift was observed ` +
+        `(more than ${warnAboveMs} ms).` : null };
 }
