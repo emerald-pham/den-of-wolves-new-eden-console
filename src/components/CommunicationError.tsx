@@ -20,7 +20,11 @@ export default function CommunicationError() {
 
   useEffect(() => {
     if (!error || error.kind === 'station-selection-required') return;
-    const timer = window.setTimeout(() => clear(null), NOTICE_MS);
+    // A rate-limit wait stays up until its retry time passes; recovery may clear it sooner (#692).
+    const wait = error.kind === 'rate-limited' && error.retryAfterSeconds !== undefined
+      ? error.retryAfterSeconds * 1_000
+      : 0;
+    const timer = window.setTimeout(() => clear(null), Math.max(NOTICE_MS, wait));
     return () => window.clearTimeout(timer);
   }, [clear, error]);
 
@@ -41,8 +45,9 @@ export default function CommunicationError() {
       {error.queuedCommandNotCompleted && (
         <span>{error.queuedAfterChange ? QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED : QUEUED_COMMAND_NOT_COMPLETED}</span>
       )}
-      {display.retryAfterSeconds !== undefined && (
-        <span>Try again in about {display.retryAfterSeconds} seconds.</span>
+      {display.retryAfterSeconds !== undefined && (display.reconnectsAutomatically
+        ? <span>Reconnecting in about {display.retryAfterSeconds} seconds.</span>
+        : <span>Try again in about {display.retryAfterSeconds} seconds.</span>
       )}
       <span className="cic-notice__reference">Reference: {reference(display.code)}</span>
     </CicNotice>
