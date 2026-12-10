@@ -136,6 +136,18 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
             }
           },
           preconditions: () => {
+            if (stationSnapshot.exists && !station) {
+              throw commandError('failed-precondition', 'The Station authority is malformed.', 'conflict');
+            }
+            // #660 census 2: the Station's part answers first, before the phase, the pause, the ship's
+            // state and the Wolf attack hold. A Station not yet liberated has no part, so its crew hears
+            // the same line as a ship outside a liberated Station's part (assumption 660-A2): no caller
+            // learns whether another part liberated it, as the Station view shows them nothing either.
+            const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+            if (!station || !group || group.id !== station.groupId || actor.get('fleetGroupId') !== station.groupId ||
+                !group.vesselIds.includes(command.shipId)) {
+              throw new HttpsError('permission-denied', CREW_REFUSAL);
+            }
             if (session.get('phase') !== 'active') {
               throw commandError('failed-precondition', 'Reactor contributions are unavailable outside active gameplay.',
                 'invalid-phase');
@@ -145,19 +157,6 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
             // A mutinous crew, or a ship already out of play, cannot give its Reactor (server review 4).
             // A ship that already gave it hears the Station's own refusal, and an exact retry replays.
             dependencies.requireUsableShip(session, command.shipId, ['reactor-given-to-station']);
-            if (stationSnapshot.exists && !station) {
-              throw commandError('failed-precondition', 'The Station authority is malformed.', 'conflict');
-            }
-            if (!station) {
-              throw commandError('failed-precondition',
-                'The Station must be liberated by destroying every Wolf force before Reactors can be committed.',
-                'invalid-phase');
-            }
-            const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-            if (!group || group.id !== station.groupId || actor.get('fleetGroupId') !== station.groupId ||
-                !group.vesselIds.includes(command.shipId)) {
-              throw new HttpsError('permission-denied', CREW_REFUSAL);
-            }
           },
           revision: {
             current: station?.revision ?? 0,

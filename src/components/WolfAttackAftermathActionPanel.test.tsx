@@ -382,3 +382,18 @@ it('closes Medical Aid after a confirmed refusal while a pursuit emergency holds
   fireEvent.click(record);
   expect(transport.calls).toHaveLength(1);
 });
+
+// #645 (0.6.1): the collection notice names the ship by its printed name, as the pickup line and button do.
+it('names the ship Scrap was collected from by its printed name', async () => {
+  installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'refinery-124', dockedAt: 'SESSION START' }],
+    attackScrapPickups: { 'refinery-124': [{ attackId: 'attack-6', turn: 6, destroyed: false }] } });
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload, scrapGained: 1 }));
+  renderPanel({ shuttleId: 'macaw' });
+  act(() => publish?.({ ...member, attackId: 'attack-8', turn: 8, status: 'resolved' as const,
+    currentStep: 'resolved' as const, results: [] }));
+
+  const panel = screen.getByRole('region', { name: 'Macaw Scrap collection' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Collect Scrap from REFINERY 124 (cycle 6 attack)' }));
+  await expectSent({ attackId: 'attack-6', action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'refinery-124' });
+  expect(await within(panel).findByRole('status')).toHaveTextContent('Macaw collected 1 Scrap from REFINERY 124.');
+});

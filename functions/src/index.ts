@@ -20641,7 +20641,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
         requireScoutTaxiCourierAttackReleased(state);
       }
     };
-    // A courier plans against the current state, for a new delivery and to confirm a replay alike.
+    // A new delivery plans against the current state; a replay is checked only against its saved visit (#660).
     const planCourier = (cadence: unknown) => {
       try {
         return planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
@@ -20723,37 +20723,26 @@ export const sendScoutTaxiCourier = onCall(async request => {
       createdAt: FieldValue.serverTimestamp(),
       isReply,
       receiptWrite: 'create',
-      // A replay is confirmed against the current state and its saved visit, as before.
+      // A replay is confirmed against its own saved visit and scan: this request, this actor and the
+      // part it was sent from. #660 census 4: the live window, the pause, a Wolf attack and the
+      // endpoints' state are a new courier's checks, so an exact retry reads back what it committed.
       receiptFields: {
         replay: async () => {
           const cadence = currentCadence();
           const savedIndex = savedIndexIn(cadence);
           if (savedIndex < 0 || !audit.exists) throw new HttpsError('failed-precondition', 'The courier receipt is incomplete.');
-          if (reconcileOnly) {
-            const visit = audit.get('visit');
-            const scan = cadence.scans[savedIndex];
-            if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
-                visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
-                visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
-                visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
-                visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
-                visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
-                scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
-              throw new HttpsError('failed-precondition', 'The prior courier cannot be reconciled in this audience.');
-            }
-            return;
-          }
-          requireLiveScoutingWindow();
-          requireCourierAttackReleased(attack.exists ? attack.data() : undefined);
-          const plan = planCourier(savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) });
-          requireNavigableShipsOf(plan, session);
-          const { nextCadence, ...boundVisit } = plan;
-          storedGroupNotes(await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`)),
-            plan.target.groupId);
-          const savedAudit = audit.data();
-          if (!isRecord(savedAudit) || !isDeepStrictEqual(savedAudit.visit, boundVisit) ||
-              !isDeepStrictEqual(cadence.scans[savedIndex], nextCadence.scans.at(-1))) {
-            throw new HttpsError('failed-precondition', 'The saved courier visit is incomplete or conflicts with current authority.');
+          const visit = audit.get('visit');
+          const scan = cadence.scans[savedIndex];
+          if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
+              visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
+              visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
+              visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
+              visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
+              visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
+              scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
+            throw new HttpsError('failed-precondition', reconcileOnly
+              ? 'The prior courier cannot be reconciled in this audience.'
+              : 'The saved courier visit is incomplete or conflicts with current authority.');
           }
         },
       },
@@ -24434,15 +24423,25 @@ export const attemptNebulaJump = onCall<{
       tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
     ]);
     const currentRevision = vesselActionRevision(session, shipId);
+    // #660 census 1: the crew and part admission is settled here, with its reads, and its refusal
+    // is kept rather than thrown. A new command meets it first, before the phase, deadline, pause,
+    // ship state or Wolf hold, so a caller outside the crew or the part learns none of them. An
+    // exact retry replays before it, so a crew member who later lost the ship still reads back
+    // their own committed attempt.
+    const crewRefusal = await requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
+      instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden', 'lost-in-nebula'],
+    }).then(() => undefined, (refusal: unknown) => ({ refusal }));
+    const requireCrewAdmitted = (): void => {
+      if (crewRefusal) throw crewRefusal.refusal;
+    };
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'attemptNebulaJump',
         actor: facilitatorAdmissionActor(uid, actor),
-        authorizeAfterReceipt: () => requireShipCrewAuthority(tx, sessionId, uid, actor, shipId, {
-          instanceId, scopedGmGrant: true, exemptClosures: ['reached-new-eden', 'lost-in-nebula'],
-        }),
+        authorizeAfterReceipt: requireCrewAdmitted,
         denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
+          requireCrewAdmitted();
           const actorScope = player.get('role') === 'gm' ? 'facilitator' : 'player';
           requireActionPhase(session, 'jump', actorScope);
           // #679: the stored airspace stays lifted past the deadline until the cycle advances.
@@ -36579,19 +36578,26 @@ function requireWolfEscortActor(session: DocumentSnapshot, player: DocumentSnaps
   groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   if (sourceId === 'maliades') requireDioneEngineer(player); else requirePdfColonel(player);
   requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, attack, sourceId);
+  requireUsableShip(session, wolfEscortHostShipId(sourceId));
+}
+
+function wolfEscortHostShipId(sourceId: WolfEscortSourceId): 'dione' | 'refinery-124' {
+  return sourceId === 'maliades' ? 'dione' : 'refinery-124';
 }
 
 /**
  * The escort owner's authority beyond its bound console: the role is active
- * in this session, the owner is aboard the current host ship, holds Maliades
- * when it is the source, and the host is usable. While the fleet is split, the
- * host must also be in the part the attack targets (#648 audience; #645 risk
- * review S1), so a spared escort owner reads and commits nothing of it.
+ * in this session, the owner is aboard the current host ship and holds Maliades
+ * when it is the source. While the fleet is split, the host must also be in the
+ * part the attack targets (#648 audience; #645 risk review S1), so a spared
+ * escort owner reads and commits nothing of it. The host's usability is the
+ * caller's to check: the view checks it with this, and a new choice after its
+ * exact replay (#660 census 3).
  */
 function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
   groupSnapshot: DocumentSnapshot, attack: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   const roleId = sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel';
-  const shipId = sourceId === 'maliades' ? 'dione' : 'refinery-124';
+  const shipId = wolfEscortHostShipId(sourceId);
   if (player.id !== uid || !sessionActiveRoleIds(session).includes(roleId)) {
     throw new HttpsError('permission-denied', 'The current printed escort owner is required.');
   }
@@ -36608,7 +36614,6 @@ function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: Docu
     }
   }
   requireWolfAttackDefenderShip(attack, shipId);
-  requireUsableShip(session, shipId);
 }
 
 function wolfEscortRangeState(session: DocumentSnapshot, attack: DocumentSnapshot,
@@ -36748,6 +36753,9 @@ export const commitWolfEscortRangeActionChoice = onCall<{
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
           requireWolfEscortOwnerAuthority(session, player, uid, group, attack, sourceId);
         },
+        // #660 census 3: the host's usability after the exact replay, so a committed choice reads
+        // back after its host goes into mutiny, while a new one is refused.
+        preconditions: () => requireUsableShip(session, wolfEscortHostShipId(sourceId)),
         // The declared attack at the requested range step; the step checks the escort launched.
         wolfAttackException: () => { rangeInputs(); },
         revision: {
