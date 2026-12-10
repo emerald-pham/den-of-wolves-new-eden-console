@@ -5552,8 +5552,12 @@ describe('#596 a held range always says why', () => {
   const OFFLINE_REMEDY = 'Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
     'unless it refuses them because their station record is out of date. Try them first: record all but one holder ' +
     'removed there, starting with those whose reconnect is pending, then assign each a replacement role.';
-  const OFFLINE_REFUSED = 'If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin; ' +
-    'try again once they have.';
+  // Round 3 re-check (R3-N1): a refusal for eligibility or role availability is settled without a rejoin, so the wait
+  // applies only to a holder whose eligibility and replacement role are in order. Stronger than the round 3 row it
+  // replaces: it also pins that the unconditional sentence is gone.
+  const OFFLINE_REFUSED = 'If it still refuses a holder whose eligibility and replacement role are in order, no control ' +
+    'in the app ends that holder\'s claim until they rejoin; try again once they have.';
+  const UNCONDITIONAL_REFUSED = 'If it refuses a holder, no control';
   it('says to try the offline holder first, to wait only if refused, and not to re-role the connected holder', async () => {
     showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
@@ -5562,6 +5566,7 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
     expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
     expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
       'wait for a holder whose reconnect is pending.');
     expect(hold).not.toHaveTextContent('The range then reads one holder.');
@@ -5577,6 +5582,7 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
     expect(hold).toHaveTextContent(OFFLINE_REFUSED);
+    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
     expect(hold).not.toHaveTextContent('connected holder');
   });
 });
