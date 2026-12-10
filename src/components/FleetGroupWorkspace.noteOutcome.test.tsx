@@ -206,3 +206,34 @@ it('keeps the same words typed in a new part of the fleet when the old part\'s n
 
   expect((await field()).value).toBe('Stay together.');
 });
+
+// N1 of the 0.6.2 risk review (probes K1 and K2): the kept note lives as long as its draft. The draft belongs to the
+// audience, and a member's role ending (or their placement changing) does not change the audience, so it does not drop
+// the note's kept attempt, nor stop its committed reply from clearing the draft. The server accepts a note from an ended
+// role (it checks membership and placement), so a fresh request id here would post the note twice.
+function endRole() {
+  act(() => {
+    const { me } = useSessionStore.getState();
+    useSessionStore.setState({ me: { ...me!, replacementStatus: 'awaiting-re-role' } as never });
+  });
+}
+
+it('keeps the note\'s promise when the member\'s role ends after its reply was lost: the resend posts it once', async () => {
+  await typeAndSend();
+  await lose(0);
+  endRole();
+  expect((await field()).value).toBe('Stay together.');
+  await pressSend(2);
+  await commit(1);
+  expect(sendIds()[1]).toBe(sendIds()[0]);
+  expect(stored.map((note) => note.text)).toEqual(['Stay together.']);
+});
+
+it('clears the draft of a note whose committed reply lands after the member\'s role ended, so it is stored once', async () => {
+  await typeAndSend();
+  endRole();
+  await commit(0);
+  await waitFor(async () => expect((await field()).value).toBe(''));
+  expect(screen.getByRole('button', { name: 'Send note' })).toBeDisabled();
+  expect(stored.map((note) => note.text)).toEqual(['Stay together.']);
+});
