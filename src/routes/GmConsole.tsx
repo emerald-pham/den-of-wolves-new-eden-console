@@ -3449,8 +3449,21 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   <p>{`${names.slice(0, -1).join(', ')} and ${names.at(-1)}`} each hold
                     the {castingRoleLabel(hold.roleId)} role, so the server cannot tell whose support choice it is and
                     the attack stays here.</p>
-                  <p>Record all but one of them removed in Facilitator replacement roles, then assign each a replacement
-                    role. The range then reads one holder.</p>
+                  {hold.holders.map((holder, index) => <p key={holder.uid}>
+                    {names[index]} // {holder.connected ? 'Connected at last server update' : 'Offline'}
+                  </p>)}
+                  {/* Round 2 (risk review B1): a dropped holder keeps their claim, and a replacement role is refused
+                      while their station pointer is stale, so the remedy waits for them to rejoin. */}
+                  {hold.holders.some((holder) => !holder.connected) ? <>
+                    <p>The server keeps an offline holder's claim to the role while they are away, and no control in
+                      the app ends it: Facilitator replacement roles refuses a player whose station record is out of
+                      date.</p>
+                    <p>Once every holder has rejoined, record all but one of them removed in Facilitator replacement
+                      roles, then assign each a replacement role.</p>
+                    <p>Do not give the connected holder a replacement role first: the range would still wait for the
+                      offline one.</p>
+                  </> : <p>Record all but one of them removed in Facilitator replacement roles, then assign each a
+                    replacement role. The range then reads one holder.</p>}
                 </section>;
               })()}
               {/* #596 (596-A1, 596-A2): a range waits for an offline operator while the server holds their seat:

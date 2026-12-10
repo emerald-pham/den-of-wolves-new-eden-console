@@ -29718,8 +29718,10 @@ const WOLF_RANGE_SUPPORT_ROLES = [
 
 /**
  * #596 (0.6.2, the 0.6.1 review's B4): what holds a range whose support the server cannot settle, when its support
- * choice records read. A support role two current players hold is named with both, since a replacement role for
- * all but one settles it; a Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
+ * choice records read. A support role two current players hold is named with each holder's presence: a replacement
+ * role for all but one settles it once every holder is connected, but a holder who dropped keeps their claim, and a
+ * replacement role is refused for them until they rejoin (round 2, risk review B1). A Maliades, P.D.F. or AEGIS
+ * fighter-wing state that does not read is named by source.
  * Anything else names nothing, as before: among it two Gorgoneion Captains, a replacement role that a further
  * replacement role does not settle.
  */
