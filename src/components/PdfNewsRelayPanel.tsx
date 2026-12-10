@@ -101,6 +101,12 @@ function relayHoldFor(transport: CommandTransport, key: string | null): RelayHol
   }
   return hold;
 }
+/** Puts an attempt back in the page-long hold for its scope (R3-2). */
+function holdRelay(transport: CommandTransport, key: string | null, hold: RelayHold): void {
+  let byKey = relayHolds.get(transport);
+  if (!byKey) { byKey = new Map(); relayHolds.set(transport, byKey); }
+  byKey.set(key ?? '', hold);
+}
 function releaseRelayHold(transport: CommandTransport, key: string | null, hold: RelayHold): void {
   const byKey = relayHolds.get(transport);
   if (byKey?.get(key ?? '') === hold) byKey.delete(key ?? '');
@@ -190,12 +196,17 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
         : `${relayedTo} Not handed to the Press.`);
     } catch (cause) {
       // The attempt is kept on any failure that is not a refusal; it remembers its Press choice (R2-d). A failure the
-      // server answered moves it from the page-long hold to this panel's own (R2-c).
-      if (isUncertainGroupAction(cause) || isUnconfirmedGroupAction(cause)) used.keptPress = pressChoice;
+      // server answered moves it from the page-long hold to this panel's own (R2-c); a later dropped or unconfirmed
+      // reply to it moves it back, since that retry may have been relayed (R3-2).
+      const uncertain = isUncertainGroupAction(cause) || isUnconfirmedGroupAction(cause);
+      if (uncertain) used.keptPress = pressChoice;
       else if (pendingUncertainActionText(cause) === undefined) used.keptPress = undefined;
       if (serverAnsweredFailure(cause)) {
         releaseRelayHold(transport, key, used);
         if (activeKey.current === key) panelHold.current = { key, hold: used };
+      } else if (uncertain && panelHold.current?.hold === used) {
+        holdRelay(transport, key, used);
+        panelHold.current = null;
       }
       if (activeKey.current !== key) return;
       setError(relayFailureMessage(cause));
