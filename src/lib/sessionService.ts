@@ -880,6 +880,9 @@ function applyCommandResult(
     return;
   }
   if (command.kind === 'claimGmInstance') {
+    // A claim whose reply lands after GM access was signed out (or signed in again) since the claim left installs
+    // nothing: the device would show a GM console it cannot use (#672, review P17). The server keeps the claim.
+    if (!claimContext || store.gmAccessAuthenticatedAt !== claimContext.gmAccessAuthenticatedAt) return;
     if (
       typeof result === 'object' && result !== null && 'instance' in result &&
       typeof result.instance === 'object' && result.instance !== null
