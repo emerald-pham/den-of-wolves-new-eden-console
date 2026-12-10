@@ -10,6 +10,20 @@
 // start, or this command is interrupted (SIGINT, SIGTERM or SIGHUP). It never removes another lane's slot. Only a
 // SIGKILL can leave a slot behind; its `owner` file names the label, time and process.
 //
+// Waiters are served first in, first out: each writes a `waiting-*` ticket beside the slots and
+// takes a slot only when no earlier live waiter is ahead of it. A ticket whose process has died is
+// passed over and removed (a ticket holds nothing). While it waits it logs each slot's owner line
+// and whether that owner process is still running, so a dead owner is visible; the coordinator, not
+// a lane, reclaims a dead owner's slot.
+//
+// The command runs in its own process group, and every signal goes to the whole group, so children
+// that stay in that group (such as Vitest workers under `npm test`) stop too. When the command exits,
+// anything it left running in its group gets SIGTERM, then SIGKILL after a grace period, and the slot
+// is released only once the group is empty. A child that starts its own group (`firebase
+// emulators:exec`, Vite, Playwright browsers) is outside this: heavy-run cannot see it, and the
+// runner's own handlers must stop it. Its standard input is closed: a suite in a background group must
+// not wait on the terminal.
+//
 // Options (environment fallbacks in brackets):
 //   --slots-dir DIR    [DOW_HEAVY_SLOTS_DIR] shared slot folder; default `heavy-slots` in the
 //                      repository's common Git folder, which every worktree shares
@@ -19,7 +33,7 @@
 //   --label TEXT       owner text written to the slot (default: the command)
 // Exit code: the command's own, 128 + signal number when interrupted, 127 if it could not start.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, getPriority, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,6 +41,63 @@ import { fileURLToPath } from 'node:url';
 
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const signalExit = signal => 128 + (constants.signals[signal] ?? 0);
+
+/** When `pid` started, as `ps` reports it, or null when no such process runs. */
+function processStart(pid) {
+  try {
+    return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the process an owner line or ticket names still runs. A recorded start time must match,
+ * so a reused process number does not read as the old owner.
+ */
+function ownerAlive(pid, started) {
+  try { process.kill(pid, 0); } catch (error) { if (error.code !== 'EPERM') return false; }
+  return !started || processStart(pid) === started;
+}
+
+// The process and its start time end the line, after the label and time, so they are read from the
+// end: a label that itself says " started " or " pid N" cannot change them.
+const OWNER_TAIL = / pid (\d+)(?: started ((?:(?! pid ).)+))?$/;
+const parseOwner = line => {
+  const match = OWNER_TAIL.exec(line.trim());
+  return { pid: Number(match?.[1] ?? Number.NaN), started: match?.[2] ?? null };
+};
+
+/** Whether any process of group `group` still runs. */
+function groupAlive(group) {
+  try { process.kill(-group, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+function signalGroup(group, signal) {
+  try { process.kill(-group, signal); } catch { /* the group already ended */ }
+}
+
+/** One line per slot: its owner line and whether that owner process is running. */
+function slotReport(slotsDir, slots) {
+  const lines = [];
+  for (let n = 1; n <= slots; n += 1) {
+    const dir = join(slotsDir, `slot-${n}`);
+    if (!existsSync(dir)) continue;
+    let owner = '';
+    try { owner = readFileSync(join(dir, 'owner'), 'utf8').trim(); } catch { /* not written yet */ }
+    if (!owner) { lines.push(`heavy-run:   slot-${n}: no owner line yet`); continue; }
+    const { pid, started } = parseOwner(owner);
+    const state = !Number.isSafeInteger(pid) ? 'names no process'
+      : ownerAlive(pid, started) ? `process ${pid} is running`
+        : `process ${pid} is not running; ask the coordinator to reclaim this slot`;
+    lines.push(`heavy-run:   slot-${n}: ${owner} (${state})`);
+  }
+  return lines;
+}
+
+const TICKET = /^waiting-\d{15}-(\d+)-\d{6}$/;
+let ticketSequence = 0;
 
 /** The shared default: one folder per repository, the same for every worktree. */
 export function defaultSlotsDir(cwd = process.cwd()) {
@@ -41,24 +112,71 @@ export function defaultSlotsDir(cwd = process.cwd()) {
 export async function runHeavy({
   command, args = [], slotsDir, slots = 2, maxLoad = 8, pollMs = 30_000, label,
   readLoad = () => loadavg()[0], log = line => process.stderr.write(`${line}\n`), signals = process,
+  stopGraceMs = 10_000,
 }) {
   if (!command) throw new Error('heavy-run: give the command after --.');
   if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('heavy-run: --slots must be a positive whole number.');
   if (!(maxLoad > 0)) throw new Error('heavy-run: --max-load must be positive.');
   mkdirSync(slotsDir, { recursive: true });
   const owner = label || [command, ...args].join(' ');
-  let slot = null, child = null, interrupted = null, wake = null;
-  const release = () => { if (slot) { rmSync(slot, { recursive: true, force: true }); slot = null; } };
+  let slot = null, child = null, interrupted = null, wake = null, ticket = null, ticketName = '';
+  const release = () => {
+    if (ticket) { rmSync(ticket, { force: true }); ticket = null; }
+    if (slot) { rmSync(slot, { recursive: true, force: true }); slot = null; }
+  };
+  const started = processStart(process.pid);
+  const ownerLine = () => `${owner} ${new Date().toISOString()} pid ${process.pid}${started ? ` started ${started}` : ''}\n`;
+  // Queue behind every earlier live waiter; a dead waiter's ticket is passed over and removed.
+  const takeTicket = () => {
+    // Names sort by arrival: the time first, then the process and this process's own count.
+    ticketName = `waiting-${String(Date.now()).padStart(15, '0')}-${process.pid}-${String(ticketSequence += 1).padStart(6, '0')}`;
+    ticket = join(slotsDir, ticketName);
+    writeFileSync(ticket, ownerLine(), { flag: 'wx' });
+  };
+  // The live tickets ahead of this one, each with its report line.
+  const waitersAhead = () => {
+    const ahead = [];
+    for (const name of readdirSync(slotsDir).filter(entry => TICKET.test(entry)).sort()) {
+      if (name >= ticketName) break;
+      let text = '';
+      try { text = readFileSync(join(slotsDir, name), 'utf8').trim(); } catch { continue; }
+      // The process in the ticket's name owns it. A ticket still being written has no line yet, so
+      // it counts only while that process runs; a written one must also match its start time.
+      const pid = Number(TICKET.exec(name)[1]);
+      if (ownerAlive(pid, text ? parseOwner(text).started : null)) {
+        ahead.push(`heavy-run:   ${name}: ${text || 'no owner line yet'} (process ${pid} is running)`);
+        continue;
+      }
+      rmSync(join(slotsDir, name), { force: true });
+      log(`heavy-run: passed over a waiter that is no longer running: ${name}${text ? ` ${text}` : ''}`);
+    }
+    return ahead;
+  };
   const onSignal = signal => {
     interrupted ??= signal;
-    if (child && child.exitCode === null && child.signalCode === null) child.kill(signal);
+    if (child?.pid) signalGroup(child.pid, signal);
     wake?.();
   };
   const listeners = STOP_SIGNALS.map(signal => [signal, () => onSignal(signal)]);
   for (const [signal, listener] of listeners) signals.on(signal, listener);
   // A last resort if the process ends some other way while it holds the slot.
-  const onExit = () => release();
+  const onExit = () => { if (child?.pid) signalGroup(child.pid, 'SIGTERM'); release(); };
   process.on('exit', onExit);
+  // Stop whatever the command left running in its group, then wait until the group is empty.
+  const stopLeftovers = async () => {
+    const group = child?.pid;
+    if (!group || !groupAlive(group)) return;
+    log(`heavy-run: the command left processes running in its group; sending SIGTERM.`);
+    signalGroup(group, 'SIGTERM');
+    const deadline = Date.now() + stopGraceMs;
+    while (groupAlive(group) && Date.now() < deadline) await delay(50);
+    if (!groupAlive(group)) return;
+    log(`heavy-run: processes in the group outlived ${stopGraceMs} ms after SIGTERM; sending SIGKILL.`);
+    signalGroup(group, 'SIGKILL');
+    const killDeadline = Date.now() + 10_000;
+    while (groupAlive(group) && Date.now() < killDeadline) await delay(50);
+    if (groupAlive(group)) log(`heavy-run: group ${group} still has processes 10 s after SIGKILL; releasing the slot anyway.`);
+  };
   const pause = async () => {
     const controller = new AbortController();
     wake = () => controller.abort();
@@ -66,22 +184,28 @@ export async function runHeavy({
     wake = null;
   };
   try {
-    let waitingSince = null;
+    let waitingSince = null, reported = '';
+    takeTicket();
     while (!slot && !interrupted) {
-      for (let n = 1; n <= slots && !slot; n += 1) {
+      const waiting = waitersAhead();
+      const ahead = waiting.length;
+      for (let n = 1; n <= slots && !slot && ahead === 0; n += 1) {
         const candidate = join(slotsDir, `slot-${n}`);
         try {
           mkdirSync(candidate);
           slot = candidate;
-          writeFileSync(join(candidate, 'owner'), `${owner} ${new Date().toISOString()} pid ${process.pid}\n`);
+          writeFileSync(join(candidate, 'owner'), ownerLine());
         } catch (error) {
           if (error.code !== 'EEXIST') throw error;
         }
       }
-      if (!slot) {
-        if (waitingSince === null) { waitingSince = Date.now(); log(`heavy-run: all ${slots} slots in ${slotsDir} are taken; waiting.`); }
-        await pause();
-      }
+      if (slot) { rmSync(ticket, { force: true }); ticket = null; break; }
+      waitingSince ??= Date.now();
+      const report = [ahead > 0 ? `heavy-run: ${ahead} earlier waiter${ahead === 1 ? ' is' : 's are'} ahead in ${slotsDir}; waiting.`
+        : `heavy-run: all ${slots} slots in ${slotsDir} are taken; waiting.`, ...waiting, ...slotReport(slotsDir, slots)].join('\n');
+      // Log again only when something changed, so a long wait stays readable.
+      if (report !== reported) { reported = report; log(report); }
+      await pause();
     }
     if (slot && waitingSince !== null) log(`heavy-run: took ${slot} after ${Math.round((Date.now() - waitingSince) / 1000)} s.`);
     let loadWaitLogged = false;
@@ -93,11 +217,12 @@ export async function runHeavy({
     }
     if (interrupted) return signalExit(interrupted);
     log(`heavy-run: ${slot} running at nice 19: ${[command, ...args].join(' ')}`);
-    return await new Promise(resolvePromise => {
+    const code = await new Promise(resolvePromise => {
       // `nice -n` adds to this process's own niceness, so a wrapper that already runs niced (as under
-      // another `nice`) would push the suite past 19; add only what reaches 19.
+      // another `nice`) would push the suite past 19; add only what reaches 19. `nice` replaces itself
+      // with the command, which leads the new group.
       const increment = String(Math.max(0, 19 - getPriority()));
-      child = spawn('nice', ['-n', increment, command, ...args], { stdio: 'inherit' });
+      child = spawn('nice', ['-n', increment, command, ...args], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
       child.on('error', error => { log(`heavy-run: could not start: ${error.message}`); resolvePromise(127); });
       child.on('exit', (code, signal) => {
         if (interrupted) resolvePromise(signalExit(interrupted));
@@ -106,6 +231,8 @@ export async function runHeavy({
         else resolvePromise(code ?? 1);
       });
     });
+    await stopLeftovers();
+    return code;
   } finally {
     release();
     process.off('exit', onExit);
