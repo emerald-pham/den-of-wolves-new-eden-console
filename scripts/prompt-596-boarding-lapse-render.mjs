@@ -143,7 +143,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
       if (tops.size > 1) problems.push(`time left "${match[0].replace(/\s+/g, ' ')}" wraps between its number and unit`);
     }
     let minFontPx = Infinity, columnPx = Infinity;
-    for (const element of target.querySelectorAll('p, li, span, strong')) {
+    // #530: a target that is itself a text element (the facilitator's declaration-deadline line is one
+    // `p` with no child elements) is measured too, not only its descendants.
+    const TEXT_ELEMENTS = 'p, li, span, strong';
+    for (const element of [...(target.matches(TEXT_ELEMENTS) ? [target] : []), ...target.querySelectorAll(TEXT_ELEMENTS)]) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
       columnPx = Math.min(columnPx, Math.round(rect.width));
@@ -186,6 +189,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
         if (result.problems.length) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name, problems: result.problems });
         if (result.minContrast < 4.5) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
           problems: [`text contrast ${result.minContrast}:1 below 4.5:1`] });
+        // #530: a view whose text took no contrast reading was not measured, so it cannot pass.
+        if (!Number.isFinite(result.minContrast)) evidence.problems.push({ view, engine, viewport: viewport.name,
+          text: text.name, problems: ['no text contrast reading'] });
       }
     }
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
