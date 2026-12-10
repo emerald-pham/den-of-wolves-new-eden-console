@@ -14,7 +14,7 @@ const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
   actor: { uid: 'u1', gm: false, shipIds: ['aegis'], research: true, shuttleIds: ['philia'] },
   discovered: [{ code, coordinate: '6798' }],
   ships: Object.fromEntries(['aegis', 'shepherd', 'quellon', 'dione', 'icebreaker', 'refinery-124']
-    .map((shipId, i) => [shipId, { fuel: 6, materials: 10, reactorCapacity: i === 0 ? 5 : 4,
+    .map(shipId => [shipId, { fuel: 6, materials: 10,
       destroyed: false, jumpCharged: true, jumpDamaged: false, longJumpCost: 3,
       atCandidate: true, jumpedThisCycle: false }])),
   research: { reactor: 4, 'jump-drive': 4, hydroponics: 4, 'water-reclamation': 4, 'fuel-refinery': 4 },
