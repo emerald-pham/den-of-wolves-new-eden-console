@@ -318,3 +318,29 @@ coordinationWindowCases({
   run: (data, uid) => recycleWithBoa.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });
+
+// #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record.
+// The Boa recycles only when fuelled, so it is refused, and the refusal names the missing fuel
+// rather than unavailable state.
+describe('before any maintenance stored a shuttle fuel record (#691)', () => {
+  const cycleOneCommand = { ...command, requestId: 'cycle-one', expectedCycle: 1 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    delete session.shuttleFuelled;
+  });
+
+  it('refuses recycling because the Boa is not fuelled', async () => {
+    await expect(recycleWithBoa.run(request(cycleOneCommand))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Fuel the Boa during the Team Phase before recycling.',
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a stored fuel record that is not a record', async () => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = [];
+    await expect(recycleWithBoa.run(request(cycleOneCommand))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});
