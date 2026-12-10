@@ -90,8 +90,17 @@ describe('a render check\'s page measurement (#686)', () => {
       minContrastSample: { color: '#777777', ground: { r: 255, g: 255, b: 255, alpha: 1 } } });
   });
 
-  it('reads no text as no contrast failure, and passes a missing view through', () => {
-    expect(withLowestContrast({ problems: [], contrastSamples: [] })).toEqual({ problems: [], minContrast: Infinity });
+  it('refuses a view that measured no text unless it declares itself textless on purpose (review N10)', () => {
+    // A view whose text selectors matched nothing used to score Infinity and pass.
+    expect(() => withLowestContrast({ problems: [], contrastSamples: [] })).toThrow(/no text/i);
+    expect(withLowestContrast({ problems: [], textless: true, contrastSamples: [] }))
+      .toEqual({ problems: [], textless: true, minContrast: Infinity });
+    expect(() => withLowestContrast({ problems: [], textless: true, contrastSamples: [
+      { color: 'rgb(255, 255, 255)', grounds: ['rgb(0, 0, 0)'] },
+    ] })).toThrow(/textless/i);
+  });
+
+  it('passes a missing view through, for the check to report it as missing', () => {
     expect(withLowestContrast({ missing: true })).toEqual({ missing: true });
   });
 });
