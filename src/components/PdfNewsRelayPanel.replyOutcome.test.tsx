@@ -299,3 +299,24 @@ it('forgets a kept relay\'s Press choice once it is relayed, so a later remount 
 
   expect(screen.getByRole('checkbox', { name: 'Also hand to the Press' })).not.toBeChecked();
 });
+
+// R3-2 of the 0.6.2 round-3 re-check (probe P1), red first: a relay the server answered with a failure is held by this
+// panel only. If the member retries it here and the fleet link then drops, the attempt goes back to N6's page-long
+// hold, so after leaving and coming back the restored draft replays the same request id and is relayed once.
+it('returns a panel-held relay to the page-long hold when a retry\'s fleet link drops, so a remount relays it once', async () => {
+  const view = await relay('Outer marker clear.');
+  await serverFailure(0);
+  await pressRelay(2);
+  expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
+  await lose(1);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/^News may not have been relayed: the fleet link dropped/);
+  view.unmount();
+  render(panel());
+  expect(box().value).toBe('Outer marker clear.');
+  await pressRelay(3);
+  await reply(2);
+
+  expect(replies[2]!.requestId).toBe(replies[0]!.requestId);
+  expect(stored.map((relay) => relay.text)).toEqual(['Outer marker clear.']);
+  expect(relayed()).toBe(true);
+});
