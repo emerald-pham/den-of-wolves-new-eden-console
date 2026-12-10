@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem } from './native-runner-checks.mjs';
+  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, startPausableProxy } from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
 // Executive Officer's member read had no `maliadesState`. Absent, or carrying dice, is a failed claim.
@@ -196,4 +196,53 @@ test('the lift-to-reply lag is recorded, with a warning only above the bound', (
   const slow = liftReplyLag({ handoffStart: 1_000, liftObservedAt: 10_000, replies: [{ member: 'b', at: 16_000, httpStatus: 200 }] });
   assert.equal(slow.lagMs, 6_000);
   assert.match(slow.warning, /6000 ms/);
+});
+
+// #530 review N1 and N2: the Blacksmith render shows its stale-repair recovery against an emulator
+// row. The reply to a stale repair must reach the page while its live listener still shows the older
+// projection, as on a slow listener. A proxy in front of the Firestore emulator holds what the server
+// sends while paused, with the connection open (no error, so no demotion), and delivers it in order
+// on resume; what the page sends always reaches the server.
+test('a paused proxy holds the server\'s bytes without closing the connection, then delivers them in order', async () => {
+  const net = await import('node:net');
+  const received = [];
+  const upstream = net.createServer(socket => {
+    socket.write('hello;');
+    socket.on('data', chunk => {
+      received.push(chunk.toString());
+      socket.write('pong-1;');
+      socket.write('pong-2;');
+    });
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const proxy = await startPausableProxy({ upstreamPort: upstream.address().port });
+  const client = net.connect(proxy.port, '127.0.0.1');
+  let seen = '';
+  let closed = false;
+  client.on('data', chunk => { seen += chunk.toString(); });
+  client.on('close', () => { closed = true; });
+  try {
+    const until = async (description, ready) => {
+      const deadline = Date.now() + 2_000;
+      while (!ready()) {
+        if (Date.now() > deadline) throw new Error(`Timed out: ${description}`);
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    };
+    await until('the greeting arrives', () => seen === 'hello;');
+    proxy.pause();
+    client.write('ping');
+    await until('the server receives the ping while paused', () => received.join('') === 'ping');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(seen, 'hello;', 'Nothing the server sent while paused reaches the client.');
+    assert.equal(closed, false, 'The held connection stays open.');
+    assert.ok(proxy.heldBytes() > 0);
+    proxy.resume();
+    await until('the held replies arrive', () => seen === 'hello;pong-1;pong-2;');
+    assert.equal(proxy.heldBytes(), 0);
+  } finally {
+    client.destroy();
+    await proxy.close();
+    await new Promise(resolve => upstream.close(resolve));
+  }
 });
