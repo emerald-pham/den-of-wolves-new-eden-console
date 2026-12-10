@@ -890,3 +890,20 @@ it.each<[string, () => void]>([
     code: 'failed-precondition', message: 'The saved courier visit is incomplete or conflicts with current authority.' });
   expect(mock.writes).not.toHaveBeenCalled();
 });
+
+// #660 census 4 (risk review B1): the origin part is the replay's only binding of its own. After the
+// sender is carried to the other part with both groups rewritten, the check before the receipt admits
+// the call, so the exact retry and the later reconcile are each refused by the saved visit, with their
+// own line, and nothing reads back.
+it('refuses an exact courier retry and its reconcile after a consistent move to another part, with no write (#660)', async () => {
+  await calls.sendScoutTaxiCourier.run(request()); mock.writes.mockClear();
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'], memberUids: ['wing', 'explorer'] });
+  put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['quellon'], memberUids: [] });
+  mock.documents.get('sessions/s1/players/explorer')!.fleetGroupId = 'fleet-1';
+  await expect(calls.sendScoutTaxiCourier.run(request())).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'The saved courier visit is incomplete or conflicts with current authority.' });
+  mock.documents.get('sessions/s1')!.currentTurn = 4;
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, reconcileOnly: true }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The prior courier cannot be reconciled in this audience.' });
+  expect(mock.writes).not.toHaveBeenCalled();
+});
