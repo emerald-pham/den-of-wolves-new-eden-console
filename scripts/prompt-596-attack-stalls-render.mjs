@@ -360,16 +360,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
     });
     const sharedText = await viewOn('gm-shared-role-held', HELD_SHARED, async (page) =>
       (await page.locator(HELD_SHARED).count()) > 0);
-    // Round 2 (risk review B1): one holder is offline, so the section shows each holder's presence and says no
-    // control ends the offline holder's claim, that the remedy works once they rejoin, and not to re-role the
-    // connected holder; it gives no promise that the range then reads one holder.
+    // Round 3 (risk review R2-B1): one holder is offline, so the section shows each holder's presence, tells the
+    // facilitator to try Facilitator replacement roles on the offline holder first and to wait only if refused, and
+    // not to re-role the connected holder; it gives no promise that the range then reads one holder.
     const nameA = (await nameOf(sharedA.localId)).trim();
     const nameB = (await nameOf(sharedB.localId)).trim();
     check('sharedHeldNamesHolders', sharedText.includes(`${nameA} and ${nameB} each hold the Capybara Recycler role`) &&
-      sharedText.includes(`${nameA} // Connected at last server update`) && sharedText.includes(`${nameB} // Offline`) &&
-      sharedText.includes('no control in the app ends it') &&
-      sharedText.includes('Once every holder has rejoined, record all but one of them removed in Facilitator ' +
-        'replacement roles, then assign each a replacement role.') &&
+      sharedText.includes(`${nameA} // Connected at last server update`) &&
+      sharedText.includes(`${nameB} // Reconnect pending`) &&
+      sharedText.includes('Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
+        'unless it refuses them because their station record is out of date. Try them first') &&
+      sharedText.includes('If it refuses a holder, no control in the app ends that holder\'s claim until they rejoin') &&
       sharedText.includes('Do not give the connected holder a replacement role first') &&
       !sharedText.includes('The range then reads one holder.'), sharedText);
 
