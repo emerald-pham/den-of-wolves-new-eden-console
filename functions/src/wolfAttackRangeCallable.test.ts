@@ -5340,3 +5340,101 @@ it('#596 names no Recyclers whose Boa is not registered for the battle table', a
   expect(state.currentStep).toBe('short-range');
   expect(state.decisionSummaryRangeReason ?? null).toBeNull();
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// #596 round 2 (risk review N3): regression pins for the held-range notes' guards. They pass on the round-1 and
+// round-2 code and kill the review's surviving mutants RN2a/b/c (a role dropped from the shared-role list), RN4
+// (the maintenance note ignoring unreadable AEGIS damage), RN5 (the maintenance note for an attack that does not
+// defend AEGIS) and RN7 (a later AEGIS wing that already chose still named).
+// ---------------------------------------------------------------------------------------------------------
+it('#596 names the two current Icebreaker Miners a range cannot tell apart (regression pin)', async () => {
+  await useSupportWeaponsAtShortRange();
+  secondPlayerAs('miner-2', 'miner-1', 'icebreaker');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'icebreaker-miner',
+      holders: [{ uid: 'miner-1', connected: true }, { uid: 'miner-2', connected: true }] } });
+});
+
+it.each([
+  ['P.D.F. Colonels', 'refinery-124-pdf-colonel', 'colonel-1', 'refinery-124'],
+  ['Dione Engineers', 'dione-engineer', 'engineer-1', 'dione'],
+] as const)('#596 names the two current %s a Medium Range cannot tell apart (regression pin)',
+  async (_name, roleId, uid, shipId) => {
+    admitEscortRange();
+    const session = testState.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+    secondPlayerAs(`${uid}-b`, uid, shipId);
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+      decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-holder-ambiguous', roleId,
+        holders: [{ uid, connected: true }, { uid: `${uid}-b`, connected: true }] } });
+  });
+
+it('#596 names no AEGIS maintenance record while the AEGIS damage record cannot be read (regression pin)', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: r2UndatedCycle },
+    shipDamage: { ...(session.shipDamage as Fields), aegis: 'corrupt' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('long-range');
+  expect((state.decisionSummaryRangeReason as Fields | undefined)?.reason).not.toBe('aegis-maintenance-unreadable');
+});
+
+it('#596 names no AEGIS maintenance record for an attack on a part of a split fleet without AEGIS (regression pin)',
+  async () => {
+    const session = testState.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, maintenanceCycles: { aegis: r2UndatedCycle } });
+    const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+    put('sessions/s1/wolfAttackState/current', { ...attack, targetGroupVesselIds: ['dione'] });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect((state.decisionSummaryRangeReason as Fields | undefined)?.reason).not.toBe('aegis-maintenance-unreadable');
+  });
+
+it('#596 names no Wing Commander for a later AEGIS wing that already chose (regression pin)', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  const attack = testState.documents.get(f.path)!;
+  const wingState = attack.aegisFighterWingState as Fields;
+  const rangeChoices = isRecordValue(attack.fighterRangeChoices) ? attack.fighterRangeChoices : {};
+  put(f.path, { ...attack,
+    aegisFighterWingState: { ...wingState, wings: { ...(wingState.wings as Fields),
+      'fighter-wing-bravo': { fighters: 4, launched: true, mediumResolved: false, shortResolved: false, losses: 0 } } },
+    fighterLaunchChoices: { ...attack.fighterLaunchChoices as Fields, 'fighter-wing-bravo': {
+      type: 'wolf-fighter-launch-choice', status: 'launched', sourceId: 'fighter-wing-bravo',
+      attackId: attack.attackId, turn: 1, revision: 4, actorUid: 'wc-1', actorRoleId: 'wing-commander',
+      requestId: 'ace-bravo-launch' } },
+    fighterRangeChoices: { ...rangeChoices, 'medium-range': {
+      ...(isRecordValue(rangeChoices['medium-range']) ? rangeChoices['medium-range'] : {}),
+      'fighter-wing-bravo': { type: 'wolf-fighter-range-action-choice', status: 'committed',
+        sourceId: 'fighter-wing-bravo', range: 'medium-range', turn: 1, attackId: attack.attackId, actions: [] } } } });
+  for (const [sourceId, uid] of [['pdf-escort-fighter-wing', 'colonel-1'], ['maliades', 'engineer-1']]) {
+    await commitWolfEscortRangeActionChoice.run(request({ sessionId: 's1', sourceId, range: 'medium-range',
+      requestId: `rn7-${sourceId}`, expectedTurn: 1, expectedRevision: testState.documents.get(f.path)!.revision,
+      actions: [] }, uid));
+  }
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-choices-pending',
+      holders: [{ uid: 'wc-1', connected: true, sourceId: 'fighter-wing-alpha' }] } });
+});
+
+function isRecordValue(value: unknown): value is Fields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// #596 round 2 (the lane's MH6, risk review N3): no Maliades or fighter-wing state takes part at Long Range, so one
+// that does not read is not named as what holds it. Two Gorgoneion Captains (which name nothing) hold the range.
+it('#596 names no Maliades state as what holds Long Range (regression pin)', async () => {
+  admitRangeSupportChoices();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'long-range', rangeReceipts: [] });
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, maliadesState: 'corrupt' });
+  secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('long-range');
+  expect(state.decisionSummaryRangeReason ?? null).toBeNull();
+});
