@@ -164,14 +164,16 @@ it('keeps a draft edited after the panel returned when the earlier note\'s commi
 // Review R2-3 (probe H), red first: while an uncertain note is kept, the service refuses any other text for this
 // audience until that note is sent again, so it cannot post twice. The member is told which note, in member words,
 // never the developer line "An uncertain action is pending. Retry the exact action…".
+// Round 2 (review N8): the quoted note ends the line, so a note with no closing punctuation does not run on into the
+// next sentence.
 it('names the kept note, in member words, when an edited draft is refused while that note may not have been sent', async () => {
   await uncertainDuringHold();
   live();
   fireEvent.change(await field(), { target: { value: 'Stay together!' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
 
-  expect(await screen.findByText('Your last note may not have been sent: “Stay together.” Send it again unchanged ' +
-    'before a new note; it will not post twice.')).toBeVisible();
+  expect(await screen.findByText('Your last note may not have been sent. Send it again unchanged before a new note; ' +
+    'it will not post twice. It read: “Stay together.”')).toBeVisible();
   expect(screen.queryByText(/uncertain|exact action|group/i)).toBeNull();
   expect(pending).toHaveLength(1);
 });
@@ -179,11 +181,13 @@ it('names the kept note, in member words, when an edited draft is refused while 
 // Review R2-3 and the 0.6.1 follow-up, red first: on a live panel (no tab return), a note whose reply is lost in
 // transport says so in member words rather than "The group action result is uncertain…", and the resend it asks for
 // replays the same request id, so the note is stored once.
+// Round 2 (review N8): "its reply was lost" could read as another member's reply, so the line says the fleet link
+// dropped before the member's note was confirmed.
 it('tells a member on a live panel that a note whose reply was lost may not have been sent, and the resend posts it once', async () => {
   await typeAndSend();
   await lose(0);
 
-  expect(await screen.findByText('Note may not have been sent: its reply was lost on the fleet link. ' +
+  expect(await screen.findByText('Note may not have been sent: the fleet link dropped before your note was confirmed. ' +
     'Press Send note again; it will not post twice.')).toBeVisible();
   expect((await field()).value).toBe('Stay together.');
   await pressSend(2);
