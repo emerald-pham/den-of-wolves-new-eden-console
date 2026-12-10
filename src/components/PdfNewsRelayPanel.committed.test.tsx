@@ -84,3 +84,33 @@ it('forgets the kept draft of a committed relay whose reply lands after the Colo
   expect(screen.getByRole('button', { name: 'Relay to the whole fleet' })).toBeDisabled();
   expect(stored).toEqual([expect.objectContaining({ groupId: 'fleet-2', text: 'Outer marker clear.' })]);
 });
+
+// Review N3, red first: a Colonel who left and came back while the relay was in flight may edit the restored draft.
+// The earlier relay's committed reply then clears nothing written since, whether it lands in that group or elsewhere.
+it('keeps a relay draft edited since the relay left when its committed reply lands back in the same group', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  moveTo('fleet-3');
+  moveTo('fleet-2');
+  const field = screen.getByRole('textbox', { name: 'News for the whole fleet' });
+  await user.clear(field);
+  await user.type(field, 'Inner marker clear.');
+  await act(async () => { replies[0]!(); });
+
+  expect(field).toHaveValue('Inner marker clear.');
+  expect(storedDraft('fleet-2')).toBe('Inner marker clear.');
+});
+
+it('keeps a group\'s relay draft edited since the relay left when its committed reply lands after the Colonel moved again', async () => {
+  const user = userEvent.setup();
+  await relay('Outer marker clear.');
+  moveTo('fleet-3');
+  moveTo('fleet-2');
+  const field = screen.getByRole('textbox', { name: 'News for the whole fleet' });
+  await user.clear(field);
+  await user.type(field, 'Inner marker clear.');
+  moveTo('fleet-3');
+  await act(async () => { replies[0]!(); });
+
+  expect(storedDraft('fleet-2')).toBe('Inner marker clear.');
+});
