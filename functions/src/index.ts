@@ -893,7 +893,7 @@ import {
 } from './commandReceipt';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
 import {
-  admitActor, callerRecordMeets, isActiveSessionMember, isKickedRecord, playerRecordMeets,
+  admitActor, callerRecordMeets, hasLeftSession, isActiveSessionMember, isKickedRecord, playerRecordMeets,
   playerRecordMeetsWithTruthyKick, requireSignedInUid,
   type ActorSnapshots,
 } from './actor';
@@ -7894,15 +7894,15 @@ function shuttleControlAfterRecordedMutinySwaps(
  * damage, a maintenance riot and jump damage) handles the craft aboard the same
  * way (assumptions PC10.5-596-A1 and PC10.7-611-A1):
  *
- * - A craft no player holds (no custody, or a holder who was removed from the
- *   session) parks on the nearest of `livingHostIds` with no new custody. With
- *   no living legal host in the group it is lost with the ship, and its custody
- *   ends (#630). A player who used Leave keeps their record and still counts
- *   as a holder: the server writes no Leave marker, so Leave reads the same as
- *   a dropped connection, which never costs a player their craft (#596,
- *   596-A11 as corrected).
+ * - A craft no player holds (no custody, a holder who was removed from the
+ *   session, or a holder who used Leave and has not come back) parks on the
+ *   nearest of `livingHostIds` with no new custody. With no living legal host
+ *   in the group it is lost with the ship, and its custody ends (#630). Leave
+ *   is read from the server's explicit marker (`hasLeftSession`), never from
+ *   empty fields, so a dropped connection never costs a player their craft
+ *   (#596, 596-A11).
  * - A craft held by a rostered player leaves in that holder's retained custody,
- *   also when its printed owner has left the session (an orphaned craft).
+ *   also when its printed owner was removed or used Leave (an orphaned craft).
  * - A custody record that names a player with no record in this session, or the
  *   wrong printed owner, fails closed with a refusal that names the craft and
  *   the fix.
@@ -7954,8 +7954,9 @@ function retainedShuttleTransitionForDestruction(
       'conflict',
     );
   }
+  // #596 (596-A11): a player who used Leave and has not come back holds no craft.
   const roster = players.filter((player) =>
-    player.exists && player.get('role') === 'player' && !isKickedRecord(player));
+    player.exists && player.get('role') === 'player' && !isKickedRecord(player) && !hasLeftSession(player));
   const aboardShuttleIds = new Set(rawDockings
     .filter((docking) => docking.shipId === destroyedHostShipId).map((docking) => docking.shuttleId));
   const control = {
@@ -21745,6 +21746,8 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
           connected: true,
           connectionGeneration,
           lastSeenAt: FieldValue.serverTimestamp(),
+          // #596: a player who used Leave and joins again is back.
+          leftSessionGeneration: FieldValue.delete(),
           ...(releasePress ? releasedPressFields(player) : {}),
           ...(!releasePress && currentPressAuthority && player.get('assignedRoleId') === 'press-officer'
             ? { assignedRoleId: null } : {}),
@@ -22037,6 +22040,8 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
       connected: true,
       connectionGeneration,
       lastSeenAt: FieldValue.serverTimestamp(),
+      // #596: a player who used Leave and resumes is back.
+      leftSessionGeneration: FieldValue.delete(),
       ...(releasePress ? releasedPressFields(currentPlayer) : {}),
       ...(!releasePress && currentPressAuthority && currentPlayer.get('assignedRoleId') === 'press-officer'
         ? { assignedRoleId: null } : {}),
@@ -32437,6 +32442,8 @@ export const refreshWolfAttackDecisionSummaryOnPlayerChange = onDocumentWritten(
       'connected', 'kickedAt', 'replacementRoleId', 'replacementStatus', 'activeConsoleRoleId',
       // Review 8 N3 (#620): an unreadable escape record can hold an attack; its repair wakes it.
       'assignedRoleId', 'seatId', 'fleetGroupId', 'escapeState',
+      // #596: the Leave marker changes who holds a craft at a destruction.
+      'leftSessionGeneration',
     ] as const;
     if (before && relevant.every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]))) return;
     const sessionId = event.params.sessionId;
@@ -43280,6 +43287,9 @@ export const disconnectFromSession = onCall<{
       connected: false,
       ...disconnectRoleState,
       replacementRoleId: null,
+      // #596 (596-A11): the explicit Leave marker, for the connection that left.
+      // Only this callable writes it; a rejoin or resume clears it.
+      leftSessionGeneration: connectionGeneration,
       ...(hasPressState(player) ? releasedPressFields(player) : {}),
       lastSeenAt: FieldValue.serverTimestamp(),
     });
