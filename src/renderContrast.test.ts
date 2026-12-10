@@ -58,6 +58,13 @@ describe('contrast against the ground behind text (#686)', () => {
       .toBeCloseTo(1.346, 3);
   });
 
+  it('paints two translucent layers outermost first, so the layer nearest the text is on top (review N9)', () => {
+    // Black, then 50% blue over it gives 0,0,127.5; 50% red over that gives 127.5,0,63.75.
+    // Painting them the other way round would give 63.75,0,127.5.
+    expect(groundBehind(['rgba(255, 0, 0, 0.5)', 'rgba(0, 0, 255, 0.5)', 'rgb(0, 0, 0)']))
+      .toEqual({ r: 127.5, g: 0, b: 63.75, alpha: 1 });
+  });
+
   it('refuses a ground with no opaque layer, and a translucent ground', () => {
     expect(() => groundBehind(['rgba(0, 0, 0, 0)', 'rgba(255, 255, 255, 0.5)'])).toThrow(/opaque/);
     expect(() => contrastRatio('rgb(0, 0, 0)', 'rgba(255, 255, 255, 0.5)')).toThrow(/opaque/);
