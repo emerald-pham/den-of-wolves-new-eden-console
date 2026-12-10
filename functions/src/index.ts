@@ -9542,7 +9542,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const cycles = session.get('maintenanceCycles');
       const rechargeLedger = parseServiceShuttleRecharges(session.get('serviceShuttleRecharges'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
@@ -9550,7 +9550,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
+          !control || !fuelled || !isRecord(cycles) || rechargeLedger === null) {
         throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
       }
       // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
@@ -9583,7 +9583,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           expectedControlRevision: currentControl.revision,
           expectedMaintenanceRevision: maintenanceCycle.revision,
           control: currentControl, dockings: rawDockings,
-          fuelled: fuelled as Record<string, boolean>,
+          fuelled,
           maintenanceCycle,
           damage: hostDamage,
           rechargeLedger,
