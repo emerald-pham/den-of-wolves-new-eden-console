@@ -58,8 +58,12 @@ function retiredArrivalNotice(arrival: FleetPartitionRetiredArrival, partPhrase:
     `from the ${vesselName(arrival.sourceShipId).toUpperCase()}, was retired: ${reason}${pick}`;
 }
 
-/** Member wording (docs/PLAYER_COPY_LEXICON.md): the shared connection is the fleet link. */
-const NOTE_NOT_SENT = 'Note not sent: the fleet link dropped. Press Send note again once reconnected; it will not post twice.';
+/**
+ * Member wording (docs/PLAYER_COPY_LEXICON.md): the shared connection is the fleet link. The server may have
+ * committed the note before its reply was lost, so the outcome is stated as uncertain (#666 review B1).
+ */
+const NOTE_MAY_NOT_BE_SENT = 'Note may not have been sent: the fleet link dropped. Press Send note again once reconnected; ' +
+  'it will not post twice.';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -102,7 +106,10 @@ export default function FleetGroupWorkspace() {
   // so it reads the current held state here.
   const heldNow = useRef(held); heldNow.current = held;
   const { transport } = useCommandClient();
-  const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
+  // The actions belong to the audience, not to whether the panel is shown: an uncertain note keeps its attempt and
+  // request id while the panel hides for an offline spell, so a resend after reconnecting replays it (#666 review B1).
+  // The service refuses to replay an attempt into another audience, or without a live, fresh view.
+  const actions = useMemo(() => createCurrentFleetGroupActions(transport), [audienceKey, transport]);
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
   const [loadedNavigation, setLoadedNavigation] = useState<{ key: string; projection: FleetGroupNavigationProjection } | null>(null);
   const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);
@@ -213,7 +220,7 @@ export default function FleetGroupWorkspace() {
       // A note whose send failed in transport is the exception (#666 RN1): the player is told it was not
       // sent. The draft stays, and pressing Send note again replays the same request, so it never posts twice.
       if (heldNow.current && error instanceof ClientGuardError) {
-        if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_NOT_SENT);
+        if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_MAY_NOT_BE_SENT);
         return;
       }
       setNotice(caughtErrorMessage(error, 'The fleet action failed.'));
