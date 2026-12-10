@@ -169,3 +169,76 @@ test('a SIGHUP during the run stops the suite, releases the slot and exits 129',
   assert.deepEqual(readdirSync(slotsDir), [], 'A hangup releases the slot.');
   await until('the hung-up suite exits', () => !processAlive(childPid));
 });
+
+// #530 review N6: a slot whose owner was killed (SIGKILL) stays taken, and nothing removes another
+// lane's slot. A waiter must therefore show the coordinator which owner is dead, and waiters must be
+// served in the order they arrived.
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await new Promise(resolve => child.on('exit', resolve));
+  return child.pid;
+}
+
+test('while waiting, it logs each slot\'s owner line and whether that owner process is alive', async () => {
+  const { dir, slotsDir } = fixture();
+  const dead = await deadPid();
+  mkdirSync(join(slotsDir, 'slot-1'));
+  writeFileSync(join(slotsDir, 'slot-1', 'owner'), `lane-dead full npm test 2026-12-09T00:00:00.000Z pid ${dead}\n`);
+  mkdirSync(join(slotsDir, 'slot-2'));
+  writeFileSync(join(slotsDir, 'slot-2', 'owner'), `lane-live rules 2026-12-09T00:00:00.000Z pid ${process.pid}\n`);
+  const lines = [];
+  const out = join(dir, 'ran');
+  const run = runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, out),
+    slotsDir, slots: 2, maxLoad: 8, pollMs: 20, label: 'lane-v', readLoad: () => 1, log: line => lines.push(line) });
+  await until('the waiter reports the slots', () => lines.some(line => line.includes('slot-2')));
+  rmSync(join(slotsDir, 'slot-2'), { recursive: true });
+  assert.equal(await run, 0);
+  const report = lines.join('\n');
+  assert.match(report, new RegExp(`slot-1: lane-dead full npm test .*pid ${dead}.*process ${dead} is not running`),
+    'The dead owner is named, with its process shown as not running.');
+  assert.match(report, new RegExp(`slot-2: lane-live rules .*pid ${process.pid}.*process ${process.pid} is running`),
+    'A live owner is shown as running.');
+  assert.doesNotMatch(report, new RegExp(`process ${process.pid} is not running`));
+  assert.equal(existsSync(join(slotsDir, 'slot-1', 'owner')), true, 'The dead owner\'s slot is left for the coordinator.');
+});
+
+test('waiters are served first in, first out', async () => {
+  const { dir, slotsDir } = fixture();
+  mkdirSync(join(slotsDir, 'slot-1'));
+  writeFileSync(join(slotsDir, 'slot-1', 'owner'), `other lane slot-1 pid ${process.pid}\n`);
+  const order = join(dir, 'order');
+  writeFileSync(order, '');
+  const append = name => nodeCommand(`const fs = require('node:fs'); fs.appendFileSync(process.argv[1], '${name}');
+    setTimeout(() => {}, 100);`, order);
+  // The first waiter checks rarely and the second often, so without a queue the second would win.
+  const first = runHeavy({ ...append('A'), slotsDir, slots: 1, maxLoad: 8, pollMs: 300, label: 'lane-first',
+    readLoad: () => 1, log: quiet });
+  await delay(100);
+  const second = runHeavy({ ...append('B'), slotsDir, slots: 1, maxLoad: 8, pollMs: 10, label: 'lane-second',
+    readLoad: () => 1, log: quiet });
+  await delay(100);
+  rmSync(join(slotsDir, 'slot-1'), { recursive: true });
+  assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+  assert.equal(readFileSync(order, 'utf8'), 'AB', 'The earlier waiter runs first.');
+  assert.deepEqual(readdirSync(slotsDir), [], 'Neither waiter leaves anything behind.');
+});
+
+test('a waiter killed while waiting does not hold up the queue', async () => {
+  const { dir, slotsDir } = fixture();
+  mkdirSync(join(slotsDir, 'slot-1'));
+  const killed = spawn(process.execPath, [CLI, '--slots-dir', slotsDir, '--slots', '1', '--label', 'lane-killed',
+    '--max-load', '1000', '--poll-seconds', '0.02', '--', process.execPath, '-e', ''], { stdio: 'ignore' });
+  const gone = new Promise(resolve => killed.on('exit', resolve));
+  await delay(300);
+  killed.kill('SIGKILL');
+  await gone;
+  rmSync(join(slotsDir, 'slot-1'), { recursive: true });
+  const out = join(dir, 'ran');
+  const started = Date.now();
+  const code = await runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, out),
+    slotsDir, slots: 1, maxLoad: 8, pollMs: 20, label: 'lane-after', readLoad: () => 1, log: quiet });
+  assert.equal(code, 0);
+  assert.equal(existsSync(out), true);
+  assert.ok(Date.now() - started < 5_000, 'The dead waiter is passed over at once.');
+  assert.deepEqual(readdirSync(slotsDir), []);
+});
