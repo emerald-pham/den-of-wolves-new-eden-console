@@ -391,7 +391,10 @@ how to read it:
   hiding set `color: transparent`, which erased it. Text covered by
   another painted element is refused as above, and so is a sample with no text
   of its own and no nested control to read. After each screenshot the module
-  checks that the text is still where it was found. Text the page moves (the
+  checks that the text is still where it was found and that nothing painted
+  has come to lie over it; a line something now covers, such as an error
+  notice that came up while it was read, is centred clear of it or refused,
+  like any covered line. Text the page moves (the
   console's landmark follow scrolls its heading back for up to 15 s after a
   route mounts) is placed again with the glyphs kept hidden; text it replaces
   (a panel that re-renders) is sampled again by the render's own sampling.
