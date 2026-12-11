@@ -14,6 +14,7 @@ vi.mock('./firebase', () => ({
 
 const { claimGmInstance, connect, loginGmAccess, logoutGmAccess } = await import('./sessionService');
 const { acceptCallableSessionAuthority } = await import('./sessionSnapshotAuthority');
+const { createSessionListener, playerAuthorityKey } = await import('./sessionListener');
 const { httpsCallable } = await import('firebase/functions');
 
 const session = { id: 's1', name: 'Table one', joinCode: '4821', phase: 'lobby' as const, ownerUid: 'gm1',
@@ -358,6 +359,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
 
   const own = { ...session, id: 's-h1' };
   const own2 = { ...session, id: 's-h1-player' };
+  const own3 = { ...session, id: 's-h1-late-gm' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -425,5 +427,58 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     expect(lists).toBe(0);
     expect(state().gmInstance).toBeNull();
     expect(state().gmClaimInFlight).toEqual({ sessionId: own2.id, uid: 'u1', instanceId: claimedId });
+  });
+
+  // N1 of the #694 risk review (probe Q5a), red first: a reply dropped while the member does not yet read GM is
+  // remembered, and confirmed once when the member snapshot turns GM, instead of waiting for the next reconnect.
+  it('confirms a claim dropped before the member read GM once the member snapshot turns GM, with one list (#694)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own3, { ...player, sessionId: own3.id });
+    acceptCallableSessionAuthority(own3, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own3.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const later = { ...own3, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own3.id });
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own3.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lists).toBe(0);
+    expect(state().gmInstance).toBeNull();
+
+    // The claim's own member snapshot arrives after the reply, through the app's member listener.
+    const gmMember = { ...player, sessionId: own3.id, role: 'gm' as const };
+    const listener = createSessionListener({ sessionId: own3.id, playerUid: 'u1', gmInstanceId: undefined,
+      listenerAuthorityKey: playerAuthorityKey(state().me), isCurrent: () => true, pendingStationRelease: { current: null },
+      currentPath: { current: '/roles' } });
+    const handlers = listener.handlers(() => () => undefined);
+    try {
+      handlers.onPlayer(gmMember as never);
+      expect(state().me?.role).toBe('gm');
+      await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+      handlers.onPlayer(gmMember as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(lists).toBe(1);
+    } finally {
+      listener.dispose();
+    }
   });
 });
