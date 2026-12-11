@@ -55,6 +55,12 @@
   font: inherit;
 }
 
+/* A chosen value that cannot fit one line wraps at its spaces (Select an active ship). */
+.wolf-amnesty__field select {
+  height: auto;
+  white-space: normal;
+}
+
 .wolf-amnesty__field textarea {
   min-height: 6rem;
   resize: vertical;
@@ -100,4 +106,12 @@
 @media (max-width: 42rem) {
   .role-brief .wolf-amnesty { padding: clamp(min(1rem, 16px), 3vw, min(1.5rem, 24px)); }
   .role-brief .wolf-amnesty > p { font-size: min(1rem, 7vw); }
+  /* Ticket 617 (0.6.1 typography review S2): the Commander's fields and selects and the offer
+     details stop at the same 7vw, so FACILITATOR and the response date stay whole. */
+  .role-brief .wolf-amnesty :is(.wolf-amnesty__field, .wolf-amnesty__details dd) { font-size: min(1em, 7vw); }
+  .role-brief .wolf-amnesty .wolf-amnesty__details dt { font-size: min(0.85rem, 7vw); }
+  /* Ticket 617 (N1): the facilitator's ruling label and detail labels stop at the console's 6vw,
+     so CONSEQUENCE stays whole and no label is larger than its value. */
+  .gm-console .wolf-amnesty .wolf-amnesty__field { font-size: min(1em, 6vw); }
+  .gm-console .wolf-amnesty .wolf-amnesty__details dt { font-size: min(0.85rem, 6vw); }
 }
