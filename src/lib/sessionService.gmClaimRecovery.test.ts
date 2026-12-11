@@ -360,6 +360,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own = { ...session, id: 's-h1' };
   const own2 = { ...session, id: 's-h1-player' };
   const own3 = { ...session, id: 's-h1-late-gm' };
+  const own4 = { ...session, id: 's-h1-two-claims' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -480,5 +481,43 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     } finally {
       listener.dispose();
     }
+  });
+
+  // Pin (#694 risk review N2, probe Q4a; mutant NO-ID-GUARD): a second Join as GM while the first claim is in flight
+  // (the Roles form remounted) replaces the remembered claim. The first claim's dropped reply then lists nothing and
+  // leaves the second claim's memory alone, so the second can still be confirmed when its own reply is dropped.
+  it('leaves a later claim\'s memory alone when an earlier claim\'s reply is dropped (#694)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own4, { ...player, sessionId: own4.id });
+    acceptCallableSessionAuthority(own4, 'u1');
+    const finishes: ((value: unknown) => void)[] = [];
+    const ids: string[] = [];
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          ids.push(data.instanceId);
+          return new Promise((resolve) => { finishes.push(resolve); });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => { lists += 1; return { data: { instances: [] } }; }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const first = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishes).toHaveLength(1));
+    void claimGmInstance('Bridge laptop').catch(() => undefined);
+    await vi.waitFor(() => expect(finishes).toHaveLength(2));
+    const later = { ...own4, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own4.id, role: 'gm' });
+    finishes[0]!({ data: { instance: instance({ id: ids[0], sessionId: own4.id }) } });
+    await first;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(lists).toBe(0);
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight?.instanceId).toBe(ids[1]);
   });
 });
