@@ -173,7 +173,9 @@ function ancestorPseudoPaint(sample) {
  * (opacity, a filter, a blend mode or a mask on the text or an ancestor change the text as well as
  * its ground, so nothing measures it) and `pixels` (a background image, an inset box-shadow, a
  * backdrop-filter or clip-path, a painted pseudo-element or a painted non-ancestor at or above the
- * opaque ground, or text not hit-tested on screen, which a pixel reading can measure). Both empty: the ground is the composited background colours (review N10).
+ * opaque ground, a positioned painted pseudo-element of an ancestor beyond it, or text not
+ * hit-tested on screen, which a pixel reading can measure). Both empty: the ground is the
+ * composited background colours (review N10).
  */
 export function groundUnreadable(sample) {
   if (!sample || sample.format !== CONTRAST_SAMPLE_FORMAT || !Array.isArray(sample.layers)) {
@@ -209,9 +211,9 @@ export function groundUnreadable(sample) {
     }
   }
   // An outer ancestor's positioned ::before or ::after can paint over the text even beyond the opaque
-  // ground; the pixel reading reads the glyphs through it.
+  // ground (a static one lies beside its content); the pixel reading reads the glyphs through it.
   for (const layer of sample.layers.slice(base === -1 ? sample.layers.length : base + 1)) {
-    pixels.push(...paintedPseudo(layer.node, layer.pseudo ?? []));
+    pixels.push(...paintedPseudo(layer.node, (layer.pseudo ?? []).filter((part) => part.positioned)));
   }
   if (!sample.hitTested) pixels.push('the text was not hit-tested on screen, so overlays were not checked');
   return { refused: [...new Set(refused)], pixels: [...new Set(pixels)] };
@@ -290,7 +292,7 @@ function installSampler(format) {
   const pseudoPaint = (node) => ['::before', '::after'].flatMap((pseudo) => {
     const style = getComputedStyle(node, pseudo);
     if (style.content === 'none' || style.content === 'normal') return [];
-    return [{ pseudo, color: style.backgroundColor, image: style.backgroundImage !== 'none' }];
+    return [{ pseudo, color: style.backgroundColor, image: style.backgroundImage !== 'none', positioned: style.position !== 'static' }];
   });
   const REPLACED = new Set(['img', 'svg', 'canvas', 'video', 'iframe', 'object', 'embed', 'input', 'select', 'textarea', 'meter', 'progress']);
   const SIDES = ['Top', 'Right', 'Bottom', 'Left'];
