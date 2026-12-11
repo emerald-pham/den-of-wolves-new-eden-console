@@ -495,9 +495,13 @@ test('names the one node whose paint changes once the glyphs are hidden, not eve
 // back to the console heading between the sampler's scroll and its screenshot, so the pixels showed
 // whatever lay at the text's old place, not its ground. A page that moves the text while its ground
 // is read must not be read where the text no longer is.
-// setContent keeps the page's script realm, so the count lives on window, where a later page can set it again.
-const FOLLOW = (times) => '<script>window.moves = 0; new MutationObserver(() => { if (scrollY > 0 && window.moves < ' + times + ') ' +
-  '{ window.moves += 1; scrollTo(0, 0); } }).observe(document, { childList: true, subtree: true });</script>';
+// setContent keeps the page's script realm and its document object, so an observer outlives its page:
+// each one stops once a later page has taken the token. The count lives on window and the rest in a
+// block, since a second top-level declaration of a name in the realm stops the later page's script.
+const ONE_PAGE = "const page = Symbol(); window.page = page; const observer = new MutationObserver(() => { if (window.page !== page) " +
+  'return observer.disconnect(); ';
+const FOLLOW = (times) => `<script>window.moves = 0; { ${ONE_PAGE}if (scrollY > 0 && window.moves < ${times}) ` +
+  '{ window.moves += 1; scrollTo(0, 0); } }); observer.observe(document, { childList: true, subtree: true }); }</script>';
 
 test('reads text where it lies once the page has stopped moving it back, not the ground left at its old place', async () => {
   const result = await measure(`${FOLLOW(2)}<div style="height: 1200px; background: #000"></div>` +
@@ -517,9 +521,9 @@ test('refuses text the page keeps moving while its ground is read, saying so', a
 // read that finds the text gone from where it was must sample the page afresh, not refuse the
 // detached element as having no text on screen.
 test('samples the page afresh when it re-renders the text while its ground is read', async () => {
-  const result = await measure("<script>window.replaced = 0; new MutationObserver(() => { if (scrollY > 0 && window.replaced < 1) " +
-    "{ window.replaced += 1; const text = document.querySelector('[data-text]'); text.replaceWith(text.cloneNode(true)); } })" +
-    '.observe(document, { childList: true, subtree: true });</script><div style="height: 1200px; background: #000"></div>' +
+  const result = await measure(`<script>window.replaced = 0; { ${ONE_PAGE}if (scrollY > 0 && window.replaced < 1) ` +
+    "{ window.replaced += 1; const text = document.querySelector('[data-text]'); text.replaceWith(text.cloneNode(true)); } }); " +
+    'observer.observe(document, { childList: true, subtree: true }); }</script><div style="height: 1200px; background: #000"></div>' +
     '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
     '<div style="height: 1200px"></div>');
   assert.equal(result.minContrast, 4.69);
