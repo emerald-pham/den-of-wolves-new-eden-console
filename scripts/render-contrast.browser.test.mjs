@@ -650,3 +650,22 @@ test('reads text again whose countdown ticked while its glyphs were read, not th
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
+
+// 0.6.3 run 18 (#596 range-wait render, Chromium, 1:1 and 1.05:1 with the content check in place): the
+// glyphs drawn in the text's own colour for a reading through paint took that colour from a custom
+// property on the element's inline style, so a page that rewrites the element's style attribute while
+// it is read (as a framework re-render may) left the glyphs transparent, and the bare ground was read as
+// the text's colour. The colour the glyphs are drawn in does not depend on the element's own style.
+test('reads text through paint when the page rewrites the element\'s style while its glyphs are read', async () => {
+  const result = await measure(`<script>window.rewrites = 0; { ${ONE_PAGE}` +
+    "const text = document.querySelector('[data-text]'); if (window.rewrites === 0 && text?.getAttribute('data-render-contrast-glyphs') === 'text') { " +
+    "window.rewrites = 1; text.setAttribute('style', 'color: rgb(131, 151, 160)'); } }); " +
+    "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>" +
+    '<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+    'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
+    'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
+    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">Committed 5:35:14 PM</p></section>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+});
