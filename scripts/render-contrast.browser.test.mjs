@@ -392,10 +392,15 @@ test('counts the samples a view read from layers and from pixels, with every rea
 // transmission ends at opacity 0 and may stay mounted) paints nothing, so it covers nothing; one
 // still part-way through its fade does cover the text.
 test('reads text under an interstitial that has faded to opacity 0, which covers nothing', async () => {
-  const result = await measure('<style>@keyframes gone { from { opacity: 1; } to { opacity: 0; } }</style>' +
+  await page.setContent(`${BASE}<style>@keyframes gone { from { opacity: 1; } to { opacity: 0; } }</style>` +
     '<p data-text style="color: #000; background: #fff">After the transmission</p>' +
     '<div class="intrusion" style="position: fixed; inset: 0; background: rgba(4, 7, 10, 0.92); pointer-events: none; ' +
-    'animation: gone 1ms both"></div>');
+    'animation: gone 50ms both"></div>');
+  // The transmission has ended: its animation is finished and holds opacity 0.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
+  const result = await measureContrast(page, () => page.evaluate(() => ({
+    contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => globalThis.renderContrastSample(element)),
+  })));
   assert.equal(result.minContrast, 21);
 });
 
