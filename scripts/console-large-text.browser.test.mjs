@@ -14,7 +14,7 @@ import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
 import {withViteCacheServer} from './vite-cache-server.mjs';
 import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
-import {contrastRatio, groundBehind, parseColour} from './render-contrast.mjs';
+import {CONTRAST_SAMPLER_SOURCE, contrastRatio, decodePng as decodeScreenshot, parseColour} from './render-contrast.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -4796,11 +4796,6 @@ const SETTINGS_PLAYER = {name: 'settings-player', route: '/console', state: prep
 // The sign-in form's computed colours as the engine reports them; signInFacts reads them with the
 // shared parser (#686).
 const SIGN_IN_FACTS = `(() => {
-  const layers = (element) => {
-    const found = [];
-    for (let node = element; node; node = node.parentElement) found.push(getComputedStyle(node).backgroundColor);
-    return found;
-  };
   const amber = getComputedStyle(document.documentElement).getPropertyValue('--cic-amber').trim();
   return (formSelector) => {
     const form = document.querySelector(formSelector);
@@ -4812,22 +4807,110 @@ const SIGN_IN_FACTS = `(() => {
       label: {colour: getComputedStyle(label).color, transform: getComputedStyle(label).textTransform},
       padding: parseFloat(style.paddingLeft),
       border: style.borderTopColor,
-      panel: layers(input.parentElement),
       radius: style.borderTopLeftRadius,
     };
   };
 })()`;
+// The panel behind a field's border, read from the screenshot pixels in a two-pixel ring just
+// outside the field with every glyph, and the field's focus outline and shadow, hidden: the hold
+// and Settings panels are .cic-frame panels, whose gradient and corner brackets a walk of
+// background colours cannot read (#686 review N10). Gives the ring pixel the border contrasts
+// least with. The field is first centred in the window and in every panel that scrolls it, so the
+// whole ring is painted; a field still cut off by the screen or a clipping panel fails, and the
+// scroll positions are put back afterwards (round 5, C1 C2).
+async function panelBesideField(page, fieldSelector, border) {
+  await page.evaluate(CONTRAST_SAMPLER_SOURCE);
+  const cut = await page.evaluate(async (selector) => {
+    const field = document.querySelector(selector);
+    const ancestors = [];
+    for (let node = field.parentElement; node; node = node.parentElement) ancestors.push(node);
+    globalThis.__ringScroll = {x: scrollX, y: scrollY, nodes: ancestors.map((node) => [node, node.scrollLeft, node.scrollTop])};
+    field.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    // The ring is two pixels outside the field: it must lie inside the screen and every clipping box.
+    const rect = field.getBoundingClientRect();
+    const ring = {left: rect.left - 2, top: rect.top - 2, right: rect.right + 2, bottom: rect.bottom + 2};
+    const boxes = [{left: 0, top: 0, right: innerWidth, bottom: innerHeight, name: 'the screen'}];
+    for (const node of ancestors) {
+      if (node === document.body || node === document.documentElement) continue;
+      const style = getComputedStyle(node);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const outer = node.getBoundingClientRect();
+      const left = outer.left + node.clientLeft;
+      const top = outer.top + node.clientTop;
+      boxes.push({left, top, right: left + node.clientWidth, bottom: top + node.clientHeight,
+        name: node.tagName.toLowerCase() + [...node.classList].slice(0, 1).map((name) => `.${name}`).join('')});
+    }
+    return boxes.filter((box) => ring.left < box.left || ring.top < box.top || ring.right > box.right || ring.bottom > box.bottom)
+      .map((box) => box.name);
+  }, fieldSelector);
+  const restore = () => page.evaluate(() => {
+    const saved = globalThis.__ringScroll;
+    for (const [node, left, top] of saved.nodes) node.scrollTo({left, top, behavior: 'instant'});
+    window.scrollTo({left: saved.x, top: saved.y, behavior: 'instant'});
+    delete globalThis.__ringScroll;
+  });
+  if (cut.length) {
+    await restore();
+    assert.fail(`the ring beside ${fieldSelector} is cut off by ${cut.join(', ')}, so its panel cannot be read`);
+  }
+  const box = await page.evaluate((selector) => {
+    globalThis.renderContrastPixels.hide();
+    const style = document.createElement('style');
+    style.dataset.renderContrast = '';
+    style.textContent = `${selector} { outline-color: transparent !important; box-shadow: none !important; }`;
+    document.head.append(style);
+    const field = document.querySelector(selector);
+    const rect = field.getBoundingClientRect();
+    const computed = getComputedStyle(field);
+    // Which rule wins over the field's own :focus-visible outline, as the engine resolves it (round 5).
+    return {left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: innerWidth, height: innerHeight,
+      outline: computed.outlineColor, shadow: computed.boxShadow};
+  }, fieldSelector);
+  assert.deepEqual([parseColour(box.outline).alpha, box.shadow], [0, 'none'],
+    `the ring reading beside ${fieldSelector} still shows the field's outline or shadow`);
+  let lowest = null;
+  try {
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const x = Math.max(0, Math.floor(box.left) - 3);
+    const y = Math.max(0, Math.floor(box.top) - 3);
+    const clip = {x, y, width: Math.min(box.width, Math.ceil(box.right) + 3) - x, height: Math.min(box.height, Math.ceil(box.bottom) + 3) - y};
+    const image = decodeScreenshot(await page.screenshot({clip, scale: 'css', caret: 'hide'}));
+    // Whole pixels one and two pixels outside the field's border box.
+    const [left, top, right, bottom] = [Math.floor(box.left), Math.floor(box.top), Math.ceil(box.right), Math.ceil(box.bottom)];
+    for (let row = 0; row < image.height; row += 1) {
+      for (let column = 0; column < image.width; column += 1) {
+        const [px, py] = [clip.x + column, clip.y + row];
+        const outside = px < left || px >= right || py < top || py >= bottom;
+        const near = px >= left - 2 && px < right + 2 && py >= top - 2 && py < bottom + 2;
+        if (!outside || !near) continue;
+        const ground = image.pixel(column, row);
+        const ratio = contrastRatio(border, ground);
+        if (!lowest || ratio < lowest.ratio) lowest = {ratio, ground, x: px, y: py};
+      }
+    }
+  } finally {
+    await page.evaluate(() => globalThis.renderContrastPixels.show());
+    await restore();
+  }
+  assert.ok(lowest, `no panel pixels beside ${fieldSelector} are on screen`);
+  return lowest;
+}
 const signInFacts = async (page, formSelector) => {
   const facts = await page.evaluate(`${SIGN_IN_FACTS}('${formSelector}')`);
+  const border = parseColour(facts.border);
   return {...facts, amber: parseColour(facts.amber), label: {...facts.label, colour: parseColour(facts.label.colour)},
-    border: parseColour(facts.border), panel: groundBehind(facts.panel)};
+    border, ring: await panelBesideField(page, `${formSelector} input`, border)};
 };
+// Which ring pixel the border contrasts least with, and its colour (round 5: record the reading).
+const ringPixel = ({ring}) => `ring pixel (${ring.x}, ${ring.y}) ${['r', 'g', 'b'].map((channel) => Math.round(ring.ground[channel])).join(',')}`;
 const sameColour = (one, two) => one && two && ['r', 'g', 'b'].every((channel) => Math.abs(one[channel] - two[channel]) < 2);
 
 for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName}, the held GM access sign-in matches the Settings sign-in (#666)`, async () => {
     const engine = engineName === 'chromium' ? browser : webkitBrowser;
     const problems = [];
+    const report = [];
     for (const [viewport, rootFontSize] of [[PHONE, '16px'], [{width: 320, height: 740}, '32px'], [DESKTOP, '16px']]) {
       const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
       await withConsolePage(HELD_PLAYER, viewport, async (page) => {
@@ -4861,8 +4944,9 @@ for (const engineName of ['chromium', 'webkit']) {
         }
         if (facts.padding < 8) problems.push(`${at}: hold field has ${facts.padding}px inner padding`);
         if (facts.radius !== '0px') problems.push(`${at}: hold field corner radius is ${facts.radius}`);
-        const border = contrastRatio(facts.border, facts.panel);
-        if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel`);
+        const border = contrastRatio(facts.border, facts.ring.ground);
+        report.push(`${at}: hold field border ${border.toFixed(2)}:1, ${ringPixel(facts)}`);
+        if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel, ${ringPixel(facts)}`);
         if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
             !sameColour(parseColour(focus.colour), facts.amber)) {
           problems.push(`${at}: hold field focus outline is ${JSON.stringify(focus)}`);
@@ -4883,14 +4967,16 @@ for (const engineName of ['chromium', 'webkit']) {
           return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
             colour: style.outlineColor};
         });
-        const border = contrastRatio(facts.border, facts.panel);
-        if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel`);
+        const border = contrastRatio(facts.border, facts.ring.ground);
+        report.push(`${at}: Settings field border ${border.toFixed(2)}:1, ${ringPixel(facts)}`);
+        if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel, ${ringPixel(facts)}`);
         if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
             !sameColour(parseColour(focus.colour), facts.amber)) {
           problems.push(`${at}: Settings field focus outline is ${JSON.stringify(focus)}`);
         }
       }, {rootFontSize, engine});
     }
+    console.log(report.join('\n'));
     assert.deepEqual(problems, [], problems.join('\n'));
   });
 }
@@ -6118,6 +6204,17 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
       // A facilitator's dialog closes the moment the connection drops, and the blocked network
       // drops it, so a facilitator fixture holds the live, server-fresh connection it describes.
       if (fixture.gmInstance) useSessionStore.setState({setConnection: () => {}, setSessionSnapshotFreshness: () => {}});
+      // #530: about 10 s after load the blocked network takes Firestore offline, its GM discovery
+      // listener gives the app the cached chart, and the app withdraws the session's GM navigation
+      // revision until the server reauthorizes the facilitator, which it never can here. Every plot
+      // sample is then refused and DRADIS shows no contacts. A facilitator fixture holds the server
+      // chart revision it describes, as it holds the connection.
+      if (fixture.gmInstance && Number.isSafeInteger(fixture.header.gmNavigationRevision)) {
+        const {setSession} = useSessionStore.getState();
+        useSessionStore.setState({setSession: (session) => setSession(session?.id === fixture.header.id &&
+          !Number.isSafeInteger(session.gmNavigationRevision)
+          ? {...session, gmNavigationRevision: fixture.header.gmNavigationRevision} : session)});
+      }
       window.__largeTextKeeper = setInterval(apply, 200);
     }, scene.fixture);
     await page.evaluate((route) => { window.location.hash = route; }, scene.route);
@@ -8246,6 +8343,47 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #530 (0.6.1 proof gap, reproduced in 0.6.2): the facilitator's Fleet DRADIS sometimes opened with no
+// contacts ("DRADIS // LOCAL FIX UNAVAILABLE"). The fixture blocks the network, so about 10 s after the
+// page loads Firestore reports itself offline and its GM discovery listener gives the app its cached
+// chart, which the app rightly withdraws until the server reauthorizes the facilitator: the session loses
+// its GM navigation revision, every plot sample is refused, and the plot is cleared. A case that opened
+// DRADIS after that point (a slow first page in a full run) timed out. The facilitator fixture describes
+// a live, server-fresh facilitator, so its chart revision holds after Firestore's offline report, and
+// DRADIS opened after it shows every contact.
+async function firestoreOfflineReport(page) {
+  const offline = (message) => message.text().includes('Could not reach Cloud Firestore backend');
+  if ((await page.consoleMessages()).some(offline)) return;
+  await page.waitForEvent('console', {predicate: offline, timeout: 30_000});
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS fixture keeps its chart after the blocked network takes Firestore offline, and DRADIS opened then shows every contact (#530)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        await withDevAppPage(appUrl, GM_DRADIS_SCENE, SHORT_LANDSCAPE, async (page) => {
+          await firestoreOfflineReport(page);
+          // Longer than one plot sample (5 s), so the plot has been sampled since the offline report.
+          const withdrawn = await page.evaluate(async () => {
+            const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+            const seen = new Set();
+            const started = performance.now();
+            while (performance.now() - started < 6_000) {
+              const revision = useSessionStore.getState().session?.gmNavigationRevision;
+              if (revision !== 2) seen.add(String(revision));
+              await new Promise((done) => setTimeout(done, 50));
+            }
+            return [...seen];
+          });
+          if (withdrawn.length) problems.push(`the facilitator's GM navigation revision was withdrawn (seen ${withdrawn.join(', ')}) after Firestore's offline report`);
+          await openGmFleetDradis(page);
+        }, {rootFontSize: '16px', engine: engineFor(engineName)});
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.6.0 follow-ups): words still split mid-word at 320 px with 200% text on screens outside the
 // 0.5.99 review's listed items. Each is opened as a player reaches it, in the real app shell.
 // - The away-mission card's per-card label ("Opportunity for A♥") split "Opportun / ity" on the Warrior
@@ -8401,6 +8539,230 @@ for (const engineName of ['chromium', 'webkit']) {
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.jump-drive__header'))
             .map((split) => `${size}: ${shownSplit(split)}`));
         }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.6.1 typography review S1): with a destination locked on a 320 px phone at 200% text, the
+// DESTINATION LOCKED badge takes its own row under the title but kept its one-line width (194 px in
+// Chromium, 199 px in WebKit) in a 174 px header, so the Jump Drive's clipping frame cut it off. At
+// every size, in both engines, the badge stays inside its header, shows its whole text and breaks only
+// between its words; everywhere but that phone it still reads on one line.
+const JUMP_BADGE_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '16px'], [PHONE, '32px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+const jumpBadgeFit = (page) => page.evaluate(() => {
+  const badge = document.querySelector('.console-workspace .jump-drive__header > .jump-drive__mode');
+  const header = badge.closest('.jump-drive__header').getBoundingClientRect();
+  const drive = badge.closest('.jump-drive').getBoundingClientRect();
+  const box = badge.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(badge);
+  const lines = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top))).size;
+  return {text: badge.textContent.trim(), left: box.left, right: box.right, width: box.width, lines,
+    scrollWidth: badge.scrollWidth, clientWidth: badge.clientWidth,
+    headerLeft: header.left, headerRight: header.right, driveLeft: drive.left, driveRight: drive.right};
+});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the DESTINATION LOCKED badge stays whole inside the Jump Drive header, wrapping only between its words (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of JUMP_BADGE_CASES) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(AEGIS_JUMP_RETRY, viewport, async (page) => {
+          await openLockedDestination(page);
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const header = page.locator('.jump-drive__header').first();
+          await header.scrollIntoViewIfNeeded();
+          await page.locator('.jump-drive').first().screenshot({
+            path: `${EVIDENCE}/jump-drive-badge-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const fit = await jumpBadgeFit(page);
+          const shown = `"${fit.text}" spans ${Math.round(fit.left)}-${Math.round(fit.right)}`;
+          if (fit.left < fit.headerLeft - 0.5 || fit.right > fit.headerRight + 0.5) {
+            problems.push(`${at}: ${shown}, outside its header ${Math.round(fit.headerLeft)}-${Math.round(fit.headerRight)}`);
+          }
+          if (fit.right > fit.driveRight + 0.5) {
+            problems.push(`${at}: ${shown}, cut off by the Jump Drive at ${Math.round(fit.driveRight)}`);
+          }
+          if (fit.scrollWidth > fit.clientWidth + 1) {
+            problems.push(`${at}: "${fit.text}" is ${fit.scrollWidth}px of text in a ${fit.clientWidth}px box`);
+          }
+          const wraps = viewport === NARROW_PHONE && rootFontSize === '32px';
+          if (!wraps && fit.lines !== 1) problems.push(`${at}: "${fit.text}" takes ${fit.lines} lines, not one`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.jump-drive__mode', '.jump-drive__header'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.6.1 typography review S2 and N1): the private amnesty panels had no rendered check. On a
+// 320 px phone at 200% text the Wolf Commander's Target ship and Response deadline selects showed
+// "Select a" and "10 minut", WebKit scrolled the Commander's brief 172 px sideways (the unwrapped
+// select text) and split the offer's "facilitato / r" and its response date, and the facilitator's
+// ruling label split "Facilitat / or" and "consequen / ce" under detail labels larger than their values.
+// Offline, each panel's private read fails; the offer is then put into the panel's own view, loading
+// and error state (usePrivateAmnestyView's first hooks, checked against their layout).
+const amnestyOffer = (status, extra = {}) => ({type: 'wolf-amnesty-offer', offerId: 'offer-1', cycle: 3, revision: 4,
+  targetShipId: 'refinery-124', condition: 'surrender-by-medium-jump-to-0101',
+  responseDeadline: new Date(Date.now() + 3_600_000).toISOString(), status, ...extra});
+const AMNESTY_HOOKS = [['view', 'null|object'], ['loading', 'boolean'], ['error', 'null|string'], ['refreshToken', 'number']];
+const amnestyView = (title, view) => [['view', view], ['loading', false], ['error', null]]
+  .map(([name, value]) => ({match: [title], layout: AMNESTY_HOOKS, name, value}));
+const ACCEPTED_OFFER = {type: 'wolf-amnesty-view', sessionId: 'console-text',
+  offer: amnestyOffer('accepted-pending-facilitator', {response: 'accept'})};
+const AMNESTY_CAPTAIN = (() => {
+  const state = preparedSession('refinery-124-captain');
+  Object.assign(state.session, {activeRoleIds: ['admiral', 'refinery-124-captain'], activeVesselIds: ['aegis', 'refinery-124']});
+  return {name: 'amnesty-captain', route: '/console', ready: '.app-header', state,
+    live: {roleBrief: {assignmentUid: UID, roleId: 'refinery-124-captain', roleName: 'Refinery 124 Captain', vesselName: 'Refinery 124',
+      text: 'Command the Refinery 124.', commonRules: 'Keep this brief private.', ownedCraftIds: [], setupRevision: 1}}};
+})();
+const AMNESTY_COMMANDER = (() => {
+  const state = preparedSession(null);
+  Object.assign(state.session, {activeRoleIds: ['admiral', 'refinery-124-captain', 'dione-captain'],
+    activeVesselIds: ['aegis', 'refinery-124', 'dione']});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: null, replacementRoleId: 'wolf-commander',
+    replacementStatus: null, fleetGroupId: 'fleet-1'});
+  return {name: 'amnesty-commander', route: '/console', ready: '.app-header', state,
+    live: {roleBrief: {assignmentUid: UID, roleId: 'wolf-commander', roleName: 'Wolf Commander', vesselName: 'Wolf fleet',
+      text: 'Command the Wolf fleet.', commonRules: 'Keep this brief private.', ownedCraftIds: [], setupRevision: 1}}};
+})();
+const AMNESTY_GM = {name: 'amnesty-gm', route: '/gm', state: gmLiveSession(), ready: '.gm-console .ship-console__name',
+  live: {feed: {wolfAttackState: null, allPlayers: GM_FEED_PLAYERS}, states: [SABOTAGE_ALERTS_READY]}};
+const AMNESTY_PANELS = [
+  {target: AMNESTY_COMMANDER, brief: true, title: 'wolf-amnesty-commander-title', who: 'the Wolf Commander\'s',
+    view: {...ACCEPTED_OFFER, commanderAddressPublished: true}, shown: 'Target ship'},
+  {target: AMNESTY_CAPTAIN, brief: true, title: 'wolf-amnesty-captain-title', who: 'a captain\'s',
+    view: ACCEPTED_OFFER, shown: 'Offer status'},
+  {target: AMNESTY_GM, brief: false, title: 'wolf-amnesty-gm-title', who: 'the facilitator\'s',
+    view: ACCEPTED_OFFER, shown: 'Facilitator consequence'},
+];
+const AMNESTY_CASES = [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '32px']];
+// Each detail label's size against its value's, and each label wider than its value.
+const amnestyLabelSizes = (page, panel) => page.evaluate((panel) => [...document.querySelectorAll(`${panel} .wolf-amnesty__details > div`)]
+  .flatMap((row) => {
+    const [label, value] = [row.querySelector('dt'), row.querySelector('dd')].map((element) => parseFloat(getComputedStyle(element).fontSize));
+    return label > value + 0.25 ? [`"${row.querySelector('dt').textContent.trim()}" is ${label}px over a ${value}px value`] : [];
+  }), panel);
+
+for (const engineName of ['chromium', 'webkit']) {
+  for (const {target, brief, title, who, view, shown} of AMNESTY_PANELS) {
+    engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, ${who} amnesty panel shows each select's whole choice, keeps whole words and never scrolls the page sideways (#617)`,
+      async () => {
+        const problems = [];
+        const panel = `section[aria-labelledby="${title}"]`;
+        for (const [viewport, rootFontSize] of AMNESTY_CASES) {
+          const at = atCase(viewport, rootFontSize);
+          await withConsolePage(target, viewport, async (page) => {
+            if (brief) await openBrief(page, target);
+            else await applyLiveState(page, target.live);
+            const section = page.locator(panel);
+            await section.waitFor({state: 'visible', timeout: 15_000});
+            await applyLiveState(page, {states: amnestyView(title, view)});
+            await section.getByText(shown, {exact: false}).first().waitFor({state: 'visible', timeout: 15_000});
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            await section.scrollIntoViewIfNeeded();
+            await section.screenshot({path: `${EVIDENCE}/amnesty-${target.name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...[
+              ...await measureChosenText(page, panel),
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, panel)).map(shownSplit),
+              ...await amnestyLabelSizes(page, panel),
+            ].map((problem) => `${at}: ${problem}`));
+            const {scroll, reaching} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways (${reaching.slice(0, 3).join('; ')})`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+        assert.deepEqual(problems, [], problems.join('\n'));
+      });
+  }
+}
+
+// #617 (0.6.2, from the #686 lane's round 5 contrast run of the #596 boarding-settlement render): in WebKit on a
+// narrow phone at default text, the facilitator's Settle boarding form keeps its fieldset legends at their one-line
+// width, so "DIONE // 4 BOARDING PARTIES" runs to the Wolf attack hold's right edge and its text crosses the hold's
+// red border (3.66:1 there). The fixture is the render's own content: a 22-party AEGIS with the Pallas and Philia as
+// holders, and a 4-party Dione whose record cannot be read. The render loads the console at 390 px and then narrows it,
+// and WebKit keeps a legend's wide one-line width through that narrowing, so each size is checked both as loaded and
+// after narrowing from a 390 px phone, a desktop and short landscape, as a rotation or a window resize does. At every size, in
+// both engines, each legend's and label's text stays inside the hold's border and inside its own fieldset.
+const SETTLEMENT_TARGETS = [
+  {targetShipId: 'aegis', boardingParties: 22, craftIds: ['pallas', 'philia'], holders: [
+    {kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 1, max: 4, allReturned: 4, bounded: true},
+    {kind: 'craft', id: 'pallas', teamsNow: 0, committed: 1, min: 0, max: 1, allReturned: 1, bounded: true},
+    {kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true}]},
+  {targetShipId: 'dione', boardingParties: 4, craftIds: [], holders: [
+    {kind: 'ship', id: 'dione', teamsNow: 2, committed: null, min: 2, max: 99, allReturned: null, bounded: false}]},
+];
+const SETTLEMENT_BLOCKER = {revision: 21, turn: 3, step: 'boarding', cause: 'boarding-stored-record',
+  settlementTargets: SETTLEMENT_TARGETS,
+  message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+  remedy: 'No facilitator control in the app corrects this record. If the record is repaired, use Re-check attack. '
+    + 'Otherwise resolve this boarding at the table and enter its result with Settle boarding; the attack goes on from that result.'};
+const GM_SETTLEMENT = {name: 'gm-boarding-settlement', route: '/gm', state: gmLiveSession(), ready: '.gm-console .ship-console__name',
+  live: {feed: {wolfAttackState: wolfAttack('boarding', {resolutionBlocker: SETTLEMENT_BLOCKER, decisionSummary: decisionSummary()}),
+    allPlayers: GM_FEED_PLAYERS}, states: [SABOTAGE_ALERTS_READY]}};
+const SETTLEMENT_HOLD = 'section[aria-label="Wolf attack hold"]';
+// [loaded at, shown at, root text]: loaded where it is shown, or loaded wide and then narrowed.
+const SETTLEMENT_CASES = [
+  ...[[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px'], [DESKTOP, '32px'],
+    [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']].map(([viewport, root]) => [viewport, viewport, root]),
+  [PHONE, NARROW_PHONE, '16px'], [PHONE, NARROW_PHONE, '32px'],
+  [DESKTOP, NARROW_PHONE, '16px'], [DESKTOP, NARROW_PHONE, '32px'], [SHORT_LANDSCAPE, NARROW_PHONE, '16px'],
+  [DESKTOP, SHORT_LANDSCAPE, '16px']];
+// Each legend's and label's painted text lines against the hold's inner edges (inside its border) and its fieldset.
+const settlementLabelEdges = (page) => page.evaluate((hold) => {
+  const section = document.querySelector(hold);
+  const box = section.getBoundingClientRect();
+  const style = getComputedStyle(section);
+  const inner = {left: box.left + parseFloat(style.borderLeftWidth), right: box.right - parseFloat(style.borderRightWidth)};
+  const problems = [];
+  for (const element of section.querySelectorAll('fieldset legend, fieldset label')) {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    if (!lines.length) continue;
+    const left = Math.min(...lines.map((rect) => rect.left));
+    const right = Math.max(...lines.map((rect) => rect.right));
+    const text = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 48);
+    if (left < inner.left - 0.5 || right > inner.right + 0.5) {
+      problems.push(`${element.tagName.toLowerCase()} "${text}" text spans ${Math.round(left)}-${Math.round(right)}, `
+        + `over the hold's border (inside ${Math.round(inner.left)}-${Math.round(inner.right)})`);
+    }
+    const fieldset = element.closest('fieldset').getBoundingClientRect();
+    if (left < fieldset.left - 0.5 || right > fieldset.right + 0.5) {
+      problems.push(`${element.tagName.toLowerCase()} "${text}" text spans ${Math.round(left)}-${Math.round(right)}, `
+        + `past its fieldset ${Math.round(fieldset.left)}-${Math.round(fieldset.right)}`);
+    }
+  }
+  return problems;
+}, SETTLEMENT_HOLD);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, the facilitator's Settle boarding legends and labels stay inside the Wolf attack hold's border, as loaded and after narrowing (#617)`,
+    async () => {
+      const problems = [];
+      for (const [loadedAt, viewport, rootFontSize] of SETTLEMENT_CASES) {
+        const narrowed = loadedAt !== viewport;
+        const at = `${atCase(viewport, rootFontSize)}${narrowed ? ` narrowed from ${loadedAt.width}x${loadedAt.height}` : ''}`;
+        await withConsolePage(GM_SETTLEMENT, loadedAt, async (page) => {
+          await applyLiveState(page, GM_SETTLEMENT.live);
+          const form = page.locator('fieldset[aria-label="Settle boarding at the table"]');
+          await form.waitFor({state: 'visible', timeout: 15_000});
+          if (narrowed) {
+            // Only the window changes at default text, as a rotation does; setting the root size would restyle
+            // the page and hide the stale legend width.
+            await page.setViewportSize(viewport);
+            if (rootFontSize !== '16px') await setRootFontSize(page, rootFontSize);
+          }
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await form.scrollIntoViewIfNeeded();
+          await page.locator(SETTLEMENT_HOLD).screenshot({path: `${EVIDENCE}/settlement-labels-${engineName}-`
+            + `${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}${narrowed ? `-from-${loadedAt.width}` : ''}.png`});
+          problems.push(...(await settlementLabelEdges(page)).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize: narrowed ? undefined : rootFontSize, engine: engineFor(engineName)});
       }
       assert.deepEqual(problems, [], problems.join('\n'));
     });

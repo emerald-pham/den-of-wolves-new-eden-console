@@ -194,14 +194,14 @@ it.each([
 
 // #666 round-2 risk review B3 and N1: only a group note skips the post-commit guard, and a note counts as sent
 // only from a committed reply for this group under this request id.
+// 0.6.2 (#666, review N3): the P.D.F. relay now skips it too, so its row moved to the relay test below; share, taxi
+// and partition still run it.
 const scopeBase: FleetGroupContext = { sessionId: 's1', actorUid: 'alice', groupId: 'fleet-1', live: true, fresh: true,
   active: true, role: 'player', navigationRevision: 4, fleetPartitionRevision: 1, currentCycle: 3,
   shuttleControlRevisions: { hummingbird: 0 } };
 type ScopeCase = readonly [string, FleetGroupContext, Partial<FleetGroupContext>,
   (actions: ReturnType<typeof createFleetGroupActions>) => Promise<unknown>, (id: string) => Record<string, unknown>, RegExp];
 const scopeCases: readonly ScopeCase[] = [
-  ['the P.D.F. relay', scopeBase, { groupId: 'fleet-2' }, (a) => a.relayPdfNews('Fleet news.', false),
-    (id) => ({ status: 'committed', groupId: 'fleet-1', messageId: id, handedToPress: false }), /place in the fleet/],
   ['a system share', scopeBase, { groupId: 'fleet-2' }, (a) => a.share('1413', ['quellon']),
     (id) => ({ status: 'committed', groupId: 'fleet-1', requestId: id, coordinate: '1413', recipientShipIds: ['quellon'],
       navigationRevision: 4 }), /place in the fleet/],
@@ -230,6 +230,27 @@ it.each(scopeCases)('still runs the post-commit guard for %s when the audience c
     finish(reply(requestId));
     await expect(pending).rejects.toThrow(message);
   });
+
+// #666 (0.6.2), review N3: a P.D.F. relay the server committed is relayed, whatever the view did while its reply was in
+// flight, as a note is. Reporting it failed would keep the draft and invite a second relay under a fresh request id.
+it.each([
+  ['the audience changes', { groupId: 'fleet-2' }],
+  ['the view stops being live', { live: false }],
+] as const)('counts a committed P.D.F. relay as relayed when %s as its reply lands', async (_name, change) => {
+  let scoped: FleetGroupContext = scopeBase;
+  let finish!: (value: unknown) => void;
+  let requestId = '';
+  const transport = vi.fn((_action: string, payload: Record<string, unknown>) => {
+    requestId = String(payload.requestId ?? '');
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  const actions = createFleetGroupActions(() => scoped, transport);
+  const pending = actions.relayPdfNews('Fleet news.', false);
+  await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+  scoped = { ...scoped, ...change };
+  finish({ status: 'committed', groupId: 'fleet-1', messageId: requestId, handedToPress: false });
+  await expect(pending).resolves.toEqual({ status: 'committed', groupId: 'fleet-1', messageId: requestId, handedToPress: false });
+});
 
 it.each([
   ['a reply that is not committed', (id: string) => ({ status: 'rejected', groupId: 'fleet-1', messageId: id })],

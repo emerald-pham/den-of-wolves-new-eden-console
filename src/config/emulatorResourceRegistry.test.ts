@@ -1313,4 +1313,180 @@ describe('finishing a coordination entry whose removed lane landed through an in
       await lane.cleanup();
     }
   });
+
+  // #625: a lane whose worktree was removed and whose branch reached main through an
+  // integration branch, but whose own coordination:validate never passed (the retained
+  // 2026-12-01 lanes recorded "npm exited with code 127."), cannot be validated again
+  // without a checkout of its branch and its whole check plan. It can be closed as
+  // closed-landed with a reason, which records that no lane validation is claimed.
+  const failedAt: LaneValidation = (laneSha) => ({
+    passed: false, commitSha: laneSha, profile: { kind: 'full' }, error: 'npm exited with code 127.',
+  });
+
+  it('closes a removed lane with no passing validation as closed-landed, with its reason, once main contains its branch', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      const reason = 'Landed in 0.5.89 through integration/batch-a; its own validation never passed (npm missing from PATH).';
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout, outcome: 'closed-landed', reason });
+      expect(closed).toMatchObject({
+        status: 'complete', outcome: 'closed-landed', finalBranchName: 'lane/x', finalBranchSha: lane.laneSha, mainSha: lane.mainSha,
+        closure: { reason, laneValidationPassed: false },
+      });
+      const state = parseCoordinationState(await readFile(lane.filePath, 'utf8'));
+      expect(state.entries[0]).toMatchObject({ status: 'complete', outcome: 'closed-landed', closure: { reason, laneValidationPassed: false } });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses to close a removed lane as closed-landed without a reason', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(lane, /--reason/, { outcome: 'closed-landed' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses to close a removed lane as closed-landed while main does not contain its branch', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt, mergeIntoMain: false });
+    try {
+      await expectRefusedAndStillActive(lane, /main .* does not contain lane\/x/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses to close a removed security-governance lane as closed-landed without its exact-head review receipt', async () => {
+    const lane = await landedLaneFixture({ laneFiles: governanceLane, validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(lane, /independent security review receipt/i, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  // #625 round 2 (review B1, probes B and I): closed-landed claims no lane validation, so no
+  // recorded validation pins a --branch-sha to the lane. A supplied commit only had to be one main
+  // contains: a lane that never landed could close at its start commit, and a security-governance
+  // lane could close at a commit before its governance change, with no receipt asked for. So
+  // closed-landed takes the landed commit only from a surviving lane ref, local or origin's.
+  async function deleteLaneRefs(lane: Awaited<ReturnType<typeof landedLaneFixture>>) {
+    await execFileAsync('git', ['branch', '-D', 'lane/x', 'integration/y'], { cwd: lane.checkout });
+  }
+
+  it('refuses to close a lane that never landed as closed-landed through --branch-sha once its refs are gone', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt, mergeIntoMain: false });
+    try {
+      await deleteLaneRefs(lane);
+      const start = lane.entry.startBranchSha as string;
+      await expectRefusedAndStillActive(lane, /closed-landed takes no --branch-sha/, { outcome: 'closed-landed', reason: 'fixture', 'branch-sha': start });
+      await expectRefusedAndStillActive(lane, /no lane ref survives.*owner/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses to close a landed security-governance lane as closed-landed at an earlier --branch-sha that needs no receipt', async () => {
+    const lane = await landedLaneFixture({ laneFiles: governanceLane, validation: failedAt });
+    try {
+      await deleteLaneRefs(lane);
+      const start = lane.entry.startBranchSha as string;
+      await expectRefusedAndStillActive(lane, /closed-landed takes no --branch-sha/, { outcome: 'closed-landed', reason: 'fixture', 'branch-sha': start });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  // Review N1: a refusal on the closed-landed path names the outcome that was asked for.
+  it('names closed-landed, not landed, when it refuses a closed-landed close', async () => {
+    const unmerged = await landedLaneFixture({ validation: failedAt, mergeIntoMain: false });
+    const governance = await landedLaneFixture({ laneFiles: governanceLane, validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(unmerged, /as closed-landed: main .* does not contain/, { outcome: 'closed-landed', reason: 'fixture' });
+      await expectRefusedAndStillActive(governance, /as closed-landed: its changes need the exact-head independent security review receipt/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await unmerged.cleanup();
+      await governance.cleanup();
+    }
+  });
+
+  // #625 round 2 (review B3 and N2): one pin per closed-landed guard that no earlier test made
+  // fail when the guard was removed (the reviewer's mutants M2, M3, M6, M9, M10, M11 and M13).
+  async function rewriteEntry(lane: Awaited<ReturnType<typeof landedLaneFixture>>, changes: Record<string, unknown>) {
+    const entry = { ...lane.entry, ...changes };
+    await writeFile(lane.filePath, `${JSON.stringify({ version: 1, entries: [entry], reservations: [], configurations: [] }, null, 2)}\n`);
+  }
+
+  it('refuses closed-landed with an empty or blank --reason', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(lane, /--reason/, { outcome: 'closed-landed', reason: '' });
+      await expectRefusedAndStillActive(lane, /--reason/, { outcome: 'closed-landed', reason: '   ' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses to finish or close a removed lane recorded for another repository', async () => {
+    const lane = await landedLaneFixture({ validation: passedAt });
+    try {
+      await rewriteEntry(lane, { repositoryIdentity: resolve(lane.directory, 'other-repository/.git') });
+      await expectRefusedAndStillActive(lane, /belongs to repository/);
+      await expectRefusedAndStillActive(lane, /belongs to repository/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses closed-landed when the lane\'s validation profile cannot be derived', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt, recordStart: false });
+    try {
+      await expectRefusedAndStillActive(lane, /as closed-landed: cannot derive/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses closed-landed from the lane\'s own checkout, which validates and finishes as usual', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await rewriteEntry(lane, { worktree: lane.checkout });
+      await expectRefusedAndStillActive(lane, /closed-landed is only for a lane whose worktree is gone/, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('records a removed lane from another checkout only as landed or closed-landed', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await expectRefusedAndStillActive(lane, /only a landed branch can be recorded/, { outcome: 'discarded', reason: 'fixture' });
+      await expectRefusedAndStillActive(lane, /only a landed branch can be recorded/, { outcome: 'preserved', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('refuses closed-landed without a receipt when only the recorded profile asks for one', async () => {
+    const lane = await landedLaneFixture({
+      validation: (laneSha) => ({ ...failedAt(laneSha), profile: { kind: 'full', reviewReceiptKind: 'exact-head-independent-security-review' } }),
+    });
+    try {
+      await expectRefusedAndStillActive(lane, /independent security review receipt/i, { outcome: 'closed-landed', reason: 'fixture' });
+    } finally {
+      await lane.cleanup();
+    }
+  });
+
+  it('records laneValidationPassed false for a lane whose validation passed only at an earlier commit', async () => {
+    const lane = await landedLaneFixture({ validation: failedAt });
+    try {
+      await rewriteEntry(lane, { validation: { passed: true, commitSha: lane.entry.startBranchSha, profile: { kind: 'tooling' } } });
+      const closed = await finishCoordinationEntry(lane.filePath, { id: lane.entry.id, cwd: lane.checkout, outcome: 'closed-landed', reason: 'fixture' });
+      expect(closed).toMatchObject({ outcome: 'closed-landed', closure: { laneValidationPassed: false } });
+    } finally {
+      await lane.cleanup();
+    }
+  });
 });

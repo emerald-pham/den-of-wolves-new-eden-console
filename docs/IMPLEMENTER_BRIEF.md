@@ -60,6 +60,13 @@ in the handback: one line in the final reply naming its file and test name, and
 the load conditions (what else ran, and how) in the evidence file. It is never
 dropped silently.
 
+When the ticket changes how an existing check reads its result, run the check
+before and after the change. Run the before-run from a separate clean checkout
+at the base, never your own worktree mid-change, and record each verdict. The
+contrast-check paragraph under
+[routine responsive UI acceptance](AGENT_EXECUTION_POLICY.md#routine-responsive-ui-acceptance)
+gives the command. A verdict that changes is reported, not adjusted.
+
 Before handing back, run `git fetch origin && git merge origin/<base>`, resolve
 conflicts, rerun the checks the merge affected and push. Checks are done when
 the pushed branch contains `origin/<base>` and each check you ran has a result.

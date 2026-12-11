@@ -789,6 +789,57 @@ describe('Macaw deliberate dismantling', () => {
     expect(store.records.get(paths().session)).toMatchObject({ shipResources: { capybara: { scrap: 3 } } });
   });
 
+  // #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record.
+  // The Macaw dismantles unfuelled on one ship; fuel only adds a second.
+  describe('before any maintenance stored a shuttle fuel record (#691)', () => {
+    function cycleOneStore(): FakeStore {
+      const store = macawStore();
+      const session = store.records.get(paths().session)!;
+      session.currentTurn = 1;
+      session.turnPhase = {
+        ...startTurnPhase(1, NOW - 6 * 60_000),
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      };
+      delete session.shuttleFuelled;
+      return store;
+    }
+
+    it('applies an unfuelled Macaw dismantling on its first ship in cycle 1', async () => {
+      const store = cycleOneStore();
+      const callables = await proposeAndConsent(store);
+      await expect(callables.applyPermissionedDismantling(applyRequest()))
+        .resolves.toMatchObject({ status: 'applied', targetShipId: 'dione', scrapGain: 1, scrapAfter: 4 });
+      expect(store.records.get(paths().session)).toMatchObject({
+        macawRepairs: { cycle: 1, revision: 1, hosts: [{ shipId: 'dione', systemIds: ['reactor'] }] },
+      });
+    });
+
+    it('still refuses an unfuelled second ship in the same cycle', async () => {
+      const store = cycleOneStore();
+      const callables = await proposeAndConsent(store);
+      store.records.get(paths().session)!.macawRepairs = {
+        cycle: 1, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }],
+      };
+      const writes = store.committedWrites.length;
+      await expect(callables.applyPermissionedDismantling(applyRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/on a second ship/) });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+
+    it.each([
+      ['a list', []],
+      ['a non-boolean entry', { macaw: 'yes' }],
+    ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
+      const store = cycleOneStore();
+      const callables = await proposeAndConsent(store);
+      store.records.get(paths().session)!.shuttleFuelled = stored;
+      const writes = store.committedWrites.length;
+      await expect(callables.applyPermissionedDismantling(applyRequest()))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+  });
+
   // #679 R89 review section 5: only the apply is timed. A Macaw request and its consent stay open in
   // Team Phase, so a crew can line one up before Coordination opens in the same cycle.
   it('takes a Macaw request and its consent in Team Phase, as only the apply is timed (#679)', async () => {

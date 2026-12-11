@@ -298,7 +298,7 @@ describe('R2.2 durable Ring passage outcome and its audiences', () => {
     expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toBeUndefined();
     const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
     expect((ringPath(member)!.ships as Fields[]).find(ship => ship.shipId === 'aegis')).toEqual({ shipId: 'aegis',
-      result: 'crossed', summary: crossed.summary, fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false,
+      result: 'crossed', summary: crossed.summary, fuelSpent: 5, fuelCost: 5, canAct: false,
       blocker: 'Original result retained.' });
     expect(member).not.toHaveProperty('privateCalculations');
     const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
@@ -1116,6 +1116,14 @@ type CandidateHandlers = typeof handlers;
 /**
  * 0.5.95 as deployed: its callables write no per-part record. Once the next release turns the gate
  * on, the default `handlers` are that release, so the 0.5.95 build keeps its own explicit setting.
+ *
+ * #669 phase 2 review N2: this stands for 0.5.95 by its write flag alone, not by frozen 0.5.95 code.
+ * It runs this build's callables with `partRevisionWrites: false`, so it proves how a build that
+ * writes no per-part record mixes with one that does on the same stored candidates document. It
+ * does not prove that anything else 0.5.95 did matches this build: its refusal order, parsing,
+ * workspace fields, reveals and ending path are not modelled, and any later change to those runs
+ * here as if 0.5.95 had it. No frozen-copy differential is kept: 0.5.95 is below every current
+ * rollback floor, so no live deploy window mixes with it.
  */
 const offHandlers = createCandidateCallables({ db, now: () => new Date('2026-10-05T12:00:00Z'),
   requireShipAuthority, commitTerminal, serverTimestamp: () => 'server-time', partRevisionWrites: false });
@@ -1326,5 +1334,62 @@ describe('The deployed candidate callables keep each part\'s revision its own in
     expect(await readPart(handlers, 'fleet-2')).toBe(3);
     await expect(contributeAs(handlers, 'fleet-2', 'pin-b1', 3)).resolves.toMatchObject({ status: 'committed', revision: 4 });
     expect([await readPart(handlers, 'fleet-1'), await readPart(handlers, 'fleet-2')]).toEqual([5, 4]);
+  });
+});
+
+// #589 release 2: the candidate path builds only Ring (N) sites, and the Station
+// (P) keeps its own liberation and Reactor path, so the workspace stops sending
+// the Station wire fields #620 release 1 left in place. Every client since that
+// release (0.5.9x) neither needs nor keeps them; candidateService.test.ts parses
+// this server's real workspace with the shipped client.
+const STATION_PATH_FIELDS = ['liberated', 'chargeCapacity', 'requiredCapacity', 'reactorShipIds', 'activated'];
+describe('#589 release 2: the candidate workspace carries no Station (P) wire fields', () => {
+  it('sends a member and the facilitator a Ring path and ships without any Station field', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+
+    for (const workspace of [member, gm]) {
+      const ring = ringPath(workspace)!;
+      expect(ring).toMatchObject({ code: 'N', coordinate: RING, repaired: true });
+      for (const field of STATION_PATH_FIELDS) expect(ring).not.toHaveProperty(field);
+      expect((ring.ships as Fields[]).map(ship => ship.shipId)).toEqual(['aegis', 'shepherd']);
+      for (const ship of ring.ships as Fields[]) expect(ship).not.toHaveProperty('reactorCapacity');
+    }
+  });
+});
+
+// #589 release 2: a live session may hold candidate state written before the
+// Station and the Deep Nebula left the candidate path, with stored O and P
+// sites. It must still load and play, and its old records must survive a Ring
+// commit untouched, so a rollback to 0.6.1 reads them as before.
+describe('#589 a session holding stored Station (P) and Deep Nebula (O) candidate sites still loads and plays', () => {
+  const STATION = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'P')![0];
+  const NEBULA = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'O')![0];
+  const storedStation = { code: 'P', coordinate: STATION, groupId: 'fleet-1', materials: 0, researchIds: [],
+    ships: {}, reactors: { aegis: 5, shepherd: 4 }, liberatedSourceId: 'wolf-attack-1',
+    activatedAt: '2026-10-04T11:00:00.000Z' };
+  const storedNebula = { code: 'O', coordinate: NEBULA, groupId: 'fleet-2', materials: 0, researchIds: [],
+    reactors: {}, ships: { dione: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+      requestId: 'dione-nebula', revision: 2, code: 'O', action: 'nebula-jump', summary: 'Nebula long jump committed.',
+      outcome: 'reached', fuelSpent: 3, remainingFuel: 7 } } };
+
+  it('reads the Ring workspace and commits a Ring passage, leaving the stored O and P sites as they were', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const candidates = documents.get('sessions/s1/serverState/candidates')!;
+    put('sessions/s1/serverState/candidates', { ...candidates, sites: { ...(candidates.sites as Fields),
+      [`fleet-1:${STATION}`]: storedStation, [NEBULA]: storedNebula } });
+
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect(member.paths.map(path => path.code)).toEqual(['N']);
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+    expect(gm.paths.map(path => path.code)).toEqual(['N']);
+
+    await expect(handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'crossed' });
+    const sites = storedCandidates().sites as Fields;
+    expect(sites[`fleet-1:${STATION}`]).toEqual(storedStation);
+    expect(sites[NEBULA]).toEqual(storedNebula);
+    expect((sites[RING] as Fields).ships).toHaveProperty('aegis');
   });
 });

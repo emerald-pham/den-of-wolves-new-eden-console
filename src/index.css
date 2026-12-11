@@ -2892,6 +2892,15 @@ body {
   border-width: 1px 0 0;
 }
 
+/* Ticket 617 (0.6.2): WebKit keeps a legend's laid-out width when the window narrows (a 390px phone rotated or resized
+   to 320px), so SETTLE BOARDING AT THE TABLE and AEGIS // 22 BOARDING PARTIES ran over the hold's red border. The
+   legend is no wider than its fieldset, and the 100vw term changes with the window, so WebKit lays it out again and it
+   wraps at its spaces; a percentage alone does not make WebKit do so. */
+.gm-wolf-boarding-settlement legend {
+  box-sizing: border-box;
+  max-width: min(100%, 100vw);
+}
+
 /* Ticket 596 (0.6.0 typography review S2): on the hold's red ground the preparation field's muted grey reads 4.39:1,
    so the settlement's legends, labels and lines read in ink (11.16:1) inside the hold. */
 .gm-event-alert--critical .gm-wolf-boarding-settlement,
@@ -7020,6 +7029,9 @@ body {
   .console-workspace { overflow-wrap: anywhere; }
   .jump-drive__mode,
   .jump-drive__power-label strong { flex-shrink: 0; }
+  /* Ticket 617 (0.6.1 typography review S1): on its own header row the mode badge shrinks to the row
+     and wraps at its space (DESTINATION / LOCKED) instead of running past the drive's clipping edge. */
+  .jump-drive__header > .jump-drive__mode { flex-shrink: 1; }
   .aegis-maintenance > ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .aegis-maintenance__checks { grid-template-columns: 1fr; }
 }

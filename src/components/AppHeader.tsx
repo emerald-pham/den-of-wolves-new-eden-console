@@ -310,6 +310,8 @@ export default function AppHeader() {
   const connection = useSessionStore((state) => state.connection);
   const sessionId = useSessionStore((state) => state.session?.id);
   const playerUid = useSessionStore((state) => state.me?.uid);
+  const holdsShuttle = useSessionStore((state) => state.me?.uid !== undefined &&
+    Object.values(state.session?.shuttleControl ?? {}).some((entry) => entry.holderUid === state.me?.uid));
   const playerSessionId = useSessionStore((state) => state.me?.sessionId);
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
   const resumeGeneration = useResumeGeneration();
@@ -742,6 +744,7 @@ export default function AppHeader() {
                 <SettingsDisconnectAction
                   joinCode={joinCode ?? ''}
                   queued={disconnectQueued}
+                  holdsShuttle={holdsShuttle}
                   onDisconnect={() => { void disconnectNow(); }}
                 />
               </>

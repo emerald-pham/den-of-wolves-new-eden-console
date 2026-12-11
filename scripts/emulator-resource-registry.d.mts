@@ -127,9 +127,11 @@ export interface CoordinationEntry {
   readonly validation?: ValidationRecord;
   readonly validationHistory?: readonly ValidationRecord[];
   readonly validationReused?: boolean;
-  readonly outcome?: 'landed' | 'preserved' | 'discarded';
+  readonly outcome?: 'landed' | 'preserved' | 'discarded' | 'closed-landed';
   readonly preservation?: Readonly<Record<string, unknown>>;
   readonly discard?: Readonly<Record<string, unknown>>;
+  /** A removed lane closed as closed-landed (#625): why, and whether its own validation passed. */
+  readonly closure?: { readonly reason: string; readonly laneValidationPassed: boolean; readonly derivedProfileKind?: string };
   readonly completedAt?: string;
   readonly result?: string;
   readonly finalBranchName?: string;
@@ -412,7 +414,7 @@ export function validateCoordinationEntry(filePath: string, options: {
 export function finishCoordinationEntry(filePath: string, options: {
   readonly id: string;
   readonly result?: string;
-  readonly outcome?: 'landed' | 'preserved' | 'discarded';
+  readonly outcome?: 'landed' | 'preserved' | 'discarded' | 'closed-landed';
   readonly reason?: string;
   readonly 'preserve-ref'?: string;
   readonly preservedRefSha?: string;

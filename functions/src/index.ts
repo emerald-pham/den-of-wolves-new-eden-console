@@ -436,6 +436,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
+import { readShuttleFuelled } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -893,7 +894,7 @@ import {
 } from './commandReceipt';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
 import {
-  admitActor, callerRecordMeets, isActiveSessionMember, isKickedRecord, playerRecordMeets,
+  admitActor, callerRecordMeets, hasLeftSession, isActiveSessionMember, isKickedRecord, playerRecordMeets,
   playerRecordMeetsWithTruthyKick, requireSignedInUid,
   type ActorSnapshots,
 } from './actor';
@@ -4443,7 +4444,7 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
 
 /** Where the facilitator repairs an unreadable escape record (#620). */
 const ESCAPE_RECORD_REPAIR_REMEDY =
-  'A facilitator can fix it with Repair escape record in the GM console\'s Assign replacement role panel.';
+  'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
 
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
@@ -7894,15 +7895,15 @@ function shuttleControlAfterRecordedMutinySwaps(
  * damage, a maintenance riot and jump damage) handles the craft aboard the same
  * way (assumptions PC10.5-596-A1 and PC10.7-611-A1):
  *
- * - A craft no player holds (no custody, or a holder who was removed from the
- *   session) parks on the nearest of `livingHostIds` with no new custody. With
- *   no living legal host in the group it is lost with the ship, and its custody
- *   ends (#630). A player who used Leave keeps their record and still counts
- *   as a holder: the server writes no Leave marker, so Leave reads the same as
- *   a dropped connection, which never costs a player their craft (#596,
- *   596-A11 as corrected).
+ * - A craft no player holds (no custody, a holder who was removed from the
+ *   session, or a holder who used Leave and has not come back) parks on the
+ *   nearest of `livingHostIds` with no new custody. With no living legal host
+ *   in the group it is lost with the ship, and its custody ends (#630). Leave
+ *   is read from the server's explicit marker (`hasLeftSession`), never from
+ *   empty fields, so a dropped connection never costs a player their craft
+ *   (#596, 596-A11).
  * - A craft held by a rostered player leaves in that holder's retained custody,
- *   also when its printed owner has left the session (an orphaned craft).
+ *   also when its printed owner was removed or used Leave (an orphaned craft).
  * - A custody record that names a player with no record in this session, or the
  *   wrong printed owner, fails closed with a refusal that names the craft and
  *   the fix.
@@ -7954,8 +7955,9 @@ function retainedShuttleTransitionForDestruction(
       'conflict',
     );
   }
+  // #596 (596-A11): a player who used Leave and has not come back holds no craft.
   const roster = players.filter((player) =>
-    player.exists && player.get('role') === 'player' && !isKickedRecord(player));
+    player.exists && player.get('role') === 'player' && !isKickedRecord(player) && !hasLeftSession(player));
   const aboardShuttleIds = new Set(rawDockings
     .filter((docking) => docking.shipId === destroyedHostShipId).map((docking) => docking.shuttleId));
   const control = {
@@ -9540,7 +9542,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const cycles = session.get('maintenanceCycles');
       const rechargeLedger = parseServiceShuttleRecharges(session.get('serviceShuttleRecharges'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
@@ -9548,7 +9550,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
+          !control || !fuelled || !isRecord(cycles) || rechargeLedger === null) {
         throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
       }
       // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
@@ -9581,7 +9583,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           expectedControlRevision: currentControl.revision,
           expectedMaintenanceRevision: maintenanceCycle.revision,
           control: currentControl, dockings: rawDockings,
-          fuelled: fuelled as Record<string, boolean>,
+          fuelled,
           maintenanceCycle,
           damage: hostDamage,
           rechargeLedger,
@@ -9897,14 +9899,14 @@ export const repairConsolesFromBlacksmith = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseBlacksmithRepairLedger(session.get('blacksmithRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          !control || !isRecord(fuelled) || !ledger) {
+          !control || !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith repair state is unavailable.', 'conflict');
       }
       try {
@@ -10194,7 +10196,7 @@ export const repairConsolesFromPhilia = onCall<{
       const activeRoleIds = session.get('activeRoleIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parsePhiliaRepairLedger(session.get('philiaRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
@@ -10207,7 +10209,7 @@ export const repairConsolesFromPhilia = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           !control || !control.philia || control.philia.ownerRoleId !== 'dione-engineer' ||
-          !isRecord(fuelled) || typeof fuelled.philia !== 'boolean' || !ledger) {
+          !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Philia repair state is unavailable.', 'conflict');
       }
       try {
@@ -10228,7 +10230,7 @@ export const repairConsolesFromPhilia = onCall<{
         const currentControlRevision = control.philia.revision;
         return {
           currentCycle, currentControlRevision, ledger, control: control.philia, rawDockings,
-          fuelled: fuelled.philia, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
+          fuelled: fuelled.philia === true, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
         };
       } catch (cause) {
         throw repairRejected(cause);
@@ -10431,7 +10433,7 @@ export const repairConsolesFromMacaw = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
@@ -10439,7 +10441,7 @@ export const repairConsolesFromMacaw = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           session.get('capybaraEnabled') === false ||
-          !control || !control.macaw || !isRecord(fuelled) || !ledger ||
+          !control || !control.macaw || !fuelled || !ledger ||
           !configuredRoleIds(session).includes('capybara-captain')) {
         throw commandError('failed-precondition', 'The authoritative Macaw repair state is unavailable.', 'conflict');
       }
@@ -10630,7 +10632,7 @@ export const recycleWithBoa = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseBoaRecyclingLedger(session.get('boaRecycling'));
       const cargoRoot = session.get('shuttleCargo');
       const cargo = cargoRoot === undefined ? {} : isRecord(cargoRoot) ? cargoRoot.boa : null;
@@ -10643,7 +10645,7 @@ export const recycleWithBoa = onCall<{
           !activeVesselIds.includes('capybara') ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control ||
-          !control.boa || !isRecord(fuelled) || !ledger || !boaCargo) {
+          !control.boa || !fuelled || !ledger || !boaCargo) {
         throw commandError('failed-precondition', 'The authoritative Boa recycling state is unavailable.', 'conflict');
       }
       try {
@@ -10892,7 +10894,7 @@ export const repairConsolesFromChacau = onCall(async request => {
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseChacauRepairLedger(session.get('chacauRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
@@ -10903,7 +10905,7 @@ export const repairConsolesFromChacau = onCall(async request => {
           !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
           control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
           !Number.isSafeInteger(control.chacau.revision) ||
-          !isRecord(fuelled) || !ledger) {
+          !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
       }
       return { currentCycle, group, activeVesselIds, rawDockings, control: control.chacau, fuelled, ledger };
@@ -11238,7 +11240,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       // The bound Scientist with no replacement role is the declared after-receipt rule.
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !activeRoleIds.includes('shepherd-scientist') ||
@@ -11248,7 +11250,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
           !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
-          !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
+          !fuelled) {
         throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
       }
       return {
@@ -21745,6 +21747,8 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
           connected: true,
           connectionGeneration,
           lastSeenAt: FieldValue.serverTimestamp(),
+          // #596: a player who used Leave and joins again is back.
+          leftSessionGeneration: FieldValue.delete(),
           ...(releasePress ? releasedPressFields(player) : {}),
           ...(!releasePress && currentPressAuthority && player.get('assignedRoleId') === 'press-officer'
             ? { assignedRoleId: null } : {}),
@@ -22037,6 +22041,8 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
       connected: true,
       connectionGeneration,
       lastSeenAt: FieldValue.serverTimestamp(),
+      // #596: a player who used Leave and resumes is back.
+      leftSessionGeneration: FieldValue.delete(),
       ...(releasePress ? releasedPressFields(currentPlayer) : {}),
       ...(!releasePress && currentPressAuthority && currentPlayer.get('assignedRoleId') === 'press-officer'
         ? { assignedRoleId: null } : {}),
@@ -29705,6 +29711,62 @@ function wolfRangeSupportChoicesUnreadable(attack: DocumentSnapshot, range: Wolf
   }
 }
 
+/**
+ * #596 (0.6.2): the support roles a range reads one current holder for. Round 2 (risk review N1): each is read only
+ * where the range reads it: a shuttle role while its craft is registered for the battle table and its role and
+ * vessel are active (`wolfRangeSupportAvailability`), an escort role at Medium and Short Range (the escort gate).
+ */
+const WOLF_RANGE_SUPPORT_ROLES = [
+  ['icebreaker-miner', 'icebreaker', 'highwall'], ['capybara-recycler', 'capybara', 'boa'],
+  ['refinery-124-pdf-colonel', 'refinery-124', undefined], ['dione-engineer', 'dione', undefined],
+] as const;
+
+/**
+ * #596 (0.6.2, the 0.6.1 review's B4): what holds a range whose support the server cannot settle, when its support
+ * choice records read. A support role two current players hold is named with each holder's presence: a replacement
+ * role for all but one settles it. A holder who dropped keeps their claim, and `assignReplacementRole` refuses them
+ * only while their station pointer is stale (their seat opened by the sweep or taken by another player), not for being
+ * offline, so the facilitator tries an offline holder first and waits for them only if it still refuses a holder whose
+ * eligibility and replacement role are in order (round 3, risk review R2-B1; round 3 re-check R3-N1: a refusal for
+ * eligibility or role availability is settled without a rejoin). A Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
+ * Anything else names nothing, as before: among it two Gorgoneion Captains, a replacement role that a further
+ * replacement role does not settle.
+ */
+function wolfRangeSupportHoldNote(input: Readonly<{
+  session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
+  players: readonly DocumentSnapshot[]; fleetGroups: readonly DocumentSnapshot[];
+  range: WolfCombatRange; turn: number;
+}>): Record<string, unknown> | undefined {
+  const holders = (owners: readonly DocumentSnapshot[]) =>
+    owners.map((owner) => ({ uid: owner.id, connected: isActiveSessionMember(owner) }));
+  const activeRoles = sessionActiveRoleIds(input.session);
+  const activeVessels = wolfAttackActiveVesselIds(input.session);
+  const registeredActions = input.attack.get('battleTableCraftActions');
+  for (const [roleId, vesselId, craftId] of WOLF_RANGE_SUPPORT_ROLES) {
+    if (craftId === undefined ? input.range === 'long-range' : !activeRoles.includes(roleId) ||
+        !activeVessels.includes(vesselId) || !Array.isArray(registeredActions) || !registeredActions.some((action) =>
+          isRecord(action) && action.craftId === craftId && action.kind === 'shuttle' && action.ownerRoleId === roleId)) {
+      continue;
+    }
+    const owners = currentWolfRoleOwners(input.players, input.fleetGroups, roleId, vesselId, input.attack);
+    if (owners.length > 1) return { reason: 'support-holder-ambiguous', roleId, holders: holders(owners) };
+  }
+  if (input.range === 'long-range') return undefined;
+  if (!parseMaliadesState(input.session.get('maliadesState'))) return { reason: 'support-state-unreadable', sourceId: 'maliades' };
+  if (!parsePdfEscortWingState(input.pdfWing.exists ? input.pdfWing.data() : undefined)) {
+    return { reason: 'support-state-unreadable', sourceId: 'pdf-escort-fighter-wing' };
+  }
+  const attackId = input.attack.get('attackId');
+  try {
+    if (typeof attackId === 'string' && attackId) {
+      aegisFighterWingCombatStateForAttack(input.session, input.attack, input.turn, attackId);
+    }
+  } catch {
+    return { reason: 'support-state-unreadable', sourceId: 'aegis-fighter-wings' };
+  }
+  return undefined;
+}
+
 function wolfRangeSupportShuttleHost(
   session: DocumentSnapshot,
   shuttleId: 'highwall' | 'boa',
@@ -29725,8 +29787,8 @@ function wolfRangeSupportShuttleHost(
     throw commandError('failed-precondition', `The ${shuttleId} custody authority is malformed.`, 'conflict');
   }
   if (shuttleId === 'highwall') {
-    const fuelled = session.get('shuttleFuelled');
-    if (!isRecord(fuelled) || (fuelled.highwall !== undefined && typeof fuelled.highwall !== 'boolean')) {
+    const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+    if (!fuelled) {
       throw commandError('failed-precondition', 'The Highwall fuel authority is malformed.', 'conflict');
     }
     return { hostShipId: dockings[0].shipId, controlRevision: control.revision,
@@ -29850,11 +29912,12 @@ function collectWolfEscortRangeChoices(input: Readonly<{
     owners: { 'pdf-escort-fighter-wing': colonels.length === 1,
       maliades: engineers.length === 1 && control?.maliades?.holderUid === engineers[0]?.id },
   });
-  // #596: name the holder the range waits for (the owners above are each the one current role holder).
-  const waitingOwner = escorts.waitingSourceId === 'maliades' ? engineers[0]
-    : escorts.waitingSourceId === 'pdf-escort-fighter-wing' ? colonels[0] : undefined;
-  return waitingOwner && escorts.waitingSourceId
-    ? { ...escorts, waitingFor: [{ sourceId: escorts.waitingSourceId, uid: waitingOwner.id }] } : escorts;
+  // #596: name every holder the range waits for (the owners above are each the one current role holder).
+  const waitingFor = (escorts.waitingSourceIds ?? []).flatMap((sourceId) => {
+    const owner = sourceId === 'maliades' ? engineers[0] : colonels[0];
+    return owner ? [{ sourceId, uid: owner.id }] : [];
+  });
+  return waitingFor.length > 0 ? { ...escorts, waitingFor } : escorts;
 }
 
 function collectWolfRangeSupportChoices(input: Readonly<{
@@ -30130,14 +30193,24 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
   const shifts: WolfRangeTargetShiftChoice[] = [];
   const automaticSourceIds: WolfFighterRangeSourceId[] = [];
   const legalTargets = new Set(wolfRangeLegalTargetInstanceIds(input.range, input.inputs.roster));
+  // #596 (N2): once one wing waits, the range waits; a later launched wing is
+  // read only to name its holder too, as the first wait always returned before it.
+  const waitingFor: WolfRangeWaitingHolder[] = [];
   for (const wingId of launchedWings) {
-    if (launchChoices[wingId]?.status !== 'launched') return { status: 'unsupported' };
     const choice = byRange[wingId];
+    if (waitingFor.length > 0) {
+      if (choice === undefined) waitingFor.push(...owners.map((owner) => ({ sourceId: wingId, uid: owner.id })));
+      continue;
+    }
+    if (launchChoices[wingId]?.status !== 'launched') return { status: 'unsupported' };
     const reservedIndex = fighterAceReservedIndex(input.attack, wingId, input.range);
     if (choice === undefined) {
       // Disconnected assigned holders remain in owners and keep the choice
       // pending. Only a genuinely absent/ineligible holder is unavailable.
-      if (owners.length > 0) return { status: 'waiting', waitingFor: owners.map((owner) => ({ sourceId: wingId, uid: owner.id })) };
+      if (owners.length > 0) {
+        waitingFor.push(...owners.map((owner) => ({ sourceId: wingId, uid: owner.id })));
+        continue;
+      }
       automaticSourceIds.push(wingId);
     } else {
       if (!isRecord(choice) || choice.type !== 'wolf-fighter-range-action-choice' ||
@@ -30200,6 +30273,7 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
     } catch { return { status: 'unsupported' }; }
     resolved.push(wingId);
   }
+  if (waitingFor.length > 0) return { status: 'waiting', waitingFor };
   return { status: 'ready', state, wingIds: resolved, automaticSourceIds, actions, actionTargets, shortFighterIndexesByWing, shifts };
 }
 
@@ -30362,16 +30436,14 @@ function applyLockedWolfFighterShortLosses(
  */
 function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined): {
   decisionSummary: Record<string, unknown> | undefined;
-  decisionSummaryRangeReason: Readonly<{ range: string; reason: WolfRangeSummaryNoteReason;
-    holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: string }>[] }> | null;
+  decisionSummaryRangeReason: WolfRangeSummaryNote | null;
 } {
   const range = summary && isRecord(summary.range) ? summary.range : undefined;
-  // #596 (0.6.1): a support wait or an unreadable support record travels in the note the same way. The note
-  // field is never stored on the summary itself, so the summary keeps only what every GM tab parses.
-  const note = range && isRecord(range.supportNote) ? range.supportNote as Readonly<{
-    reason: 'support-choices-pending' | 'support-record-unreadable';
-    holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: string }>[];
-  }> : undefined;
+  // #596 (0.6.1): a support wait or an unreadable support record travels in the note the same way, and (0.6.2)
+  // so does each other cause that holds the range. The note field is never stored on the summary itself, so the
+  // summary keeps only what every GM tab parses.
+  const note = range && isRecord(range.supportNote)
+    ? range.supportNote as Omit<WolfRangeSummaryNote, 'range'> : undefined;
   if (!summary || !range || (range.reason !== 'support-targets-pending' && !note)) {
     return { decisionSummary: summary, decisionSummaryRangeReason: null };
   }
@@ -30379,8 +30451,7 @@ function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined)
   if (note) {
     return {
       decisionSummary: { ...summary, range: storedRange },
-      decisionSummaryRangeReason: { range: String(range.range), reason: note.reason,
-        ...(note.holders ? { holders: note.holders } : {}) },
+      decisionSummaryRangeReason: { ...note, range: String(range.range) },
     };
   }
   return {
@@ -30390,7 +30461,19 @@ function storedWolfDecisionSummary(summary: Record<string, unknown> | undefined)
 }
 
 /** #596: the range reasons that travel beside the stored summary (see `storedWolfDecisionSummary`). */
-type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-pending' | 'support-record-unreadable';
+type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-pending' | 'support-record-unreadable' |
+  /** #596 (0.6.2, N3; 596-A12): an AEGIS maintenance record the range read refuses. */
+  'aegis-maintenance-unreadable' |
+  /** #596 (0.6.2, B4): a support role two current players hold (`roleId`, `holders`). */
+  'support-holder-ambiguous' |
+  /** #596 (0.6.2, B4): a Maliades, P.D.F. or AEGIS fighter-wing state that does not read (`sourceId`). */
+  'support-state-unreadable';
+
+/** #596: the note stored beside the summary; a GM tab ignores a reason or field it does not know. */
+type WolfRangeSummaryNote = Readonly<{
+  range: string; reason: WolfRangeSummaryNoteReason; roleId?: string; sourceId?: string;
+  holders?: readonly Readonly<{ uid: string; connected: boolean; sourceId?: string }>[];
+}>;
 
 function wolfAttackDecisionSummary(
   session: DocumentSnapshot,
@@ -30591,6 +30674,16 @@ function wolfAttackDecisionSummary(
     // #596 (0.6.1): what else the range waits for, beside the stored summary. Support choices a holder other
     // than the operator still has to make (named), or a support record the range cannot read (it holds).
     let supportNote: Record<string, unknown> | undefined;
+    // #596 (0.6.2, N3; 596-A12): an AEGIS maintenance record the range read refuses holds the range; name it.
+    if (status === 'pending' && !rangeInputs && wolfAttackDefends(state, 'aegis')) {
+      const damage = aegisCommandAndControlDamageState(session);
+      const damageRoot = session.get('shipDamage');
+      const rawAegisDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
+      const destroyed = isRecord(rawAegisDamage) && rawAegisDamage.destroyed === true;
+      if (damage !== 'unknown' && aegisRangeMaintenanceUnreadable(session, turn as number, destroyed)) {
+        supportNote = { reason: 'aegis-maintenance-unreadable' };
+      }
+    }
     if (status === 'pending' && rangeInputs && pdfWing) {
       let bundles: WolfRangeChoiceBundles | undefined;
       try {
@@ -30599,8 +30692,10 @@ function wolfAttackDecisionSummary(
       } catch { bundles = undefined; }
       if (!bundles || bundles.status === 'unsupported') {
         // Risk review B4: only a support choice record that does not read is named so. Other support state the
-        // range cannot settle (a Maliades or fighter state, an ambiguous holder, which casting may fix) is not.
-        if (wolfRangeSupportChoicesUnreadable(state, currentStep)) supportNote = { reason: 'support-record-unreadable' };
+        // range cannot settle is named by its own cause (0.6.2, N3): a role two players hold, or a state by source.
+        supportNote = wolfRangeSupportChoicesUnreadable(state, currentStep) ? { reason: 'support-record-unreadable' }
+          : wolfRangeSupportHoldNote({ session, attack: state, pdfWing, players, fleetGroups: fleetGroupSnapshots,
+            range: currentStep, turn: rangeInputs.turn });
       } else if (actionCount === 0 && bundles.status === 'waiting' && bundles.waitingFor.length > 0) {
         supportNote = { reason: 'support-choices-pending', holders: bundles.waitingFor.map(({ sourceId, uid }) => {
           const holder = players.find((player) => player.id === uid);
@@ -32437,6 +32532,8 @@ export const refreshWolfAttackDecisionSummaryOnPlayerChange = onDocumentWritten(
       'connected', 'kickedAt', 'replacementRoleId', 'replacementStatus', 'activeConsoleRoleId',
       // Review 8 N3 (#620): an unreadable escape record can hold an attack; its repair wakes it.
       'assignedRoleId', 'seatId', 'fleetGroupId', 'escapeState',
+      // #596: the Leave marker changes who holds a craft at a destruction.
+      'leftSessionGeneration',
     ] as const;
     if (before && relevant.every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]))) return;
     const sessionId = event.params.sessionId;
@@ -33656,6 +33753,18 @@ function aegisChargesThisCycle(session: DocumentSnapshot, turn: number): readonl
   const cycle = parseMaintenanceCycle(rawCycle);
   if (!cycle || cycle.turn === undefined || cycle.turn > turn) return undefined;
   return cycle.turn === turn ? cycle.charges : [];
+}
+
+/**
+ * #596 (596-A12): whether the AEGIS maintenance record refuses a Wolf range. A destroyed AEGIS fires nothing, so
+ * only a record that does not read refuses it, as before #596; otherwise a record dated after the current cycle
+ * refuses too. The range read and the facilitator's held-range note share this one reading.
+ */
+function aegisRangeMaintenanceUnreadable(session: DocumentSnapshot, turn: number, destroyed: boolean): boolean {
+  const rawCycles = session.get('maintenanceCycles');
+  const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
+  return (rawCycle !== undefined && !parseMaintenanceCycle(rawCycle)) ||
+    (!destroyed && !aegisChargesThisCycle(session, turn));
 }
 
 function aegisCommandAndControlChargeState(session: DocumentSnapshot, turn: number): boolean {
@@ -35479,9 +35588,7 @@ function requireWolfRangeState(
   }
   // A destroyed AEGIS fires nothing, so only an unreadable record refuses it, as before #596.
   const charges = aegisChargesThisCycle(session, turn as number);
-  const rawCycles = session.get('maintenanceCycles');
-  const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
-  if ((rawCycle !== undefined && !parseMaintenanceCycle(rawCycle)) || (!rawDamage.destroyed && !charges)) {
+  if (aegisRangeMaintenanceUnreadable(session, turn as number, rawDamage.destroyed)) {
     throw commandError('failed-precondition', 'The current AEGIS maintenance authority is unavailable.', 'conflict');
   }
   const upgradesRoot = session.get('shipUpgrades');
@@ -43280,6 +43387,9 @@ export const disconnectFromSession = onCall<{
       connected: false,
       ...disconnectRoleState,
       replacementRoleId: null,
+      // #596 (596-A11): the explicit Leave marker, for the connection that left.
+      // Only this callable writes it; a rejoin or resume clears it.
+      leftSessionGeneration: connectionGeneration,
       ...(hasPressState(player) ? releasedPressFields(player) : {}),
       lastSeenAt: FieldValue.serverTimestamp(),
     });
@@ -47415,9 +47525,8 @@ async function requireHighwallMiningAuthority(
       'conflict',
     );
   }
-  const fuelledState = session.get('shuttleFuelled');
-  if (!isRecord(fuelledState) ||
-      (fuelledState.highwall !== undefined && typeof fuelledState.highwall !== 'boolean')) {
+  const fuelledState = readShuttleFuelled(session.get('shuttleFuelled'));
+  if (!fuelledState) {
     throw commandError('failed-precondition', 'Highwall fuel state is unavailable.', 'conflict');
   }
   const state = parseHighwallMiningState(session.get('highwallMining'));

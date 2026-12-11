@@ -1556,6 +1556,18 @@ it('#630 refuses a riot before any die when a crew member\'s escape record is ma
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+// #681: the riot's roller is a player, so the remedy names the facilitator console, not the GM console.
+it('#630 names the facilitator console, not the GM console, when a malformed escape record holds a riot (#681)', async () => {
+  riotReadinessFixture();
+  mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
+    escapeState: { status: 'pending' } };
+
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-escape-copy',
+  }))).rejects.toThrow(/^Adama's escape record cannot be read, so [A-Z][\w ]+ cannot be lost with them aboard\. A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console; nothing was rolled\.$/);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+});
+
 // Review 8 N9 (#620): a re-roled player serves on their replacement role's ship,
 // so a later loss of their first ship is not their escape. The readiness check and
 // the escape marking share one rule, so a re-roled Admiral now serving as the

@@ -926,9 +926,10 @@ describe('connect', () => {
 
     expect(useSessionStore.getState().connection).toBe('offline');
     expect(useSessionStore.getState().pendingCommands).toEqual([]);
+    // #692: the app retries the resume by itself, so the wait line says so rather than "then retry".
     expect(useSessionStore.getState().communicationError).toMatchObject({
       kind: 'rate-limited', code: 'resource-exhausted', retryAfterSeconds: 60,
-      message: 'This session is receiving too many requests. Wait for the displayed interval, then retry.',
+      message: 'Too many reconnect requests reached the fleet link. This console reconnects automatically when the wait ends.',
     });
     expect(useSessionStore.getState().communicationError?.message).not.toContain('private limiter detail');
 

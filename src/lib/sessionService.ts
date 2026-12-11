@@ -109,6 +109,7 @@ import {
   isRateLimitedCommandError,
   GM_ACCESS_PASSWORD_REFUSED_REASON,
   normalizeCommandError,
+  resumeRateLimitedNotice,
 } from './commandErrors';
 import { reportServerReachability } from './serverReachability';
 
@@ -235,9 +236,11 @@ function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, req
 }
 
 function setConnectRateLimitWait(seconds: number): void {
-  useSessionStore.getState().setCommunicationError(normalizeCommandError({
-    code: 'functions/resource-exhausted',
-    details: { commandError: 'rate-limited', retryAfterSeconds: seconds },
+  // The station-loss instruction never clears by itself; the member still has to reselect, so the
+  // wait line does not replace it (review N2).
+  if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
+  useSessionStore.getState().setCommunicationError(resumeRateLimitedNotice({
+    details: { retryAfterSeconds: seconds },
   }));
 }
 
@@ -842,11 +845,71 @@ function recordAmbiguousCommand(): void {
   });
 }
 
+/**
+ * The remembered GM claims (the store's pointer objects) whose call this page has sent and is still waiting on
+ * (#694 round 3). Such a claim belongs to its own reply, which installs it or, when the reply is dropped, confirms it
+ * with the server; the reload recovery, which looks for a claim remembered from before a reload, leaves it alone.
+ * Keyed by the pointer object, not its id: a reload's pointer is a new object read back from storage, so it is always
+ * recovered. A pointer is unmarked as soon as its reply (or a failure) arrives, before the reply is applied.
+ */
+const gmClaimPointersAwaitingReply = new WeakSet<object>();
+
 /** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
-  return sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
-    ? { ...command.payload, requestId: command.id }
-    : command.payload);
+  const pointer = useSessionStore.getState().gmClaimInFlight;
+  const awaiting = command.kind === 'claimGmInstance' && pointer?.instanceId === command.payload.instanceId
+    ? pointer : null;
+  if (awaiting) gmClaimPointersAwaitingReply.add(awaiting);
+  try {
+    return await sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
+      ? { ...command.payload, requestId: command.id }
+      : command.payload);
+  } finally {
+    if (awaiting) gmClaimPointersAwaitingReply.delete(awaiting);
+  }
+}
+
+/**
+ * 0.6.2 H1: a GM claim's reply can be dropped by the fences above when this page hydrated its own member identity
+ * while the claim was in flight (a Join as GM pressed just after opening or reloading the app). The server committed
+ * the claim and now lists this member as GM, but the device would show Join as GM with no GM instance until the next
+ * reconnect. Confirm it with the server instead: the reload recovery lists the member's instances and adopts only the
+ * one under this claim's id, with its own identity, access and claim fences. Only while the device still remembers
+ * this claim, has no instance and is GM on the server. If the member does not read GM yet, or the link is not live,
+ * the dropped claim's id is kept, and the first store state that shows this member as GM on a live link (the member
+ * snapshot that turns GM, or the link coming back) confirms it once (#694 review N1). Only a dropped claim is watched,
+ * never one still in flight, whose remembered id the recovery would otherwise forget before its own reply arrives.
+ */
+let droppedGmClaim: { readonly instanceId: string; readonly stop: () => void } | null = null;
+function forgetDroppedGmClaim(): void {
+  droppedGmClaim?.stop();
+  droppedGmClaim = null;
+}
+/**
+ * When a dropped claim can be confirmed: the member reads GM on a live link. The watch and the confirm share this one
+ * check (#694 risk review R23-c). A watch made inside a store notification is called in that same notification, so a
+ * watch that fired where the confirm would not go ahead would subscribe again forever; with one shared check, the
+ * state that fires the watch is always one the confirm goes ahead on.
+ */
+function canConfirmDroppedGmClaim(state: ReturnType<typeof useSessionStore.getState>): boolean {
+  return state.me?.role === 'gm' && state.connection === 'live';
+}
+function confirmDroppedGmClaim(instanceId: string): void {
+  if (droppedGmClaim?.instanceId === instanceId) forgetDroppedGmClaim();
+  const store = useSessionStore.getState();
+  if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null) return;
+  if (!canConfirmDroppedGmClaim(store)) {
+    forgetDroppedGmClaim();
+    const stop = useSessionStore.subscribe((state) => {
+      if (droppedGmClaim?.instanceId !== instanceId) return;
+      // The device forgot this claim (a leave, kick, sign-out or newer claim): close the watch (#694 R23-b).
+      if (state.gmClaimInFlight?.instanceId !== instanceId) forgetDroppedGmClaim();
+      else if (canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
+    });
+    droppedGmClaim = { instanceId, stop };
+    return;
+  }
+  void recoverGmClaimInFlight();
 }
 
 function applyCommandResult(
@@ -859,7 +922,10 @@ function applyCommandResult(
   claimContext?: GmClaimApplyContext,
 ): void {
   const authorityCurrent = isCleanupCommand(command) || authorityCheckpointIsCurrent(checkpoint, allowConnecting);
-  if (!authorityCurrent && !canApplyGmClaimAfterServerHydration(command, result, checkpoint, claimContext)) return;
+  if (!authorityCurrent && !canApplyGmClaimAfterServerHydration(command, result, checkpoint, claimContext)) {
+    if (command.kind === 'claimGmInstance') confirmDroppedGmClaim(command.payload.instanceId);
+    return;
+  }
   const store = useSessionStore.getState();
   if (
     (command.kind === 'authorFacilitatorRuleCall' || command.kind === 'setCandidatePlanCheckpoint' || command.kind === 'recordZealotryResponse' || command.kind === 'recordCivilUnrestResolution') &&
@@ -880,6 +946,11 @@ function applyCommandResult(
     return;
   }
   if (command.kind === 'claimGmInstance') {
+    // A claim whose reply lands after GM access was signed out since the claim left installs nothing: the device
+    // would show a GM console it cannot use (#672, review P17). The server keeps the claim. Only access going from set
+    // to cleared drops it: a fresh sign-in meanwhile still has access, so its reply is installed (0.6.2 review N7).
+    if (!claimContext) return;
+    if (claimContext.gmAccessAuthenticatedAt !== null && store.gmAccessAuthenticatedAt === null) return;
     if (
       typeof result === 'object' && result !== null && 'instance' in result &&
       typeof result.instance === 'object' && result.instance !== null
@@ -1708,9 +1779,13 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       rateLimitHoldMatches(hold, attemptedSessionId, attemptedUid) && Date.now() < hold.retryAtMs
     ) {
       const remainingSeconds = Math.max(1, Math.ceil((hold.retryAtMs - Date.now()) / 1_000));
-      store.setConnection('offline');
+      // As the refusal itself (#666 S3): listeners that heard from the server
+      // keep a live view live while the hold is waited out (#692).
+      if (!selectHasLiveServerSnapshot(store)) store.setConnection('offline');
       setConnectRateLimitWait(remainingSeconds);
-      return 'ended';
+      // The resume is still owed: the App keeps retrying at its pace and the
+      // first retry after the hold reclaims the seat.
+      return 'failed';
     }
     if (store.gmInstance && store.gmInstance.uid === attemptedUid &&
         store.gmInstance.sessionId === store.session?.id) {
@@ -1790,7 +1865,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     if (
       isRateLimitedCommandError(cause) &&
       rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause)
-    ) store.setCommunicationError(interception(cause));
+    ) store.setCommunicationError(resumeRateLimitedNotice(cause));
     if (attemptedSessionId === undefined) return 'ended';
     return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
@@ -3293,6 +3368,11 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
   store.setGmClaimInFlight(null);
+  // For the same reason a claim queued while offline is dropped: replayed after this sign-out (or an expiry, which
+  // signs out the same way) it would install a GM console the device cannot use (#672 0.6.2 review N2).
+  for (const queued of store.pendingCommands) {
+    if (queued.kind === 'claimGmInstance') store.removeCommand(queued.id);
+  }
   const instanceId = store.gmInstance?.id ?? null;
   const command: PendingCommand = {
     id: commandId(),
@@ -3357,6 +3437,13 @@ async function recoverGmClaimInFlight(): Promise<void> {
   const before = useSessionStore.getState();
   const claim = before.gmClaimInFlight;
   if (!claim) return;
+  // A claim this page is still waiting on is not a claim lost to a reload: a reconnect whose resume lands while the
+  // reply is out (the member not yet GM) would otherwise forget it, and the reply, dropped by the hydration fence,
+  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it. Likewise a claim whose
+  // reply was already dropped and is being watched: the server committed it, and a reconnect whose resume read the
+  // member before that commit would otherwise forget it; the watch confirms it once the member reads GM (#694 R23-a).
+  // The watch's own confirm stops the watch before it calls this recovery, so this never holds that confirm back.
+  if (gmClaimPointersAwaitingReply.has(claim) || droppedGmClaim?.instanceId === claim.instanceId) return;
   const connectGeneration = latestConnectAttemptGeneration;
   const stillCurrent = (): boolean => {
     const store = useSessionStore.getState();

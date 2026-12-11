@@ -2162,3 +2162,56 @@ The per-lane heads, the deploy and rollback notes, the test history and the
 native rerun-or-waiver record are in the
 [0.6.1 execution record](RELEASE_0_6_1_EXECUTION_RECORD.md). Exact-commit CI, deployment and gameplay on the live
 site are not yet verified.
+
+### Release 0.6.2 candidate — 2026-12-11
+
+Version 0.6.2 is built as one integration branch
+(`integration/release-0602-20261210`) on the live 0.6.1 release, already
+merged with `main` at 0.6.1, so the deploy selector reads the range. It
+ships:
+
+- Fleet notes and P.D.F. news relays: when the reply to a send is lost or
+  cannot be confirmed, the console says it may not have been sent, and sending
+  it again unchanged does not post it twice; a facilitator whose access
+  expires or is revoked during a join no longer ends up with the facilitator
+  console (#666, #672).
+- A player who used Leave session or Disconnect no longer keeps a shuttle
+  whose ship is destroyed while they are away; Settings tells a shuttle holder
+  this before they disconnect. The facilitator console says what holds a Wolf
+  attack range and names every support holder it waits on (#596, assumptions
+  596-A11 and 596-A13, provisional).
+- First-cycle engineering shuttle repairs and the Highwall and Endeavour
+  unfuelled actions no longer fail before maintenance (#691).
+- A rate-limited reconnect keeps the console in session with a notice that no
+  reload is needed, and reconnects when the wait ends (#692).
+- A facilitator who joins just after opening the app reaches the facilitator
+  console (#694).
+- Large text on a phone: the Jump Drive badge wraps, the amnesty panels fit,
+  and the Settle boarding headings stay inside the Wolf attack hold (#617).
+- Not player-facing: the Station payload trim (#589, #669), the facilitator
+  refusal copy and receipts (#660, #681), emulator-row and branch-closeout
+  tooling (#625), the runner and flake fixes (#530), the render guard (#686),
+  `lane:evidence` (#685) and the integration PR practice (#684).
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+Each lane's independent risk review or not-a-weakening review approved with
+notes on its recorded head; later rounds were coordinator-checked.
+Local release validation passed the CI mirror (unit 5,690, Functions 7,804,
+rules 248; console large text 286/286 with "WebKit: 112 ran" and no Fleet
+DRADIS timeout), P637 on a v32 ceiling after v31 failed on raw, the browser
+gates and the S9 native record: every `proofs:affected` runner ran, and PC10.3
+reconnect now exits 0. Four S9 failures were diagnosed and passed on rerun
+(a PC10.3 all-player-disconnect count, PC09 dice, two wrapper misses). Two
+renders failed twice and are reported, not product defects: the #596
+range-wait render's GM lapse line sits under a population alert dialog, and
+one #620 Blacksmith view samples under the cycle transmission; both leave
+proof gaps. The pull request's CI passed on its second attempt after the first
+hit the 60-minute limit.
+Deploy between games: Hosting and 195 Functions, Functions first, no
+Firestore rules or indexes and no deletions; rollback to 0.6.1 deletes
+nothing, and a stored Leave marker is inert to 0.6.1. The independent release
+security and typography reviews follow on this candidate. The per-lane heads, the deploy and rollback notes, the test history and the
+native rerun-or-waiver record are in the
+[0.6.2 execution record](RELEASE_0_6_2_EXECUTION_RECORD.md). Exact-commit CI,
+deployment and gameplay on the live site are not yet verified.

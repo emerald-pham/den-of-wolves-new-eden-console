@@ -600,3 +600,44 @@ coordinationWindowCases({
   run: (data, uid) => upgradeEndeavourFieldTargets.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });
+
+// #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record, and
+// until the Endeavour's host reaches its Reactor step the record has no Endeavour entry. By the
+// table, an unfuelled Endeavour upgrades two consoles; fuel adds two more.
+describe('before maintenance stored the Endeavour\'s fuel (#691)', () => {
+  const cycleOneCommand = { ...command, requestId: 'cycle-one', expectedCycle: 1 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    delete session.shuttleFuelled;
+  });
+
+  it.each([
+    ['no fuel record at all', undefined],
+    ['a fuel record with no Endeavour entry', { blacksmith: true }],
+  ])('commits two unfuelled Endeavour upgrades in cycle 1 with %s', async (_label, stored) => {
+    if (stored !== undefined) mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
+    await expect(upgradeEndeavourFieldTargets.run(request(cycleOneCommand))).resolves.toMatchObject({
+      status: 'committed', cycle: 1, appliedTargets: [{}, {}],
+    });
+  });
+
+  it('still refuses a third upgrade in the same cycle because it needs fuel', async () => {
+    await expect(upgradeEndeavourFieldTargets.run(request({
+      ...cycleOneCommand,
+      targets: targets(['shepherd', 'reactor'], ['aegis', 'reactor'], ['quellon', 'reactor']),
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/at most 2 target consoles/) });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a list', []],
+    ['a non-boolean Endeavour entry', { endeavour: 'fuelled' }],
+  ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
+    await expect(upgradeEndeavourFieldTargets.run(request(cycleOneCommand)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});

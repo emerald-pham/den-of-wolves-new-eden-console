@@ -10,8 +10,8 @@ The versioned budgets live in
 
 | Surface | Budget |
 | --- | ---: |
-| Complete application JavaScript, raw | 1,865,412 bytes |
-| Complete application JavaScript, gzip | 510,235 bytes |
+| Complete application JavaScript, raw | 1,870,557 bytes |
+| Complete application JavaScript, gzip | 511,978 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -545,3 +545,30 @@ the owner's decision about a gzip library for local parity (#530). If CI still
 fails on gzip, the next calibration takes the CI-host figure from the failing
 assertion, plus 1,500. The largest chunk, startup, render-update and
 mobile-frame budgets are unchanged.
+
+Baseline version 32 raises the landing gzip JavaScript ceiling from 510,235 to
+511,978 bytes and the raw ceiling from 1,865,412 to 1,870,557 bytes, for the
+0.6.2 release. The release head's web build (`ecb3d376b`, built locally with
+`VITE_CASTING_ENABLED=1` as CI builds, Node 22.12 on macOS) measures 510,005
+gzip bytes and 1,869,057 raw bytes across 37 landing chunks (largest chunk
+352,736 bytes). It failed version 31 on raw bytes by 3,645; its gzip figure
+plus the CI host's 473 bytes would also have failed, by 243. The final 0.6.1
+`main` (`eb25e233d`), built the same way, measures 508,262 gzip and 1,863,912
+raw bytes across the same 37 landing chunks (the figures version 31 was set
+from), so the growth is 1,743 gzip and 5,145 raw bytes, with no landing chunk
+added or removed. It is the 0.6.2 lanes' own client code: `index` grows 2,519
+raw bytes (the shell: #692's rate-limited reconnect wait in `src/App.tsx`,
+`src/components/CommunicationError.tsx` and `src/lib/commandErrors.ts`, and
+#666's note and relay guards), `session-firestore` 1,521 (#596's range-hold
+reader in `src/lib/firestore.ts`, and #692's wait), `session-runtime` 854
+(`src/lib/sessionService.ts`: #694's dropped facilitator claim watch and
+#692's hold) and `SessionWaiver` 251 (#596's Settings Disconnect line for a
+shuttle holder); no other landing chunk changes, and the changelog entry is a
+separate JSON asset, not landing JavaScript. The new gzip ceiling is the local
+figure plus 473 bytes for the CI host plus the usual 1,500-byte margin; the raw
+ceiling is the local figure plus the same 1,500-byte margin, as in versions 29
+to 31. The CI host's own gzip figure still waits on the owner's decision about
+a gzip library for local parity (#530). If CI still fails on gzip, the next
+calibration takes the CI-host figure from the failing assertion, plus 1,500.
+The largest chunk, startup, render-update and mobile-frame budgets are
+unchanged.

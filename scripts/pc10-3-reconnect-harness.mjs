@@ -100,6 +100,9 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
   const page = await context.newPage();
   const errors = [];
   const callableRequests = [];
+  // #530 (review N3): each reply records when its own request was sent, so a runner can tell which
+  // requests are still unanswered.
+  const requestSentAt = new WeakMap();
   let storeModuleUrl = '/src/store/useSessionStore.ts';
   let partitioned = false;
   page.on('pageerror', error => errors.push(error.message));
@@ -108,7 +111,9 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
     if (url.pathname === '/src/store/useSessionStore.ts' &&
         (url.searchParams.has('t') || !new URL(storeModuleUrl, uiUrl).searchParams.has('t'))) storeModuleUrl = url.href;
     if (backendPorts.has(url.port) && request.method() === 'POST' && url.pathname.includes('/us-central1/')) {
-      callableRequests.push({ name: url.pathname.split('/').at(-1), at: Date.now(), partitioned });
+      const at = Date.now();
+      requestSentAt.set(request, at);
+      callableRequests.push({ name: url.pathname.split('/').at(-1), at, partitioned });
     }
   });
   const callableResponses = [];
@@ -118,7 +123,8 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
     let error = null;
     try { const body = await response.json(); error = body?.error ? { status: body.error.status, message: body.error.message } : null; }
     catch { /* body unavailable */ }
-    callableResponses.push({ name: url.pathname.split('/').at(-1), at: Date.now(), httpStatus: response.status(), error });
+    callableResponses.push({ name: url.pathname.split('/').at(-1), at: Date.now(), httpStatus: response.status(), error,
+      sentAt: requestSentAt.get(response.request()) ?? null });
   });
   const backendRoute = url => backendPorts.has(url.port);
   const blockBackend = route => route.abort('internetdisconnected');
@@ -265,6 +271,15 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
 
   async function reload() { await page.reload({ waitUntil: 'domcontentloaded' }); }
 
-  return { label, page, context, errors, callableRequests, callableResponses, observe, persisted, until, join, token, callable,
-    partition, heal, reload, close: () => context.close() };
+  /**
+   * Teardown (#530): no new backend request leaves this browser, so nothing it sends lands while its
+   * session is deleted. Unlike `partition`, the page is not taken offline.
+   */
+  async function quiet() {
+    if (!partitioned) await context.route(backendRoute, blockBackend);
+    partitioned = true;
+  }
+
+  return { label, page, context, errors, callableRequests, callableResponses, observe, persisted, until, join,
+    token, callable, partition, heal, reload, quiet, close: () => context.close() };
 }

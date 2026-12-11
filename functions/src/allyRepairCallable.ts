@@ -29,6 +29,7 @@ import {
   resolveAllyRepair,
 } from './allyRepair';
 import { withVesselStateRevisions } from './vesselStateRevisions';
+import { readShuttleFuelled } from './shuttleFuel';
 
 type RecordValue = Record<string, unknown>;
 type AllyRepairReply = Readonly<{
@@ -216,11 +217,11 @@ export const repairConsolesFromAlly = onCall<{
 
       const dockings = session.get('shuttleDockings');
       const controls = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseAllyRepairLedger(session.get('allyRepairs'));
       if (!Array.isArray(dockings) ||
           !shuttleDockingsAreParked(dockings, activeVesselIds as string[]) ||
-          !controls?.ally || !isRecord(fuelled) || typeof fuelled.ally !== 'boolean' || !ledger) {
+          !controls?.ally || !fuelled || !ledger) {
         throw new HttpsError('failed-precondition', 'The authoritative Ally repair state is unavailable.');
       }
       const allyDockings = dockings.filter((docking) => isRecord(docking) && docking.shuttleId === 'ally');
@@ -255,7 +256,7 @@ export const repairConsolesFromAlly = onCall<{
           systemIds: command.systemIds,
           control: controls.ally,
           dockings: dockings as { shuttleId: string; shipId: string; dockedAt: string }[],
-          fuelled: fuelled.ally,
+          fuelled: fuelled.ally === true,
           damage,
           materials: resources.materials,
           knownSystemIds: deck.map(({ systemId }) => systemId),
