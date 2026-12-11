@@ -68,6 +68,7 @@ import {
   DEMO_COMPLETE_RESULT,
   getSinglePlayerDemoAdvanceBoundary,
   getSinglePlayerDemoJumpDenial,
+  singlePlayerDemoShuttleControl,
   publicSinglePlayerDemoState,
 } from './singlePlayerDemoPolicy';
 import {
@@ -436,7 +437,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
+import { cycleOneShuttleFuelled, readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -7811,12 +7812,15 @@ export const startGame = onCall<{
           fleetRedAlert: authority.session.get('fleetRedAlert'),
           pressDispatch: authority.session.get('pressDispatch'),
         });
+        // 0.6.3 (#691): cycle 1 starts with the fuel record stored, every docked shuttle unfuelled.
+        const shuttleFuelled = cycleOneShuttleFuelled(currentDockingsForManifest, authority.session.get('shuttleFuelled'));
         const transition = advanceTurnInTransaction(writes, sessionRef, start.sessionId, authority.session, false, {
           phase: 'active',
           configurationLocked: true,
           setupRevision: committedSetupRevision,
           pursuitGroups: removeLegacyNavigationField(),
           shuttleControl,
+          ...(shuttleFuelled ? { shuttleFuelled } : {}),
           ...turnOneState,
         });
         const result = {
@@ -25672,8 +25676,22 @@ export const startSinglePlayerDemo = onCall<{
     // facilitator devices (#666), so the demo's transmission plays and releases itself.
     const airspaceClosureHandled = false;
     const holdBriefingForFacilitator = false;
+    // 0.6.3 (#691): the demo enters cycle 1 as a game start does. It stores shuttle control for the lone
+    // player's docked craft, so the Shuttle console mounts its control (the Blacksmith among them), and the
+    // fuel record with every docked shuttle unfuelled. Neither replaces a stored value.
+    const demoRoleIds = sessionActiveRoleIds(session);
+    const demoDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(demoRoleIds);
+    const shuttleControl = singlePlayerDemoShuttleControl({
+      craft: roleOwnedCraftForRoles(demoRoleIds), dockings: demoDockings, playerUid: uid,
+      assignedRoleId: player.get('assignedRoleId'), stored: session.get('shuttleControl'),
+    });
+    const shuttleFuelled = cycleOneShuttleFuelled(demoDockings, session.get('shuttleFuelled'));
     const result = advanceTurnInTransaction(
-      tx, sessionRef, sessionId, session, false, { singlePlayerDemo: marker },
+      tx, sessionRef, sessionId, session, false, {
+        singlePlayerDemo: marker,
+        ...(shuttleControl ? { shuttleControl } : {}),
+        ...(shuttleFuelled ? { shuttleFuelled } : {}),
+      },
       undefined, undefined, airspaceClosureHandled, holdBriefingForFacilitator,
     );
     return { ...result, singlePlayerDemo: marker };
