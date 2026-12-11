@@ -363,6 +363,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own4 = { ...session, id: 's-h1-two-claims' };
   const own5 = { ...session, id: 's-h1-reconnect-mid-claim' };
   const own6 = { ...session, id: 's-h1-watched-reconnect' };
+  const own7 = { ...session, id: 's-h1-dropped-not-live' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -642,5 +643,52 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     } finally {
       listener.dispose();
     }
+  });
+
+  // Pin (#694 risk review R23-c, mutants N1-WATCH-NOT-LIVE and R23-WATCH-ANY-LINK): a reply dropped while the member
+  // already reads GM but the link is not live waits for the link: no list while it is connecting, then one list and the
+  // install once it is live. With the watch and the confirm sharing one readiness check, loosening that check fails
+  // here (or in the role pin above) instead of re-subscribing the watch forever inside one store notification.
+  it('a claim dropped while the link is not live is confirmed once the link is live, with one list (#694)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own7, { ...player, sessionId: own7.id });
+    acceptCallableSessionAuthority(own7, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own7.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const later = { ...own7, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own7.id, role: 'gm' });
+    state().setConnection('connecting');
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own7.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().me?.role).toBe('gm');
+    expect(lists).toBe(0);
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight?.instanceId).toBe(claimedId);
+
+    state().setConnection('live');
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+    state().setConnection('live');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lists).toBe(1);
   });
 });
