@@ -171,7 +171,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       const measured = await inspect(page);
       const resumes = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
       const shownSeconds = measured.missing ? null : Number(measured.text.match(/in about (\d+) seconds/)?.[1] ?? NaN);
-      record.timeline.push({ second, connection: state.connection, freshness: state.freshness, role: state.role,
+      // The page's own clock and the notice's retry time, beside this script's, so a lagging countdown can be told
+      // apart from a late sample.
+      const clock = await page.evaluate(async () => {
+        const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+        return { pageNow: Date.now(), retryAt: useSessionStore.getState().communicationError?.retryAt ?? null };
+      }).catch(() => null);
+      record.timeline.push({ second, sampledAtMs: Date.now() - refusedAt, pageNowMs: clock ? clock.pageNow - refusedAt : null,
+        retryAtMs: clock?.retryAt ? clock.retryAt - refusedAt : null,
+        connection: state.connection, freshness: state.freshness, role: state.role,
         notice: measured.missing ? null : measured.text.replace(/\s+/g, ' '), shownSeconds, resumesAfterRefusal: resumes });
       const accepted = member.callableResponses.some((reply) => reply.name === 'resumeSession' &&
         reply.at > refusedAt && !reply.error);
