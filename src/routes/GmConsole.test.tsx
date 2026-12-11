@@ -5619,6 +5619,13 @@ describe('#596 a held range always says why', () => {
     ['support-choice-mismatch', 'highwall', 'Range held on a support choice',
       'The Highwall choice recorded for this range no longer matches its craft: who holds it or where it is docked ' +
       'changed, or it can no longer fire as chosen, so the server cannot resolve the range and the attack stays here.'],
+    ['support-choice-mismatch', 'gorgoneion-missile-array', 'Range held on a support choice',
+      'The Gorgoneion Missile Array choice recorded for this range no longer matches its craft: who holds it or where ' +
+      'it is docked changed, or it can no longer fire as chosen, so the server'],
+    // The Boa's choice is read with the Wolf ship it targeted, which may no longer be a contact.
+    ['support-choice-mismatch', 'boa', 'Range held on a support choice',
+      'The Boa choice recorded for this range no longer matches its craft: who holds it or where it is docked ' +
+      'changed, or the Wolf ship it targeted is no longer a contact, so the server'],
   ])('names a %s hold for the %s', async (reason, sourceId, region, text) => {
     showHold({ actionCount: 0, reason }, { reason, sourceId });
     const hold = await screen.findByRole('region', { name: region });
