@@ -413,6 +413,19 @@ function installSampler(format) {
     const height = box.height - inset('Top') - inset('Bottom');
     return width > 0 && height > 0 ? [new DOMRect(left, top, width, height)] : [];
   };
+  /**
+   * A run of text is laid out in a line box as tall as its line height, centred on the glyph box a
+   * range reports. Where the line height is below the font's own height the glyph box runs past the
+   * line box, over whatever lies beside the line: a record's divider was read as the text's ground
+   * (0.6.3 runs 16 and 17, 3.56:1), and in WebKit the next record was named as covering the text. The
+   * rectangle is trimmed to the line box; a line height of `normal`, or one at least the glyph box's
+   * height, leaves it as it is.
+   */
+  const lineBox = (rect, parent) => {
+    const height = parseFloat(getComputedStyle(parent).lineHeight);
+    if (!Number.isFinite(height) || height <= 0 || height >= rect.height) return rect;
+    return new DOMRect(rect.left, rect.top + (rect.height - height) / 2, rect.width, height);
+  };
   const textRects = (element) => {
     if (element.matches('select, textarea')) return contentBox(element);
     const rects = [];
@@ -423,7 +436,8 @@ function installSampler(format) {
       if (control && control !== element && element.contains(control)) continue;
       const range = document.createRange();
       range.selectNodeContents(text);
-      rects.push(...[...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0));
+      rects.push(...[...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => lineBox(rect, text.parentElement)));
     }
     return rects;
   };
