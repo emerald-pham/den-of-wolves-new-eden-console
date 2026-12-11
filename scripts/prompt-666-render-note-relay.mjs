@@ -92,11 +92,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
     // The control the member pressed, in the middle of the view (where a press most often lands).
     await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
-    // Rendered reads wait for the page to be clear: a cycle interstitial or the ticker can cover the line for a
-    // while (lane-common). Up to 20 s; a line still covered then is reported with what covers it.
-    const deadline = Date.now() + 20_000;
+    // Rendered reads wait for the page to be clear: the cycle-initialization transmission (which takes no pointer
+    // events, so a hit-test passes through it) or the ticker can cover the line for a while (lane-common). Up to
+    // 60 s; a line still covered then is reported with what covers it.
+    const deadline = Date.now() + 60_000;
     for (;;) {
       const cover = await page.evaluate((source) => {
+        if (document.querySelector('.intrusion--fleet, .turn-start-announcement__console')) return 'the cycle transmission';
         const line = [...document.querySelectorAll('[role="status"], [role="alert"]')]
           .find((element) => new RegExp(source).test(element.textContent ?? ''));
         if (!line) return 'missing';
