@@ -8627,3 +8627,91 @@ for (const engineName of ['chromium', 'webkit']) {
       });
   }
 }
+
+// #617 (0.6.2, from the #686 lane's round 5 contrast run of the #596 boarding-settlement render): in WebKit on a
+// narrow phone at default text, the facilitator's Settle boarding form keeps its fieldset legends at their one-line
+// width, so "DIONE // 4 BOARDING PARTIES" runs to the Wolf attack hold's right edge and its text crosses the hold's
+// red border (3.66:1 there). The fixture is the render's own content: a 22-party AEGIS with the Pallas and Philia as
+// holders, and a 4-party Dione whose record cannot be read. The render loads the console at 390 px and then narrows it,
+// and WebKit keeps a legend's wide one-line width through that narrowing, so each size is checked both as loaded and
+// after narrowing from a 390 px phone, a desktop and short landscape, as a rotation or a window resize does. At every size, in
+// both engines, each legend's and label's text stays inside the hold's border and inside its own fieldset.
+const SETTLEMENT_TARGETS = [
+  {targetShipId: 'aegis', boardingParties: 22, craftIds: ['pallas', 'philia'], holders: [
+    {kind: 'ship', id: 'aegis', teamsNow: 2, committed: 2, min: 1, max: 4, allReturned: 4, bounded: true},
+    {kind: 'craft', id: 'pallas', teamsNow: 0, committed: 1, min: 0, max: 1, allReturned: 1, bounded: true},
+    {kind: 'craft', id: 'philia', teamsNow: null, committed: 1, min: 2, max: 3, allReturned: 3, bounded: true}]},
+  {targetShipId: 'dione', boardingParties: 4, craftIds: [], holders: [
+    {kind: 'ship', id: 'dione', teamsNow: 2, committed: null, min: 2, max: 99, allReturned: null, bounded: false}]},
+];
+const SETTLEMENT_BLOCKER = {revision: 21, turn: 3, step: 'boarding', cause: 'boarding-stored-record',
+  settlementTargets: SETTLEMENT_TARGETS,
+  message: 'The Philia Security Teams record cannot be read, so boarding cannot continue.',
+  remedy: 'No facilitator control in the app corrects this record. If the record is repaired, use Re-check attack. '
+    + 'Otherwise resolve this boarding at the table and enter its result with Settle boarding; the attack goes on from that result.'};
+const GM_SETTLEMENT = {name: 'gm-boarding-settlement', route: '/gm', state: gmLiveSession(), ready: '.gm-console .ship-console__name',
+  live: {feed: {wolfAttackState: wolfAttack('boarding', {resolutionBlocker: SETTLEMENT_BLOCKER, decisionSummary: decisionSummary()}),
+    allPlayers: GM_FEED_PLAYERS}, states: [SABOTAGE_ALERTS_READY]}};
+const SETTLEMENT_HOLD = 'section[aria-label="Wolf attack hold"]';
+// [loaded at, shown at, root text]: loaded where it is shown, or loaded wide and then narrowed.
+const SETTLEMENT_CASES = [
+  ...[[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px'], [DESKTOP, '32px'],
+    [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']].map(([viewport, root]) => [viewport, viewport, root]),
+  [PHONE, NARROW_PHONE, '16px'], [PHONE, NARROW_PHONE, '32px'],
+  [DESKTOP, NARROW_PHONE, '16px'], [DESKTOP, NARROW_PHONE, '32px'], [SHORT_LANDSCAPE, NARROW_PHONE, '16px'],
+  [DESKTOP, SHORT_LANDSCAPE, '16px']];
+// Each legend's and label's painted text lines against the hold's inner edges (inside its border) and its fieldset.
+const settlementLabelEdges = (page) => page.evaluate((hold) => {
+  const section = document.querySelector(hold);
+  const box = section.getBoundingClientRect();
+  const style = getComputedStyle(section);
+  const inner = {left: box.left + parseFloat(style.borderLeftWidth), right: box.right - parseFloat(style.borderRightWidth)};
+  const problems = [];
+  for (const element of section.querySelectorAll('fieldset legend, fieldset label')) {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    if (!lines.length) continue;
+    const left = Math.min(...lines.map((rect) => rect.left));
+    const right = Math.max(...lines.map((rect) => rect.right));
+    const text = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 48);
+    if (left < inner.left - 0.5 || right > inner.right + 0.5) {
+      problems.push(`${element.tagName.toLowerCase()} "${text}" text spans ${Math.round(left)}-${Math.round(right)}, `
+        + `over the hold's border (inside ${Math.round(inner.left)}-${Math.round(inner.right)})`);
+    }
+    const fieldset = element.closest('fieldset').getBoundingClientRect();
+    if (left < fieldset.left - 0.5 || right > fieldset.right + 0.5) {
+      problems.push(`${element.tagName.toLowerCase()} "${text}" text spans ${Math.round(left)}-${Math.round(right)}, `
+        + `past its fieldset ${Math.round(fieldset.left)}-${Math.round(fieldset.right)}`);
+    }
+  }
+  return problems;
+}, SETTLEMENT_HOLD);
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, the facilitator's Settle boarding legends and labels stay inside the Wolf attack hold's border, as loaded and after narrowing (#617)`,
+    async () => {
+      const problems = [];
+      for (const [loadedAt, viewport, rootFontSize] of SETTLEMENT_CASES) {
+        const narrowed = loadedAt !== viewport;
+        const at = `${atCase(viewport, rootFontSize)}${narrowed ? ` narrowed from ${loadedAt.width}x${loadedAt.height}` : ''}`;
+        await withConsolePage(GM_SETTLEMENT, loadedAt, async (page) => {
+          await applyLiveState(page, GM_SETTLEMENT.live);
+          const form = page.locator('fieldset[aria-label="Settle boarding at the table"]');
+          await form.waitFor({state: 'visible', timeout: 15_000});
+          if (narrowed) {
+            // Only the window changes at default text, as a rotation does; setting the root size would restyle
+            // the page and hide the stale legend width.
+            await page.setViewportSize(viewport);
+            if (rootFontSize !== '16px') await setRootFontSize(page, rootFontSize);
+          }
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await form.scrollIntoViewIfNeeded();
+          await page.locator(SETTLEMENT_HOLD).screenshot({path: `${EVIDENCE}/settlement-labels-${engineName}-`
+            + `${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}${narrowed ? `-from-${loadedAt.width}` : ''}.png`});
+          problems.push(...(await settlementLabelEdges(page)).map((problem) => `${at}: ${problem}`));
+        }, {rootFontSize: narrowed ? undefined : rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
