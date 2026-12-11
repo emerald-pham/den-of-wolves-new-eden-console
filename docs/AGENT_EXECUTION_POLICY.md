@@ -390,10 +390,11 @@ how to read it:
   hiding set `color: transparent`, which erased it. Text covered by
   another painted element is refused as above, and so is a sample with no text
   of its own and no nested control to read. After each screenshot the module
-  checks that the text is still where it was found; while the page keeps
+  checks that the text is still where it was found. While the page keeps
   moving it (the console's landmark follow scrolls its heading back for up to
-  15 s after a route mounts) it tries again, and after 16 s it refuses the
-  text rather than read the ground at the text's old place (0.6.3).
+  15 s after a route mounts) or replacing it (a panel that re-renders), the
+  render's own sampling runs again; after 16 s the text is refused rather
+  than read at its old place (0.6.3).
 
 Each reading returns `contrastMethods`: how many samples were read from the
 layers and how many from pixels, with the reasons for each pixel reading. A
