@@ -3429,8 +3429,11 @@ async function recoverGmClaimInFlight(): Promise<void> {
   if (!claim) return;
   // A claim this page is still waiting on is not a claim lost to a reload: a reconnect whose resume lands while the
   // reply is out (the member not yet GM) would otherwise forget it, and the reply, dropped by the hydration fence,
-  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it.
-  if (gmClaimPointersAwaitingReply.has(claim)) return;
+  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it. Likewise a claim whose
+  // reply was already dropped and is being watched: the server committed it, and a reconnect whose resume read the
+  // member before that commit would otherwise forget it; the watch confirms it once the member reads GM (#694 R23-a).
+  // The watch's own confirm stops the watch before it calls this recovery, so this never holds that confirm back.
+  if (gmClaimPointersAwaitingReply.has(claim) || droppedGmClaim?.instanceId === claim.instanceId) return;
   const connectGeneration = latestConnectAttemptGeneration;
   const stillCurrent = (): boolean => {
     const store = useSessionStore.getState();
