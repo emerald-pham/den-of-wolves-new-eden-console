@@ -367,7 +367,9 @@ how to read it:
   view, in the window and in any panel that scrolls it, and puts the page
   back afterwards. It reads only within the line boxes of the element's own
   text, never the boxes of a checkbox, field or bordered heading inside it
-  (#686 round 5). A nested enabled button, select or text area is sampled as
+  (#686 round 5). Where the line height is below the font's own height, each
+  run of text is trimmed to its line box, so the divider of the record beside
+  it is not read as its ground (0.6.3). A nested enabled button, select or text area is sampled as
   its own text, and a native select is read inside its rounded corners.
   Paint that lies over the text is read through: the glyphs are drawn in two
   sentinel colours to find where they are fully covered, and the text's own
@@ -394,7 +396,10 @@ how to read it:
   checks that the text is still where it was found and that nothing painted
   has come to lie over it; a line something now covers, such as an error
   notice that came up while it was read, is centred clear of it or refused,
-  like any covered line. Text the page moves (the
+  like any covered line. Text read through paint is read again if its content
+  changes between the glyph screenshots, as a ticking countdown does. If the
+  page replaces the text and sampling it again finds none, the text is refused.
+  Text the page moves (the
   console's landmark follow scrolls its heading back for up to 15 s after a
   route mounts) is placed again with the glyphs kept hidden; text it replaces
   (a panel that re-renders) is sampled again by the render's own sampling.
