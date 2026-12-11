@@ -837,7 +837,10 @@ async function pixelReading(page, sample, stall) {
   const same = (one, two) => Boolean(one && two) && ['left', 'top', 'right', 'bottom'].every((side) => Math.abs(one[side] - two[side]) < 0.5);
   /**
    * Reads the listed rects' ground and gives true, or gives false without keeping any reading when
-   * the page has moved the text since the rects were found: then the pixels show its old place.
+   * the page has moved the text since the rects were found, since the pixels then show its old place,
+   * or when something painted has come to lie over them while they were read, since the pixels then
+   * show it as the glyphs or their ground (0.6.3 run 17: an error notice came up over the text
+   * between the sentinel screenshots and the one in its own colour, and read 1.04:1).
    */
   const read = async (rects) => {
     const shown = rects.map((rect) => found[rect].shown);
@@ -881,6 +884,9 @@ async function pixelReading(page, sample, stall) {
     }
     const now = await where();
     if (rects.some((rect) => !same(now[rect]?.shown, found[rect].shown))) return false;
+    const covers = await page.evaluate(({ index, rects }) => globalThis.renderContrastPixels.covering(index, rects),
+      { index: sample.index, rects });
+    if (covers.some((list) => list.some(overlayPaints))) return false;
     const readings = throughPaint.some((entry) => entry.strays) ? throughPaint : plain;
     if (readings === throughPaint) for (const name of through) above.add(name);
     if (through.length && plain.length && !throughPaint.length) unchecked = true;
@@ -915,7 +921,8 @@ async function pixelReading(page, sample, stall) {
       if (clear.length) {
         if (!(await read(clear))) {
           // Still in the page: placed again with the glyphs kept hidden, since showing them can move it
-          // again (run 12). Replaced by a re-render: the render samples the page afresh.
+          // again (run 12), and a line something now covers is centred clear of it or refused, like any
+          // covered line. Replaced by a re-render: the render samples the page afresh.
           if (!(await page.evaluate((index) => globalThis.renderContrastPixels.connected(index), sample.index))) throw movedError();
           stall.since ??= Date.now();
           if (Date.now() - stall.since > MOVE_LIMIT_MS) throw keptMovingError();
