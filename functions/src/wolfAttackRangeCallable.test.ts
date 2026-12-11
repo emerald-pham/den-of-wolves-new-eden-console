@@ -5514,3 +5514,66 @@ it('#596 names no Maliades state as what holds Long Range (regression pin)', asy
   expect(state.currentStep).toBe('long-range');
   expect(state.decisionSummaryRangeReason ?? null).toBeNull();
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// #596 (0.6.3, the 0.6.2 release security review's N1): one player escape record that does not read stopped the
+// facilitator's Wolf decision summary at Medium and Short Range. The summary's owner lookups read every player's
+// escape record and threw on that one, so the reconcile threw and the facilitator saw the summary from before.
+// The summary now keeps going and names the escape record as what holds the range, with its own remedy.
+// ---------------------------------------------------------------------------------------------------------
+function putUnreadableEscapeRecord(uid = 'bystander-1'): void {
+  put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    escapeState: 'corrupt' });
+}
+
+it('#596 keeps the Medium Range decision summary and names an escape record that does not read', async () => {
+  admitEscortRange();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummary: { range: { range: 'medium-range', status: 'pending' } },
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'escape-record-unreadable',
+      holders: [{ uid: 'bystander-1', connected: true }] } });
+});
+
+it('#596 keeps the Short Range decision summary when an escape record does not read beside two Recyclers', async () => {
+  await useSupportWeaponsAtShortRange();
+  secondPlayerAs('recycler-2', 'recycler-1', 'capybara');
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'short-range',
+    decisionSummary: { range: { range: 'short-range', status: 'pending' } } });
+  expect((state.decisionSummaryRangeReason as Fields).range).toBe('short-range');
+});
+
+it('#596 keeps the decision summary of a split-fleet attack without AEGIS when an escape record does not read',
+  async () => {
+    admitEscortRange();
+    // The attacked part holds Dione and Refinery 124, not AEGIS, so the attack's receipt uses that part's ring.
+    const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+    const splitTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, ['dione', 'refinery-124'], () => 0);
+    const splitRoster = wolfCombatRoster(splitTargeting);
+    put('sessions/s1/wolfAttackState/current', { ...attack, targetGroupId: 'fleet-1',
+      targetGroupVesselIds: ['dione', 'refinery-124'],
+      calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+        targeting: splitTargeting }, combatRoster: splitRoster,
+      rangeReceipts: [{ range: 'long-range', targetSnapshot: splitRoster.map(({ instanceId, target }) => ({ instanceId, target })),
+        targetShifts: [], dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
+        destructionDamageByTarget: { dione: 0, 'refinery-124': 0 } }] });
+    putUnreadableEscapeRecord();
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+      decisionSummary: { range: { range: 'medium-range', status: 'pending' } },
+      decisionSummaryRangeReason: { range: 'medium-range', reason: 'escape-record-unreadable',
+        holders: [{ uid: 'bystander-1', connected: true }] } });
+  });
+
+it('#596 keeps the Long Range decision summary when an escape record does not read', async () => {
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    decisionSummary: { range: { range: 'long-range' } } });
+});
