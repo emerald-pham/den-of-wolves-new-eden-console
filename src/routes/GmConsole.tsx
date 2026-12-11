@@ -3452,9 +3452,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 // 0.6.3 (#596 item 4): a launched source's launch choice, its custody, or a support choice.
                 if (hold.reason === 'support-launch-unrecorded' || hold.reason === 'support-custody-missing' ||
                     hold.reason === 'support-choice-mismatch') {
-                  const source = { maliades: 'Maliades', 'pdf-escort-fighter-wing': 'P.D.F. Escort Fighter Wing',
-                    'fighter-wing-alpha': 'Alpha Fighter Wing', 'fighter-wing-bravo': 'Bravo Fighter Wing',
-                    highwall: 'Highwall', 'gorgoneion-missile-array': 'Gorgoneion Missile Array', boa: 'Boa' }[hold.sourceId];
+                  const sourceNames: Readonly<Record<typeof hold.sourceId, string>> = {
+                    'fighter-wing-alpha': 'Alpha Fighter Wing', maliades: 'Maliades',
+                    'fighter-wing-bravo': 'Bravo Fighter Wing', highwall: 'Highwall',
+                    'pdf-escort-fighter-wing': 'P.D.F. Escort Fighter Wing', boa: 'Boa',
+                    'gorgoneion-missile-array': 'Gorgoneion Missile Array',
+                  };
+                  const source = sourceNames[hold.sourceId];
                   const [label, cause] = hold.reason === 'support-launch-unrecorded'
                     ? ['Range held on a launch choice', `The ${source} is launched, but its launch choice for this ` +
                       'attack is missing or does not match this attack and cycle']
