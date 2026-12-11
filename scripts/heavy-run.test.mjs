@@ -391,3 +391,83 @@ test('an interrupt is sent to the whole group, so each worker gets the interrupt
     if (processAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
   }
 });
+
+// 0.6.3 (0.6.2 release finding: two release runs exited 127 because the script a nested command
+// named was missing, which read like a test result). A missing command, a script a command names in
+// any of its arguments, or a file given with --requires stops the run before it takes a slot, with
+// exit 127 and a message that says this is not a test result.
+test('a script named inside a nested command string that is missing exits 127 before taking a slot', async () => {
+  const { dir, slotsDir } = fixture();
+  const lines = [];
+  const missing = join(dir, 'scratch', 'inner.sh');
+  const ran = join(dir, 'ran');
+  const code = await runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, ran, `zsh ${missing} --row 3`),
+    slotsDir, slots: 2, maxLoad: 8, pollMs: 20, label: 'lane-manifest', readLoad: () => 1, log: line => lines.push(line) });
+  assert.equal(code, 127);
+  assert.equal(existsSync(ran), false, 'The command did not run.');
+  assert.deepEqual(readdirSync(slotsDir), [], 'No slot or ticket was taken.');
+  assert.match(lines.join('\n'), new RegExp(`not a test result.*${missing.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 's'));
+});
+
+test('a file given with --requires that is missing exits 127 before taking a slot; present files run', async () => {
+  const { dir, slotsDir } = fixture();
+  const present = join(dir, 'present.sh');
+  writeFileSync(present, 'true\n');
+  const lines = [];
+  const missingCode = await runHeavy({ ...nodeCommand('process.exit(0)'), requires: [present, join(dir, 'absent.mjs')],
+    slotsDir, slots: 2, maxLoad: 8, pollMs: 20, label: 'lane-requires', readLoad: () => 1, log: line => lines.push(line) });
+  assert.equal(missingCode, 127);
+  assert.match(lines.join('\n'), /not a test result.*absent\.mjs/s);
+  assert.deepEqual(readdirSync(slotsDir), []);
+  const ran = join(dir, 'ran');
+  const code = await runHeavy({ ...nodeCommand(`require('node:fs').writeFileSync(process.argv[1], 'ran')`, ran, `zsh ${present}`),
+    requires: [present], slotsDir, slots: 2, maxLoad: 8, pollMs: 20, label: 'lane-requires', readLoad: () => 1, log: quiet });
+  assert.equal(code, 0);
+  assert.equal(readFileSync(ran, 'utf8'), 'ran');
+});
+
+test('a bare command not on the PATH exits 127 before taking a slot, and the CLI takes --requires more than once', async () => {
+  const { dir, slotsDir } = fixture();
+  const lines = [];
+  const code = await runHeavy({ command: 'dow-no-such-command-686', args: [], slotsDir, slots: 2, maxLoad: 8, pollMs: 20,
+    label: 'lane-path', readLoad: () => 1, log: line => lines.push(line) });
+  assert.equal(code, 127);
+  assert.match(lines.join('\n'), /not a test result.*dow-no-such-command-686/s);
+  assert.deepEqual(readdirSync(slotsDir), []);
+  const present = join(dir, 'present.mjs');
+  writeFileSync(present, '');
+  const cli = spawn(process.execPath, [CLI, '--slots-dir', slotsDir, '--requires', present, '--requires', join(dir, 'gone.sh'),
+    '--label', 'lane-cli', '--', process.execPath, '-e', ''], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  cli.stderr.on('data', chunk => { stderr += chunk; });
+  const exit = await new Promise(resolve => cli.on('exit', resolve));
+  assert.equal(exit, 127);
+  assert.match(stderr, /gone\.sh/);
+  assert.doesNotMatch(stderr, /present\.mjs/);
+});
+
+// #530 review N-6 (the handback's follow-up): the slot's owner line names the suite's process group,
+// so after a SIGKILL of the wrapper the coordinator can stop what the suite left running.
+test('the owner line names the suite\'s process group, and the waiting log reports it', async () => {
+  const { dir, slotsDir } = fixture();
+  const out = join(dir, 'out.json');
+  const code = await runHeavy({
+    ...nodeCommand(`const fs = require('node:fs');
+      const deadline = Date.now() + 5000; let owner = '';
+      while (Date.now() < deadline && !/ group \\d+$/.test(owner.trim())) owner = fs.readFileSync(process.argv[1] + '/slot-1/owner', 'utf8');
+      fs.writeFileSync(process.argv[2], JSON.stringify({ owner, pid: process.pid }));`, slotsDir, out),
+    slotsDir, slots: 1, maxLoad: 8, pollMs: 20, label: 'lane-group', readLoad: () => 1, log: quiet });
+  assert.equal(code, 0);
+  const seen = JSON.parse(readFileSync(out, 'utf8'));
+  assert.match(seen.owner.trim(), new RegExp(` pid ${process.pid}( started .+)? group ${seen.pid}$`),
+    'The group is the suite\'s own process, which leads it.');
+  const busy = join(slotsDir, 'slot-1');
+  mkdirSync(busy);
+  writeFileSync(join(busy, 'owner'), `lane-dead 2026-12-11T00:00:00.000Z pid ${await deadPid()} group 4242\n`);
+  const lines = [];
+  const waiting = runHeavy({ ...nodeCommand(''), slotsDir, slots: 1, maxLoad: 8, pollMs: 20, label: 'lane-wait',
+    readLoad: () => 1, log: line => lines.push(line), signals: { on() {}, off() {} } });
+  await until('the waiting log names the group', () => /group 4242/.test(lines.join('\n')) && /suite group 4242/.test(lines.join('\n')));
+  rmSync(busy, { recursive: true, force: true });
+  assert.equal(await waiting, 0);
+});
