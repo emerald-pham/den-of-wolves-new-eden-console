@@ -330,6 +330,53 @@ describe('GM claim recovery after a reload', () => {
     expect(state().me?.role).toBe('gm');
   });
 
+  // #672 (0.6.3), 0.6.2 review R2-a, client half: a sign-out during a join names the instance the device claimed, so
+  // the server's logout releases that claim and the member's gm role. Before, it named no instance unless one was
+  // installed, and the server kept the claimed instance and the gm role after the sign-out.
+  it('a sign-out while a claim is in flight names the claimed instance in the logout', async () => {
+    seed({ claim: null as never, role: 'player' });
+    let claimedId = '';
+    const logouts: unknown[] = [];
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise(() => undefined);
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'logoutGmAccess') {
+        return Object.assign(vi.fn(async (data: unknown) => { logouts.push(data); return { data: { authenticated: false } }; }),
+          { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    void claimGmInstance('Bridge laptop').catch(() => undefined);
+    await vi.waitFor(() => expect(claimedId).not.toBe(''));
+    await logoutGmAccess();
+
+    expect(logouts).toEqual([{ sessionId: 's1', instanceId: claimedId }]);
+    expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  // R2-a, the queued half: a claim whose send failed in transport may have reached the server. With no remembered
+  // pointer (the claim left from a view whose member was not yet this session's), the sign-out names the queued
+  // claim's instance instead, and the queued claim itself is still dropped.
+  it('a sign-out names a queued claim\'s instance when no claim is remembered', async () => {
+    seed({ claim: null as never, role: 'player' });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') return rejecting(Object.assign(new Error('network'), { code: 'functions/unavailable' })) as never;
+      return rejecting(Object.assign(new Error('network'), { code: 'functions/unavailable' })) as never;
+    });
+    expect(await claimGmInstance('Bridge laptop')).toBe('queued');
+    const queuedId = (state().pendingCommands.find((command) => command.kind === 'claimGmInstance')!
+      .payload as { instanceId: string }).instanceId;
+    state().setGmClaimInFlight(null);
+    await logoutGmAccess();
+
+    expect(state().pendingCommands.map((command) => [command.kind, command.payload]))
+      .toEqual([['logoutGmAccess', { sessionId: 's1', instanceId: queuedId }]]);
+  });
+
   // Pin (mutant N2-DROP-ALL): the sign-out drops only a queued GM claim. Any other command queued while offline stays
   // queued, ahead of the sign-out, for the reconnect to replay.
   it('a sign-out of GM access while offline drops a queued claim but keeps other queued commands', async () => {
