@@ -1,3 +1,6 @@
+import type { RoleOwnedCraft } from './craftOwnership';
+import { initialShuttleControl, type ShuttleControlState } from './shuttleControl';
+
 export const DEMO_JUMP_UNAVAILABLE_MESSAGE = 'Jumps are unavailable in Demo mode.' as const;
 
 export const DEMO_COMPLETE_RESULT = {
@@ -49,4 +52,30 @@ export function publicSinglePlayerDemoState(value: unknown): {
   if (Object.keys(marker).length !== 2 ||
       (marker.status !== 'active' && marker.status !== 'complete') || marker.finalCycle !== 1) return null;
   return { status: marker.status, finalCycle: 1 };
+}
+
+/**
+ * The shuttle control a demo stores as it enters cycle 1 (0.6.3, #691): the docked shuttles the lone
+ * player's role owns, held by that player, built the way a game start builds it. Without it no shuttle
+ * console mounts its control, so the demo offered no Blacksmith. A stored control is never replaced,
+ * and a player with no role gets none (undefined: write nothing).
+ */
+export function singlePlayerDemoShuttleControl(input: Readonly<{
+  craft: readonly RoleOwnedCraft[];
+  dockings: unknown;
+  playerUid: string;
+  assignedRoleId: unknown;
+  stored: unknown;
+}>): ShuttleControlState | undefined {
+  if (input.stored !== undefined) return undefined;
+  if (typeof input.assignedRoleId !== 'string' || !input.assignedRoleId) return undefined;
+  const docked = new Set(Array.isArray(input.dockings)
+    ? input.dockings.flatMap((docking) => typeof docking === 'object' && docking !== null &&
+      typeof (docking as { readonly shuttleId?: unknown }).shuttleId === 'string'
+      ? [(docking as { readonly shuttleId: string }).shuttleId] : [])
+    : []);
+  return initialShuttleControl(
+    input.craft.filter((craft) => docked.has(craft.id)),
+    [{ uid: input.playerUid, roleId: input.assignedRoleId }],
+  );
 }

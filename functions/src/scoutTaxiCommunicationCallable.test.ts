@@ -318,6 +318,25 @@ it.each([
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+// #666 risk review N11: the taxi's own navigation-revision check. The partition revision is current, so
+// only a navigation revision behind the server's refuses, with its line; the current one commits.
+it('refuses a taxi whose expected navigation revision is behind the server, with the navigation line, before any write', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12 }, shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12 },
+  } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '0000',
+  } });
+  await expect(calls.sendScoutTaxiTransfer.run(request({ ...transferData, requestId: 'nav-behind', expectedNavigationRevision: 1 })))
+    .rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'Fleet membership or navigation changed; refresh before sending the taxi.' });
+  expect(mock.writes).not.toHaveBeenCalled();
+  await expect(calls.sendScoutTaxiTransfer.run(request(transferData)))
+    .resolves.toMatchObject({ status: 'committed', kind: 'fuel', targetShipId: 'shepherd', units: 2 });
+});
+
 it('refuses a non-holder\'s first taxi transfer with the taxi-authority refusal it always gave', async () => {
   // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
   seedPlayerTaxiScenario('0000');
@@ -538,23 +557,37 @@ it.each<[Fields, Fields]>([
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+// #666 risk review N11: the same-cycle cadence. A Hummingbird courier is the scout's one action this
+// cycle, so a second courier under a new request id is refused with nothing written.
+it('refuses a second Hummingbird courier in the same cycle under a new request id, before any write', async () => {
+  await expect(calls.sendScoutTaxiCourier.run(request())).resolves.toMatchObject({ status: 'committed' });
+  mock.writes.mockClear();
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId: 'taxi-2' }))).rejects.toMatchObject(STALE_TAXI_AUTHORITY);
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
 // #660 NB4: each denial names its refusal.
 const COURIER_DENIALS: Readonly<Record<string, Fields>> = {
   'other-holder': STALE_TAXI_AUTHORITY,
   'wrong-role': STALE_TAXI_AUTHORITY,
   kicked: { code: 'permission-denied', message: 'A connected scout owner is required.' },
-  'closed-airspace': { code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.' },
+  disconnected: { code: 'permission-denied', message: 'A connected scout owner is required.' },
+  'closed-airspace': { code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.' },
   'out-of-range': STALE_TAXI_AUTHORITY,
   'in-transit': STALE_TAXI_AUTHORITY,
   'malformed-notes': { code: 'failed-precondition', message: 'Current group notes are malformed.' },
 };
-it.each(['other-holder', 'wrong-role', 'kicked', 'closed-airspace', 'out-of-range', 'in-transit', 'malformed-notes'])(
+// 660-681 review N6: "kicked" sets a kick record on a still-connected player, so it proves the kick
+// path; "disconnected" keeps the path the row used to prove.
+it.each(['other-holder', 'wrong-role', 'kicked', 'disconnected', 'closed-airspace', 'out-of-range', 'in-transit',
+  'malformed-notes'])(
 'denies %s before delivery, attempt consumption or any mutation', async reason => {
   const session = mock.documents.get('sessions/s1')!;
   const player = mock.documents.get('sessions/s1/players/explorer')!;
   if (reason === 'other-holder') (session.shuttleControl as Record<string, Fields>).hummingbird!.holderUid = 'wing';
   if (reason === 'wrong-role') player.replacementRoleId = 'comms-officer';
-  if (reason === 'kicked') player.connected = false;
+  if (reason === 'kicked') { player.kickedAt = 'kicked'; expect(player.connected).toBe(true); }
+  if (reason === 'disconnected') player.connected = false;
   if (reason === 'closed-airspace') (session.turnPhase as Fields).airspace = { state: 'restricted' };
   if (reason === 'out-of-range') (mock.documents.get('sessions/s1/serverState/navigation')!.shipGalacticCoordinates as Fields).aegis = '4888';
   if (reason === 'in-transit') put('sessions/s1/shuttleDepartures/hummingbird', { status: 'in-transit' });

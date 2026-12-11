@@ -6,6 +6,7 @@ import {
   type EndeavourResearchTrackId,
 } from './endeavourResearch';
 import { isResourceShipId } from './resources';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 export const ENDEAVOUR_UNFUELLED_UPGRADE_LIMIT = 2;
 export const ENDEAVOUR_FUELLED_UPGRADE_LIMIT = 4;
@@ -190,7 +191,12 @@ export function resolveEndeavourFieldUpgrades(input: Readonly<{
   const limit = input.fuelled ? ENDEAVOUR_FUELLED_UPGRADE_LIMIT : ENDEAVOUR_UNFUELLED_UPGRADE_LIMIT;
   const priorTargets = state.cycle === currentCycle ? state.targets : [];
   if (priorTargets.length + targets.length > limit) {
-    throw new Error(`Endeavour may upgrade at most ${limit} target consoles this cycle.`);
+    const message = `Endeavour may upgrade at most ${limit} target consoles this cycle.`;
+    // 0.6.3 (#691): where fuel would allow the request, the refusal names the missing fuel.
+    if (!input.fuelled && priorTargets.length + targets.length <= ENDEAVOUR_FUELLED_UPGRADE_LIMIT) {
+      throw new ShuttleUseRefusal('shuttle-not-fuelled', message);
+    }
+    throw new Error(message);
   }
   const priorKeys = new Set(priorTargets.map((target) => `${target.shipId}:${target.systemId}`));
   if (targets.some((target) => priorKeys.has(`${target.shipId}:${target.systemId}`))) {

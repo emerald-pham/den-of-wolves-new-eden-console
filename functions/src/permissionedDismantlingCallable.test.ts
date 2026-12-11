@@ -840,6 +840,52 @@ describe('Macaw deliberate dismantling', () => {
     });
   });
 
+  // 0.6.3 (#691 review N4): the Macaw's apply refusal names why. An unfuelled second ship carries
+  // shuttle-not-fuelled, and a spent console, ship or cycle allowance carries shuttle-allowance-used,
+  // so the client shows its own line rather than the generic failure. Consent stays granted.
+  describe('the Macaw apply refusal names fuel or the spent allowance (#691)', () => {
+    it.each([
+      ['an unfuelled second ship', 'shuttle-not-fuelled', (session: Fields) => {
+        session.macawRepairs = { cycle: 2, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }] };
+      }],
+      ['two consoles already used on this ship', 'shuttle-allowance-used', (session: Fields) => {
+        session.macawRepairs = { cycle: 2, revision: 2, hosts: [{ shipId: 'dione', systemIds: ['storage', 'jump-drive'] }] };
+      }],
+      ['the console already used this cycle', 'shuttle-allowance-used', (session: Fields) => {
+        session.macawRepairs = { cycle: 2, revision: 1, hosts: [{ shipId: 'dione', systemIds: ['reactor'] }] };
+      }],
+      ['two other ships already used while fuelled', 'shuttle-allowance-used', (session: Fields) => {
+        session.shuttleFuelled = { macaw: true };
+        session.macawRepairs = { cycle: 2, revision: 2, hosts: [
+          { shipId: 'icebreaker', systemIds: ['reactor'] }, { shipId: 'capybara', systemIds: ['reactor'] }] };
+      }],
+    ] as const)('refuses %s with the %s reason and writes nothing', async (_label, reason, change) => {
+      const store = macawStore();
+      const callables = await proposeAndConsent(store);
+      change(store.records.get(paths().session)!);
+      const writes = store.committedWrites.length;
+      await expect(callables.applyPermissionedDismantling(applyRequest())).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict', reason },
+      });
+      expect(store.committedWrites).toHaveLength(writes);
+      expect(store.records.get(paths().consent)).toMatchObject({ status: 'granted' });
+    });
+
+    it('refuses a wrong actor first, without the fuel reason, and writes nothing', async () => {
+      const store = macawStore();
+      const callables = await proposeAndConsent(store);
+      store.records.get(paths().session)!.macawRepairs = {
+        cycle: 2, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }],
+      };
+      const writes = store.committedWrites.length;
+      const refusal = await callables.applyPermissionedDismantling({ ...applyRequest(), auth: { uid: 'recycler' } })
+        .catch((cause: unknown) => cause);
+      expect(refusal).toMatchObject({ code: 'permission-denied' });
+      expect((refusal as { details?: { reason?: unknown } }).details?.reason).toBeUndefined();
+      expect(store.committedWrites).toHaveLength(writes);
+    });
+  });
+
   // #679 R89 review section 5: only the apply is timed. A Macaw request and its consent stay open in
   // Team Phase, so a crew can line one up before Coordination opens in the same cycle.
   it('takes a Macaw request and its consent in Team Phase, as only the apply is timed (#679)', async () => {

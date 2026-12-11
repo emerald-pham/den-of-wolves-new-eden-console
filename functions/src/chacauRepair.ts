@@ -3,6 +3,7 @@ import type { AuthoritativeShuttleDocking } from './shuttleDocking';
 import type { ShipDamageState } from './shipDamage';
 import { SHIP_DAMAGE_DECKS } from './shipDamage';
 import { isResourceShipId } from './resources';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 export const CHACAU_REPAIR_COST = 4;
 export const CHACAU_MAX_CONSOLES_PER_HOST = 2;
@@ -132,7 +133,7 @@ export function resolveChacauRepair(input: Readonly<{
     throw new Error('Chacau may repair at most two consoles on one ship each cycle.');
   }
   if (!priorHost && priorHosts.length === 1 && !input.fuelled) {
-    throw new Error('Fuel Chacau before repairing a second ship this cycle.');
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Fuel Chacau before repairing a second ship this cycle.');
   }
   if (!priorHost && priorHosts.length >= CHACAU_MAX_HOSTS_PER_CYCLE) {
     throw new Error('Chacau may repair at most two ships each cycle.');

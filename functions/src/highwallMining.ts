@@ -1,4 +1,5 @@
 import { addResourceAmount } from './resources';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 export type HighwallMiningResource = 'materials' | 'ore';
 
@@ -158,9 +159,9 @@ export function resolveHighwallMining(input: Readonly<{
   if (current.revision !== input.expectedRevision) throw new Error('Highwall mining changed; refresh before operating.');
   const limit = input.fuelled ? 3 : 2;
   if (current.operations.length >= limit) {
-    throw new Error(input.fuelled
-      ? 'Highwall has completed all three mining operations this cycle.'
-      : 'Highwall has completed two operations; fuel it to conduct a third this cycle.');
+    if (input.fuelled) throw new Error('Highwall has completed all three mining operations this cycle.');
+    // 0.6.3 (#691): fuel would allow the third, so the refusal names the missing fuel.
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Highwall has completed two operations; fuel it to conduct a third this cycle.');
   }
   const rollCount = input.resource === 'materials' ? 1 : 3;
   if (input.rolls.length !== rollCount || !input.rolls.every(die)) {

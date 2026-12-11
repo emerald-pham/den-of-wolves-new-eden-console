@@ -59,7 +59,7 @@ vi.mock('firebase-admin/firestore', () => ({
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error {
-    constructor(readonly code: string, message: string) { super(message); }
+    constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); }
   },
   onCall: (optionsOrHandler: unknown, maybeHandler?: (request: unknown) => unknown) => ({
     run: maybeHandler ?? optionsOrHandler,
@@ -536,7 +536,7 @@ describe('an Endeavour field upgrade while a Wolf attack holds one part of a spl
     put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
     put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
   }
-  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+  const phaseRefusal = 'Transfer is only available during Coordination Phase.';
 
   it.each([
     ['commits when the attack holds the other part', otherPart, command.targets, undefined],
@@ -638,6 +638,34 @@ describe('before maintenance stored the Endeavour\'s fuel (#691)', () => {
     mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
     await expect(upgradeEndeavourFieldTargets.run(request(cycleOneCommand)))
       .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
+// 0.6.3 (#691): a third and fourth upgrade need fuel, so an unfuelled Endeavour's refusal for them
+// carries the shuttle-not-fuelled reason and the client shows its fuel line. The seeded cycle-1 record
+// stores the Endeavour as unfuelled. A wrong actor is refused first, without the reason.
+describe('the Endeavour fuel refusal names fuel (#691)', () => {
+  const thirdUpgrade = { ...command, requestId: 'unfuelled-third', expectedCycle: 1,
+    targets: targets(['shepherd', 'reactor'], ['aegis', 'reactor'], ['quellon', 'reactor']) };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    session.shuttleFuelled = { endeavour: false };
+  });
+
+  it('refuses an unfuelled third upgrade with the shuttle-not-fuelled reason and writes nothing', async () => {
+    await expect(upgradeEndeavourFieldTargets.run(request(thirdUpgrade))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong actor first, without the fuel reason, and writes nothing', async () => {
+    const refusal = await upgradeEndeavourFieldTargets.run(request(thirdUpgrade, 'stranger')).catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: 'permission-denied' });
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });
