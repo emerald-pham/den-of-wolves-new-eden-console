@@ -47,11 +47,13 @@ import { boundedTeardown } from './proof-teardown.mjs';
 import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
-// WebKit reports two kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
-// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise) and a lazy module import the
-// reload cut. Both are kept in the evidence as reload noise; any other page error is a problem.
+// WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
+// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
+// reload cut, and the member listener's current-member read (getCurrentMemberSession, #596 in 0.6.3) the reload cut
+// in flight. All are kept in the evidence as reload noise; any other page error is a problem.
 const reloadNoise = (engine, message) => engine === 'webkit' &&
   (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message) ||
+    /\/us-central1\/getCurrentMemberSession due to access control checks\.$/.test(message) ||
     message === 'Importing a module script failed.');
 
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
@@ -173,7 +175,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       await page.evaluate(CONTRAST_SAMPLER_SOURCE);
       const measured = await inspect(page);
       const resumes = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
-      const shownSeconds = measured.missing ? null : Number(measured.text.match(/in about (\d+) seconds/)?.[1] ?? NaN);
+      const shownSeconds = measured.missing ? null : Number(measured.text.match(/in about (\d+) seconds?/)?.[1] ?? NaN);
       // The page's own clock and the notice's retry time, beside this script's, so a lagging countdown can be told
       // apart from a late sample.
       const clock = await page.evaluate(async () => {
@@ -198,7 +200,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       // Until the server's retry time the wait notice is up (a second's margin for the rounding).
       if (resumes === 0 && (windowSeconds === null || !(second >= windowSeconds - 1))) {
         if (measured.missing) problem({ second }, 'the wait notice is missing during the wait');
-        else if (!/in about \d+ seconds/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
+        else if (!/in about \d+ seconds?/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
         else if (/then retry/i.test(measured.text)) problem({ second }, 'the wait notice asks the player to retry');
         // Review N1: beside a live, in-session header it says the console stays in session.
         else if (live(state) && !/stays in session.*no reload is needed/i.test(measured.text)) {

@@ -139,3 +139,41 @@ it('names this console once in the resume wait on a live view', () => {
   expect(text).toMatch(/stays in session, so no reload is needed\. The wait ends in about 40 seconds\./);
   expect(text.match(/this console/gi)).toHaveLength(1);
 });
+
+// 0.6.3 review N6: the last second of a wait reads "about 1 second", not "about 1 seconds", on every wait line.
+it('says "1 second" in the singular on each wait line', () => {
+  useSessionStore.getState().setCommunicationError(normalizeCommandError({
+    code: 'functions/resource-exhausted',
+    details: { commandError: 'rate-limited', retryAfterSeconds: 1 },
+  }));
+  const { unmount } = render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/Try again in about 1 second\./);
+  unmount();
+
+  // The resume wait counts down to its retry time; in its last second the line reads the singular.
+  // As the session service builds it: the registered notice itself, with its retry time added.
+  const waitNotice = () => Object.assign(
+    resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), { retryAt: Date.now() + 3_000 },
+  );
+  act(() => useSessionStore.getState().setCommunicationError(waitNotice()));
+  const cold = render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent('Reconnecting in about 3 seconds.');
+  act(() => vi.advanceTimersByTime(2_500));
+  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 1 second\./);
+  cold.unmount();
+
+  act(() => {
+    useSessionStore.getState().setIdentity(
+      { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm', pressEnabled: true,
+        pressAvailabilityRevision: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } as never,
+      { uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player', seatId: null, connectionGeneration: 1,
+        joinedAt: '2026-01-01T00:00:00.000Z' } as never,
+    );
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setCommunicationError(waitNotice());
+  });
+  render(<CommunicationError />);
+  act(() => vi.advanceTimersByTime(2_500));
+  expect(screen.getByRole('alert')).toHaveTextContent(/The wait ends in about 1 second\./);
+});
