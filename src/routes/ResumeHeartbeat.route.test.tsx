@@ -730,6 +730,21 @@ it.each(['live', 'cold'] as const)('counts the wait line down to the server\'s r
   });
 }, 30_000);
 
+// #692 follow-up (handback item 2): the reclaiming resume goes out at the hold's retry time, when the notice ends,
+// not at the next paced retry up to a pace later. No second passes with neither the notice nor that resume.
+it.each(['live', 'cold'] as const)('sends the reclaiming resume at the retry time on a %s view, as the notice ends', async (listener) => {
+  const { alerts, resumes } = await rateLimitedResume(`rate-limit-expiry-${listener}`, listener);
+
+  expect({ resumesBy39: resumes[38], resumesBy40: resumes[39] }).toEqual({ resumesBy39: 1, resumesBy40: 2 });
+  alerts.forEach((texts, index) => {
+    const second = index + 1;
+    const waitLine = texts.some((text) => /reconnects automatically/i.test(text));
+    expect({ second, waitLineOrResumeSent: waitLine || resumes[index]! >= 2 })
+      .toEqual({ second, waitLineOrResumeSent: true });
+  });
+  expect(resumes.at(-1)).toBe(2);
+}, 30_000);
+
 // Review R3: once the session ends during the wait (here the facilitator removes the member), no
 // resume is owed, so the line that says the console will reconnect goes within one 2 s retry tick
 // instead of staying up on the landing screen for the rest of the wait.
