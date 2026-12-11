@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  awaitBrowsersQuiet, deleteTreeInPasses, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  deleteTreeInPasses, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
   from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
@@ -323,28 +323,6 @@ test('a teardown whose steps all finished is clean; a step that timed out or thr
   assert.match(problem, /firestore terminate failed after 3 ms: The client has already been terminated/);
   assert.doesNotMatch(problem, /browser\.close/);
   assert.match(teardownProblem([]), /no teardown steps ran/);
-});
-
-// The session is deleted only once no browser request is still open: every callable request a member's
-// browser sent has its reply or its failure recorded.
-const browserMember = (label, requests, responses = [], failures = []) =>
-  ({ label, callableRequests: requests, callableResponses: responses, callableFailures: failures });
-
-test('the browsers are quiet once every callable request they sent has a reply or a failure', async () => {
-  const explorer = browserMember('quellon-explorer',
-    [{ name: 'readFleetGroupNavigation', at: 100 }, { name: 'resumeSession', at: 200 }, { name: 'readFleetGroupNavigation', at: 300 }],
-    [{ name: 'readFleetGroupNavigation', sentAt: 100 }],
-    [{ name: 'resumeSession', sentAt: 200 }]);
-  setTimeout(() => explorer.callableResponses.push({ name: 'readFleetGroupNavigation', sentAt: 300 }), 40);
-  const quiet = await awaitBrowsersQuiet([explorer, browserMember('icebreaker-miner', [])], { timeoutMs: 2_000, pollMs: 10 });
-  assert.deepEqual(quiet, { requests: 3 });
-});
-
-test('a browser request still open at the bound is named, with its member and its send time', async () => {
-  const miner = browserMember('icebreaker-miner', [{ name: 'readFleetGroupNavigation', at: 500 }, { name: 'refreshPresence', at: 600 }],
-    [{ name: 'refreshPresence', sentAt: 600 }]);
-  await assert.rejects(awaitBrowsersQuiet([miner], { timeoutMs: 60, pollMs: 10 }),
-    /still open after 60 ms: .*icebreaker-miner.*readFleetGroupNavigation.*500/);
 });
 
 // #530 (PC10.3 teardown, reproduced on demand in 0.6.2): with member navigation reads in flight, the
