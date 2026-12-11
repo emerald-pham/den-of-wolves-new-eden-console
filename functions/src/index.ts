@@ -14409,9 +14409,16 @@ export const assignReplacementRole = onCall<{
         const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
           ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
         const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-        if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
-            targetSeat.get('status') !== 'claimed')) {
-          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
+        const holdsTargetSeat = targetSeatRef !== undefined && targetSeat?.exists === true &&
+          targetSeat.get('holderUid') === assignment.targetUid && targetSeat.get('status') === 'claimed';
+        // #596 (0.6.3, 596-A14): the presence sweep keeps a dropped player's pointer after it opens their seat, which
+        // another player may then take. A player who is not connected keeps no seat through a stale pointer, so the
+        // replacement ends their claim: it clears the pointer and leaves the seat, which is not theirs, untouched.
+        // A connected player's stale pointer is still refused, with a reason the facilitator console names.
+        const stalePointerCleared = targetSeatRef !== undefined && !holdsTargetSeat && !isActiveSessionMember(target);
+        if (targetSeatRef && !holdsTargetSeat && !stalePointerCleared) {
+          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.',
+            'unavailable-service', 'station-pointer-stale');
         }
         // A Friend counterpart may need the target's new replacement identity. Read
         // and update that private secret only for a complete reciprocal pair with
@@ -14512,7 +14519,7 @@ export const assignReplacementRole = onCall<{
           ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
           ...(placement ? { fleetGroupId: placement.to.id } : {}),
         });
-        if (targetSeatRef) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        if (targetSeatRef && holdsTargetSeat) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
         writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
         writes.set(eligibilityRef, {
           ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
@@ -14523,7 +14530,8 @@ export const assignReplacementRole = onCall<{
           sessionId: assignment.sessionId, targetUid: assignment.targetUid,
           sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
           replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
-          previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
+          previousSeatId: storedSeatId ?? null, seatReleased: holdsTargetSeat,
+          ...(stalePointerCleared ? { stalePointerCleared: true } : {}),
           loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
           revision: result.revision, setupRevision: result.setupRevision,
           recordedAt: result.recordedAt,
