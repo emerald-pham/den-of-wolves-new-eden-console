@@ -8947,6 +8947,7 @@ const noticeFacts = (page, waitLine) => page.evaluate((waitLine) => {
     lineBottom: rects.length ? Math.round(Math.max(...rects.map((rect) => rect.bottom))) : null,
     regionTop: Math.round(regionBox.top), regionBottom: Math.round(regionBox.bottom),
     tabIndex: region.tabIndex, role: region.getAttribute('role'), label: region.getAttribute('aria-label'), sizes,
+    pointer: getComputedStyle(region).pointerEvents, focused: document.activeElement === region,
     sideways: notice.getBoundingClientRect().left < -0.5 || notice.getBoundingClientRect().right > innerWidth + 0.5};
 }, waitLine);
 
@@ -8998,6 +8999,9 @@ for (const engineName of ['chromium', 'webkit']) {
                 if (facts.tabIndex !== 0 || facts.role !== 'region' || !facts.label) {
                   problems.push(`${at}: the scrolling notice region is not a named Tab stop (tabIndex ${facts.tabIndex}, role ${facts.role}, label ${facts.label})`);
                 }
+                // 0.6.3 not-a-weakening review N5: until the keyboard takes it, the scrolling region lets pointer events
+                // through, so the gaps between stacked notices do not catch clicks meant for the console beneath.
+                if (!facts.focused && facts.pointer !== 'none') problems.push(`${at}: the unfocused scrolling notice region takes pointer events (${facts.pointer})`);
                 problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
               }
             }, {rootFontSize, engine: engineFor(engineName)});
