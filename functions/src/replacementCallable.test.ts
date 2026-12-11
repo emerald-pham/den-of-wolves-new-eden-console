@@ -236,6 +236,37 @@ it('names the facilitator console, not the GM console, in the unreadable escape 
       'Repair escape record in the Assign replacement role panel of the facilitator console.' });
 });
 
+// 0.6.3 (#681): the unreadable-record refusal carries the escape-record-unreadable reason, so the
+// client shows its fixed line. A wrong actor is refused first, without the reason; nothing is written.
+it('refuses a replacement over an unreadable escape record with the escape-record-unreadable reason (#681)', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.target = { ...mock.target, replacementRoleId: 'vip-host', activeConsoleRoleId: null,
+    escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 'two' } };
+  mock.players = [{ id: 'gm-1', fields: mock.actor }, { id: 'player-1', fields: mock.target }];
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+  await expect(assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-unreadable-escape-reason',
+    targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+  }))).rejects.toMatchObject({ code: 'failed-precondition',
+    details: { commandError: 'malformed-input', reason: 'escape-record-unreadable' } });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('refuses a wrong actor\'s replacement over an unreadable escape record without the escape reason (#681)', async () => {
+  mock.session.activeVesselIds = ['aegis', 'dione'];
+  mock.target = { ...mock.target, replacementRoleId: 'vip-host', activeConsoleRoleId: null,
+    escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 'two' } };
+  mock.players = [{ id: 'gm-1', fields: mock.actor }, { id: 'player-1', fields: mock.target }];
+  mock.eligibility = { eligible: true, reason: 'dead', revision: 1 };
+  const refusal = await assignReplacementRole.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-unreadable-escape-stranger',
+    targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+  }, 'player-1')).catch((cause: unknown) => cause);
+  expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+  expect((refusal as { details?: { reason?: unknown } }).details).not.toMatchObject({ reason: 'escape-record-unreadable' });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('does not reassign an escaped replacement holder back onto the destroyed vessel', async () => {
   mock.session.activeVesselIds = ['aegis', 'dione'];
   mock.target = {
