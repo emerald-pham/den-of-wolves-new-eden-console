@@ -333,3 +333,26 @@ it('leaves the restored Press tick changeable while the Press is open', async ()
   expect(pressBox()).toBeChecked();
   expect(pressBox()).toBeEnabled();
 });
+
+// 0.6.3 review N2 (probe G1): a panel remounted during a flight, where the member ticks the Press and presses Relay,
+// is refused as pending (no request) and shows that alert. When the flight then commits, the panel shows the relay it
+// followed and no longer the alert, so "Relayed" never stands beside "may not have been relayed".
+it('a remounted panel whose pending press was refused clears that alert when the flight it follows commits', async () => {
+  const view = await relay(NEWS);
+  view.unmount();
+  render(panel());
+  const user = userEvent.setup();
+  await user.click(pressBox());
+  await user.click(button());
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeNull());
+  expect(replies).toHaveLength(1);
+
+  await act(async () => {
+    const pending = replies[0]!;
+    pending.resolve({ status: 'committed', groupId: pending.groupId, messageId: pending.requestId, handedToPress: false });
+  });
+
+  expect(relayed()).toBe(true);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(storedTexts()).toEqual([NEWS]);
+});
