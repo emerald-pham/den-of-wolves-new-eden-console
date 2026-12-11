@@ -116,3 +116,28 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* In short landscape (844x390, 932x430) the fixed facilitator header left too little height under it for a corner
+   notice, which stood in front of the lower readouts (ticket 617, 0.6.3 F8). Every readout stays shown, more compactly:
+   four columns, Failure state across the last three of the second row, and each label on the line of its value. */
+@media (max-height: 32rem) and (min-width: 48.01rem) {
+  .primary-status__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .primary-status__field:nth-child(5) {
+    border-inline-start: 0;
+  }
+
+  .primary-status__field:last-child {
+    grid-column: span 3;
+  }
+
+  .primary-status__field :is(dt, dd) {
+    display: inline;
+  }
+
+  .primary-status__field dd {
+    margin: 0 0 0 0.6em;
+  }
+}

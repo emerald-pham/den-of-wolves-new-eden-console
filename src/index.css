@@ -3176,11 +3176,12 @@ body {
    focus; otherwise the gaps between its notices let clicks through to the console beneath. */
 .cic-notice-region[tabindex]:focus { pointer-events: auto; }
 .cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
-/* On a short screen (844x390 landscape) the region is wider, so the ticket 692 resume notice's wait line stays inside its
-   half-screen height at rest in WebKit at default text. */
+/* On a short screen (844x390 and 932x430 landscape) the region is wider, so the ticket 692 resume notice takes one line
+   for its heading and its wait line: it keeps that line inside its half-screen height at rest, and is short enough to
+   start below the facilitator's compact status readouts (primary-status.css). */
 @media (max-height: 32rem) {
   .cic-notice-region {
-    width: min(36rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
+    width: min(48rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
   }
 }
 
