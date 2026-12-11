@@ -257,3 +257,16 @@ it('tells a member in member words that a note whose reply did not confirm it ma
   await pressSend(2);
   expect(sendIds()[1]).toBe(sendIds()[0]);
 });
+
+// #666 (0.6.3), the 0.6.2 lane's follow-up 3, red first: a note whose committed reply lands while the panel is hidden
+// (the fleet link dropped, no tab return) clears its draft, and on return the panel says "Note sent." so the member
+// knows the note went out rather than wondering why the draft is empty.
+it('says "Note sent." on return when the note committed while the panel was hidden', async () => {
+  await typeAndSend();
+  offline();
+  await commit(0);
+  live();
+
+  expect(await screen.findByText('Note sent.')).toBeVisible();
+  expect((await field()).value).toBe('');
+});
