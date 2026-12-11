@@ -29754,13 +29754,11 @@ const WOLF_RANGE_SUPPORT_ROLES = [
 /**
  * #596 (0.6.2, the 0.6.1 review's B4): what holds a range whose support the server cannot settle, when its support
  * choice records read. A support role two current players hold is named with each holder's presence: a replacement
- * role for all but one settles it. A holder who dropped keeps their claim, and `assignReplacementRole` refuses them
- * only while their station pointer is stale (their seat opened by the sweep or taken by another player), not for being
- * offline, so the facilitator tries an offline holder first and waits for them only if it still refuses a holder whose
- * eligibility and replacement role are in order (round 3, risk review R2-B1; round 3 re-check R3-N1: a refusal for
- * eligibility or role availability is settled without a rejoin). A Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
- * Anything else names nothing, as before: among it two Gorgoneion Captains, a replacement role that a further
- * replacement role does not settle.
+ * role for all but one settles it. Since 0.6.3 (596-A14) `assignReplacementRole` ends the claim of a holder who is no
+ * active session member even when their station pointer is stale, so an offline holder is re-roled first. Two
+ * Gorgoneion Captains are named too (0.6.3, item 3), though a replacement role does not settle them. A Maliades,
+ * P.D.F. or AEGIS fighter-wing state that does not read, or a launch choice record that does not read for this attack
+ * and cycle (0.6.3, item 4), is named by source. The range collectors name the other causes they find (`hold`).
  */
 function wolfRangeSupportHoldNote(input: Readonly<{
   session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
