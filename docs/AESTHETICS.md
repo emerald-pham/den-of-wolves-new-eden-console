@@ -473,8 +473,9 @@ words: the #692 resume notice keeps its wait line inside its half-screen region 
 rest on 320 and 375px phones and at 844x390 with 200% text; on a screen under
 32rem tall the region widens to 36rem for the same reason. Where its notices
 still outgrow it, the region is a named Tab stop (`Notices`) with an amber focus
-ring, and it then takes pointer events, which WebKit needs before it scrolls a
-focused scroller from the keyboard; elsewhere it takes no Tab press.
+ring. While it has focus it takes pointer events, which WebKit needs before it
+scrolls a focused scroller from the keyboard; unfocused, the gaps between its
+notices let clicks through. Elsewhere it takes no Tab press.
 
 Fleet broadcasts share the measured top chrome row with the session-code
 instrument. They use the same ruled border, near-black ground, compact height,
