@@ -86,7 +86,8 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 0.6.3's steps took 3,613 s and hit 60 minutes; 80 leaves headroom (#530).
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:
