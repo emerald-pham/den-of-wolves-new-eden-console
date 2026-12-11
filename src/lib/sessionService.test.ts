@@ -1006,7 +1006,7 @@ describe('connect', () => {
 
     await connectAutomatically(options);
     expect(outcomes).toEqual(['accepted']);
-    expect(useSessionStore.getState().communicationError?.message ?? null)
+    expect(useSessionStore.getState().communicationError?.message ?? '')
       .not.toMatch(/reconnect requests|reconnects automatically/i);
     expect(useSessionStore.getState()).toMatchObject({ connection: 'live', gmRecoveryPending: true });
 
