@@ -441,3 +441,40 @@ coordinationWindowCases({
   run: (data, uid) => repairConsolesFromChacau.run(request(data, uid)),
   command, wrongActor: { uid: 'stranger', code: 'permission-denied' },
 });
+
+// #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record.
+// By the table, an unfuelled Chacau repairs one ship; fuel only adds a second.
+describe('before any maintenance stored a shuttle fuel record (#691)', () => {
+  const cycleOneCommand = { ...command, requestId: 'cycle-one', expectedCycle: 1 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    delete session.shuttleFuelled;
+  });
+
+  it('commits an unfuelled Chacau repair on its first ship in cycle 1', async () => {
+    await expect(repairConsolesFromChacau.run(request(cycleOneCommand))).resolves.toMatchObject({
+      status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor', 'storage'], cycle: 1,
+    });
+  });
+
+  it('still refuses a second ship in the same cycle because it needs fuel', async () => {
+    mock.documents.get('sessions/s1')!.chacauRepairs = {
+      cycle: 1, revision: 1, hosts: [{ shipId: 'dione', systemIds: ['reactor'] }],
+    };
+    await expect(repairConsolesFromChacau.run(request({ ...cycleOneCommand, expectedRepairRevision: 1 })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/before repairing a second ship/) });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a list', []],
+    ['a non-boolean entry', { chacau: 'yes' }],
+  ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
+    await expect(repairConsolesFromChacau.run(request(cycleOneCommand)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});

@@ -436,6 +436,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
+import { readShuttleFuelled } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -9541,7 +9542,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const cycles = session.get('maintenanceCycles');
       const rechargeLedger = parseServiceShuttleRecharges(session.get('serviceShuttleRecharges'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
@@ -9549,7 +9550,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
+          !control || !fuelled || !isRecord(cycles) || rechargeLedger === null) {
         throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
       }
       // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
@@ -9582,7 +9583,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           expectedControlRevision: currentControl.revision,
           expectedMaintenanceRevision: maintenanceCycle.revision,
           control: currentControl, dockings: rawDockings,
-          fuelled: fuelled as Record<string, boolean>,
+          fuelled,
           maintenanceCycle,
           damage: hostDamage,
           rechargeLedger,
@@ -9898,14 +9899,14 @@ export const repairConsolesFromBlacksmith = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseBlacksmithRepairLedger(session.get('blacksmithRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          !control || !isRecord(fuelled) || !ledger) {
+          !control || !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Blacksmith repair state is unavailable.', 'conflict');
       }
       try {
@@ -10195,7 +10196,7 @@ export const repairConsolesFromPhilia = onCall<{
       const activeRoleIds = session.get('activeRoleIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parsePhiliaRepairLedger(session.get('philiaRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
@@ -10208,7 +10209,7 @@ export const repairConsolesFromPhilia = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           !control || !control.philia || control.philia.ownerRoleId !== 'dione-engineer' ||
-          !isRecord(fuelled) || typeof fuelled.philia !== 'boolean' || !ledger) {
+          !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Philia repair state is unavailable.', 'conflict');
       }
       try {
@@ -10229,7 +10230,7 @@ export const repairConsolesFromPhilia = onCall<{
         const currentControlRevision = control.philia.revision;
         return {
           currentCycle, currentControlRevision, ledger, control: control.philia, rawDockings,
-          fuelled: fuelled.philia, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
+          fuelled: fuelled.philia === true, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
         };
       } catch (cause) {
         throw repairRejected(cause);
@@ -10432,7 +10433,7 @@ export const repairConsolesFromMacaw = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
@@ -10440,7 +10441,7 @@ export const repairConsolesFromMacaw = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           session.get('capybaraEnabled') === false ||
-          !control || !control.macaw || !isRecord(fuelled) || !ledger ||
+          !control || !control.macaw || !fuelled || !ledger ||
           !configuredRoleIds(session).includes('capybara-captain')) {
         throw commandError('failed-precondition', 'The authoritative Macaw repair state is unavailable.', 'conflict');
       }
@@ -10631,7 +10632,7 @@ export const recycleWithBoa = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseBoaRecyclingLedger(session.get('boaRecycling'));
       const cargoRoot = session.get('shuttleCargo');
       const cargo = cargoRoot === undefined ? {} : isRecord(cargoRoot) ? cargoRoot.boa : null;
@@ -10644,7 +10645,7 @@ export const recycleWithBoa = onCall<{
           !activeVesselIds.includes('capybara') ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control ||
-          !control.boa || !isRecord(fuelled) || !ledger || !boaCargo) {
+          !control.boa || !fuelled || !ledger || !boaCargo) {
         throw commandError('failed-precondition', 'The authoritative Boa recycling state is unavailable.', 'conflict');
       }
       try {
@@ -10893,7 +10894,7 @@ export const repairConsolesFromChacau = onCall(async request => {
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const ledger = parseChacauRepairLedger(session.get('chacauRepairs'));
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !Array.isArray(activeVesselIds) ||
@@ -10904,7 +10905,7 @@ export const repairConsolesFromChacau = onCall(async request => {
           !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
           control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
           !Number.isSafeInteger(control.chacau.revision) ||
-          !isRecord(fuelled) || !ledger) {
+          !fuelled || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
       }
       return { currentCycle, group, activeVesselIds, rawDockings, control: control.chacau, fuelled, ledger };
@@ -11239,7 +11240,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const fuelled = session.get('shuttleFuelled');
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       // The bound Scientist with no replacement role is the declared after-receipt rule.
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
           !activeRoleIds.includes('shepherd-scientist') ||
@@ -11249,7 +11250,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
           !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
-          !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
+          !fuelled) {
         throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
       }
       return {
@@ -29786,8 +29787,8 @@ function wolfRangeSupportShuttleHost(
     throw commandError('failed-precondition', `The ${shuttleId} custody authority is malformed.`, 'conflict');
   }
   if (shuttleId === 'highwall') {
-    const fuelled = session.get('shuttleFuelled');
-    if (!isRecord(fuelled) || (fuelled.highwall !== undefined && typeof fuelled.highwall !== 'boolean')) {
+    const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+    if (!fuelled) {
       throw commandError('failed-precondition', 'The Highwall fuel authority is malformed.', 'conflict');
     }
     return { hostShipId: dockings[0].shipId, controlRevision: control.revision,
@@ -47524,9 +47525,8 @@ async function requireHighwallMiningAuthority(
       'conflict',
     );
   }
-  const fuelledState = session.get('shuttleFuelled');
-  if (!isRecord(fuelledState) ||
-      (fuelledState.highwall !== undefined && typeof fuelledState.highwall !== 'boolean')) {
+  const fuelledState = readShuttleFuelled(session.get('shuttleFuelled'));
+  if (!fuelledState) {
     throw commandError('failed-precondition', 'Highwall fuel state is unavailable.', 'conflict');
   }
   const state = parseHighwallMiningState(session.get('highwallMining'));
