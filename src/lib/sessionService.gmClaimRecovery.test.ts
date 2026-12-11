@@ -261,7 +261,7 @@ describe('GM claim recovery after a reload', () => {
       }), { stream: vi.fn() })
       : rejecting(new Error(`Unexpected callable ${name}`))) as never);
 
-    await expect(logoutGmAccess()).resolves.toBe('sent');
+    await expect(logoutGmAccess()).resolves.toBe('applied');
     expect(sent).toEqual([{ sessionId: null, instanceId: null }]);
     expect(state().gmAccessAuthenticatedAt).toBeNull();
     expect(state().gmClaimInFlight).toBeNull();
