@@ -5615,9 +5615,10 @@ describe('#596 a held range always says why', () => {
     ['support-custody-missing', 'maliades', 'Range held on craft custody',
       'The Maliades is launched, but no player has custody of it on record, so the server cannot resolve the range ' +
       'and the attack stays here.'],
+    // Lane risk review N6: the cause names each way a choice stops matching, not only its holder and dock.
     ['support-choice-mismatch', 'highwall', 'Range held on a support choice',
-      'The Highwall choice recorded for this range no longer matches who holds the craft or where it is docked, so ' +
-      'the server cannot resolve the range and the attack stays here.'],
+      'The Highwall choice recorded for this range no longer matches its craft: who holds it or where it is docked ' +
+      'changed, or it can no longer fire as chosen, so the server cannot resolve the range and the attack stays here.'],
   ])('names a %s hold for the %s', async (reason, sourceId, region, text) => {
     showHold({ actionCount: 0, reason }, { reason, sourceId });
     const hold = await screen.findByRole('region', { name: region });
