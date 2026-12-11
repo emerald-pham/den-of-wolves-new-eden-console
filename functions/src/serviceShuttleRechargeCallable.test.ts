@@ -602,11 +602,14 @@ describe('before any maintenance stored a shuttle fuel record (#691)', () => {
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 
-  it('still refuses a stored fuel record that is not a record', async () => {
-    mock.documents.get('sessions/s1')!.shuttleFuelled = [];
+  it.each([
+    ['a list', []],
+    ['a non-boolean entry', { condor: 'yes' }],
+  ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
     await expect(rechargeHostConsoleFromShuttle.run(request({
       ...command, requestId: 'cycle-one', expectedCycle: 1, expectedMaintenanceRevision: 0,
-    }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/state is unavailable/) });
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });

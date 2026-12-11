@@ -826,10 +826,13 @@ describe('Macaw deliberate dismantling', () => {
       expect(store.committedWrites).toHaveLength(writes);
     });
 
-    it('still refuses a stored fuel record that is not a record', async () => {
+    it.each([
+      ['a list', []],
+      ['a non-boolean entry', { macaw: 'yes' }],
+    ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
       const store = cycleOneStore();
       const callables = await proposeAndConsent(store);
-      store.records.get(paths().session)!.shuttleFuelled = [];
+      store.records.get(paths().session)!.shuttleFuelled = stored;
       const writes = store.committedWrites.length;
       await expect(callables.applyPermissionedDismantling(applyRequest()))
         .rejects.toMatchObject({ code: 'failed-precondition' });
