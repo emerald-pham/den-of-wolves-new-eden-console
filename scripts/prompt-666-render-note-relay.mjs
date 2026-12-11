@@ -187,9 +187,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     if (resume) await resume.continue().catch((error) => { evidence.heldResumeSettledByApp = String(error.message); });
     await member.until('live after the held resume', live);
     // The notice's resend replays the same request: stored once.
-    const replay = page.waitForRequest(/\/sendFleetGroupMessage$/);
-    await sendNote.click();
-    evidence.heldReplayRequestId = (await replay).postDataJSON()?.data?.requestId ?? null;
+    // Awaited together, so a press that sends nothing fails this run in place (with its evidence) rather than later.
+    const [replay] = await Promise.all([page.waitForRequest(/\/sendFleetGroupMessage$/), sendNote.click()]);
+    evidence.heldReplayRequestId = replay.postDataJSON()?.data?.requestId ?? null;
     await panel.getByText('Note sent.', { exact: true }).waitFor({ timeout: 30_000 });
     evidence.heldNoteStored = await notesHeld(f.sessionId, groupId, heldText);
     if (evidence.heldReplayRequestId !== evidence.heldRequestId) problem({ label: 'held' }, 'the resend used a new request id');
@@ -239,9 +239,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     await newsBox.waitFor({ timeout: 30_000 });
     evidence.relay.restored = await newsBox.inputValue();
     if (evidence.relay.restored !== news) problem({ label: 'relay' }, 'the reload did not restore the relay draft');
-    const second = page.waitForRequest(/\/relayPdfColonelNews$/);
-    await relayButton.click();
-    evidence.relay.secondRequestId = (await second).postDataJSON()?.data?.requestId ?? null;
+    const [second] = await Promise.all([page.waitForRequest(/\/relayPdfColonelNews$/), relayButton.click()]);
+    evidence.relay.secondRequestId = second.postDataJSON()?.data?.requestId ?? null;
     const RELAYED = /^Relayed to /;
     await page.getByText(RELAYED).first().waitFor({ timeout: 30_000 })
       .catch(() => problem({ label: 'relay' }, 'no relayed notice after the reload'));
