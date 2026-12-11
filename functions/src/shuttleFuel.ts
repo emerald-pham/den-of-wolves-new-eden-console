@@ -15,6 +15,27 @@ export function readShuttleFuelled(stored: unknown): Readonly<Record<string, boo
   return Object.fromEntries(entries) as Record<string, boolean>;
 }
 
+/**
+ * The fuel record a game stores as it enters cycle 1 (0.6.3, #691): every docked shuttle unfuelled, so
+ * the stored state is explicit before anyone begins maintenance. A stored record is left as it is
+ * (undefined: write nothing), so a retried or edited start never resets fuel. Dockings that cannot be
+ * read give an empty record, which every reader already treats as nothing fuelled.
+ */
+export function cycleOneShuttleFuelled(
+  dockings: unknown,
+  stored: unknown,
+): Readonly<Record<string, false>> | undefined {
+  if (stored !== undefined) return undefined;
+  if (!Array.isArray(dockings)) return {};
+  const seeded: Record<string, false> = {};
+  for (const docking of dockings) {
+    if (typeof docking !== 'object' || docking === null) continue;
+    const shuttleId = (docking as { readonly shuttleId?: unknown }).shuttleId;
+    if (typeof shuttleId === 'string' && shuttleId.length > 0) seeded[shuttleId] = false;
+  }
+  return seeded;
+}
+
 /** Why a shuttle's own rules refuse an action: it needs fuel, or its allowance is already used (#691). */
 export type ShuttleUseRefusalReason = 'shuttle-not-fuelled' | 'shuttle-allowance-used';
 
