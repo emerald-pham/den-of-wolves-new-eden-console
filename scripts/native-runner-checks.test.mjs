@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  deleteTreeInPasses, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  deleteTreeInPasses, memberReadHold, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
   from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
@@ -124,25 +124,8 @@ test('a failure record keeps the private state when it can be read and written',
   assert.equal(written.get('failure.json').stateReadError, null);
 });
 
-// #530 review N10: P.D.F. Short Range destroys a fighter only on a die of 1 or 2, so four fighters
-// all rolling 3 or more is a legal 0-loss outcome (about one run in five). That is a dice miss for
-// the runner, which needs losses for its durable-loss claim; zero losses with a destroying die is not.
-const pdfShortReceipt = rolls => ({ range: 'short-range', dice: [
-  ...rolls.map((roll, index) => ({ actionId: `pdf-escort-wing-short-${index}`, sourceId: 'pdf-escort-wing',
-    range: 'short-range', rolls: [roll], successes: roll >= 3 ? 1 : 0, damage: roll >= 3 ? 1 : 0 })),
-  { actionId: 'aegis-missile-launchers-short', sourceId: 'aegis-missile-launchers', range: 'short-range', rolls: [1, 2],
-    successes: 0, damage: 0 },
-] });
-
-test('zero P.D.F. losses is a dice miss only when every P.D.F. Short die spared its fighter', () => {
-  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([3, 4, 6, 5]) }), true);
-  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([3, 2, 6, 5]) }), false,
-    'A destroying die with no recorded loss is a failure, not a miss.');
-  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 1, shortReceipt: pdfShortReceipt([3, 2, 6, 5]) }), false);
-  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([]) }), false,
-    'No P.D.F. Short die at all is a failure, not a miss.');
-  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: undefined }), false);
-});
+// #530 review N10: the P.D.F. dice-miss test moved, unchanged, to runner-dice-preconditions.test.mjs
+// with its predicate (0.6.3, review N-9), where review N-8 (a) adds a recorded loss with every die 3 or more.
 
 // #530 review N3: two members can both call beginOpenAirspacePhase. Once every call has its reply,
 // the per-turn open event and the turn phase must be the ones first observed: a second commit in the
