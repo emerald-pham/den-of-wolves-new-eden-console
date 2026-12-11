@@ -842,11 +842,28 @@ function recordAmbiguousCommand(): void {
   });
 }
 
+/**
+ * The remembered GM claims (the store's pointer objects) whose call this page has sent and is still waiting on
+ * (#694 round 3). Such a claim belongs to its own reply, which installs it or, when the reply is dropped, confirms it
+ * with the server; the reload recovery, which looks for a claim remembered from before a reload, leaves it alone.
+ * Keyed by the pointer object, not its id: a reload's pointer is a new object read back from storage, so it is always
+ * recovered. A pointer is unmarked as soon as its reply (or a failure) arrives, before the reply is applied.
+ */
+const gmClaimPointersAwaitingReply = new WeakSet<object>();
+
 /** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
-  return sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
-    ? { ...command.payload, requestId: command.id }
-    : command.payload);
+  const pointer = useSessionStore.getState().gmClaimInFlight;
+  const awaiting = command.kind === 'claimGmInstance' && pointer?.instanceId === command.payload.instanceId
+    ? pointer : null;
+  if (awaiting) gmClaimPointersAwaitingReply.add(awaiting);
+  try {
+    return await sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
+      ? { ...command.payload, requestId: command.id }
+      : command.payload);
+  } finally {
+    if (awaiting) gmClaimPointersAwaitingReply.delete(awaiting);
+  }
 }
 
 /**
@@ -3403,6 +3420,10 @@ async function recoverGmClaimInFlight(): Promise<void> {
   const before = useSessionStore.getState();
   const claim = before.gmClaimInFlight;
   if (!claim) return;
+  // A claim this page is still waiting on is not a claim lost to a reload: a reconnect whose resume lands while the
+  // reply is out (the member not yet GM) would otherwise forget it, and the reply, dropped by the hydration fence,
+  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it.
+  if (gmClaimPointersAwaitingReply.has(claim)) return;
   const connectGeneration = latestConnectAttemptGeneration;
   const stillCurrent = (): boolean => {
     const store = useSessionStore.getState();
