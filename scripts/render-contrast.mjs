@@ -221,6 +221,15 @@ export function groundUnreadable(sample) {
   return { refused: [...new Set(refused)], pixels: [...new Set(pixels)] };
 }
 
+/**
+ * The painted elements lying over a text element, from what renderContrastAbove(element) found in
+ * the page; empty when nothing painted covers it. A render waits for these to go, or names them,
+ * before it reads the text where it rests.
+ */
+export function paintedAbove(found) {
+  return [...new Set((found?.above ?? []).filter(overlayPaints).map((overlay) => overlay.node))];
+}
+
 function unreadableError(reasons, hint = '') {
   return new Error(`Ground unreadable: ${reasons.join('; ')}.${hint}`);
 }
@@ -539,6 +548,15 @@ function installSampler(format) {
     return [...found.values()];
   };
   const marked = (name) => document.querySelectorAll(`[${name}]`);
+  /**
+   * For a render deciding, in the same evaluate that samples its text, which text it can read where
+   * it rests (#530 item 10): whether every line of the element's own text is on screen, and the
+   * elements above it with their paint, for paintedAbove in Node.
+   */
+  globalThis.renderContrastAbove = (element) => {
+    const lines = textRects(element).map(linePoints);
+    return { onScreen: lines.length > 0 && lines.every(Boolean), above: above(element) };
+  };
 
   globalThis.renderContrastPixels = {
     /**

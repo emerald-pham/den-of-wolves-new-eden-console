@@ -12,7 +12,12 @@ export interface PseudoPaint { pseudo: string; color: string; image: boolean; po
 /** What else an element paints (#686 items 1 to 3): border, outline and SVG paint as computed strings. */
 export interface NodePaint {
   borders?: readonly string[]; outline?: string | null; shadow?: boolean; replaced?: boolean; svg?: readonly string[];
+  /** Effective opacity, with its ancestors'; 0 paints nothing. */
+  shown?: number;
 }
+/** What the page's renderContrastAbove(element) returns. */
+export interface TextCover { onScreen: boolean; above: readonly SampleOverlay[] }
+export function paintedAbove(found: TextCover): string[];
 /** One background layer, from the text element outward. */
 export interface SampleLayer extends NodePaint {
   node: string; color: string; image: boolean; pseudo: readonly PseudoPaint[];
