@@ -5377,8 +5377,8 @@ it('#596 names a P.D.F. Escort Fighter Wing state that does not read as what hol
 
 // #596 round 2 (risk review N1, probe N3a): a shared-role hold names only a role whose source takes part in the range,
 // as the range reads it: the P.D.F. Colonel and Dione Engineer at Medium and Short Range, the Icebreaker Miner and
-// Capybara Recycler only while their craft is registered for the battle table. Two Gorgoneion Captains (which name
-// nothing) hold each range below; a role that takes no part must not be named as the cause.
+// Capybara Recycler only while their craft is registered for the battle table. Two Gorgoneion Captains hold each range
+// below; a role that takes no part must not be named as the cause. 0.6.3: the Captains themselves are now named.
 function secondPlayerAs(uid: string, base: string, shipId: string): void {
   put(`sessions/s1/players/${uid}`, { ...testState.documents.get(`sessions/s1/players/${base}`)!, uid });
   const group = testState.documents.get('sessions/s1/fleetGroups/fleet-1')!;
@@ -5401,7 +5401,9 @@ it('#596 names no Dione Engineers as what holds Long Range, where no escort acts
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state.currentStep).toBe('long-range');
-  expect(state.decisionSummaryRangeReason ?? null).toBeNull();
+  // 0.6.3 (#596 item 3): the two Gorgoneion Captains that hold this range are now named; this row still pins
+  // that nothing else is.
+  expect(state.decisionSummaryRangeReason).toMatchObject({ reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain' });
 });
 
 it('#596 names no Recyclers whose Boa is not registered for the battle table', async () => {
@@ -5414,7 +5416,9 @@ it('#596 names no Recyclers whose Boa is not registered for the battle table', a
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state.currentStep).toBe('short-range');
-  expect(state.decisionSummaryRangeReason ?? null).toBeNull();
+  // 0.6.3 (#596 item 3): the two Gorgoneion Captains that hold this range are now named; this row still pins
+  // that nothing else is.
+  expect(state.decisionSummaryRangeReason).toMatchObject({ reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain' });
 });
 
 // ---------------------------------------------------------------------------------------------------------
@@ -5512,7 +5516,9 @@ it('#596 names no Maliades state as what holds Long Range (regression pin)', asy
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state.currentStep).toBe('long-range');
-  expect(state.decisionSummaryRangeReason ?? null).toBeNull();
+  // 0.6.3 (#596 item 3): the two Gorgoneion Captains that hold this range are now named; this row still pins
+  // that nothing else is.
+  expect(state.decisionSummaryRangeReason).toMatchObject({ reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain' });
 });
 
 // ---------------------------------------------------------------------------------------------------------
@@ -5593,4 +5599,101 @@ it('#596 names no escape record once the range it would hold has gone on (regres
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const note = testState.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummaryRangeReason as Fields | null;
   expect(note?.reason).not.toBe('escape-record-unreadable');
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// #596 (0.6.3, items 3 and 4; 596-A13): every other cause that holds a range is named. Two Gorgoneion Captains are named
+// with each one's presence, as the other shared roles are. A launched craft or wing whose launch choice is missing or
+// does not match, a Maliades with no custody entry, a support choice that no longer matches its holder or host, and an
+// AEGIS damage or upgrade record that does not read each name their cause, where before they named nothing.
+// ---------------------------------------------------------------------------------------------------------
+it('#596 names the two Gorgoneion Captains a range cannot tell apart', async () => {
+  await useSupportWeaponsAtShortRange();
+  secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
+  put('sessions/s1/players/gorg-captain-2', { ...testState.documents.get('sessions/s1/players/gorg-captain-2')!,
+    connected: false });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain',
+      holders: [{ uid: 'gorg-captain-1', connected: true }, { uid: 'gorg-captain-2', connected: false }] } });
+});
+
+it('#596 names no Gorgoneion Captains while the Gorgoneion has no host (regression pin)', async () => {
+  await useSupportWeaponsAtShortRange();
+  secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
+  const session = testState.documents.get('sessions/s1')!;
+  const states = session.smallShipStates as Fields;
+  put('sessions/s1', { ...session, smallShipStates: { ...states,
+    gorgoneion: { ...(states.gorgoneion as Fields), hostShipId: null } } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const note = testState.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummaryRangeReason as Fields | null;
+  expect(note?.roleId).not.toBe('gorgoneion-captain');
+});
+
+function escortRangeWithoutAegisWeapons(): void {
+  admitEscortRange();
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+}
+
+it.each(['maliades', 'pdf-escort-fighter-wing'] as const)(
+  '#596 names a launched %s whose launch choice is missing as what holds the range', async (sourceId) => {
+    escortRangeWithoutAegisWeapons();
+    const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+    put('sessions/s1/wolfAttackState/current', { ...attack, fighterLaunchChoices: Object.fromEntries(
+      Object.entries(attack.fighterLaunchChoices as Fields).filter(([key]) => key !== sourceId)) });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+    expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+      decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-launch-unrecorded', sourceId } });
+  });
+
+it('#596 names a launched Maliades whose launch choice is from another cycle as what holds the range', async () => {
+  escortRangeWithoutAegisWeapons();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const choices = attack.fighterLaunchChoices as Fields;
+  put('sessions/s1/wolfAttackState/current', { ...attack, fighterLaunchChoices: { ...choices,
+    maliades: { ...(choices.maliades as Fields), turn: 0 } } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-launch-unrecorded', sourceId: 'maliades' } });
+});
+
+it('#596 names a launched AEGIS wing whose launch choice is missing as what holds the range', async () => {
+  const f = admitCurrentAce('fighter-wing-alpha');
+  const attack = testState.documents.get(f.path)!;
+  put(f.path, { ...attack, fighterLaunchChoices: Object.fromEntries(
+    Object.entries(attack.fighterLaunchChoices as Fields).filter(([key]) => key !== 'fighter-wing-alpha')) });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-launch-unrecorded',
+      sourceId: 'fighter-wing-alpha' } });
+});
+
+it('#596 names a launched Maliades with no custody entry as what holds the range', async () => {
+  escortRangeWithoutAegisWeapons();
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, shuttleControl: {} });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'medium-range',
+    decisionSummaryRangeReason: { range: 'medium-range', reason: 'support-custody-missing', sourceId: 'maliades' } });
+});
+
+it('#596 names a support choice that no longer matches its craft\'s custody as what holds the range', async () => {
+  await useSupportWeaponsAtShortRange();
+  const session = testState.documents.get('sessions/s1')!;
+  const control = session.shuttleControl as Fields;
+  put('sessions/s1', { ...session, shuttleControl: { ...control,
+    highwall: { ...(control.highwall as Fields), revision: 9 } } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range',
+    decisionSummaryRangeReason: { range: 'short-range', reason: 'support-choice-mismatch', sourceId: 'highwall' } });
+});
+
+it.each([
+  ['damage', 'aegis-damage-unreadable', { shipDamage: { aegis: 'corrupt' } }],
+  ['upgrade', 'aegis-upgrades-unreadable', { shipUpgrades: { aegis: 'corrupt' } }],
+] as const)('#596 names an AEGIS %s record that does not read as what holds the range', async (_name, reason, fields) => {
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, ...fields });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummaryRangeReason: { range: 'long-range', reason } });
 });
