@@ -947,6 +947,32 @@ describe('connect', () => {
     expect(useSessionStore.getState().pendingCommands).toEqual([]);
   });
 
+  // #692 review N9: the first refusal of a window must not replace the reselect instruction, which never clears by
+  // itself; the hold is still recorded, so the next automatic attempt waits it out.
+  it('keeps the station-loss instruction when a resume is first refused for a rate limit, and still records the hold', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-23T12:00:00.000Z'));
+    useSessionStore.getState().setSession(session);
+    useSessionStore.getState().setMe(player);
+    useSessionStore.getState().setCommunicationError(normalizeCommandError({
+      code: 'functions/permission-denied', details: { commandError: 'station-selection-required' },
+    }));
+    const resume = Object.assign(vi.fn().mockRejectedValue({
+      code: 'functions/resource-exhausted',
+      details: { commandError: 'rate-limited', retryAfterSeconds: 60 },
+    }), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'resumeSession'
+      ? resume : callableReturning({ data: {} }));
+
+    await connectAutomatically();
+    expect(useSessionStore.getState().communicationError?.kind).toBe('station-selection-required');
+
+    vi.advanceTimersByTime(10_000);
+    await connectAutomatically();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().communicationError?.kind).toBe('station-selection-required');
+  });
+
   it('suppresses the App reconnect loop for a cached session without a player projection', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-23T12:00:00.000Z'));
