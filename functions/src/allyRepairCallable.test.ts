@@ -51,7 +51,7 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error {
-    constructor(readonly code: string, message: string) { super(message); }
+    constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); }
   },
   onCall: (optionsOrHandler: unknown, maybeHandler?: (request: unknown) => unknown) => ({
     run: maybeHandler ?? optionsOrHandler,
@@ -438,5 +438,47 @@ describe('before maintenance stored the Ally\'s fuel (#691)', () => {
     await expect(repairConsolesFromAlly.run(request(cycleOneCommand)))
       .rejects.toMatchObject({ code: 'failed-precondition' });
     expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
+});
+
+// 0.6.3 (#691): a race can reach the fuel refusal after the console enabled a second ship, so the
+// refusal carries the shuttle-not-fuelled reason and the client shows its fuel line, never the
+// generic line. A wrong actor learns nothing about fuel, and nothing is written either way.
+describe('the Ally fuel refusal names fuel (#691)', () => {
+  const secondHost = {
+    ...command, requestId: 'ally-unfuelled-second', expectedRepairRevision: 1,
+    expectedHostShipId: 'icebreaker', systemIds: ['storage'],
+  };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.allyRepairs = { cycle: 3, revision: 1, hosts: [{ shipId: 'shepherd', systemIds: ['reactor'] }] };
+    session.shuttleDockings = [{ shuttleId: 'ally', shipId: 'icebreaker', dockedAt: 'later' }];
+    session.shuttleFuelled = { ally: false };
+  });
+
+  it('refuses an unfuelled second ship with the shuttle-not-fuelled reason and writes nothing', async () => {
+    const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+    await expect(repairConsolesFromAlly.run(request(secondHost))).rejects.toMatchObject({
+      code: 'failed-precondition',
+      details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+    });
+    expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
+
+  it('refuses a wrong actor first, without the fuel reason, and writes nothing', async () => {
+    const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+    const refusal = await repairConsolesFromAlly.run(request(secondHost, 'stranger')).catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
+    expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+  });
+
+  it('does not call a fuelled Ally\'s spent two-ship allowance a fuel refusal', async () => {
+    mock.documents.get('sessions/s1')!.allyRepairs = { cycle: 3, revision: 1,
+      hosts: [{ shipId: 'shepherd', systemIds: ['reactor'] }, { shipId: 'icebreaker', systemIds: ['reactor'] }] };
+    mock.documents.get('sessions/s1')!.shuttleFuelled = { ally: true };
+    const refusal = await repairConsolesFromAlly.run(request({ ...secondHost, systemIds: ['reactor'] }))
+      .catch((cause: unknown) => cause);
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
   });
 });

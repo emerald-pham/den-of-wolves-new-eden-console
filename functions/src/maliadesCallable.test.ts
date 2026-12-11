@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
@@ -45,7 +45,9 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' },
 }));
 vi.mock('firebase-functions/v2/https', () => ({
-  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
+  HttpsError: class HttpsError extends Error {
+    constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); }
+  },
   onCall: (optionsOrHandler: unknown, maybeHandler?: (request: unknown) => unknown) => ({ run: maybeHandler ?? optionsOrHandler }),
 }));
 
@@ -347,4 +349,35 @@ it.each([
   await expect(repairMaliades.run(request(repairRequest({ requestId: 'cycle-one', expectedCycle: 1, expectedRevision: 2 }))))
     .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(message) });
   expectNoRepairWrites('cycle-one');
+});
+
+// 0.6.3 (#691): the Maliades fuel refusal carries the shuttle-not-fuelled reason, so a race past the
+// console's fuel gate shows the client's fuel line rather than the generic one. A wrong actor is
+// refused first, without the reason, and nothing is written.
+describe('the Maliades fuel refusal names fuel (#691)', () => {
+  beforeEach(() => {
+    Object.assign(mock.documents.get('sessions/s1')!, {
+      shuttleFuelled: { maliades: false },
+      maliadesState: { revision: 2, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 1, destroyed: false,
+        medium: null, short: null },
+    });
+  });
+
+  it('refuses an unfuelled repair with the shuttle-not-fuelled reason and writes nothing', async () => {
+    await expect(repairMaliades.run(request(repairRequest({ requestId: 'unfuelled', expectedRevision: 2 }))))
+      .rejects.toMatchObject({
+        code: 'failed-precondition',
+        details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+      });
+    expectNoRepairWrites('unfuelled');
+  });
+
+  it('refuses a disconnected holder first, without the fuel reason, and writes nothing', async () => {
+    Object.assign(mock.documents.get('sessions/s1/players/holder')!, { connected: false });
+    const refusal = await repairMaliades.run(request(repairRequest({ requestId: 'unfuelled', expectedRevision: 2 })))
+      .catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: 'permission-denied' });
+    expect((refusal as { details?: { reason?: unknown } }).details).not.toMatchObject({ reason: 'shuttle-not-fuelled' });
+    expectNoRepairWrites('unfuelled');
+  });
 });
