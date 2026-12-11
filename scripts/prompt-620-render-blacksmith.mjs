@@ -117,6 +117,7 @@ async function main() {
         }, { session: stored, timestamp: now, motionChoice: motion });
         const page = await context.newPage();
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
+        let resumeAnswers = 0;
         await page.route('**/resumeSession', async (route) => {
           const request = route.request();
           const cors = {
@@ -141,42 +142,27 @@ async function main() {
           fixture.session.shuttleControl.blacksmith.holderUid = uid;
           await route.fulfill({ status: 200, contentType: 'application/json', headers: cors,
             body: JSON.stringify({ result: { session: fixture.session, player: fixture.me } }) });
-        });
-        let staleCommand;
-        let requestCount = 0;
-        await page.route('**/repairConsolesFromBlacksmith', async (route) => {
-          const request = route.request();
-          const cors = {
-            'access-control-allow-origin': appUrl,
-            'access-control-allow-credentials': 'true',
-            vary: 'Origin',
-          };
-          if (request.method() === 'OPTIONS') {
-            await route.fulfill({
-              status: 204,
-              headers: { ...cors, 'access-control-allow-methods': 'POST, OPTIONS',
-                'access-control-allow-headers': 'authorization, content-type, x-firebase-appcheck' },
-            });
-            return;
-          }
-          requestCount += 1;
-          const body = request.postDataJSON();
-          staleCommand = isRecord(body) && isRecord(body.data) ? body.data : body;
-          const stale = {
-            status: 'stale', sessionId: staleCommand.sessionId,
-            requestId: staleCommand.requestId, shuttleId: 'blacksmith',
-            expectedHostShipId: staleCommand.expectedHostShipId,
-            systemIds: [...staleCommand.systemIds].sort(),
-            expectedControlRevision: staleCommand.expectedControlRevision,
-            currentControlRevision: staleCommand.expectedControlRevision + 1,
-            expectedRepairRevision: staleCommand.expectedRepairRevision,
-            currentRepairRevision: staleCommand.expectedRepairRevision,
-            expectedCycle: staleCommand.expectedCycle, currentCycle: staleCommand.expectedCycle,
-          };
-          await route.fulfill({ status: 200, contentType: 'application/json', headers: cors,
-            body: JSON.stringify({ result: stale }) });
+          resumeAnswers += 1;
         });
         await page.goto(`${appUrl}/#/shuttles/blacksmith`, { waitUntil: 'domcontentloaded' });
+        // #530: the app resumes its persisted session on its own, once anonymous sign-in finishes, and an
+        // answer that lands mid-check replaces the member. Measure only after the resume is answered and
+        // applied, as a player acts after their console reconnects.
+        const resumedDeadline = Date.now() + 30_000;
+        for (;;) {
+          const resumed = resumeAnswers > 0 && await page.evaluate(async () => {
+            const { auth } = await import('/src/lib/firebase.ts');
+            const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+            const uid = auth().currentUser?.uid;
+            const state = useSessionStore.getState();
+            return Boolean(uid) && state.me?.uid === uid && state.session?.shuttleControl?.blacksmith?.holderUid === uid;
+          });
+          if (resumed) break;
+          if (Date.now() > resumedDeadline) {
+            throw new Error(`${viewport.name}/${motion}: the app's session resume was not answered and applied within 30 s.`);
+          }
+          await page.waitForTimeout(100);
+        }
         await page.evaluate(async () => {
           const { useSessionStore } = await import('/src/store/useSessionStore.ts');
           const state = useSessionStore.getState();
@@ -195,39 +181,24 @@ async function main() {
         await page.evaluate(async () => document.fonts.ready);
         await panel.scrollIntoViewIfNeeded();
         await panel.getByRole('checkbox', { name: 'Reactor' }).check();
-        await page.evaluate(async () => {
-          const { useSessionStore } = await import('/src/store/useSessionStore.ts');
-          useSessionStore.getState().setConnection('live');
-          useSessionStore.getState().setSessionSnapshotFreshness('server');
-        });
-        await panel.getByRole('button', { name: 'Repair selected consoles' }).click();
-        await page.waitForTimeout(500);
-        await panel.getByText(/waiting for the current live projection before retrying/i)
-          .waitFor({ state: 'visible', timeout: 12_000 });
-        if (requestCount !== 1 || !staleCommand) {
-          throw new Error(`${viewport.name}/${motion}: expected one explicit stale repair request.`);
-        }
+        // #530: the stale repair recovery (a stale reply, the "waiting for the current live projection"
+        // notice and the explicit retry) is retired from this render. With no session backend it can
+        // reach, the app's own session listener fails within about 150 ms of every forced live state
+        // and demotes the console to a cached view, which withdraws the recovery at a random point
+        // (0.6.0 S9 and three lane runs). It survives in src/routes/ShuttleConsole.test.tsx: "keeps an
+        // eligible Blacksmith selection and waits for the newer live projection before explicit
+        // retry". This render keeps the panel's rendered layout: a selected console, the enabled
+        // repair control and its target size.
+        const repair = panel.getByRole('button', { name: 'Repair selected consoles' });
+        await repair.waitFor({ state: 'visible', timeout: 5_000 });
         if (await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches) !==
             (motion === 'reduce')) {
           throw new Error(`${viewport.name}/${motion}: reduced-motion profile did not match its emulated mode.`);
         }
-        await page.screenshot({
-          path: resolve(OUTPUT_DIR, `${viewport.name}-${motion}-waiting.png`), fullPage: false,
-        });
-        await page.evaluate(async () => {
-          const { useSessionStore } = await import('/src/store/useSessionStore.ts');
-          const state = useSessionStore.getState();
-          const session = state.session;
-          state.setSession({
-            ...session,
-            shuttleControl: { blacksmith: { ...session.shuttleControl.blacksmith, revision: 3 } },
-          });
-        });
-        const retry = panel.getByRole('button', { name: 'Retry repair with current revisions' });
-        await retry.waitFor({ state: 'visible', timeout: 5_000 });
         const measurement = await panel.evaluate((element) => {
           const rect = element.getBoundingClientRect();
-          const button = element.querySelector('button[aria-label],button:last-of-type');
+          const button = [...element.querySelectorAll('button')]
+            .find((candidate) => candidate.textContent.trim() === 'Repair selected consoles');
           const buttonRect = button?.getBoundingClientRect();
           const fontFamily = getComputedStyle(element).fontFamily;
           const expectedFontFamily = getComputedStyle(document.documentElement)
@@ -244,7 +215,7 @@ async function main() {
             scrollWidth: document.documentElement.scrollWidth,
             viewport: { width: innerWidth, height: innerHeight },
             panel: { left: rect.left, right: rect.right },
-            retryHeight: buttonRect?.height ?? 0,
+            repairHeight: buttonRect?.height ?? 0,
             checkboxCount: element.querySelectorAll('input[type="checkbox"]').length,
           };
         });
@@ -258,11 +229,11 @@ async function main() {
             measurement.panel.right > viewport.width + 1) {
           throw new Error(`${viewport.name}/${motion}: Blacksmith panel overflowed: ${JSON.stringify(measurement)}`);
         }
-        if (measurement.retryHeight < 44 || measurement.checkboxCount < 1 || await retry.isDisabled()) {
-          throw new Error(`${viewport.name}/${motion}: Blacksmith retry controls are not usable: ${JSON.stringify(measurement)}`);
+        if (measurement.repairHeight < 44 || measurement.checkboxCount < 1 || await repair.isDisabled()) {
+          throw new Error(`${viewport.name}/${motion}: Blacksmith repair controls are not usable: ${JSON.stringify(measurement)}`);
         }
         await page.screenshot({ path: resolve(OUTPUT_DIR, `${viewport.name}-${motion}.png`), fullPage: false });
-        console.log(`Blacksmith stale recovery render passed: ${viewport.name} ${viewport.width}x${viewport.height}, motion=${motion}`);
+        console.log(`Blacksmith repair panel render passed: ${viewport.name} ${viewport.width}x${viewport.height}, motion=${motion}`);
         if (viewport.name === 'phone' && motion === 'full') {
           const returnLink = page.getByRole('link', { name: 'Back to Icebreaker Engineer console' });
           await returnLink.waitFor({ state: 'visible', timeout: 5_000 });
@@ -277,10 +248,6 @@ async function main() {
     await browser?.close();
     if (vite.exitCode === null) vite.kill('SIGTERM');
   }
-}
-
-function isRecord(value) {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 await main();

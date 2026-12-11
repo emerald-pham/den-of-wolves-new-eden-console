@@ -540,3 +540,26 @@ it('words a member\'s unavailable plot and passengers without a bare group', asy
       assignedRoleId: 'quellon-engineer' }];
   }
 });
+
+// #666 (bounded-resume review RN1): a note whose send fails in transport while the panel is held used to be
+// dropped in silence with the other client guards. The player is told it may not have been sent, in member
+// wording, and keeps the draft; pressing Send note again replays the same request, so it cannot post twice.
+// Round 2 (#666 risk review B1): the client cannot know whether the server committed a note whose reply was
+// lost, so the notice no longer states "Note not sent" as certain.
+it('tells a member a note whose send failed in transport during a hold may not have been sent, and keeps the draft', async () => {
+  let settle: (error: unknown) => void = () => undefined;
+  mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+  seed(); const { container } = render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+
+  holdForResume();
+  await act(async () => { settle(new ClientGuardError(
+    'The group action result is uncertain. Retry the exact action while this live context remains current.')); });
+
+  expect(screen.getByText(/^Note may not have been sent:/)).toBeVisible();
+  expect(screen.getByLabelText('Note to the whole fleet')).toHaveValue('Stay together.');
+  expect(bareGroupWords(container)).toEqual([]);
+});

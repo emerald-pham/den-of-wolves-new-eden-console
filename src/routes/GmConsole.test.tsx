@@ -5401,6 +5401,75 @@ it.each([
   expect(wait).not.toHaveTextContent('replacement');
 });
 
+// #596 (0.6.1 risk review B1): the lease sweep keeps an offline Executive
+// Officer's role, so #628's fail-closed rule keeps them as the Battle Sheet
+// operator and the range goes on without the AEGIS weapons, even with an
+// Admiral at the AEGIS console. The copy must not say the Admiral takes over.
+it('#596 says the range goes on without the AEGIS weapons once an offline Executive Officer\'s seat is released, not that an Admiral takes it', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'operator-1', sessionId: 's1', displayName: 'Mira', role: 'player', seatId: 'executive-officer',
+      assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer', connected: false,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+    }] as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'long-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'long-range', status: 'pending', actors: [{ uid: 'operator-1', connected: false }],
+          actionCount: 1 } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const wait = await screen.findByRole('region', { name: 'Range waiting for an offline operator' });
+  expect(wait).toHaveTextContent('If they do not reconnect, the server releases their seat within about a minute ' +
+    'and the range goes on without the AEGIS weapons. The fleet, and the operator when they return, read why.');
+  expect(wait).not.toHaveTextContent(/Admiral/);
+});
+
+// #596 (0.6.1): a support choice record the server cannot read holds the range.
+// The facilitator sees a section that says so, instead of nothing.
+it('#596 shows the facilitator a range held on a support record the server cannot read', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 1 } as never);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeGmWolfAttackState).mockImplementation((_sessionId, onState) => {
+    onState({
+      status: 'declared', turn: 1, revision: 7, preparationRevision: 2, currentStep: 'short-range',
+      deadlineAt: '2026-09-24T20:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+      decisionSummary: { battleSheetOperator: 'executive-officer', commander: { status: 'no-commander', actors: [] },
+        commandAndControl: { status: 'passed', actors: [] }, forceField: { status: 'not-needed' },
+        range: { range: 'short-range', status: 'pending', actors: [{ uid: 'operator-1', connected: true }],
+          actionCount: 0, reason: 'support-record-unreadable' } },
+    });
+    return vi.fn();
+  });
+  renderConsole();
+
+  const hold = await screen.findByRole('region', { name: 'Range held on a support record' });
+  expect(hold).toHaveTextContent('Range held // short range');
+  expect(hold).toHaveTextContent('A support choice recorded for this range cannot be read, so the server cannot ' +
+    'resolve the range and the attack stays here.');
+  expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+});
+
 // #596 (596-A1, 596-A2): the facilitator reads what happened to the AEGIS
 // weapons at each range, in the attack module, not only in the private receipt.
 it('#596 shows the facilitator why the AEGIS weapons did not fire at a range', async () => {
@@ -5539,9 +5608,10 @@ it.each([
 // fixed target (Highwall Cannon, Gorgoneion Missile Array, fighter wings at
 // Short Range), so the facilitator is told who it waits for and on what.
 it.each([
+  // 0.6.1 risk review N1: the lease sweep keeps the Executive Officer as the operator, so the server assigns the
+  // hits itself even with an Admiral at the AEGIS console (review probe X3).
   ['executive-officer', 'Executive Officer', 'If they do not reconnect, the server releases their seat within about ' +
-    'a minute. An Admiral at the AEGIS console then assigns those hits; with none, the server assigns them and the ' +
-    'range goes on.'],
+    'a minute, assigns those hits itself, and the range goes on.'],
   ['admiral', 'Admiral', 'If they do not reconnect, the server releases their seat within about a minute, assigns ' +
     'those hits itself, and the range goes on.'],
 ] as const)('#596 says a support-only range waits for the offline %s to assign the support hits',
@@ -5585,6 +5655,7 @@ it.each([
       'takes the choice of targets from them.');
     expect(wait).toHaveTextContent(afterLapse);
     expect(wait).not.toHaveTextContent('without the AEGIS weapons');
+    expect(wait).not.toHaveTextContent(/An Admiral/);
     expect(wait).not.toHaveTextContent('replacement');
   });
 
@@ -7391,4 +7462,52 @@ it('names an actor missing from the roster the same way in the census and the Wo
   expect(within(census).getByRole('rowheader', { name: 'Crew member 2' })).toBeInTheDocument();
   const receipt = await screen.findByRole('region', { name: 'Latest Wolf action receipt' });
   expect(receipt).toHaveTextContent('ActorCrew member 2Cover');
+});
+
+// #645 (0.6.1): the roster's current Arbour call names its holder from the roster the facilitator holds, never a uid.
+it('names the current Universal Arbour call holder by name and role', async () => {
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({
+    revision: 7,
+    entries: [{ uid: 'u2', kind: 'universal-arbour', suspicion: 10 }],
+  });
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{ uid: 'u2', sessionId: 's1', role: 'player', displayName: 'Alice', assignedRoleId: 'dione-engineer',
+      seatId: null, connected: true, joinedAt: '2026-01-01T00:00:00.000Z' } as never]);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmArbourVision).mockImplementation((_sessionId, onVision) => {
+    onVision({ sessionId: 's1', recipientUid: 'u2', revision: 2, kind: 'danger', text: 'Danger at the relay.',
+      label: 'FACILITATOR CALL' });
+    return vi.fn();
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Universal Arbour facilitator call' });
+  expect(await within(panel).findByText('Current call // revision 2 // Alice (Dione Engineer)')).toBeVisible();
+  expect(panel).not.toHaveTextContent(/\/\/ u2\b/);
+});
+
+// #645 (0.6.1): the Civil Unrest grievance links name each ship by its printed name, never its id.
+it('names the Civil Unrest grievance links by printed ship names', async () => {
+  vi.mocked(subscribeGmCrisisState).mockImplementation((_sessionId, onState) => {
+    onState({ sessionId: 's1', crisisId: 'unrest-a', state: 'debated', revision: 3,
+      title: 'Civil Unrest A', details: 'Team grievances.', crisisKind: 'civil-unrest' });
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmCivilUnrestResolution).mockImplementation((_sessionId, onResolution) => {
+    onResolution({ sessionId: 's1', crisisId: 'unrest-a', crisisRevision: 3, state: 'debated', revision: 1,
+      presidentResponse: 'Response', consequence: 'No change', rationale: 'Rationale',
+      grievanceRevisions: [{ shipId: 'dione', revision: 2 }, { shipId: 'refinery-124', revision: null }],
+      recordedBy: 'facilitator', actorUid: 'u1', updatedAt: '2026-01-01T00:00:00.000Z' });
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Private Civil Unrest resolution' });
+  expect(within(panel).getByLabelText('Current Civil Unrest grievance links'))
+    .toHaveTextContent('Current grievance links // Dione: revision 2 // Refinery 124: absent');
 });

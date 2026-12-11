@@ -150,8 +150,8 @@ function moduleHoldHelpers(): readonly string[] {
  * declared predicate admits on a new command.
  */
 const HOLD_HELPER_CALLED_BY_DESIGN: Readonly<Record<string, string>> = {
-  sendScoutTaxiCourier: 'a replay re-checks the hold before re-running its saved plan, as its receipt binding ' +
-    'always did; a new command meets it as the declared exception',
+  sendScoutTaxiCourier: 'the #651 spared-part closure that calls the hold helper is defined outside the ' +
+    'wolfAttackException line; only a new command meets it, as the declared exception, and a replay never does',
   resolveWolfAttackAftermath: 'carried Scrap from a replaced attack checks the hold after its custody, as before; ' +
     'its row is a named exception whose predicate admits it',
 };

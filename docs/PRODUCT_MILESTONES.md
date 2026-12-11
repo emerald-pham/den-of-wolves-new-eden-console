@@ -2112,3 +2112,53 @@ and rollback precaution, #660 on a Functions-only rollback), the test history
 and the native rerun-or-waiver record are in the
 [0.6.0 execution record](RELEASE_0_6_0_EXECUTION_RECORD.md). Exact-commit CI,
 deployment and gameplay on the live site are not yet verified.
+
+### Release 0.6.1 candidate — 2026-12-10
+
+Version 0.6.1 is built as one integration branch
+(`integration/release-0601-20261209`) on the live 0.6.0 release; the release
+branch merges `main` (`fed2956a7`, no file change) so the deploy selector can
+read the range. It ships:
+
+- Large text: on a phone, the Jump Drive's DESTINATION LOCKED badge moves
+  below its title instead of splitting its words (#617).
+- A ship in another part of the fleet reads "unavailable" instead of 0000,
+  member screens show printed names, and member copy no longer says "fleet
+  group" (#645).
+- Refusals for the Deep Nebula jump and the Station Reactor say first when the
+  caller is outside that ship's crew or part of the fleet, and an exact
+  repeat of an escort choice or a scout taxi message returns its first result
+  (#660, #679, assumption 660-A2, provisional).
+- Facilitators: a waiting Wolf attack range names the support holders it
+  waits for and whether each is connected, says what the server does once an
+  offline operator's seat is released, and says when it is held on a support
+  choice that cannot be read; an attack no longer stops when AEGIS ran no
+  maintenance that cycle, and the AEGIS weapons count as uncharged (#596,
+  assumption 596-A12, provisional). Craft custody is unchanged from 0.6.0.
+- Fleet notes: a note whose reply was lost while the panel was held for a
+  resume says it may not have been sent, and sending it again repeats the same
+  request (#666). The amnesty panels re-read quietly, and a facilitator who
+  reloads right after joining stays linked (#672).
+- Not player-facing: the shared render colour parser and its guard (#686),
+  `npm run lane:evidence` (#685), the draft integration PR practice (#684),
+  `scripts/heavy-run.mjs` and the runner fixes (#530), the typography Vite
+  server fix (#617) and the CI fingerprint `091f3ea3…`.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+Each lane's independent risk review or not-a-weakening review approved with
+notes on its recorded head; later rounds were coordinator-checked. Local
+release validation passed the CI mirror (unit 5,566, Functions 7,690, rules
+247; console large text 274/274 with "WebKit: 106 ran" after an intermittent
+Fleet DRADIS fixture timeout), P637 on a v31 ceiling after v30 failed on raw,
+the browser gates and the S9 native record. PC10.3 all-player disconnect
+passed on the merged tree. The S9 reruns were for one "GM joined" render
+setup miss. The PC10.3 reconnect runner passes its three subtests but hangs in
+teardown, at the 0.6.0 floor too, and is recorded as a proof gap. Deploy
+between games: Hosting and 177 Functions, Functions first, no Firestore rules
+or indexes and no deletions; rollback to 0.6.0 deletes nothing. The
+independent release security and typography reviews follow on this candidate.
+The per-lane heads, the deploy and rollback notes, the test history and the
+native rerun-or-waiver record are in the
+[0.6.1 execution record](RELEASE_0_6_1_EXECUTION_RECORD.md). Exact-commit CI, deployment and gameplay on the live
+site are not yet verified.

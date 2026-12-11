@@ -19,3 +19,12 @@ export const OUTDATED_PRIVATE_VIEW_MESSAGE =
 export function isOutdatedPrivateView(cause: unknown): boolean {
   return cause instanceof ClientGuardError && cause.message === OUTDATED_PRIVATE_VIEW_MESSAGE;
 }
+
+/** The guard a fleet command gives when its transport failed, so the server may or may not have it (#666 RN1). */
+export const UNCERTAIN_GROUP_ACTION_MESSAGE =
+  'The group action result is uncertain. Retry the exact action while this live context remains current.';
+
+/** Whether a fleet command's transport failed; retrying the same action replays the same request. */
+export function isUncertainGroupAction(cause: unknown): boolean {
+  return cause instanceof ClientGuardError && cause.message === UNCERTAIN_GROUP_ACTION_MESSAGE;
+}

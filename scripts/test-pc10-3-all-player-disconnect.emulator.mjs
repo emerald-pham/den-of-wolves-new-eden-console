@@ -37,6 +37,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { awaitRecordedSuccess } from './native-runner-checks.mjs';
 
 const script = 'node scripts/test-pc10-3-all-player-disconnect.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
@@ -374,12 +375,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-all-player-disconnect' })) {
         const phase = (await sessionData()).turnPhase;
         return phase.airspace.state === 'lifted' ? phase : null;
       }, 150_000);
-      const opened = [explorer, miner].flatMap(member => member.callableResponses
-        .filter(r => r.name === 'beginOpenAirspacePhase' && r.at >= handoffStart && r.httpStatus === 200)
-        .map(() => member.label));
+      // #530: both members may call at once and contend; the session shows the airspace lifted before
+      // either browser records its reply, so wait for a recorded 200 from either member.
+      const { openedBy: opened, replies } = await awaitRecordedSuccess([explorer, miner],
+        { name: 'beginOpenAirspacePhase', since: handoffStart, timeoutMs: 60_000 });
       assert.ok(opened.length >= 1, 'A returning member opened Coordination through the ordinary callable.');
       assert.equal((await events('airspace-opened')).length, 1, 'Coordination opened once.');
-      evidence.coordination = { openedBy: opened, openAirspaceEndsAt: lifted.openAirspaceEndsAt };
+      evidence.coordination = { openedBy: opened, replies, openAirspaceEndsAt: lifted.openAirspaceEndsAt };
 
       // An ordinary role action by a returning member commits: the Explorer loads the Hummingbird.
       const page = explorer.page;

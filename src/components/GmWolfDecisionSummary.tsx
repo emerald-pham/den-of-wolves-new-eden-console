@@ -1,5 +1,7 @@
 import { SHIPS } from '@/data/ships';
-import type { Player, WolfAttackDecisionActor, WolfAttackDecisionSummary, WolfAttackDeclarationState } from '@/types/game';
+import type {
+  Player, WolfAttackDecisionActor, WolfAttackDecisionSummary, WolfAttackDeclarationState, WolfRangeWaitingSourceId,
+} from '@/types/game';
 import './GmWolfDecisionSummary.css';
 
 interface Props {
@@ -39,6 +41,8 @@ const REASON = {
   'not-recorded': 'No force-field choice is recorded',
   'automatic-progress-pending': 'The server is committing legal progress',
   'support-targets-pending': 'Support weapons need targets from the Battle Sheet operator',
+  'support-choices-pending': 'Waiting for support choices from their holders',
+  'support-record-unreadable': 'A support choice record for this range cannot be read // the range is held',
   'malformed-current-range': 'Current range details are awaiting a server refresh',
   'no-current-crew-actor': 'No current entitled crew member',
   'malformed-combat-roster': 'The Wolf combat roster is malformed // review the attack record',
@@ -49,6 +53,12 @@ const REASON = {
 } as const;
 
 const RANGE = { 'long-range': 'Long Range', 'medium-range': 'Medium Range', 'short-range': 'Short Range' } as const;
+/** #596 (0.6.1): the craft or weapon each support holder chooses for. */
+const SUPPORT_SOURCE: Readonly<Record<WolfRangeWaitingSourceId, string>> = {
+  highwall: 'Highwall', 'gorgoneion-missile-array': 'Gorgoneion Missile Array', boa: 'Boa',
+  'fighter-wing-alpha': 'Alpha Fighter Wing', 'fighter-wing-bravo': 'Bravo Fighter Wing',
+  'pdf-escort-fighter-wing': 'P.D.F. Escort Fighter Wing', maliades: 'Maliades',
+};
 const shipName = (id: string): string => SHIPS.find(ship => ship.id === id)?.name ?? 'Current target';
 
 function Actors({ actors, players }: Readonly<{ actors: readonly WolfAttackDecisionActor[]; players: readonly Player[] }>) {
@@ -101,6 +111,12 @@ export default function GmWolfDecisionSummary({ summary, currentStep, players, a
             <p>{range.selectedActionCount} selected actions // {range.actionCount} available</p>}
           {range.reason && <p>{REASON[range.reason]}</p>}
           <Actors actors={range.actors} players={players} />
+          {range.reason === 'support-choices-pending' && range.supportHolders?.map(holder =>
+            <p className="gm-wolf-decisions__actor" key={`${holder.sourceId}-${holder.uid}`}>
+              {players.find(player => player.uid === holder.uid)?.displayName.trim() || 'Assigned player'}
+              {' // '}{SUPPORT_SOURCE[holder.sourceId]}
+              {' // '}{holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
+            </p>)}
         </div>}
         {boarding && <div role="group" aria-label="Boarding decisions">
           <strong>Boarding Action // Target crew</strong>

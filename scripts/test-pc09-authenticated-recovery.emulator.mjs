@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { maliadesMemberReadProblem } from './native-runner-checks.mjs';
 
 const evidencePath = process.env.PC09_AUDIT_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_AUDIT_UI_URL;
@@ -559,7 +560,23 @@ try {
   const member = await command(eo, 'getCurrentMemberSession');
   assert.ok(member.session);
   assert.equal(Object.hasOwn(member.session, 'wolfAttackState'), false);
-  assert.equal(JSON.stringify(member.session.maliadesState).includes('rolls'), false);
+  // #530: a read with no Maliades state fails this claim as an assertion, with the read, the
+  // Executive Officer's seat and role, and the stored Maliades records written beside the evidence.
+  const maliadesProblem = maliadesMemberReadProblem(member);
+  if (maliadesProblem) {
+    const stored = (await f.session.get()).data() ?? {};
+    await writeFile(`${evidencePath}.member-read.json`, `${JSON.stringify({ sourceCommit, problem: maliadesProblem,
+      roleId: 'executive-officer', uid: eo.localId,
+      seat: (await f.db.doc(`sessions/${f.sessionId}/seats/executive-officer`).get()).data() ?? null,
+      player: (await f.db.doc(`sessions/${f.sessionId}/players/${eo.localId}`).get()).data() ?? null,
+      member,
+      stored: { maliadesState: stored.maliadesState ?? null,
+        maliadesDockings: (stored.shuttleDockings ?? []).filter(entry => entry?.shuttleId === 'maliades'),
+        maliadesControl: stored.shuttleControl?.maliades ?? null, dioneDamage: stored.shipDamage?.dione ?? null,
+        lostMaliades: stored.lostShuttles?.maliades ?? null, retainedMaliades: stored.retainedShuttles?.maliades ?? null,
+        fleetSplit: stored.fleetSplit ?? null } }, null, 2)}\n`);
+  }
+  assert.equal(maliadesProblem, null, maliadesProblem ?? undefined);
   checks.privateRootEscortRulesAndMemberDurabilityAllowlist = true;
   assert.deepEqual(browserErrors, []);
   assert.deepEqual(f.heartbeatFailures, []);

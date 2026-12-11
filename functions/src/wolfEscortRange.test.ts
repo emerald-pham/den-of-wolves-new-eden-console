@@ -27,10 +27,12 @@ it('admits pre-roll Short targets only from live Wings, then admits other live n
 });
 
 it('waits for both assigned escort owners even while their consoles are disconnected', () => {
-  expect(collectWolfEscortRange({ ...context, choices: undefined })).toEqual({ status: 'waiting' });
+  // #596 (0.6.1): the waiting bundle also names the escort it waits for, so the facilitator reads its holder.
+  expect(collectWolfEscortRange({ ...context, choices: undefined }))
+    .toEqual({ status: 'waiting', waitingSourceId: 'pdf-escort-fighter-wing' });
   expect(collectWolfEscortRange({ ...context, choices: { 'medium-range': {
     maliades: marker('maliades', { actions: [] }),
-  } } })).toEqual({ status: 'waiting' });
+  } } })).toEqual({ status: 'waiting', waitingSourceId: 'pdf-escort-fighter-wing' });
 });
 
 it('combines distinct Medium sources and applies precisely the locked dice to Maliades durability', () => {

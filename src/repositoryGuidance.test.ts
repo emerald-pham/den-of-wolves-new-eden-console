@@ -422,6 +422,30 @@ describe('repository guidance', () => {
     expect(brief).toMatch(/never dropped silently/);
   });
 
+  it('has every handback carry the lane:evidence block, and reviewers report a missing block (#685)', () => {
+    // Reviewers kept finding hand-gathered evidence missing (proofs:affected output, private-source
+    // runs, closing keywords), so one command prints it and the brief and the review require it.
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    expect(brief).toMatch(/`npm run lane:evidence -- origin\/<base>`[^.]*evidence file/);
+    expect(brief).toMatch(/RESULT line[^.]*final reply/);
+    expect(brief).toMatch(/`git config dow\.privateSourceLibrary <dir>`/);
+    const policy = readGuidance('docs/AGENT_EXECUTION_POLICY.md').replace(/\s+/g, ' ');
+    expect(policy).toMatch(/The brief for a review that `CLAUDE\.md` requires includes the `npm run lane:evidence -- <base>` block/);
+    expect(policy).toMatch(/reports a missing (?:lane:evidence )?block[^.]*as a finding/);
+    expect(readGuidance('package.json')).toContain('"lane:evidence": "node scripts/lane-evidence.mjs"');
+  });
+
+  it('has the coordinator keep a draft integration PR open so every merge gets a verify result (#684)', () => {
+    // Lane branches merge into integration/release-* without a PR, so CI first saw the combined
+    // tree at the release PR, days after the merge that broke it (0.6.0).
+    const policy = readGuidance('docs/AGENT_EXECUTION_POLICY.md');
+    const section = (policy.split(/^### Draft integration PR$/m)[1]?.split(/^##/m)[0] ?? '').replace(/\s+/g, ' ');
+    expect(section).toMatch(/first (?:lane )?merge[^.]*opens a draft (?:pull request|PR)[^.]*into `main`/);
+    expect(section).toMatch(/never auto-merged/);
+    expect(section).toMatch(/closes (?:the draft|it) when the release PR lands/);
+    expect(section).toMatch(/red `verify`[^.]*lane whose merge caused it/);
+  });
+
   it('names skills instead of recording a versioned or tool-specific install path', () => {
     const installPath = /plugins\/cache\/|\.(?:claude|codex|agents)\/(?:plugins|skills)\/|mattpocock-skills\/\d/;
     expect('~/.claude/plugins/cache/claude-plugins-official/mattpocock-skills/1.3.1/skills').toMatch(installPath);

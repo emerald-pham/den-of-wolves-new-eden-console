@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createCurrentFleetGroupActions, createFleetGroupActions } from './fleetGroupService';
+import { createCurrentFleetGroupActions, createFleetGroupActions, type FleetGroupContext } from './fleetGroupService';
 import { CommandFailure } from './commandClient';
 import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -172,4 +172,71 @@ it('words a member\'s unavailable notes and share guard without a bare group', a
     vi.fn().mockResolvedValue({ groupId: 'fleet-1', messages: [{ id: 'n1' }] }), () => 'request-6');
   await expect(malformed.read()).rejects.toThrow(/^Fleet notes are unavailable\.$/);
   await expect(malformed.share('14', 'all')).rejects.toThrow(/^Choose a known system and one or more ships travelling with you\.$/);
+});
+
+// #666 (tab-return review follow-up): once the server commits a group note, the note is sent. A client guard
+// that fails in the same moment (the view stopped being live, or the member moved) says nothing about the
+// note, so it must not report it as failed: a kept draft invites a second press and a duplicate note.
+it.each([
+  ['the view stops being live', { live: false }],
+  ['the member moves to another part of the fleet', { groupId: 'fleet-2' }],
+])('treats a group note the server committed as sent when %s as its reply lands', async (_moment, change) => {
+  context = { ...context, groupId: 'fleet-1', live: true, role: undefined } as typeof context;
+  let finish!: (value: unknown) => void;
+  const transport = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const actions = createFleetGroupActions(() => context, transport, () => 'request-7');
+  const sending = actions.send('Hold position.');
+  context = { ...context, ...change };
+  finish({ status: 'committed', groupId: 'fleet-1', messageId: 'request-7' });
+  await expect(sending).resolves.toEqual({ status: 'committed', groupId: 'fleet-1', messageId: 'request-7' });
+  context = { ...context, groupId: 'fleet-1', live: true };
+});
+
+// #666 round-2 risk review B3 and N1: only a group note skips the post-commit guard, and a note counts as sent
+// only from a committed reply for this group under this request id.
+const scopeBase: FleetGroupContext = { sessionId: 's1', actorUid: 'alice', groupId: 'fleet-1', live: true, fresh: true,
+  active: true, role: 'player', navigationRevision: 4, fleetPartitionRevision: 1, currentCycle: 3,
+  shuttleControlRevisions: { hummingbird: 0 } };
+type ScopeCase = readonly [string, FleetGroupContext, Partial<FleetGroupContext>,
+  (actions: ReturnType<typeof createFleetGroupActions>) => Promise<unknown>, (id: string) => Record<string, unknown>, RegExp];
+const scopeCases: readonly ScopeCase[] = [
+  ['the P.D.F. relay', scopeBase, { groupId: 'fleet-2' }, (a) => a.relayPdfNews('Fleet news.', false),
+    (id) => ({ status: 'committed', groupId: 'fleet-1', messageId: id, handedToPress: false }), /place in the fleet/],
+  ['a system share', scopeBase, { groupId: 'fleet-2' }, (a) => a.share('1413', ['quellon']),
+    (id) => ({ status: 'committed', groupId: 'fleet-1', requestId: id, coordinate: '1413', recipientShipIds: ['quellon'],
+      navigationRevision: 4 }), /place in the fleet/],
+  ['a scout taxi', scopeBase, { groupId: 'fleet-2' },
+    (a) => a.transferTaxi({ shuttleId: 'hummingbird', targetShipId: 'aegis', payload: { kind: 'fuel', units: 1 } }),
+    (id) => ({ status: 'committed', requestId: id, shuttleId: 'hummingbird', sourceGroupId: 'fleet-1', targetShipId: 'aegis',
+      kind: 'fuel', units: 1, sourceFuelRemaining: 2 }), /place in the fleet/],
+  ['the partition confirmation', { ...scopeBase, role: 'gm', gmInstanceId: 'bridge' }, { gmInstanceId: 'tablet' },
+    (a) => a.confirmPartition(), () => ({ status: 'committed', navigationRevision: 5, groupIds: ['fleet-1'] }),
+    /facilitator console changed/],
+];
+
+it.each(scopeCases)('still runs the post-commit guard for %s when the audience changes as its reply lands',
+  async (_name, start, change, run, reply, message) => {
+    let scoped = start;
+    let finish!: (value: unknown) => void;
+    let requestId = '';
+    const transport = vi.fn((_action: string, payload: Record<string, unknown>) => {
+      requestId = String(payload.requestId ?? '');
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    const actions = createFleetGroupActions(() => scoped, transport);
+    const pending = run(actions);
+    await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+    scoped = { ...scoped, ...change };
+    finish(reply(requestId));
+    await expect(pending).rejects.toThrow(message);
+  });
+
+it.each([
+  ['a reply that is not committed', (id: string) => ({ status: 'rejected', groupId: 'fleet-1', messageId: id })],
+  ['a reply under another message id', () => ({ status: 'committed', groupId: 'fleet-1', messageId: 'someone-else' })],
+  ['a reply for another group', (id: string) => ({ status: 'committed', groupId: 'fleet-9', messageId: id })],
+])('does not count a group note as sent from %s', async (_name, reply) => {
+  const transport = vi.fn(async (_action: string, payload: Record<string, unknown>) => reply(String(payload.requestId)));
+  const actions = createFleetGroupActions(() => scopeBase, transport);
+  await expect(actions.send('Hold position.')).rejects.toThrow(/uncertain/i);
 });

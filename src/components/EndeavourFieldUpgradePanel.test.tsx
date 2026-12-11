@@ -545,3 +545,12 @@ it('closes a field-upgrade purchase with the fleet pause reason while a pursuit 
   await user.click(purchase);
   expect(purchases()).toEqual([]);
 });
+
+// #645 (0.6.1): with no target left, the Scientist reads the ships travelling with them, never a fleet group.
+it('says no upgrade target is left on the ships travelling with the Scientist', async () => {
+  renderPanel(purchaseState, makeSession(), { ...workspace,
+    tracks: workspace.tracks.map((track) => ({ ...track, complete: true })) });
+
+  expect(await screen.findByText('No upgrade targets are available on the ships travelling with you.')).toBeVisible();
+  expect(screen.queryByText(/fleet-group|fleet group/i)).not.toBeInTheDocument();
+});

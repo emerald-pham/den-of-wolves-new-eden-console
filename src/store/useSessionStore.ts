@@ -387,6 +387,18 @@ export interface CommunicationError {
 }
 
 /**
+ * The GM claim this browser sent and has not yet heard back about (#672). The browser makes up the
+ * claim's instance id, so this is the only record of it if the page reloads before the reply is
+ * applied. It is a pointer, never GM authority: the reconnect adopts only an instance the server
+ * lists for this member under this id.
+ */
+export interface GmClaimInFlight {
+  readonly sessionId: string;
+  readonly uid: string;
+  readonly instanceId: string;
+}
+
+/**
  * Local (per-browser) view state only.
  *
  * Authoritative state lives in Firestore and is mutated through callable
@@ -398,6 +410,7 @@ interface SessionState {
   seats: readonly Seat[];
   me: Player | null;
   gmInstance: GmInstance | null;
+  gmClaimInFlight: GmClaimInFlight | null;
   /** Ephemeral holding state; never a source of GM authority. */
   gmRecoveryPending: boolean;
   /** Fences recovery replies against newer own-player callbacks, even identical demotions. */
@@ -449,6 +462,7 @@ interface SessionState {
   setSeats: (seats: readonly Seat[]) => void;
   setMe: (me: Player | null) => void;
   setGmInstance: (instance: GmInstance | null) => void;
+  setGmClaimInFlight: (claim: GmClaimInFlight | null) => void;
   setGmRecoveryPending: (pending: boolean) => void;
   setGmAccessAuthenticatedAt: (authenticatedAt: number | null) => void;
   clearGmAccess: () => void;
@@ -500,6 +514,7 @@ const initial = {
   seats: [] as readonly Seat[],
   me: null,
   gmInstance: null,
+  gmClaimInFlight: null,
   gmRecoveryPending: false,
   gmRecoveryMemberRevision: 0,
   gmAccessAuthenticatedAt: null,
@@ -536,7 +551,7 @@ const initial = {
   identityHydrationRevision: 0,
 } satisfies Pick<
   SessionState,
-  'session' | 'seats' | 'me' | 'gmInstance' | 'gmRecoveryPending' | 'gmRecoveryMemberRevision' | 'gmAccessAuthenticatedAt' | 'turnStartReplay' | 'pendingCommands' |
+  'session' | 'seats' | 'me' | 'gmInstance' | 'gmClaimInFlight' | 'gmRecoveryPending' | 'gmRecoveryMemberRevision' | 'gmAccessAuthenticatedAt' | 'turnStartReplay' | 'pendingCommands' |
   'privateLoyalty' | 'roleBrief' | 'roleBriefLoading' | 'awayMissionHandPointer' | 'awayMissionHand' | 'awayMissionHandPointers' | 'awayMissionHands' | 'gmAwayMissionHandPointers' | 'gmLoyaltyCensus' | 'wolfCultIntelligence' | 'gmWolfCultIntelligence' | 'arbourVision' | 'gmArbourVision' | 'facilitatorRuleCall' | 'gmFacilitatorRuleCall' | 'gmCrisisState' | 'gmZealotryResponse' | 'gmCivilUnrestResolution' | 'gmSetupReceipt' | 'commissarPurgeAuthority' | 'communicationError' | 'mode' | 'lastRoute' | 'connection' |
   'sessionSnapshotFreshness' | 'resumingLiveView' | 'voyage33MovementProjectionFresh' |
   'persistedSessionSnapshot' | 'identityHydrationRevision'
@@ -620,7 +635,8 @@ export const useSessionStore = create<SessionState>()(
         };
       }),
       setIdentity: (session, me) => set((state) => ({
-        ...(state.session?.id !== session.id || state.me?.uid !== me.uid ? { gmRecoveryPending: false } : {}),
+        ...(state.session?.id !== session.id || state.me?.uid !== me.uid
+          ? { gmRecoveryPending: false, gmClaimInFlight: null } : {}),
         pendingCommands: pendingCommandsForIdentity(state.me, me, state.pendingCommands),
         session: clearVoyageMovement(session), me, roleBrief: null, awayMissionHandPointer: null, awayMissionHand: null,
         roleBriefLoading: me.role === 'player',
@@ -661,6 +677,8 @@ export const useSessionStore = create<SessionState>()(
           gmInstance.sessionId === state.session?.id && gmInstance.uid === state.me.uid;
         return {
           gmInstance,
+          // A browser holds one GM claim: once it has one, no earlier claim is still in flight.
+          ...(gmInstance ? { gmClaimInFlight: null } : {}),
           ...(!gmInstance || !sameClaim ? { gmRecoveryPending: false } : {}),
           ...(!sameClaim || !claimMatchesCurrentGm ? {
             session: clearVoyageMovement(state.session),
@@ -668,6 +686,7 @@ export const useSessionStore = create<SessionState>()(
           } : {}),
         };
       }),
+      setGmClaimInFlight: (gmClaimInFlight) => set({ gmClaimInFlight }),
       setGmRecoveryPending: (gmRecoveryPending) => set({ gmRecoveryPending }),
       setGmAccessAuthenticatedAt: (gmAccessAuthenticatedAt) => set({ gmAccessAuthenticatedAt }),
       clearGmAccess: () => set({ gmAccessAuthenticatedAt: null }),
@@ -773,6 +792,7 @@ export const useSessionStore = create<SessionState>()(
           seats: [],
           me: null,
           gmInstance: null,
+          gmClaimInFlight: null,
           gmRecoveryPending: false,
           turnStartReplay: null,
           privateLoyalty: null,
@@ -811,10 +831,13 @@ export const useSessionStore = create<SessionState>()(
       name: SESSION_STORAGE_KEY,
       version: 1,
       storage: createJSONStorage(() => localStorage),
-      partialize: ({ session, me, gmInstance, gmAccessAuthenticatedAt, pendingCommands, mode, lastRoute }) => ({
+      partialize: ({ session, me, gmInstance, gmClaimInFlight, gmAccessAuthenticatedAt, pendingCommands, mode, lastRoute }) => ({
         session: session ? stripPersistedNavigationProjection(session) : null,
         me,
         gmInstance,
+        // Only the id of a claim in flight survives a reload, so the reconnect can find what the server
+        // committed (#672). The claim itself is never sent again.
+        gmClaimInFlight,
         gmAccessAuthenticatedAt,
         // A GM claim is deliberately not replayed after a reload; access must
         // be freshly authorized by the current browser login state.

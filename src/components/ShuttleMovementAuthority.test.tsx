@@ -87,3 +87,15 @@ it('shows a consumed service recharge without inventing a withheld host or conso
  expect(within(panel).getByRole('combobox')).toBeDisabled();
  expect(panel).not.toHaveTextContent('Recharged undefined');
 });
+
+// #645 (0.6.1): a recharge already used this cycle names the host console by its printed name, never its id.
+it('names the recharged host console by its printed name', () => {
+ const current=useSessionStore.getState().session!,service={...control,shuttleId:'wobbly',ownerRoleId:'quellon-engineer'};
+ useSessionStore.getState().setSession({...current,shuttleControl:{wobbly:service},
+  shuttleDockings:[{shuttleId:'wobbly',shipId:'aegis',dockedAt:'now'}],
+  serviceShuttleRecharges:{wobbly:{cycle:2,revision:1,hostShipId:'aegis',consoleId:'jump-drive'}}});
+ render(<ShuttleControl control={service} />);
+ const panel=screen.getByRole('region',{name:'Service shuttle recharge'});
+ expect(within(panel).getByText('Recharged Jump Drive on AEGIS this cycle.')).toBeVisible();
+ expect(panel).not.toHaveTextContent('jump-drive');
+});

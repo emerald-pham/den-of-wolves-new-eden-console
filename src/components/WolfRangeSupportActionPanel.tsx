@@ -8,6 +8,7 @@ import type {
 } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
+import { contactLabel } from '@/lib/wolfContactCopy';
 import './WolfRangeSupportActionPanel.css';
 import { clockTime } from '@/lib/clockTime';
 import { DeadlineTimeLeft } from './DeadlineTimeLeft';
@@ -137,7 +138,7 @@ export function WolfRangeSupportActionPanelView({
                   <option value="">Choose a live contact</option>
                   {view.contacts.filter(({ available }) => available).map((contact) => (
                     <option key={contact.contactId} value={contact.contactId}>
-                      {contact.contactId} — {contact.targetShipId.replaceAll('-', ' ').toUpperCase()}
+                      {contactLabel(contact.contactId)} — {contact.targetShipId.replaceAll('-', ' ').toUpperCase()}
                     </option>
                   ))}
                 </select>

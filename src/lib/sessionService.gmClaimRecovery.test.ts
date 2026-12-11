@@ -1,0 +1,212 @@
+// #672 round-2 risk review B2: the GM claim recovery after a reload adopts only the instance the server lists under
+// the remembered id, session and uid, for a member who is GM with current GM access, and the remembered claim
+// (the pointer) is set and cleared where the store and the claim say. Adapted from the reviewer's probe P0 to P15.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
+
+const authMockState = vi.hoisted(() => ({ uid: 'u1' }));
+vi.mock('firebase/auth', () => ({ signInAnonymously: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
+vi.mock('./firebase', () => ({
+  auth: () => ({ currentUser: { uid: authMockState.uid } }),
+  functions: vi.fn(() => ({ kind: 'functions' })),
+}));
+
+const { claimGmInstance, connect, logoutGmAccess } = await import('./sessionService');
+const { httpsCallable } = await import('firebase/functions');
+
+const session = { id: 's1', name: 'Table one', joinCode: '4821', phase: 'lobby' as const, ownerUid: 'gm1',
+  pressEnabled: true, pressAvailabilityRevision: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+const player = { uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player' as const, seatId: null,
+  connectionGeneration: 1, joinedAt: '2026-01-01T00:00:00.000Z' };
+const pointer = { sessionId: 's1', uid: 'u1', instanceId: 'claim-x' };
+const instance = (over: Record<string, unknown> = {}) => ({ id: 'claim-x', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+  deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:05.000Z', ...over });
+const returning = (value: unknown) => Object.assign(vi.fn().mockResolvedValue(value), { stream: vi.fn() });
+const rejecting = (value: unknown) => Object.assign(vi.fn().mockRejectedValue(value), { stream: vi.fn() });
+
+let listCalls = 0;
+function seed(options: { claim?: unknown; role?: 'gm' | 'player'; access?: number | null } = {}) {
+  authMockState.uid = 'u1';
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity(session, { ...player, role: options.role ?? 'gm' });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setGmAccessAuthenticatedAt(options.access === undefined ? Date.now() : options.access);
+  // An explicit null means no pointer; only an omitted claim takes the default pointer.
+  useSessionStore.getState().setGmClaimInFlight(('claim' in options ? options.claim : pointer) as never);
+}
+function serve(options: { resumed?: { session?: unknown; player?: unknown }; list?: () => unknown } = {}) {
+  listCalls = 0;
+  vi.mocked(httpsCallable).mockImplementation((_, name) => {
+    if (name === 'resumeSession') {
+      return returning({ data: { session: options.resumed?.session ?? session, player: options.resumed?.player ?? { ...player, role: 'gm' } } }) as never;
+    }
+    if (name === 'listGmInstances') {
+      return Object.assign(vi.fn(async () => { listCalls += 1; return options.list ? options.list() : { data: { instances: [instance()] } }; }),
+        { stream: vi.fn() }) as never;
+    }
+    return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+  });
+}
+const state = () => useSessionStore.getState();
+
+describe('GM claim recovery after a reload', () => {
+  beforeEach(() => { localStorage.clear(); });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('adopts the listed instance under the remembered id, session and uid', async () => {
+    seed(); serve();
+    await connect();
+    expect(state().gmInstance?.id).toBe('claim-x');
+    expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  it('forgets, without listing, a pointer left by another uid on this device', async () => {
+    seed({ claim: { ...pointer, uid: 'u-old' } });
+    serve({ list: () => ({ data: { instances: [instance({ uid: 'u-old' })] } }) });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(listCalls).toBe(0);
+  });
+
+  it('forgets, without listing, a pointer left by another session', async () => {
+    seed({ claim: { ...pointer, sessionId: 's-old' } });
+    serve({ list: () => ({ data: { instances: [instance({ sessionId: 's-old' })] } }) });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(listCalls).toBe(0);
+  });
+
+  it('adopts no listed instance under the same id that another uid holds', async () => {
+    seed(); serve({ list: () => ({ data: { instances: [instance({ uid: 'u2' })] } }) });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  it('adopts no listed instance under the same id that names another session', async () => {
+    seed(); serve({ list: () => ({ data: { instances: [instance({ sessionId: 's2' })] } }) });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+  });
+
+  it('needs current GM access: an expired login forgets the pointer without listing', async () => {
+    seed({ access: Date.now() - 8 * 24 * 60 * 60 * 1000 }); serve();
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(listCalls).toBe(0);
+  });
+
+  it('re-checks GM access after the list: a logout while listing adopts nothing', async () => {
+    seed();
+    serve({ list: () => { state().clearGmAccess(); return { data: { instances: [instance()] } }; } });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+  });
+
+  it('needs the member to be GM on the server: a player member forgets the pointer without listing', async () => {
+    seed({ role: 'player' }); serve({ resumed: { player } });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(listCalls).toBe(0);
+  });
+
+  it('adopts nothing for a closed session', async () => {
+    seed(); serve({ resumed: { session: { ...session, phase: 'closed' } } });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+  });
+
+  it('keeps the pointer after a transient list failure, and forgets it after a refusal', async () => {
+    seed(); serve({ list: () => { throw Object.assign(new Error('down'), { code: 'functions/unavailable' }); } });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toEqual(pointer);
+    seed(); serve({ list: () => { throw Object.assign(new Error('no'), { code: 'functions/permission-denied' }); } });
+    await connect();
+    expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  it('an identity rehydration while listing fences the adoption', async () => {
+    seed();
+    serve({ list: () => { state().setIdentity(session, { ...player, role: 'gm' }); return { data: { instances: [instance()] } }; } });
+    await connect();
+    expect(state().gmInstance).toBeNull();
+  });
+
+  it('a malformed stored pointer is forgotten without listing', async () => {
+    seed({ claim: { sessionId: 's1', uid: 'u1', instanceId: '' } }); serve();
+    await connect();
+    expect(state().gmInstance).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(listCalls).toBe(0);
+  });
+
+  it('store: disconnect, reset, a changed session or uid, and a GM instance each clear the pointer', () => {
+    seed(); state().disconnect(); expect(state().gmClaimInFlight).toBeNull();
+    seed(); state().reset(); expect(state().gmClaimInFlight).toBeNull();
+    seed(); state().setIdentity({ ...session, id: 's2' }, { ...player, sessionId: 's2' }); expect(state().gmClaimInFlight).toBeNull();
+    seed(); state().setIdentity(session, { ...player, uid: 'u9' }); expect(state().gmClaimInFlight).toBeNull();
+    seed(); state().setIdentity(session, { ...player, role: 'gm' }); expect(state().gmClaimInFlight).toEqual(pointer);
+    seed(); state().setGmInstance(instance() as never); expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  it('an instance set while listing (which replaces the pointer) is not overwritten by the adoption', async () => {
+    seed();
+    serve({ list: () => {
+      state().setGmInstance(instance({ id: 'other-device', name: 'Tablet' }) as never);
+      return { data: { instances: [instance()] } };
+    } });
+    await connect();
+    expect(state().gmInstance?.id).toBe('other-device');
+  });
+
+  it('a claim made while the shown member belongs to another session leaves no pointer', async () => {
+    seed({ claim: null as never, role: 'player' });
+    useSessionStore.setState({ me: { ...player, sessionId: 's-other' } as never });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'claimGmInstance'
+      ? Object.assign(vi.fn(() => new Promise(() => undefined)), { stream: vi.fn() })
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+    void claimGmInstance('Bridge laptop').catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().gmClaimInFlight).toBeNull();
+  });
+
+  // #672 round-2 review N4: signing out of GM access forgets the pointer at once, rather than at the next connect.
+  it('forgets the pointer when the facilitator logs out of GM access', async () => {
+    seed();
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? returning({ data: { authenticated: false } })
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+    await logoutGmAccess();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
+  });
+
+  it('a refused claim clears its pointer, and storage holds only the three pointer fields', async () => {
+    seed({ claim: null as never, role: 'player' });
+    let release!: (value: unknown) => void;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'claimGmInstance'
+      ? Object.assign(vi.fn(() => new Promise((resolve) => { release = resolve; })), { stream: vi.fn() })
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+    const held = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(state().gmClaimInFlight).not.toBeNull());
+    const stored = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight;
+    expect(Object.keys(stored).sort()).toEqual(['instanceId', 'sessionId', 'uid']);
+    expect(stored).toMatchObject({ sessionId: 's1', uid: 'u1' });
+    release({ data: { instance: instance({ id: stored.instanceId }) } });
+    await held;
+
+    seed({ claim: null as never, role: 'player' });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'claimGmInstance'
+      ? rejecting(Object.assign(new Error('no'), { code: 'functions/permission-denied' }))
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+    await expect(claimGmInstance('Bridge laptop')).rejects.toBeTruthy();
+    expect(state().gmClaimInFlight).toBeNull();
+  });
+});
