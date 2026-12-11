@@ -27,6 +27,23 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
     },
     changes: [
+      'Fleet notes and P.D.F. news relays: if the fleet link drops while a note or relay is on its way but the server\'s reply still arrives, the console clears that draft (and a relay shows as relayed), so sending again cannot post it twice. If a note\'s or relay\'s reply is lost or cannot be confirmed, the console says it may not have been sent. Once it has said so, sending it again unchanged will not post it twice, even if the member\'s role ends meanwhile, and, for a relay, after leaving the console and coming back without reloading; the relay also keeps its Press choice. If the server reports a problem with a relay, the console says so and keeps the draft. An edited draft waits until the earlier one is sent unchanged, and the console quotes it. A facilitator whose access expires while joining the game as facilitator, or who revokes it while that join is still waiting offline, no longer ends up with the facilitator console; renewing access during a join, without revoking it, keeps the join.',
+      'A player who uses Leave session or Settings Disconnect no longer keeps a shuttle they hold if its ship is destroyed while they are away: it docks at another ship instead of staying with them, or is lost with its ship, and Settings tells a shuttle holder so before they disconnect. The facilitator console now says what holds a Wolf attack range (an AEGIS maintenance record or a support state it cannot read, or two players sharing a Miner, Recycler, P.D.F. Colonel or Dione Engineer role, each shown as connected or reconnect pending) and names every support holder a range waits on.',
+      'In the first cycle, before anyone has begun maintenance, an engineering shuttle can now repair its first ship and Highwall and Endeavour can use their unfuelled actions, instead of failing with \'Another command won this update\'.',
+      'If the console reloads too often and the fleet link briefly refuses to reconnect it, the console stays in session, shows a notice for the whole wait that no reload is needed, and reconnects by itself when the wait ends.',
+      'A facilitator who joins just after opening the app now reaches the facilitator console, instead of being offered the join again after the server had already accepted it.',
+      'Large text: on a phone, the Jump Drive\'s DESTINATION LOCKED badge now wraps onto two lines instead of being cut off, and the Wolf Commander\'s, captains\' and facilitator\'s amnesty panels show their whole choices and words without scrolling sideways.',
+      'Facilitators: on a narrow phone, the Settle boarding form\'s headings now wrap inside the Wolf attack hold instead of running past its edge.',
+      '738 of 751 planned items are complete in the catalog snapshot used to build this release (98.27%).',
+    ],
+  },
+  {
+    version: '0.6.1',
+    implementationProgress: {
+      completed: 738, total: 751, percentage: '98.27%',
+      done: 738, partial: 5, active: 0, missing: 8, blocked: 0,
+    },
+    changes: [
       'Large text: on a phone, the Jump Drive\'s DESTINATION LOCKED badge moves below its title instead of splitting the title\'s words.',
       'Crew whose role has no ship of their own now see that a ship in another part of the fleet has its position, fuel and damage unavailable, instead of 0000; a few more screens name consoles, ships, roles and Wolf contacts by their printed names and no longer say \'fleet group\'.',
       'Refusals for the Deep Nebula jump and the Station Reactor now say first when you are outside that ship\'s crew or part of the fleet, and a repeated escort choice or scout taxi message returns its first result.',
