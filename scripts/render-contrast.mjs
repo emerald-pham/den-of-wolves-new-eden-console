@@ -708,6 +708,10 @@ function installSampler(format) {
     where(index) {
       return parts(elements[index]);
     },
+    /** Whether the element is still in the page, which a re-render may have replaced it in. */
+    connected(index) {
+      return elements[index].isConnected;
+    },
     async restore() {
       if (!saved) return;
       for (const [node, left, top] of saved.nodes) node.scrollTo({ left, top, behavior: 'instant' });
@@ -774,13 +778,20 @@ const STRONG_GLYPH = 0.98;
  */
 const THROUGH_TOLERANCE = 16;
 /**
- * How long a page may keep moving the text while its ground is read before the text is refused, and
- * the pause before each new try. The console's landmark follow brings its heading back on screen
- * for up to 15 s after a route mounts, which scrolled the text away between the sampler's scroll and
- * its screenshot (0.6.3 run 10, WebKit): a reading waits that out rather than read the old place.
+ * How long a page may keep moving or replacing the text while its ground is read before the text is
+ * refused, and the pause before each new try. The console's landmark follow brings its heading back
+ * on screen for up to 15 s after a route mounts, which scrolled the text away between the sampler's
+ * scroll and its screenshot (0.6.3 run 10, WebKit), and a panel that re-renders replaces the sampled
+ * element (run 11, Blacksmith): the page is sampled afresh until it holds still, rather than read at
+ * the text's old place or refused as having no text on screen.
  */
 const MOVE_LIMIT_MS = 16_000;
 const MOVE_PAUSE_MS = 250;
+
+/** The text left the place it was found at while its ground was read: the page is sampled again. */
+function movedError() {
+  return Object.assign(new Error('The page moved the text while its ground was read.'), { moved: true });
+}
 
 /**
  * The lowest ratio of the sample's text colour against every ground pixel behind its text, with
@@ -875,27 +886,15 @@ async function pixelReading(page, sample) {
     });
     return clear;
   };
-  const place = () => page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
-  let found = await place();
+  let found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
   try {
     const done = new Set(found.flatMap((part, rect) => (part.hidden ? [rect] : [])));
-    let centred = new Set();
-    let movedSince = null;
+    const centred = new Set();
     for (let attempt = 0; done.size < found.length; attempt += 1) {
       const ready = found.flatMap((part, rect) => (!done.has(rect) && !part.hidden && !part.partial && area(part.shown) ? [rect] : []));
       const clear = ready.length ? await uncovered(ready, centred) : [];
       if (clear.length) {
-        if (!(await read(clear))) {
-          movedSince ??= Date.now();
-          if (Date.now() - movedSince > MOVE_LIMIT_MS) {
-            throw unreadableError(['the page moved the text while its ground was read, so the pixels did not show its ground']);
-          }
-          await page.waitForTimeout(MOVE_PAUSE_MS);
-          found = await place();
-          centred = new Set();
-          attempt = -1;
-          continue;
-        }
+        if (!(await read(clear))) throw movedError();
         for (const rect of clear) done.add(rect);
       }
       const next = found.findIndex((part, rect) => !done.has(rect) && !part.hidden);
@@ -910,7 +909,10 @@ async function pixelReading(page, sample) {
   } finally {
     await page.evaluate(() => globalThis.renderContrastPixels.restore());
   }
-  if (!lowest) throw unreadableError(['none of the text is painted on screen, so its ground could not be read from pixels']);
+  if (!lowest) {
+    if (!(await page.evaluate((index) => globalThis.renderContrastPixels.connected(index), sample.index))) throw movedError();
+    throw unreadableError(['none of the text is painted on screen, so its ground could not be read from pixels']);
+  }
   const notes = [...above].map((name) => `paint above the text: ${name}, read through it from the glyphs`);
   if (unchecked) notes.push(`no fully covered glyph pixel showed whether ${through.join(', ')} paints above the text`);
   return { ratio: lowest.ratio, ground: lowest.ground, method: 'pixels', ...(notes.length ? { through: notes } : {}) };
@@ -929,9 +931,26 @@ function area(box) {
  * the text or an ancestor is still refused: those change the text too, which pixels of the ground
  * cannot show. So is any ground paint that hiding the glyphs for the screenshot would change (review
  * B1); since 0.6.3 the glyphs are hidden through their fill colour alone, so paint drawn from
- * currentColor stays and is read.
+ * currentColor stays and is read. A page that moves or replaces the text while its ground is read is
+ * sampled afresh, by running `measure` again, until it holds still, and refused after MOVE_LIMIT_MS.
  */
 export async function measureContrast(page, measure) {
+  const started = Date.now();
+  for (;;) {
+    try {
+      return await measureOnce(page, measure);
+    } catch (error) {
+      if (!error?.moved) throw error;
+      if (Date.now() - started > MOVE_LIMIT_MS) {
+        throw unreadableError(['the page moved the text while its ground was read, so the pixels did not show its ground']);
+      }
+      await page.waitForTimeout(MOVE_PAUSE_MS);
+    }
+  }
+}
+
+/** One measurement of the page as it is now; throws a moved error when the page moves the text meanwhile. */
+async function measureOnce(page, measure) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
   const measured = await measure();
   if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
