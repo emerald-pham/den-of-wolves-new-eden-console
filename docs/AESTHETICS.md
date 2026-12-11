@@ -470,10 +470,11 @@ enlarged text it stops where the screen allows, at 4.4vw across and 4vh down,
 never under 14px, and the region's insets, the notice's insets and gap and the
 dismiss control's offset stop at their default-text size, so the screen goes to
 words: the #692 resume notice keeps its wait line inside its half-screen region at
-rest on 320 and 375px phones and at 844x390 with 200% text. Where its notices
+rest on 320 and 375px phones and at 844x390 with 200% text; on a screen under
+32rem tall the region widens to 36rem for the same reason. Where its notices
 still outgrow it, the region is a named Tab stop (`Notices`) with an amber focus
-ring, so the keyboard reaches and scrolls it in WebKit too; elsewhere it takes no
-Tab press.
+ring, and it then takes pointer events, which WebKit needs before it scrolls a
+focused scroller from the keyboard; elsewhere it takes no Tab press.
 
 Fleet broadcasts share the measured top chrome row with the session-code
 instrument. They use the same ruled border, near-black ground, compact height,
@@ -1286,7 +1287,8 @@ COORDINATION). In a narrow jump drive the power reading takes its own line when
 it no longer fits beside POWER THE JUMP DRIVE, so the label wraps at its spaces. Every panel button, Jump Drive
 digit steppers and the scaled confetti cover included, keeps a 44px target, as do the Jump Drive power rail, a link
 styled as a text button (it lays out as an inline flex box, where its 44px min-height applies) and the Settings
-contact address. The confetti dispenser's authority caption reads 0.75rem in cyan, and the DRADIS hold line 0.65rem.
+contact address. The confetti dispenser's authority caption reads 0.75rem in cyan, and the DRADIS hold line 0.65rem without the
+clock's letter spacing, so FACILITATOR still fits beside ZOOM.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column
 wherever its two columns' minimums, gap and padding no longer fit (the page is
