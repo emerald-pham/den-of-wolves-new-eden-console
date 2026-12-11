@@ -119,26 +119,35 @@
 
 /* In short landscape (844x390, 932x430) the fixed facilitator header left too little height under it for a corner
    notice, which stood in front of the lower readouts (ticket 617, 0.6.3 F8). While a corner notice is up, every readout
-   stays shown, more compactly: four columns, Failure state across the last three of the second row, and each label on
-   the line of its value. Without a notice the header keeps its accepted layout. */
-@media (max-height: 32rem) and (min-width: 48.01rem) {
-  html:has(.cic-notice-region > .cic-notice) .primary-status__grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
+   stays shown, more compactly: each label on the line of its value, four columns on the first row with Authority, the
+   longest value, the widest, and Next action and Failure state sharing the second row. The status is a size container
+   and the compact rows need 48rem of it, measured in root text, so at 200% text, where those columns would split
+   words, the header keeps its accepted layout; it does too without a notice. */
+.primary-status {
+  container: primary-status / inline-size;
+}
 
-  html:has(.cic-notice-region > .cic-notice) .primary-status__field:nth-child(5) {
-    border-inline-start: 0;
-  }
+@media (max-height: 32rem) {
+  @container primary-status (min-width: 48rem) {
+    html:has(.cic-notice-region > .cic-notice) .primary-status__grid {
+      grid-template-columns: minmax(0, 0.6fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.4fr);
+    }
 
-  html:has(.cic-notice-region > .cic-notice) .primary-status__field:last-child {
-    grid-column: span 3;
-  }
+    html:has(.cic-notice-region > .cic-notice) .primary-status__field:nth-child(5) {
+      grid-column: span 2;
+      border-inline-start: 0;
+    }
 
-  html:has(.cic-notice-region > .cic-notice) .primary-status__field :is(dt, dd) {
-    display: inline;
-  }
+    html:has(.cic-notice-region > .cic-notice) .primary-status__field:last-child {
+      grid-column: span 2;
+    }
 
-  html:has(.cic-notice-region > .cic-notice) .primary-status__field dd {
-    margin: 0 0 0 0.6em;
+    html:has(.cic-notice-region > .cic-notice) .primary-status__field :is(dt, dd) {
+      display: inline;
+    }
+
+    html:has(.cic-notice-region > .cic-notice) .primary-status__field dd {
+      margin: 0 0 0 0.6em;
+    }
   }
 }
