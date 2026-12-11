@@ -361,6 +361,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own2 = { ...session, id: 's-h1-player' };
   const own3 = { ...session, id: 's-h1-late-gm' };
   const own4 = { ...session, id: 's-h1-two-claims' };
+  const own5 = { ...session, id: 's-h1-reconnect-mid-claim' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -519,5 +520,63 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     expect(lists).toBe(0);
     expect(state().gmInstance).toBeNull();
     expect(state().gmClaimInFlight?.instanceId).toBe(ids[1]);
+  });
+
+  // #694 round 3, from the instrumented WebKit loop (r3/loop-debug): the page's reconnect finished its resume while
+  // the claim was still waiting for its reply, and its reload recovery, which only expects a claim remembered from
+  // before a reload, found the member not yet GM and forgot the claim. The reply was then dropped by the hydration
+  // fence with nothing left to confirm. A claim this page is still waiting on belongs to its own reply, not to the
+  // reload recovery: the recovery leaves it alone, and the dropped reply confirms it once the member turns GM.
+  it('a reconnect that lands while the claim awaits its reply keeps the claim for its own reply to confirm (#694)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own5, { ...player, sessionId: own5.id });
+    acceptCallableSessionAuthority(own5, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    const resumed = { ...own5, updatedAt: '2026-01-01T00:00:09.000Z' };
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'resumeSession') {
+        return returning({ data: { session: resumed, player: { ...player, sessionId: own5.id } } }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own5.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    // The page's reconnect resumes and hydrates the same member, still a player on the server, while the claim waits.
+    await connect();
+    expect(lists).toBe(0);
+    expect(state().gmClaimInFlight?.instanceId).toBe(claimedId);
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own5.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().gmInstance).toBeNull();
+
+    // The claim's own member snapshot then turns GM through the app's member listener.
+    const gmMember = { ...player, sessionId: own5.id, role: 'gm' as const };
+    const listener = createSessionListener({ sessionId: own5.id, playerUid: 'u1', gmInstanceId: undefined,
+      listenerAuthorityKey: playerAuthorityKey(state().me), isCurrent: () => true, pendingStationRelease: { current: null },
+      currentPath: { current: '/roles' } });
+    const handlers = listener.handlers(() => () => undefined);
+    try {
+      handlers.onPlayer(gmMember as never);
+      if (state().connection !== 'live') state().setConnection('live');
+      await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+      expect(lists).toBe(1);
+    } finally {
+      listener.dispose();
+    }
   });
 });
