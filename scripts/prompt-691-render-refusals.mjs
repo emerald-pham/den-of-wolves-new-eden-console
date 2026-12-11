@@ -140,15 +140,16 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       // A disabled control is faded with opacity; its label is exempt from the contrast minimum (WCAG 1.4.3).
       // Each pass samples the text not yet sampled whose top is on screen, so its ground is read where it is
       // painted, and marks it with a data attribute (the sweep clears the marks first).
+      // Only text the page shows whole and uncovered here is sampled (every line box on screen, the page's
+      // top element at each box's centre being the text's own); the rest waits for a later pass.
       const glyphs = document.createRange();
       glyphs.selectNodeContents(element);
-      const first = [...glyphs.getClientRects()].find((part) => part.width > 0 && part.height > 0);
-      const hit = first && first.top >= 0 && first.bottom <= innerHeight
-        ? document.elementFromPoint(first.left + Math.min(4, first.width / 2), first.top + first.height / 2) : null;
-      // Only a line the page shows uncovered here is sampled; a covered one waits for a later pass.
-      const onScreen = rect.top >= 0 && rect.top < innerHeight - 8 &&
-        (rect.bottom <= innerHeight || element.hasAttribute('data-render-691-next')) &&
-        Boolean(hit && (hit === element || element.contains(hit) || hit.contains(element)));
+      const boxes = [...glyphs.getClientRects()].filter((part) => part.width >= 1 && part.height >= 1);
+      const onScreen = boxes.length > 0 && boxes.every((part) => {
+        if (part.top < 0 || part.bottom > innerHeight || part.left < 0 || part.right > innerWidth) return false;
+        const hit = document.elementFromPoint((part.left + part.right) / 2, (part.top + part.bottom) / 2);
+        return Boolean(hit && (element.contains(hit) || hit.contains(element)));
+      });
       if (!element.closest('button:disabled') && !element.hasAttribute('data-render-691-sampled') && onScreen) {
         contrastSamples.push(globalThis.renderContrastSample(element));
         element.setAttribute('data-render-691-sampled', '');
@@ -218,10 +219,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
               element.scrollIntoView({ block });
               const range = document.createRange();
               range.selectNodeContents(element);
-              const first = [...range.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
-              if (!first || first.top < 0 || first.bottom > innerHeight) continue;
-              const hit = document.elementFromPoint(first.left + Math.min(4, first.width / 2), first.top + first.height / 2);
-              if (hit && (hit === element || element.contains(hit) || hit.contains(element))) return true;
+              const boxes = [...range.getClientRects()].filter((part) => part.width >= 1 && part.height >= 1);
+              if (boxes.length && boxes.every((part) => {
+                if (part.top < 0 || part.bottom > innerHeight || part.left < 0 || part.right > innerWidth) return false;
+                const hit = document.elementFromPoint((part.left + part.right) / 2, (part.top + part.bottom) / 2);
+                return Boolean(hit && (element.contains(hit) || hit.contains(element)));
+              })) return true;
             }
             element.setAttribute('data-render-691-sampled', '');
             return false;
