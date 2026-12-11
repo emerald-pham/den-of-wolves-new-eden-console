@@ -29,6 +29,16 @@ const RECORD_ONLY_COLOUR_READERS: Readonly<Record<string, string>> = {
     'records the computed colour beside visibility and opacity; no colour arithmetic',
 };
 
+/**
+ * Round 6 (M1): renders that still build their own contrast samples, each with who owns the
+ * migration. Each throws at its first measured view until it samples with renderContrastSample and
+ * measures with measureContrast. An entry that has migrated is reported so the list cannot go stale.
+ */
+const HAND_SAMPLE_MIGRATIONS_OWED: Readonly<Record<string, string>> = {
+  'scripts/prompt-620-render-blacksmith.mjs':
+    'lane 530 (#530) owns this render; its migration to measureContrast is owed before the 0.6.2 render run',
+};
+
 /** What the guard refuses, each with the reason it prints. */
 const INLINE_COLOUR_CODE: ReadonlyArray<readonly [RegExp, string]> = [
   // `[\d.]+` with /g anywhere, and any global digit match on a line that reads a colour.
@@ -60,6 +70,14 @@ const COLOUR_READ = /\.(?:color|backgroundColor)\b|\[\s*['"`](?:color|background
 const PIXEL_READ = /\bgetImageData\b|\btoDataURL\b|\breadPixels\b|\bfillStyle\s*=|\binflateSync\b|\bPNG\.sync\b|from\s+['"]pngjs['"]/;
 const IMPORTS_SHARED_MODULE = /(?:from\s+|import\s*\(\s*)['"][^'"]*render-contrast\.mjs['"]/;
 const IMPORT_FINDING = 'reads computed colours or pixels without importing scripts/render-contrast.mjs';
+/**
+ * Round 6 (M1): a render that measures contrast samples each text element with the page sampler.
+ * One that calls withLowestContrast or measureContrast but never renderContrastSample built its
+ * samples itself, which the module refuses at run time, and render checks do not run in CI.
+ */
+const MEASURES_CONTRAST = /\b(?:withLowestContrast|measureContrast)\s*\(/;
+const SAMPLES_WITH_SAMPLER = /\brenderContrastSample\s*\(/;
+const HAND_SAMPLES_FINDING = 'measures contrast from samples it built itself; sample each text element with renderContrastSample';
 
 /**
  * The code lines of a script, numbered from 1. `//` lines and block comments that open at the
@@ -93,6 +111,8 @@ function inlineColourCode(text: string) {
   const computed = /getComputedStyle/.test(text);
   const read = lines.find(([, line]) => (computed && COLOUR_READ.test(line)) || PIXEL_READ.test(line));
   const readsColour = Boolean(read) && !IMPORTS_SHARED_MODULE.test(text);
+  const measures = lines.find(([, line]) => MEASURES_CONTRAST.test(line));
+  if (measures && !lines.some(([, line]) => SAMPLES_WITH_SAMPLER.test(line))) findings.push([measures[0], HAND_SAMPLES_FINDING]);
   return { findings, read: readsColour ? read![0] : null };
 }
 
@@ -114,14 +134,19 @@ async function scriptFiles(directory: string): Promise<string[]> {
  * `root`/tests, every script there that reads computed colours or pixels without the shared
  * module (unless `recordOnly` lists it with a reason), and every `recordOnly` entry that is stale.
  */
-async function guard(root: string, recordOnly: Readonly<Record<string, string>> = {}) {
+async function guard(root: string, recordOnly: Readonly<Record<string, string>> = {},
+  migrationsOwed: Readonly<Record<string, string>> = {}) {
   const findings: string[] = [];
   const listed = new Set(Object.keys(recordOnly));
+  const owed = new Set(Object.keys(migrationsOwed));
   const files = [...await scriptFiles(join(root, 'scripts')), ...await scriptFiles(join(root, 'tests'))];
   for (const file of files) {
     const path = relative(root, file);
     if (SHARED_MODULE.has(path)) continue;
-    const { findings: lines, read } = inlineColourCode(await readFile(file, 'utf8'));
+    const { findings: found, read } = inlineColourCode(await readFile(file, 'utf8'));
+    const handSamples = found.some(([, reason]) => reason === HAND_SAMPLES_FINDING);
+    const lines = handSamples && owed.has(path) ? found.filter(([, reason]) => reason !== HAND_SAMPLES_FINDING) : found;
+    if (handSamples) owed.delete(path);
     if (read !== null && listed.has(path)) listed.delete(path);
     else if (read !== null) lines.push([read, IMPORT_FINDING]);
     lines.sort(([one], [two]) => one - two);
@@ -131,12 +156,16 @@ async function guard(root: string, recordOnly: Readonly<Record<string, string>> 
     findings.push(`${path}: listed as a record-only colour reader, but it no longer reads computed colours or pixels ` +
       'without the shared module; remove it from the list');
   }
+  for (const path of owed) {
+    findings.push(`${path}: listed as owing a migration to the page sampler, but it no longer builds its own samples; ` +
+      'remove it from the list');
+  }
   return findings;
 }
 
 describe('render contrast parser guard (#686)', () => {
   it('finds no inline colour parser or luminance function in scripts/', async () => {
-    expect(await guard(resolve('.'), RECORD_ONLY_COLOUR_READERS)).toEqual([]);
+    expect(await guard(resolve('.'), RECORD_ONLY_COLOUR_READERS, HAND_SAMPLE_MIGRATIONS_OWED)).toEqual([]);
   });
 
   it('fails on a planted inline parser in a render script', async () => {
