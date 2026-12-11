@@ -8465,6 +8465,15 @@ body {
   color: var(--cic-ink);
 }
 
+/* Ticket 617 (0.6.1 typography review N3, #681): ids and times break only at their hyphens and spaces. A value's size
+   stops where its longest unbroken part, the time after its date (06T20:03:00.000Z, 16 characters), fits its cell at
+   the widest monospace advance (0.64em), so "2026-12-06T20:03:00.000Z" breaks after "12-", never inside the time, and
+   a request id breaks only at its hyphens. Only a narrow cell with large text reaches the cap. The history's lines do
+   the same across their entry. */
+.gm-wolf-action-receipt__grid dd { font-size: min(1rem, 100cqi / (16 * 0.64)); }
+.gm-wolf-suspicion-history > li { container-type: inline-size; }
+.gm-wolf-suspicion-history p { font-size: min(1em, 100cqi / (16 * 0.64)); }
+
 .gm-wolf-action-receipt__instruction {
   padding-top: 0.65rem;
   border-top: 1px solid var(--cic-rule);
