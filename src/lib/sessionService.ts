@@ -901,7 +901,10 @@ function confirmDroppedGmClaim(instanceId: string): void {
   if (!canConfirmDroppedGmClaim(store)) {
     forgetDroppedGmClaim();
     const stop = useSessionStore.subscribe((state) => {
-      if (droppedGmClaim?.instanceId === instanceId && canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
+      if (droppedGmClaim?.instanceId !== instanceId) return;
+      // The device forgot this claim (a leave, kick, sign-out or newer claim): close the watch (#694 R23-b).
+      if (state.gmClaimInFlight?.instanceId !== instanceId) forgetDroppedGmClaim();
+      else if (canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
     });
     droppedGmClaim = { instanceId, stop };
     return;
