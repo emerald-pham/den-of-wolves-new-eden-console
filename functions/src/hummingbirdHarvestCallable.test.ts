@@ -137,6 +137,18 @@ it('denies a fresh Hummingbird harvest roll before RNG when Quellon is in mutiny
   expect(mock.documents.has('sessions/s1/hummingbirdHarvests/u1')).toBe(false);
 });
 
+// #691: the fixture is cycle 1. Before any maintenance step the session holds no shuttle fuel
+// record. Harvesting needs fuel, so the roll is refused before any dice, and says it needs fuel.
+it('refuses a Hummingbird harvest roll for want of fuel before any maintenance stored a fuel record (#691)', async () => {
+  delete mock.documents.get('sessions/s1')!.shuttleFuelled;
+  await expect(rollHummingbirdHarvest.run(request(rollRequest))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Hummingbird must be fuelled during the Team Phase first.',
+  });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 // #647: a scout taxi carried the Explorer to AEGIS's part, where Hummingbird is docked; Quellon stayed behind.
 it('refuses a Hummingbird harvest roll from a console a scout taxi carried into another part of a split fleet (#647)', async () => {
   dockHummingbirdWithPeer();

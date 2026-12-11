@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
@@ -489,4 +489,39 @@ pursuitEmergencyPauseCases({
   name: 'Highwall mining', mock,
   run: (data, uid) => runHighwallMining.run(request(data, uid)),
   command, wrongActor: { uid: 'owner', code: 'permission-denied' },
+});
+
+// #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record.
+// By the table, an unfuelled Highwall conducts two mining operations; fuel adds a third.
+describe('before any maintenance stored a shuttle fuel record (#691)', () => {
+  const cycleOneCommand = { ...command, requestId: 'cycle-one', expectedCycle: 1 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    delete session.shuttleFuelled;
+  });
+
+  it('commits two unfuelled Highwall operations in cycle 1 and still refuses a third without fuel', async () => {
+    await expect(runHighwallMining.run(request(cycleOneCommand))).resolves.toMatchObject({
+      status: 'committed', cycle: 1, revision: 1,
+    });
+    await expect(runHighwallMining.run(request({ ...cycleOneCommand, requestId: 'cycle-one-2', expectedRevision: 1 })))
+      .resolves.toMatchObject({ status: 'committed', cycle: 1, revision: 2 });
+    cryptoMock.randomInt.mockClear();
+    await expect(runHighwallMining.run(request({ ...cycleOneCommand, requestId: 'cycle-one-3', expectedRevision: 2 })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/fuel it to conduct a third/) });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a list', []],
+    ['a non-boolean Highwall entry', { highwall: 'yes' }],
+  ])('still refuses a stored fuel record that is %s', async (_label, stored) => {
+    mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
+    await expect(runHighwallMining.run(request(cycleOneCommand)))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
 });

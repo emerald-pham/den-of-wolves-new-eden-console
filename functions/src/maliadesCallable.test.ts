@@ -329,3 +329,22 @@ it('advances the vessel action revision of the Maliades host only (#623)', async
   })))).resolves.toMatchObject({ status: 'committed', materialsRemaining: 3 });
   expect(mock.documents.get('sessions/s1')?.vesselActionRevisions).toEqual({ dione: 5, aegis: 9 });
 });
+
+// #691: in cycle 1, before any maintenance step, the session holds no shuttle fuel record. The
+// Maliades repairs only when fuelled, so the repair is refused, and the refusal names the missing
+// fuel rather than unavailable state; a malformed record is still refused.
+it.each([
+  ['no fuel record', undefined, /^Fuel the Maliades/],
+  ['a malformed fuel record', [], /unavailable/],
+] as const)('refuses a cycle-1 Maliades repair with %s before any maintenance (#691)', async (_label, stored, message) => {
+  const session = mock.documents.get('sessions/s1')!;
+  Object.assign(session, {
+    currentTurn: 1, turnPhase: { ...(session.turnPhase as Fields), turn: 1 },
+    maliadesState: { revision: 2, attackId: 'attack-1', attackCycle: 1, launched: true, damage: 1, destroyed: false,
+      medium: null, short: null },
+  });
+  if (stored === undefined) delete session.shuttleFuelled; else session.shuttleFuelled = stored;
+  await expect(repairMaliades.run(request(repairRequest({ requestId: 'cycle-one', expectedCycle: 1, expectedRevision: 2 }))))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(message) });
+  expectNoRepairWrites('cycle-one');
+});

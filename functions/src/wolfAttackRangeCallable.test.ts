@@ -2396,6 +2396,53 @@ it('offers current Highwall, Gorgoneion and Boa choices through private actor vi
     .rejects.toMatchObject({ code: 'permission-denied' });
 });
 
+// #691: a cycle-1 Wolf attack can come before any maintenance step stored a shuttle fuel record.
+// An unfuelled Highwall stays at the battle table without an attack; it is not malformed state.
+it('offers an unfuelled Highwall no attack, rather than refusing, before any maintenance stored a fuel record (#691)', async () => {
+  admitRangeSupportChoices();
+  const session = testState.documents.get('sessions/s1')!;
+  delete session.shuttleFuelled;
+  const highwall = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range' }, 'miner-1'));
+  expect(highwall).toMatchObject({ sourceId: 'highwall', actorRoleId: 'icebreaker-miner', eligible: true,
+    actionAvailable: false });
+  session.shuttleFuelled = [];
+  await expect(getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range' }, 'miner-1')))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  session.shuttleFuelled = { highwall: 'yes' };
+  await expect(getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range' }, 'miner-1')))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: 'The Highwall fuel authority is malformed.' });
+  expect(testState.update).not.toHaveBeenCalled();
+  expect(entropy.randomInt).not.toHaveBeenCalled();
+});
+
+// #691 risk review S1: the range itself, not only the view. With no fuel record the unfuelled Highwall's
+// holder passes, the EO locks Short range with no Highwall hit slot, and assignment reaches Boarding.
+it('runs a cycle-1 Short range past an unfuelled Highwall to Boarding before any maintenance stored a fuel record (#691)', async () => {
+  admitRangeSupportChoices();
+  delete testState.documents.get('sessions/s1')!.shuttleFuelled;
+  const highwallView = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range' }, 'miner-1'));
+  await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range',
+    requestId: 'highwall-short-pass', expectedTurn: 1, expectedRevision: highwallView.revision, use: false }, 'miner-1')))
+    .resolves.toMatchObject({ status: 'committed', choiceStatus: 'passed', actionCount: 0 });
+  const gorgView = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'gorgoneion-missile-array', range: 'short-range' }, 'gorg-captain-1'));
+  await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'gorgoneion-missile-array', range: 'short-range',
+    requestId: 'gorg-short-use', expectedTurn: 1, expectedRevision: gorgView.revision, use: true }, 'gorg-captain-1'));
+  const boaView = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'boa', range: 'short-range' }, 'recycler-1'));
+  await commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'boa', range: 'short-range', requestId: 'boa-short-use',
+    expectedTurn: 1, expectedRevision: boaView.revision, use: true, targetContactId: 'contact-1' }, 'recycler-1'));
+  const eo = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  const locked = await commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'eo-unfuelled-short-lock',
+    expectedTurn: 1, expectedRevision: eo.revision, range: 'short-range', actionIds: [] }));
+  expect(locked.hitSlots.map((slot: { actionId: string }) => slot.actionId)).not.toContain('highwall-short-range');
+  const assignmentView = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }));
+  const assigned = await assignWolfRangeTargets.run(request({ sessionId: 's1', requestId: 'eo-unfuelled-short-assign',
+    expectedTurn: 1, expectedRevision: assignmentView.revision, range: 'short-range',
+    assignments: assignmentView.hitSlots.map((slot: { actionId: string; count: number }) => ({ actionId: slot.actionId,
+      contactIds: ['contact-3', 'contact-4', 'contact-5'].slice(0, slot.count) })),
+  }));
+  expect(assigned).toMatchObject({ currentStep: 'boarding' });
+});
+
 // #660 risk review 1, S2: a caller with no player record hears the holder
 // refusal before the session phase, a pursuit pause or the open attack range.
 it.each(['highwall', 'gorgoneion-missile-array', 'boa'] as const)(
