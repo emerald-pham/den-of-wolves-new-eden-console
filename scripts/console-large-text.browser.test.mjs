@@ -8962,6 +8962,8 @@ async function showResumeWaitNotice(page, live) {
       const state = useSessionStore.getState();
       const connection = live ? 'live' : 'offline';
       if (state.connection !== connection) state.setConnection(connection);
+      // A facilitator fixture stubs setConnection, so a view that is not live is written to the store directly.
+      if (useSessionStore.getState().connection !== connection) useSessionStore.setState({connection});
       if (live && state.sessionSnapshotFreshness !== 'server') state.setSessionSnapshotFreshness('server');
       if (state.communicationError !== notice) state.setCommunicationError(notice);
     };
@@ -9494,10 +9496,12 @@ for (const engineName of ['chromium', 'webkit']) {
 // Round 3, F8 (lane 2's #692 render on the 0.6.3 integration tip): in short landscape the facilitator's resume wait
 // notice stood in front of the facilitator status header's lower readouts (Next action, Failure state, part of
 // Authority): at 844x390 the notice began at 179 px and the header ended at 256 px. On the facilitator's console, at
-// every short-landscape size the gate covers, in both engines, the live notice's wait line shows at rest without
-// scrolling and no status readout (its label or its value) lies under the notice. The live notice is the one lane 2
-// rendered, and the taller one; this fixture's facilitator console keeps its connection live, so it cannot hold the
-// not-live wording ("Reconnecting in about N seconds."), which the member console's check above renders.
+// every short-landscape size the gate covers, in both engines, live and not live, the notice's wait line shows at rest
+// without scrolling and no status readout (its label or its value) lies under the notice. Round 4 (R3-1): not live,
+// Authority reads longer (LAST REPORTED // VERIFY LIVE AUTHORITY), so the status is taller; the fixture stubs
+// setConnection, so the keeper writes the store's connection itself. R3-2: where the notice outgrows the room under the
+// header its region scrolls, and then it is a named Tab stop the keyboard scrolls, in WebKit too, and lets pointer
+// events through while unfocused; at least one case per engine scrolls, so those checks cannot pass unexercised.
 const FACILITATOR_NOTICE_LANDSCAPES = [{width: 844, height: 390}, {width: 932, height: 430}, {width: 1024, height: 600},
   {width: 1366, height: 650}];
 for (const engineName of ['chromium', 'webkit']) {
@@ -9505,8 +9509,9 @@ for (const engineName of ['chromium', 'webkit']) {
     async () => {
       const problems = [];
       const report = [];
+      let scrolled = 0;
       await withDevApp(async (appUrl) => {
-        for (const [live, waitLine] of [[true, 'no reload is needed']]) {
+        for (const [live, waitLine] of [[true, 'no reload is needed'], [false, '^Reconnecting in about']]) {
           for (const viewport of FACILITATOR_NOTICE_LANDSCAPES) {
             const at = `${live ? 'live' : 'not live'} ${atCase(viewport, '16px')}`;
             await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
@@ -9541,13 +9546,23 @@ for (const engineName of ['chromium', 'webkit']) {
                   statusBottom: Math.round(status.bottom), statusTop: Math.round(status.top)};
               });
               report.push(`${at}: status ${covered.statusTop}-${covered.statusBottom}px, notice x ${covered.notice[0]}-${covered.notice[1]} `
-                + `y ${covered.notice[2]}-${covered.notice[3]}, region ${facts.clientHeight}/${facts.scrollHeight}px`);
+                + `y ${covered.notice[2]}-${covered.notice[3]}, region ${facts.regionTop}-${facts.regionBottom} `
+                + `${facts.clientHeight}/${facts.scrollHeight}px, gap ${facts.regionTop - covered.statusBottom}px`);
               problems.push(...covered.under.map((part) => `${at}: the notice (y ${covered.notice[2]}-${covered.notice[3]}) covers ${part}`));
+              if (facts.scrolls) {
+                scrolled += 1;
+                if (facts.tabIndex !== 0 || facts.role !== 'region' || !facts.label) {
+                  problems.push(`${at}: the scrolling notice region is not a named Tab stop (tabIndex ${facts.tabIndex}, role ${facts.role}, label ${facts.label})`);
+                }
+                if (!facts.focused && facts.pointer !== 'none') problems.push(`${at}: the unfocused scrolling notice region takes pointer events (${facts.pointer})`);
+                problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
+              }
             }, {rootFontSize: '16px', engine: engineFor(engineName)});
           }
         }
       });
       console.log(report.join('\n'));
+      if (scrolled === 0) problems.push('no case scrolls the notice region, so its Tab stop, keyboard and pointer checks never ran');
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
