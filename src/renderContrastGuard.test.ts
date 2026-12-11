@@ -302,4 +302,76 @@ describe('render contrast parser guard (#686)', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  // 0.6.3 (#686 item 6): the shapes the 0.6.2 reviews planted (review N3 rest, round 6 G1,
+  // 530-flake N3). Importing the shared module excuses none of them.
+  it('fails on every bypass the 0.6.2 reviews planted, even in a script that imports the shared module', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'render-contrast-guard-'));
+    try {
+      await mkdir(join(root, 'scripts'));
+      const plant = (name: string, lines: string[]) => writeFile(join(root, 'scripts', name), `${lines.join('\n')}\n`);
+      const shared = "import { contrastRatio } from './render-contrast.mjs';";
+      await plant('import-luma.mjs', [shared, 'export const luma = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b;']);
+      await plant('import-capture.mjs', [shared,
+        'export const channels = (style) => { const [, r, g, b] = style.color.match(/(\\d+), (\\d+), (\\d+)/); return [r, g, b]; };']);
+      await plant('import-gamma.mjs', [shared,
+        'export const linear = (c) => ((c / 255 + 0.055) / 1.055) ** 2.4;',
+        'export const simple = (c) => (c / 255) ** 2.2;']);
+      await plant('import-offset.mjs', [shared,
+        'export const ratio = (lighter, darker) => (lighter + 0.05)',
+        '  / (darker + 0.05);']);
+      await plant('import-regexp.mjs', [shared,
+        "export const channels = (value) => value.match(new RegExp('(\\\\d+), (\\\\d+), (\\\\d+)'));"]);
+      await plant('border-top.mjs', ['export const edge = (element) => getComputedStyle(element).borderTopColor;']);
+      await plant('border-reader.mjs', ['export const ring = (element) => getComputedStyle(element).outlineColor;']);
+      await plant('border-property.mjs', [
+        "export const side = (element) => getComputedStyle(element).getPropertyValue('border-left-color');"]);
+      await plant('cdp-reader.mjs', [
+        "export const read = (client, nodeId) => client.send('CSS.getComputedStyleForNode', { nodeId });"]);
+      await plant('text-contrast.mjs', [
+        "import { textContrast } from './render-contrast.mjs';",
+        'export const lowest = (samples) => Math.min(...samples.map(textContrast));']);
+      await plant('callback.mjs', [
+        "import { measureContrast as measure } from './render-contrast.mjs';",
+        'export const read = (page, inspect) => measure(page, () => inspect(page));']);
+      await plant('forged.mjs', [
+        "import { measureContrast } from './render-contrast.mjs';",
+        'export const read = (page) => measureContrast(page, () => page.evaluate(() => ({ contrastSamples: [',
+        "  globalThis.renderContrastSample(document.body), { format: 'render-contrast-sample/1', index: 0, color: '#000' }] })));"]);
+      await plant('forged-name.mjs', ["import { CONTRAST_SAMPLE_FORMAT } from './render-contrast.mjs';",
+        'export const format = CONTRAST_SAMPLE_FORMAT;']);
+      await plant('textless.mjs', ['export const view = () => ({ problems: [], textless: true, contrastSamples: [] });']);
+      // Controls: a reasoned textless view, fixed-count date groups, a size margin and a check label.
+      await plant('textless-reasoned.mjs', [
+        "export const view = () => ({ textless: true, textlessReason: 'a picture only', contrastSamples: [] });"]);
+      await plant('control-dates.mjs', ['export const date = (text) => text.match(/(\\d{4})-(\\d{2})-(\\d{2})/);']);
+      await plant('control-sizes.mjs', ['export const larger = (a, b) => a > b + 0.05;']);
+      await plant('control-label.mjs', ["export const label = 'textContrast';"]);
+      const hand = 'measures contrast from samples it built itself; sample each text element with renderContrastSample';
+      const grounds = 'reads hand-built grounds with textContrast or withLowestContrast; measure with measureContrast';
+      const forged = "forges the page sampler's sample format";
+      expect(await guard(root)).toEqual([
+        'scripts/border-property.mjs:1: reads computed colours or pixels without importing scripts/render-contrast.mjs',
+        'scripts/border-reader.mjs:1: reads computed colours or pixels without importing scripts/render-contrast.mjs',
+        'scripts/border-top.mjs:1: reads computed colours or pixels without importing scripts/render-contrast.mjs',
+        `scripts/callback.mjs:1: ${hand}`,
+        'scripts/cdp-reader.mjs:1: reads computed colours or pixels without importing scripts/render-contrast.mjs',
+        `scripts/forged-name.mjs:1: ${forged}`,
+        `scripts/forged-name.mjs:2: ${forged}`,
+        `scripts/forged.mjs:3: ${forged}`,
+        'scripts/import-capture.mjs:2: capture-group colour parser',
+        'scripts/import-gamma.mjs:2: inline sRGB gamma',
+        'scripts/import-gamma.mjs:3: inline sRGB gamma',
+        'scripts/import-luma.mjs:2: inline luma weights',
+        'scripts/import-offset.mjs:2: inline contrast formula',
+        'scripts/import-offset.mjs:3: inline contrast formula',
+        'scripts/import-regexp.mjs:2: capture-group colour parser',
+        `scripts/text-contrast.mjs:1: ${grounds}`,
+        `scripts/text-contrast.mjs:2: ${grounds}`,
+        'scripts/textless.mjs:1: declares a textless view without a textlessReason',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
