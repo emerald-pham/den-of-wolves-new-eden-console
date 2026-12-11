@@ -5644,6 +5644,33 @@ it('#596 names only the escape record the operator lookup reads, beside one it n
     range: 'long-range', reason: 'escape-record-unreadable', holders: [{ uid: 'bystander-1', connected: true }] });
 });
 
+// Round 2 re-read N7 (mutants M-OA, M-OA4): the operator at the console stops the note only while they can still
+// resolve the range themselves. With nothing left to aim, the record holds the range and is named (probe P4n); an
+// operator whose own record does not read cannot act, so that record is named (probe P4x).
+it('#596 names the escape record while the operator at the console has nothing left to aim', async () => {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, maintenanceCycles: { aegis: { ...r2AegisCycle, charges: [] } } });
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummary: { range: { range: 'long-range', status: 'pending', actionCount: 0 } },
+    decisionSummaryRangeReason: { range: 'long-range', reason: 'escape-record-unreadable',
+      holders: [{ uid: 'bystander-1', connected: true }] } });
+});
+
+it('#596 names the operator\'s own escape record while they are at the console and it does not read', async () => {
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, escapeState: 'corrupt' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range',
+    decisionSummaryRangeReason: { range: 'long-range', reason: 'escape-record-unreadable',
+      holders: [{ uid: 'xo-1', connected: true }] } });
+  // Their own commands are refused on that record, so the range waits on it, not on them.
+  await expect(commitWolfRangeActionChoice.run(request({ sessionId: 's1', requestId: 'n7-own-record',
+    expectedTurn: 1, expectedRevision: state.revision as number, range: 'long-range',
+    actionIds: ['aegis-missile-launchers-long'] }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
 // Lane risk review N1: locked dice whose operator left the console with an escape record that does not read. The
 // facilitator's release reads that record and is refused, so the summary names the record, not a missing operator,
 // and never offers Release range.
