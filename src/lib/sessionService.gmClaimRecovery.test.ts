@@ -448,6 +448,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own8 = { ...session, id: 's-h1-watch-closes' };
   const own9 = { ...session, id: 's-h1-dropped-offline-reconnect' };
   const own10 = { ...session, id: 's-r2e-relogin-mid-claim' };
+  const own11 = { ...session, id: 's-672-reload-before-commit' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -929,5 +930,64 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
     expect({ role: state().me?.role, pointer: state().gmClaimInFlight, lists, resumes })
       .toEqual({ role: 'gm', pointer: null, lists: 1, resumes: 0 });
+  });
+
+  // #672 (0.6.3, the lane's Chromium render): a reload right after Join as GM can reach the server before the claim it
+  // left behind commits there. The reloaded page's resume then reads the member as a player, and the reconnect used to
+  // forget the remembered claim; the claim committed a moment later, the member read GM, and the page had no GM
+  // instance and no id to find it by. The reconnect keeps the claim and confirms it once the member reads GM.
+  it('a reload whose resume reads the member before the claim commits adopts the claim once the member reads GM', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own11, { ...player, sessionId: own11.id });
+    acceptCallableSessionAuthority(own11, 'u1');
+    let claimedId = '';
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise(() => undefined);
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    void claimGmInstance('Bridge laptop').catch(() => undefined);
+    const stored = localStorage.getItem(SESSION_STORAGE_KEY)!;
+    await vi.waitFor(() => expect(claimedId).not.toBe(''));
+
+    // The reload, and a reconnect whose resume reads the member before the claim commits.
+    useSessionStore.getState().reset();
+    localStorage.setItem(SESSION_STORAGE_KEY, stored);
+    await useSessionStore.persist.rehydrate();
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'resumeSession') {
+        return returning({ data: { session: { ...own11, updatedAt: '2026-01-01T00:00:10.000Z' },
+          player: { ...player, sessionId: own11.id } } }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own11.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    await connect();
+    expect({ installed: state().gmInstance, pointer: state().gmClaimInFlight?.instanceId, lists })
+      .toEqual({ installed: null, pointer: claimedId, lists: 0 });
+
+    // The claim commits; the member's snapshot turns GM through the app's member listener.
+    const listener = createSessionListener({ sessionId: own11.id, playerUid: 'u1', gmInstanceId: undefined,
+      listenerAuthorityKey: playerAuthorityKey(state().me), isCurrent: () => true, pendingStationRelease: { current: null },
+      currentPath: { current: '/roles' } });
+    const handlers = listener.handlers(() => () => undefined);
+    try {
+      handlers.onPlayer({ ...player, sessionId: own11.id, role: 'gm' } as never);
+      if (state().connection !== 'live') state().setConnection('live');
+      await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+      expect({ pointer: state().gmClaimInFlight, lists }).toEqual({ pointer: null, lists: 1 });
+    } finally {
+      listener.dispose();
+    }
   });
 });
