@@ -495,8 +495,9 @@ test('names the one node whose paint changes once the glyphs are hidden, not eve
 // back to the console heading between the sampler's scroll and its screenshot, so the pixels showed
 // whatever lay at the text's old place, not its ground. A page that moves the text while its ground
 // is read must not be read where the text no longer is.
-const FOLLOW = (times) => '<script>let moves = 0; new MutationObserver(() => { if (scrollY > 0 && moves < ' + times + ') ' +
-  '{ moves += 1; scrollTo(0, 0); } }).observe(document, { childList: true, subtree: true });</script>';
+// setContent keeps the page's script realm, so the count lives on window, where a later page can set it again.
+const FOLLOW = (times) => '<script>window.moves = 0; new MutationObserver(() => { if (scrollY > 0 && window.moves < ' + times + ') ' +
+  '{ window.moves += 1; scrollTo(0, 0); } }).observe(document, { childList: true, subtree: true });</script>';
 
 test('reads text where it lies once the page has stopped moving it back, not the ground left at its old place', async () => {
   const result = await measure(`${FOLLOW(2)}<div style="height: 1200px; background: #000"></div>` +
