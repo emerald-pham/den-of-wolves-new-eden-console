@@ -7865,6 +7865,13 @@ body {
    every plot the dialog draws is wide enough that the rem size applies, as before. */
 .gm-dradis-modal { container: gm-dradis-modal / inline-size; }
 .gm-dradis-modal .contact-plot__tag { font-size: min(clamp(0.45rem, 1.4vw, 0.55rem), 3.4cqmin); }
+/* Ticket 617 (0.6.0 typography review N2): the facilitator's compact Fleet DRADIS in short landscape (a 186px plot
+   at 844x390, 206px at 932x430, 321px with 200% text) had room for its returns' names only by breaking them
+   (ICEBRE / AKER, HUMMING / BIRD). Under 16.5rem across, as on a phone's compact plot, the names stay in the
+   zoomed Fleet DRADIS, whole; the wide desktop's compact plot (17rem) keeps them. */
+@container ship-plot (width < 16.5rem) {
+  .gm-dradis .ship-plot[data-expanded='false'] .contact-plot__tag { display: none; }
+}
 .gm-dradis-modal .contact-plot__range { font-size: min(0.46rem, 2.85cqmin); }
 .gm-dradis-modal .contact-plot__origin { font-size: min(0.56rem, 3.6cqmin); }
 /* Where the plot's column is under 18rem on a phone or a short landscape screen, which only
