@@ -271,10 +271,10 @@ describe('normalizeCommandError names fuel, allowance and escape-record refusals
       'This shuttle has already used its allowance for that console, that ship or this cycle. It resets next cycle.'],
     ['escape-record-unreadable', 'malformed-input',
       'A crew escape record can’t be read, so this action is held. The facilitator can fix it with Repair ' +
-      'escape record in the Assign replacement role panel.'],
+      'escape record in Facilitator replacement roles.'],
     ['escape-record-blocks-loss', 'conflict',
       'A crew member’s escape record can’t be read, so this ship can’t be lost with them aboard. Nothing was ' +
-      'rolled. The facilitator can fix it with Repair escape record in the Assign replacement role panel.'],
+      'rolled. The facilitator can fix it with Repair escape record in Facilitator replacement roles.'],
   ])('gives %s its own line', (reason, kind, line) => {
     const normalized = normalizeCommandError({
       code: 'functions/failed-precondition',
