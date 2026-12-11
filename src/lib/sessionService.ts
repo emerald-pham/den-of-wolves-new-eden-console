@@ -3499,18 +3499,26 @@ async function recoverGmClaimInFlight(): Promise<void> {
   // The watch's own confirm stops the watch before it calls this recovery, so this never holds that confirm back.
   if (gmClaimPointersAwaitingReply.has(claim) || droppedGmClaim?.instanceId === claim.instanceId) return;
   const connectGeneration = latestConnectAttemptGeneration;
-  const stillCurrent = (): boolean => {
+  /** The claim still belongs to this page and member; `asGm` also needs the member to read GM. */
+  const stillCurrent = (asGm = true): boolean => {
     const store = useSessionStore.getState();
     return connectGeneration === latestConnectAttemptGeneration &&
       store.gmClaimInFlight === claim && store.gmInstance === null &&
       store.identityHydrationRevision === before.identityHydrationRevision &&
       store.gmAccessAuthenticatedAt === before.gmAccessAuthenticatedAt &&
       store.session?.id === claim.sessionId && store.session.phase !== 'closed' &&
-      store.me?.sessionId === claim.sessionId && store.me.uid === claim.uid && store.me.role === 'gm' &&
+      store.me?.sessionId === claim.sessionId && store.me.uid === claim.uid && (!asGm || store.me.role === 'gm') &&
       auth().currentUser?.uid === claim.uid;
   };
   const wellFormed = typeof claim.sessionId === 'string' && typeof claim.uid === 'string' &&
     typeof claim.instanceId === 'string' && claim.instanceId.length > 0;
+  // A reload right after Join as GM can reach the server before the claim it left behind commits there, so the
+  // resume reads the member as a player. Keep that claim and confirm it once the member reads GM on a live link, as
+  // for a dropped reply (#672, 0.6.3). A leave, sign-out or newer claim closes the watch; nothing is listed meanwhile.
+  if (wellFormed && selectGmAccessAuthenticated(before) && !stillCurrent() && stillCurrent(false)) {
+    confirmDroppedGmClaim(claim.instanceId);
+    return;
+  }
   if (!wellFormed || !stillCurrent() || !selectGmAccessAuthenticated(before)) {
     if (useSessionStore.getState().gmClaimInFlight === claim) useSessionStore.getState().setGmClaimInFlight(null);
     return;
