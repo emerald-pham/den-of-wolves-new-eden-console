@@ -413,6 +413,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own7 = { ...session, id: 's-h1-dropped-not-live' };
   const own8 = { ...session, id: 's-h1-watch-closes' };
   const own9 = { ...session, id: 's-h1-dropped-offline-reconnect' };
+  const own10 = { ...session, id: 's-r2e-relogin-mid-claim' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -852,5 +853,47 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect({ connection: state().connection, pointer: state().gmClaimInFlight, lists, made, open })
       .toEqual({ connection: 'live', pointer: null, lists: 1, made: 1, open: 0 });
+  });
+
+  // Pin (#672, 0.6.2 review R2-e, the reviewer's probe Q9): a newer session snapshot accepted while the claim is out,
+  // plus a fresh sign-in to GM access, used to drop the claim's reply until the next reconnect, with Join as GM offered
+  // again and no notice. #694's confirm now lists the member's instances once the reply is dropped and installs the one
+  // under this claim's id, with no reconnect.
+  it('a claim answered after a newer snapshot and a fresh sign-in is installed without a reconnect (#672 R2-e)', async () => {
+    seed({ claim: null as never, role: 'player', access: Date.now() - 60_000 });
+    state().setIdentity(own10, { ...player, sessionId: own10.id });
+    acceptCallableSessionAuthority({ ...own10, updatedAt: '2026-01-01T00:00:01.000Z' }, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    let resumes = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'loginGmAccess') return returning({ data: { authenticated: true } }) as never;
+      if (name === 'resumeSession') { resumes += 1; return rejecting(new Error('no reconnect expected')) as never; }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own10.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    acceptCallableSessionAuthority({ ...own10, updatedAt: '2026-01-01T00:00:09.000Z' }, 'u1');
+    state().setMe({ ...state().me!, role: 'gm' });
+    await loginGmAccess('test-access-value');
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own10.id }) } });
+    await claim;
+
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+    expect({ role: state().me?.role, pointer: state().gmClaimInFlight, lists, resumes })
+      .toEqual({ role: 'gm', pointer: null, lists: 1, resumes: 0 });
   });
 });
