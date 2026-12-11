@@ -374,6 +374,19 @@ function installSampler(format) {
     return Array.from({ length: count }, (_, at) => [left + (right - left) * (at + 0.5) / count, (top + bottom) / 2]);
   };
   /**
+   * Points across a line's whole box on screen, not only its middle: along a row 1 px inside its top,
+   * its middle and a row 1 px inside its bottom. A pinned bar whose edge reaches a line's box while
+   * its middle is clear would otherwise be read as the text's ground (0.6.3 run 16, 3.56:1).
+   */
+  const boxPoints = (rect) => {
+    const middle = linePoints(rect);
+    if (!middle) return null;
+    const top = Math.max(rect.top, 0);
+    const bottom = Math.min(rect.bottom, innerHeight);
+    const rows = bottom - top > 2 ? [top + 1, bottom - 1] : [];
+    return [...middle, ...rows.flatMap((y) => middle.map(([x]) => [x, y]))];
+  };
+  /**
    * The line boxes of the element's own text, one rectangle per run of a line. Only text nodes
    * count, never the boxes of elements inside it: a checkbox, field or heading border inside a
    * label or block is not the ground behind its text (round 5, P-rect). Text inside a control
@@ -555,7 +568,7 @@ function installSampler(format) {
   };
   const above = (element, rects = null) => {
     const ancestors = ancestry(element);
-    const points = textRects(element).flatMap((rect, at) => (rects && !rects.includes(at) ? [] : [linePoints(rect)]))
+    const points = textRects(element).flatMap((rect, at) => (rects && !rects.includes(at) ? [] : [boxPoints(rect)]))
       .filter(Boolean).flat();
     const found = new Map();
     stacksAt(points).forEach((stack, at) => {
