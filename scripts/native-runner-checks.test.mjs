@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  awaitBrowsersQuiet, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  awaitBrowsersQuiet, deleteTreeInPasses, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
   from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
@@ -345,4 +345,44 @@ test('a browser request still open at the bound is named, with its member and it
     [{ name: 'refreshPresence', sentAt: 600 }]);
   await assert.rejects(awaitBrowsersQuiet([miner], { timeoutMs: 60, pollMs: 10 }),
     /still open after 60 ms: .*icebreaker-miner.*readFleetGroupNavigation.*500/);
+});
+
+// #530 (PC10.3 teardown, reproduced on demand in 0.6.2): with member navigation reads in flight, the
+// emulator aborted one of recursiveDelete's deletes ("10 ABORTED: Transaction lock timeout") in a full
+// 20-write batch. BulkWriter queued the retry, but flush() had already run, so the retry was never
+// sent: no operation pending, 0% CPU, and recursiveDelete never settled. The cleanup must not depend on
+// BulkWriter's own retries: each pass refuses them, so a failed delete fails the pass, and a later pass
+// deletes what is left.
+const fakeFirestore = (outcomes) => {
+  const writers = [];
+  return { writers, passes: () => writers.length,
+    bulkWriter() {
+      const writer = { closed: false, retries: undefined,
+        onWriteError(handler) { writer.retries = handler({ code: 10, failedAttempts: 1 }); },
+        close: async () => { writer.closed = true; } };
+      writers.push(writer);
+      return writer;
+    },
+    recursiveDelete: async (ref, writer) => {
+      assert.equal(ref, 'sessions/s1');
+      assert.equal(writer, writers.at(-1), 'Each pass deletes through its own writer.');
+      const outcome = outcomes.shift();
+      if (outcome) throw new Error(outcome);
+    } };
+};
+
+test('a session tree is deleted in passes that refuse BulkWriter retries, and a failed pass is followed by another', async () => {
+  const db = fakeFirestore(['1 delete failed. The last delete failed with: 10 ABORTED: Transaction lock timeout.', undefined]);
+  const result = await deleteTreeInPasses(db, 'sessions/s1', { passes: 3, pauseMs: 1 });
+  assert.equal(db.passes(), 2);
+  assert.deepEqual(db.writers.map(writer => writer.retries), [false, false], 'No pass lets BulkWriter retry a failed delete.');
+  assert.ok(db.writers.every(writer => writer.closed), 'Every pass closes its writer.');
+  assert.equal(result.passes, 2);
+  assert.match(result.failures[0], /pass 1: .*Transaction lock timeout/);
+});
+
+test('a session tree still not deleted after the last pass is a named failure', async () => {
+  const db = fakeFirestore(['10 ABORTED', '10 ABORTED']);
+  await assert.rejects(deleteTreeInPasses(db, 'sessions/s1', { passes: 2, pauseMs: 1 }),
+    /sessions\/s1 was not deleted after 2 passes: pass 1: 10 ABORTED; pass 2: 10 ABORTED/);
 });
