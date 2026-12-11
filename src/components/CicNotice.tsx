@@ -43,7 +43,11 @@ function keepScrollableTabStop(region: HTMLElement): void {
     for (const part of region.children) resize.observe(part);
   };
   observeParts();
-  new MutationObserver(() => {
+  new MutationObserver((records) => {
+    // A dismissed notice leaves the observer, so the page-lived region holds no notice it no longer shows.
+    for (const record of records) {
+      for (const node of record.removedNodes) if (node instanceof Element) resize.unobserve(node);
+    }
     observeParts();
     measure();
   }).observe(region, { childList: true });
