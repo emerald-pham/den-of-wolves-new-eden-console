@@ -558,3 +558,19 @@ test('bounds each stall of a moving page on its own, not the whole measurement, 
     '<div style="height: 1200px"></div>');
   assert.equal(result.minContrast, 4.69);
 });
+
+// 0.6.3 run 16 (#596 gm-range-section render, both engines, 200% text): a line whose middle cleared
+// the pinned header bar but whose box still ran under the bar's lower edge was read whole, so the
+// bar's tinted border was taken as the text's ground (3.56:1). A line is clear only when nothing
+// painted lies over its box, top to bottom; one the bar reaches is centred clear of it and read.
+test('centres a line whose box a pinned bar reaches at its edge, not reading the bar as its ground', async () => {
+  // The viewport is 360 px tall and the bar covers its top 100 px. The text is 20 lines of 30 px (600
+  // px), so centred it starts 120 px above the viewport and its eighth line spans 90 to 120 px:
+  // its middle, 105 px, is clear of the bar, and its top 10 px are under it.
+  const lines = Array.from({ length: 20 }, (_, at) => `Line ${at + 1}`).join('<br>');
+  const result = await measure('<div style="height: 400px"></div>' +
+    `<p data-text style="color: #000; background: #fff; line-height: 30px; padding: 0">${lines}</p><div style="height: 400px"></div>` +
+    '<aside class="bar" style="position: fixed; left: 0; right: 0; top: 0; height: 98px; background: #000; ' +
+    'border-bottom: 2px solid rgb(92, 51, 18)"></aside>');
+  assert.equal(result.minContrast, 21);
+});
