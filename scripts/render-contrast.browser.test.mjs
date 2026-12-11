@@ -387,3 +387,20 @@ test('counts the samples a view read from layers and from pixels, with every rea
     '<div style="background: linear-gradient(#777, #777), #fff"><p data-text class="imaged" style="color: #000">Imaged</p></div>');
   assert.deepEqual(result.contrastMethods, { layers: 1, pixels: 1, pixelReasons: ['div has a background image'] });
 });
+
+// 0.6.3 (#686 item 1, the 0.6.2 release F1 follow-through): an overlay that has faded out (the cycle
+// transmission ends at opacity 0 and may stay mounted) paints nothing, so it covers nothing; one
+// still part-way through its fade does cover the text.
+test('reads text under an interstitial that has faded to opacity 0, which covers nothing', async () => {
+  const result = await measure('<style>@keyframes gone { from { opacity: 1; } to { opacity: 0; } }</style>' +
+    '<p data-text style="color: #000; background: #fff">After the transmission</p>' +
+    '<div class="intrusion" style="position: fixed; inset: 0; background: rgba(4, 7, 10, 0.92); pointer-events: none; ' +
+    'animation: gone 1ms both"></div>');
+  assert.equal(result.minContrast, 21);
+});
+
+test('refuses text under an interstitial still part-way through its fade, naming it', async () => {
+  await assert.rejects(measure('<p data-text style="color: #000; background: #fff">During the transmission</p>' +
+    '<div class="intrusion" style="position: fixed; inset: 0; background: rgba(4, 7, 10, 0.92); pointer-events: none; ' +
+    'opacity: 0.5"></div>'), /ground unreadable: .*div\.intrusion covers the text/i);
+});
