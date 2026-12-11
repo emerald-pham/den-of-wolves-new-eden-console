@@ -478,3 +478,14 @@ test('reads text over a plot that draws from its own text colour, since hiding t
   // reading under 6 shows the plot's own paint was kept and read.
   assert.ok(result.minContrast >= 1.7 && result.minContrast < 6, `read ${result.minContrast}`);
 });
+
+// 0.6.3 run 4: the paint snapshot compared its before and after lists by position, so one node that
+// stopped meeting the text shifted every later entry and named the whole DRADIS plot as painting
+// from the text colour. It now compares each node with itself, and says which node moved.
+test('names the one node that leaves the text once the glyphs are hidden, not every node after it', async () => {
+  await assert.rejects(measure('<style>head:has(style[data-render-contrast]) + body .ghost { display: none; }</style>' +
+    `<div style="${OUTER}; position: relative"><div class="ghost" style="position: absolute; inset: 0; background: rgb(60, 20, 20)"></div>` +
+    '<div class="wash" style="position: absolute; inset: 0; background: rgba(0, 0, 40, 0.2)"></div>' +
+    '<p data-text style="position: relative; color: rgb(230, 230, 230)">Over two grounds</p></div>'),
+  (error) => /div\.ghost moves or disappears once the glyphs are hidden/.test(error.message) && !/div\.wash/.test(error.message));
+});
