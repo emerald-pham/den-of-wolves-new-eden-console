@@ -5491,7 +5491,7 @@ it('refuses a player maintenance start during a Coordination Wolf attack that st
   mock.wolfAttackState = { status: 'declared', airspaceLocked: true, turn: 1 };
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-wolf-attack' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   // runMaintenance draws its fixed server inputs before the transaction, so no write is the proof.
   expect(mock.update).not.toHaveBeenCalled();
@@ -5505,7 +5505,7 @@ it.each([
   playerTeamClock(now);
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-late' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -5560,7 +5560,7 @@ it('refuses a player maintenance start under an open-window hold during a Coordi
   mock.wolfAttackState = { status: 'declared', airspaceLocked: true, turn: 1 };
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-open-hold' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -5573,7 +5573,7 @@ it('refuses a player maintenance start on a phase with no readable clock while t
   mock.activeConsoleRoleId = 'admiral';
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-clockless' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();

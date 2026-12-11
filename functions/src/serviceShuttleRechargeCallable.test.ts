@@ -472,7 +472,7 @@ describe('a console recharge while a Wolf attack holds one part of a split fleet
   it.each([
     ['commits when the attack holds the other part', aegisPart, undefined],
     ['refuses when the attack holds the dock\'s part', quellonPart,
-      'transfer is only available during Coordination Phase.'],
+      'Transfer is only available during Coordination Phase.'],
   ] as const)('%s', async (_name, target, refusal) => {
     declareSplitAttack(target);
     const run = rechargeHostConsoleFromShuttle.run(request(command));
@@ -538,7 +538,7 @@ describe('rechargeHostConsoleFromShuttle closes with the Coordination deadline (
     clockAt(instant);
     await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'late-recharge' })))
       .rejects.toMatchObject({
-        code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+        code: 'failed-precondition', message: 'Transfer is only available during Coordination Phase.',
       });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
@@ -574,7 +574,7 @@ describe('rechargeHostConsoleFromShuttle closes with the Coordination deadline (
   it('refuses a recharge when the stored phase has no readable clock, writing nothing', async () => {
     mock.documents.get('sessions/s1')!.turnPhase = { turn: 3, airspace: { state: 'lifted' } };
     await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'clockless-recharge' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Transfer is only available during Coordination Phase.',
     });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();

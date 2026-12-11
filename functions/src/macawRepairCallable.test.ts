@@ -464,7 +464,7 @@ describe('a Macaw repair while a Wolf attack holds one part of a split fleet (#6
 
   it.each([
     ['commits when the attack holds the other part', otherPart, undefined],
-    ['refuses when the attack holds the dock\'s part', dockPart, 'transfer is only available during Coordination Phase.'],
+    ['refuses when the attack holds the dock\'s part', dockPart, 'Transfer is only available during Coordination Phase.'],
   ] as const)('%s', async (_name, target, refusal) => {
     declareSplitAttack(target);
     const run = repairConsolesFromMacaw.run(request(command));

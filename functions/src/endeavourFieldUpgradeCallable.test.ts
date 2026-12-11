@@ -536,7 +536,7 @@ describe('an Endeavour field upgrade while a Wolf attack holds one part of a spl
     put('sessions/s1/fleetGroups/fleet-2', { ...otherPart, memberUids: [] });
     put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
   }
-  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+  const phaseRefusal = 'Transfer is only available during Coordination Phase.';
 
   it.each([
     ['commits when the attack holds the other part', otherPart, command.targets, undefined],

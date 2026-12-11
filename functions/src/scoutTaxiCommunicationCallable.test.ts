@@ -572,7 +572,7 @@ const COURIER_DENIALS: Readonly<Record<string, Fields>> = {
   'wrong-role': STALE_TAXI_AUTHORITY,
   kicked: { code: 'permission-denied', message: 'A connected scout owner is required.' },
   disconnected: { code: 'permission-denied', message: 'A connected scout owner is required.' },
-  'closed-airspace': { code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.' },
+  'closed-airspace': { code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.' },
   'out-of-range': STALE_TAXI_AUTHORITY,
   'in-transit': STALE_TAXI_AUTHORITY,
   'malformed-notes': { code: 'failed-precondition', message: 'Current group notes are malformed.' },

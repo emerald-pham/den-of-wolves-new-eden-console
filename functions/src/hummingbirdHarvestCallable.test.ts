@@ -772,7 +772,7 @@ describe('rollHummingbirdHarvest closes a new roll with the Coordination deadlin
   ])('refuses a roll that arrives %s before drawing dice or writing', async (_label, instant) => {
     clockAt(instant);
     await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'late-roll' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.',
     });
     expect(cryptoMock.randomInt).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
@@ -815,7 +815,7 @@ describe('rollHummingbirdHarvest closes a new roll with the Coordination deadlin
       return callback({ get: mock.get, update: mock.update, set: mock.set });
     });
     await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'late-effect' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.',
     });
     expect(transactionCount).toBe(2);
     expect(mock.set).not.toHaveBeenCalled();
@@ -833,7 +833,7 @@ describe('rollHummingbirdHarvest closes a new roll with the Coordination deadlin
   it('refuses a roll when the stored phase has no readable clock, writing nothing', async () => {
     mock.documents.get('sessions/s1')!.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
     await expect(rollHummingbirdHarvest.run(request({ ...rollRequest, requestId: 'clockless-roll' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.',
     });
     expect(cryptoMock.randomInt).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
