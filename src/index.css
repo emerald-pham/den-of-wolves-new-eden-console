@@ -6760,6 +6760,10 @@ body {
   .scout-request :is(.scout-request__description, .scout-request__phase, .scout-request__notice),
   .hummingbird-harvest { font-size: min(0.875rem, 6vw); }
   .shuttle-control .cic-action-button { padding-inline: min(1rem, 16px); }
+  /* Ticket 617 (0.6.2 review N3): a closed native select shows one line, so at 320px with 200% text
+     "Choose cargo" read "Choose car". The shuttle selects wrap their chosen text at spaces, as the
+     election selects do, and stop at the same 6vw as the panel's text. */
+  .shuttle-control select { height: auto; white-space: normal; font-size: min(1rem, 6vw); }
   .scout-request { padding: min(0.8rem, 12.8px); }
   .scout-request__notice { padding: min(0.65rem, 10.4px) min(0.75rem, 12px); }
 }
