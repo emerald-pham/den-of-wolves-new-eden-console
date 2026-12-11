@@ -194,6 +194,14 @@ interface ResumeRateLimitHold {
 let latestConnectAttemptGeneration = 0;
 let resumeRateLimitHold: ResumeRateLimitHold | null = null;
 
+/**
+ * Test isolation only (#692 review N6): the hold is module state, so a test case that aborts mid-wait would leave it set
+ * for the next case. Nothing in the app calls this; the hold ends at its retry time or after an accepted resume.
+ */
+export function forgetConnectRateLimitHoldsForTests(): void {
+  resumeRateLimitHold = null;
+}
+
 function rateLimitHoldMatches(hold: ResumeRateLimitHold, sessionId: string, uid: string): boolean {
   return hold.sessionId === sessionId && hold.uid === uid;
 }
