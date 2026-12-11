@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 const mock = vi.hoisted(() => ({
@@ -1043,5 +1043,72 @@ describe('the Wolf Cult card follows a re-roled agent', () => {
       .rejects.toMatchObject({ code: 'permission-denied' });
 
     expect(cardWrites()).toEqual([]);
+  });
+});
+
+// #596 (0.6.3, the 0.6.2 risk review's N2; 596-A14): the presence sweep keeps a dropped player's station pointer
+// after it opens their seat, and another player may then take that seat. Facilitator replacement roles refused such a
+// stale pointer, and Release role and Kick need a connected player, so a dropped holder who never returned kept their
+// claim with no facilitator way out. A facilitator replacement now ends the claim of a player who is not connected:
+// it clears their pointer and leaves the seat, which is not theirs, as it is. A connected player's stale pointer is
+// still refused, now with a reason the facilitator console can name.
+describe('#596 a facilitator replacement ends a disconnected player\'s stale station claim', () => {
+  const seatPath = 'sessions/s1/seats/admiral';
+  function withSeat(seat: Record<string, unknown> | undefined): void {
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: { path: string }) => ref.path === seatPath
+      ? snapshot(seat ?? {}, ref.path, seat !== undefined) : base(ref));
+  }
+  function assign(uid = 'gm-1') {
+    return assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-stale',
+      targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
+    }, uid));
+  }
+  beforeEach(() => {
+    mock.eligibility = { eligible: true, reason: 'left', revision: 1 };
+    Object.assign(mock.target, { connected: false, seatId: 'admiral' });
+  });
+
+  it.each([
+    ['another player took the seat', { roleId: 'admiral', status: 'claimed', holderUid: 'player-2' }],
+    ['the sweep opened the seat', { roleId: 'admiral', status: 'open', holderUid: null }],
+    ['the seat record is missing', undefined],
+  ] as const)('assigns a replacement role to a disconnected player whose station pointer is stale: %s', async (_case, seat) => {
+    withSeat(seat);
+    await expect(assign()).resolves.toMatchObject({ status: 'committed', replacementRoleId: 'wolf-commander' });
+    expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/players/player-1' }),
+      { replacementRoleId: 'wolf-commander', replacementStatus: null, activeConsoleRoleId: null, seatId: null });
+    // The seat is not the player's: it is never written, whoever holds it.
+    expect(mock.update).not.toHaveBeenCalledWith(expect.objectContaining({ path: seatPath }), expect.anything());
+    expect(mock.set).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-stale' }),
+      expect.objectContaining({ previousSeatId: 'admiral', seatReleased: false, stalePointerCleared: true }));
+  });
+
+  it('still refuses a connected player whose station pointer is stale, naming the reason, and writes nothing', async () => {
+    Object.assign(mock.target, { connected: true, lastSeenAt: new Date() });
+    withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-2' });
+    await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
+      details: { commandError: 'unavailable-service', reason: 'station-pointer-stale' } });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('still releases the seat of a disconnected player who still holds it (regression pin)', async () => {
+    withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-1' });
+    await expect(assign()).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: seatPath }),
+      { status: 'open', holderUid: null, claimedAt: null });
+    expect(mock.set).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-stale' }),
+      expect.not.objectContaining({ stalePointerCleared: expect.anything() }));
+  });
+
+  it('refuses a caller who is not a facilitator and writes nothing', async () => {
+    withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-2' });
+    await expect(assign('player-2')).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: expect.stringContaining('replacementAssignments') }), expect.anything());
   });
 });
