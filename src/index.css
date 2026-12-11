@@ -2892,6 +2892,17 @@ body {
   border-width: 1px 0 0;
 }
 
+/* Ticket 617 (0.6.0 typography review N3): the settlement's number fields and reason box read at the console's
+   0.875rem floor (they were 0.72rem, 11.52px). On a phone at 200% text they stop at 4.5vw, never under 14px, with
+   the reason box's inset at its default-text size, so every typed word fits a line of the narrow box. */
+.gm-wolf-boarding-settlement .gm-wolf-preparation__field :is(input, textarea) { font-size: 0.875rem; }
+@media (max-width: 42rem) {
+  .gm-wolf-boarding-settlement .gm-wolf-preparation__field :is(input, textarea) {
+    padding: min(0.45rem, 7.2px);
+    font-size: min(0.875rem, max(14px, 4.5vw));
+  }
+}
+
 /* Ticket 617 (0.6.2): WebKit keeps a legend's laid-out width when the window narrows (a 390px phone rotated or resized
    to 320px), so SETTLE BOARDING AT THE TABLE and AEGIS // 22 BOARDING PARTIES ran over the hold's red border. The
    legend is no wider than its fieldset, and the 100vw term changes with the window, so WebKit lays it out again and it
