@@ -372,8 +372,10 @@ how to read it:
   Paint that lies over the text is read through: the glyphs are drawn in two
   sentinel colours to find where they are fully covered, and the text's own
   colour is recovered there; an ancestor's own `::before` or `::after` drawn
-  over the text is read through the same way. Any other painted element over
-  the text is refused, naming it: a player cannot read the text there either
+  over the text is read through the same way. A line that another painted
+  element covers, such as a pinned ticker over a tall notice at 200% text, is
+  centred on its own and read once clear; a line still covered once centred is
+  refused, naming what covers it: a player cannot read the text there either
   (0.6.3). An overlay faded to opacity 0 paints nothing and covers nothing.
   WebKit screenshots leave a backdrop filter out, so in WebKit that ground is
   read unfiltered and the reading notes it.
