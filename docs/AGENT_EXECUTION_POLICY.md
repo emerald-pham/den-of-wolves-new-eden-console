@@ -394,7 +394,8 @@ how to read it:
   console's landmark follow scrolls its heading back for up to 15 s after a
   route mounts) is placed again with the glyphs kept hidden; text it replaces
   (a panel that re-renders) is sampled again by the render's own sampling.
-  After 16 s the text is refused rather than read at its old place (0.6.3).
+  Once one run of moves lasts 16 s the text is refused rather than read at its
+  old place (0.6.3).
 
 Each reading returns `contrastMethods`: how many samples were read from the
 layers and how many from pixels, with the reasons for each pixel reading. A
