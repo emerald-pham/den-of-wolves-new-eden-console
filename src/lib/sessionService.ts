@@ -1744,6 +1744,12 @@ export interface ConnectAttemptOptions {
    * open.
    */
   readonly onResumeUnresolved?: (reason: ResumeUnresolvedReason) => void;
+  /**
+   * Called when this attempt failed because the resume is held for a rate limit, with the hold's retry time in epoch
+   * milliseconds, so the app can send the reclaiming resume at that time rather than at its next paced retry, when the
+   * wait notice ends (#692).
+   */
+  readonly onRateLimitHold?: (retryAtMs: number) => void;
 }
 
 /**
@@ -1768,10 +1774,16 @@ class ResumeUnansweredError extends Error {
 export async function connectAutomatically({
   onResumeAccepted,
   onResumeUnresolved,
+  onRateLimitHold,
 }: ConnectAttemptOptions = {}): Promise<void> {
   const outcome = await connectWithRetryPolicy(true);
   if (outcome === 'accepted') onResumeAccepted?.();
   else if (outcome === 'failed' || outcome === 'unanswered') onResumeUnresolved?.(outcome);
+  const hold = resumeRateLimitHold;
+  const sessionId = useSessionStore.getState().session?.id;
+  const uid = auth().currentUser?.uid;
+  if (outcome === 'failed' && hold && sessionId && uid && rateLimitHoldMatches(hold, sessionId, uid) &&
+      Date.now() < hold.retryAtMs) onRateLimitHold?.(hold.retryAtMs);
 }
 
 type ConnectOutcome = 'accepted' | ResumeUnresolvedReason | 'ended';
