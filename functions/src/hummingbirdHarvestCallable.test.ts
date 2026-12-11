@@ -50,7 +50,7 @@ vi.mock('firebase-admin/firestore', () => ({
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error {
-    constructor(readonly code: string, message: string) { super(message); }
+    constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); }
   },
   onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
 }));
@@ -838,5 +838,28 @@ describe('rollHummingbirdHarvest closes a new roll with the Coordination deadlin
     expect(cryptoMock.randomInt).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
+// 0.6.3 (#691): the harvest fuel refusal carries the shuttle-not-fuelled reason, so the client shows
+// its fuel line. The seeded cycle-1 record stores the Hummingbird as unfuelled. A wrong actor is
+// refused first, without the reason; no dice are rolled and nothing is written.
+describe('the Hummingbird harvest fuel refusal names fuel (#691)', () => {
+  beforeEach(() => { mock.documents.get('sessions/s1')!.shuttleFuelled = { hummingbird: false }; });
+
+  it('refuses an unfuelled harvest with the shuttle-not-fuelled reason and writes nothing', async () => {
+    await expect(rollHummingbirdHarvest.run(request(rollRequest))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+    });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong actor first, without the fuel reason, and writes nothing', async () => {
+    const refusal = await rollHummingbirdHarvest.run(request(rollRequest, 'stranger')).catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });

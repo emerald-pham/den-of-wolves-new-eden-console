@@ -45,7 +45,7 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
-  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
+  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); } },
   onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
 }));
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
@@ -517,6 +517,34 @@ describe('before any maintenance stored a shuttle fuel record (#691)', () => {
     mock.documents.get('sessions/s1')!.shuttleFuelled = stored;
     await expect(repairConsolesFromMacaw.run(request(cycleOneCommand)))
       .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
+// 0.6.3 (#691): a race past the console's fuel gate reaches this refusal, so it carries the
+// shuttle-not-fuelled reason and the client shows its fuel line, never the generic one. A wrong actor
+// is refused first, without the reason; nothing is written either way.
+describe('the Macaw fuel refusal names fuel (#691)', () => {
+  const secondShip = { ...command, requestId: 'unfuelled-second', expectedCycle: 1, expectedRepairRevision: 1 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    session.shuttleFuelled = { macaw: false };
+    session.macawRepairs = { cycle: 1, revision: 1, hosts: [{ shipId: 'aegis', systemIds: ['reactor'] }] };
+  });
+
+  it('refuses an unfuelled second ship with the shuttle-not-fuelled reason and writes nothing', async () => {
+    await expect(repairConsolesFromMacaw.run(request(secondShip))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong actor first, without the fuel reason, and writes nothing', async () => {
+    const refusal = await repairConsolesFromMacaw.run(request(secondShip, 'stranger')).catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });

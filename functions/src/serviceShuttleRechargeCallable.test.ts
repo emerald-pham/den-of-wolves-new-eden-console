@@ -36,7 +36,7 @@ vi.mock('firebase-admin/firestore', () => ({
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
-  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
+  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); } },
   onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
 }));
 vi.mock('firebase-functions/v2/scheduler', () => ({ onSchedule: (_s: string, h: (event: unknown) => unknown) => ({ run: h }) }));
@@ -610,6 +610,35 @@ describe('before any maintenance stored a shuttle fuel record (#691)', () => {
     await expect(rechargeHostConsoleFromShuttle.run(request({
       ...command, requestId: 'cycle-one', expectedCycle: 1, expectedMaintenanceRevision: 0,
     }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/state is unavailable/) });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});
+
+// 0.6.3 (#691): the recharge fuel refusal carries the shuttle-not-fuelled reason, so the client shows
+// its fuel line. The seeded cycle-1 record stores the shuttle as unfuelled. A wrong actor is refused
+// first, without the reason; nothing is written either way.
+describe('the service-shuttle recharge fuel refusal names fuel (#691)', () => {
+  const cycleOneCommand = { ...command, requestId: 'unfuelled', expectedCycle: 1, expectedMaintenanceRevision: 0 };
+  beforeEach(() => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.currentTurn = 1;
+    session.turnPhase = { ...(session.turnPhase as Fields), turn: 1 };
+    session.maintenanceCycles = { quellon: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } };
+    session.shuttleFuelled = { condor: false };
+  });
+
+  it('refuses an unfuelled recharge with the shuttle-not-fuelled reason and writes nothing', async () => {
+    await expect(rechargeHostConsoleFromShuttle.run(request(cycleOneCommand))).rejects.toMatchObject({
+      code: 'failed-precondition', details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong actor first, without the fuel reason, and writes nothing', async () => {
+    const refusal = await rechargeHostConsoleFromShuttle.run(request(cycleOneCommand, 'stranger'))
+      .catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });
