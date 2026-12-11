@@ -9451,8 +9451,10 @@ for (const engineName of ['chromium', 'webkit']) {
 // Round 3, F8 (lane 2's #692 render on the 0.6.3 integration tip): in short landscape the facilitator's resume wait
 // notice stood in front of the facilitator status header's lower readouts (Next action, Failure state, part of
 // Authority): at 844x390 the notice began at 179 px and the header ended at 256 px. On the facilitator's console, at
-// every short-landscape size the gate covers, in both engines, live and not live, the notice's wait line shows at rest
-// without scrolling and no status readout (its label or its value) lies under the notice.
+// every short-landscape size the gate covers, in both engines, the live notice's wait line shows at rest without
+// scrolling and no status readout (its label or its value) lies under the notice. The live notice is the one lane 2
+// rendered, and the taller one; this fixture's facilitator console keeps its connection live, so it cannot hold the
+// not-live wording ("Reconnecting in about N seconds."), which the member console's check above renders.
 const FACILITATOR_NOTICE_LANDSCAPES = [{width: 844, height: 390}, {width: 932, height: 430}, {width: 1024, height: 600},
   {width: 1366, height: 650}];
 for (const engineName of ['chromium', 'webkit']) {
@@ -9461,7 +9463,7 @@ for (const engineName of ['chromium', 'webkit']) {
       const problems = [];
       const report = [];
       await withDevApp(async (appUrl) => {
-        for (const [live, waitLine] of [[true, 'no reload is needed'], [false, '^Reconnecting in about']]) {
+        for (const [live, waitLine] of [[true, 'no reload is needed']]) {
           for (const viewport of FACILITATOR_NOTICE_LANDSCAPES) {
             const at = `${live ? 'live' : 'not live'} ${atCase(viewport, '16px')}`;
             await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
