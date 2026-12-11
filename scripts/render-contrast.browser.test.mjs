@@ -512,3 +512,15 @@ test('refuses text the page keeps moving while its ground is read, saying so', a
     '<div style="height: 1200px"></div>'),
   /ground unreadable: .*the page moved the text while its ground was read/i);
 });
+
+// 0.6.3 run 11 (#620 Blacksmith render): the panel re-renders, replacing the sampled element, so a
+// read that finds the text gone from where it was must sample the page afresh, not refuse the
+// detached element as having no text on screen.
+test('samples the page afresh when it re-renders the text while its ground is read', async () => {
+  const result = await measure("<script>window.replaced = 0; new MutationObserver(() => { if (scrollY > 0 && window.replaced < 1) " +
+    "{ window.replaced += 1; const text = document.querySelector('[data-text]'); text.replaceWith(text.cloneNode(true)); } })" +
+    '.observe(document, { childList: true, subtree: true });</script><div style="height: 1200px; background: #000"></div>' +
+    '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
+    '<div style="height: 1200px"></div>');
+  assert.equal(result.minContrast, 4.69);
+});
