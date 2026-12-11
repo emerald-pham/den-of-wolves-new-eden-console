@@ -5768,8 +5768,10 @@ it.each([
 // state these fixtures could build, so the active-vessel check (RG4) stays unpinned (see the 0.6.3 handback). The
 // last row reads a holder's presence from their lease.
 // ---------------------------------------------------------------------------------------------------------
+// The fixture is not a React hook; the alias keeps the hooks lint rule from reading its "use" name as one.
+const supportWeaponsAtShortRange = useSupportWeaponsAtShortRange;
 async function recyclersBesideTwoCaptains(change: () => void): Promise<Fields> {
-  await useSupportWeaponsAtShortRange();
+  await supportWeaponsAtShortRange();
   secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
   secondPlayerAs('recycler-2', 'recycler-1', 'capybara');
   change();
