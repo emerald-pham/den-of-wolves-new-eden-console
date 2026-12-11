@@ -243,13 +243,22 @@ function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, req
   }
 }
 
-function setConnectRateLimitWait(seconds: number): void {
+/**
+ * The resume wait notice, carrying the hold's retry time so its line counts down to the server's time rather than
+ * keeping the count it had when it was raised (#692). The notice stays the registered one, so its copy is kept.
+ */
+function resumeWaitNotice(cause: unknown, retryAt: number) {
+  return Object.assign(resumeRateLimitedNotice(cause), { retryAt });
+}
+
+function setConnectRateLimitWait(hold: ResumeRateLimitHold): void {
   // The station-loss instruction never clears by itself; the member still has to reselect, so the
   // wait line does not replace it (review N2).
   if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
-  useSessionStore.getState().setCommunicationError(resumeRateLimitedNotice({
+  const seconds = Math.max(1, Math.ceil((hold.retryAtMs - Date.now()) / 1_000));
+  useSessionStore.getState().setCommunicationError(resumeWaitNotice({
     details: { retryAfterSeconds: seconds },
-  }));
+  }, hold.retryAtMs));
 }
 
 /** The reselect instruction, stamped with when it was raised (#461 story 48). */
@@ -1786,11 +1795,10 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       respectRateLimitWait && attemptedSessionId && attemptedUid && hold &&
       rateLimitHoldMatches(hold, attemptedSessionId, attemptedUid) && Date.now() < hold.retryAtMs
     ) {
-      const remainingSeconds = Math.max(1, Math.ceil((hold.retryAtMs - Date.now()) / 1_000));
       // As the refusal itself (#666 S3): listeners that heard from the server
       // keep a live view live while the hold is waited out (#692).
       if (!selectHasLiveServerSnapshot(store)) store.setConnection('offline');
-      setConnectRateLimitWait(remainingSeconds);
+      setConnectRateLimitWait(hold);
       // The resume is still owed: the App keeps retrying at its pace and the
       // first retry after the hold reclaims the seat.
       return 'failed';
@@ -1872,8 +1880,8 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
       isRateLimitedCommandError(cause) &&
-      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause)
-    ) store.setCommunicationError(resumeRateLimitedNotice(cause));
+      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) && resumeRateLimitHold
+    ) store.setCommunicationError(resumeWaitNotice(cause, resumeRateLimitHold.retryAtMs));
     if (attemptedSessionId === undefined) return 'ended';
     return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
