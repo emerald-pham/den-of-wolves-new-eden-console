@@ -14,7 +14,7 @@ import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
 import {withViteCacheServer} from './vite-cache-server.mjs';
 import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
-import {contrastRatio, groundBehind, parseColour} from './render-contrast.mjs';
+import {CONTRAST_SAMPLER_SOURCE, contrastRatio, decodePng as decodeScreenshot, parseColour} from './render-contrast.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -4796,11 +4796,6 @@ const SETTINGS_PLAYER = {name: 'settings-player', route: '/console', state: prep
 // The sign-in form's computed colours as the engine reports them; signInFacts reads them with the
 // shared parser (#686).
 const SIGN_IN_FACTS = `(() => {
-  const layers = (element) => {
-    const found = [];
-    for (let node = element; node; node = node.parentElement) found.push(getComputedStyle(node).backgroundColor);
-    return found;
-  };
   const amber = getComputedStyle(document.documentElement).getPropertyValue('--cic-amber').trim();
   return (formSelector) => {
     const form = document.querySelector(formSelector);
@@ -4812,22 +4807,110 @@ const SIGN_IN_FACTS = `(() => {
       label: {colour: getComputedStyle(label).color, transform: getComputedStyle(label).textTransform},
       padding: parseFloat(style.paddingLeft),
       border: style.borderTopColor,
-      panel: layers(input.parentElement),
       radius: style.borderTopLeftRadius,
     };
   };
 })()`;
+// The panel behind a field's border, read from the screenshot pixels in a two-pixel ring just
+// outside the field with every glyph, and the field's focus outline and shadow, hidden: the hold
+// and Settings panels are .cic-frame panels, whose gradient and corner brackets a walk of
+// background colours cannot read (#686 review N10). Gives the ring pixel the border contrasts
+// least with. The field is first centred in the window and in every panel that scrolls it, so the
+// whole ring is painted; a field still cut off by the screen or a clipping panel fails, and the
+// scroll positions are put back afterwards (round 5, C1 C2).
+async function panelBesideField(page, fieldSelector, border) {
+  await page.evaluate(CONTRAST_SAMPLER_SOURCE);
+  const cut = await page.evaluate(async (selector) => {
+    const field = document.querySelector(selector);
+    const ancestors = [];
+    for (let node = field.parentElement; node; node = node.parentElement) ancestors.push(node);
+    globalThis.__ringScroll = {x: scrollX, y: scrollY, nodes: ancestors.map((node) => [node, node.scrollLeft, node.scrollTop])};
+    field.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    // The ring is two pixels outside the field: it must lie inside the screen and every clipping box.
+    const rect = field.getBoundingClientRect();
+    const ring = {left: rect.left - 2, top: rect.top - 2, right: rect.right + 2, bottom: rect.bottom + 2};
+    const boxes = [{left: 0, top: 0, right: innerWidth, bottom: innerHeight, name: 'the screen'}];
+    for (const node of ancestors) {
+      if (node === document.body || node === document.documentElement) continue;
+      const style = getComputedStyle(node);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const outer = node.getBoundingClientRect();
+      const left = outer.left + node.clientLeft;
+      const top = outer.top + node.clientTop;
+      boxes.push({left, top, right: left + node.clientWidth, bottom: top + node.clientHeight,
+        name: node.tagName.toLowerCase() + [...node.classList].slice(0, 1).map((name) => `.${name}`).join('')});
+    }
+    return boxes.filter((box) => ring.left < box.left || ring.top < box.top || ring.right > box.right || ring.bottom > box.bottom)
+      .map((box) => box.name);
+  }, fieldSelector);
+  const restore = () => page.evaluate(() => {
+    const saved = globalThis.__ringScroll;
+    for (const [node, left, top] of saved.nodes) node.scrollTo({left, top, behavior: 'instant'});
+    window.scrollTo({left: saved.x, top: saved.y, behavior: 'instant'});
+    delete globalThis.__ringScroll;
+  });
+  if (cut.length) {
+    await restore();
+    assert.fail(`the ring beside ${fieldSelector} is cut off by ${cut.join(', ')}, so its panel cannot be read`);
+  }
+  const box = await page.evaluate((selector) => {
+    globalThis.renderContrastPixels.hide();
+    const style = document.createElement('style');
+    style.dataset.renderContrast = '';
+    style.textContent = `${selector} { outline-color: transparent !important; box-shadow: none !important; }`;
+    document.head.append(style);
+    const field = document.querySelector(selector);
+    const rect = field.getBoundingClientRect();
+    const computed = getComputedStyle(field);
+    // Which rule wins over the field's own :focus-visible outline, as the engine resolves it (round 5).
+    return {left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: innerWidth, height: innerHeight,
+      outline: computed.outlineColor, shadow: computed.boxShadow};
+  }, fieldSelector);
+  assert.deepEqual([parseColour(box.outline).alpha, box.shadow], [0, 'none'],
+    `the ring reading beside ${fieldSelector} still shows the field's outline or shadow`);
+  let lowest = null;
+  try {
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const x = Math.max(0, Math.floor(box.left) - 3);
+    const y = Math.max(0, Math.floor(box.top) - 3);
+    const clip = {x, y, width: Math.min(box.width, Math.ceil(box.right) + 3) - x, height: Math.min(box.height, Math.ceil(box.bottom) + 3) - y};
+    const image = decodeScreenshot(await page.screenshot({clip, scale: 'css', caret: 'hide'}));
+    // Whole pixels one and two pixels outside the field's border box.
+    const [left, top, right, bottom] = [Math.floor(box.left), Math.floor(box.top), Math.ceil(box.right), Math.ceil(box.bottom)];
+    for (let row = 0; row < image.height; row += 1) {
+      for (let column = 0; column < image.width; column += 1) {
+        const [px, py] = [clip.x + column, clip.y + row];
+        const outside = px < left || px >= right || py < top || py >= bottom;
+        const near = px >= left - 2 && px < right + 2 && py >= top - 2 && py < bottom + 2;
+        if (!outside || !near) continue;
+        const ground = image.pixel(column, row);
+        const ratio = contrastRatio(border, ground);
+        if (!lowest || ratio < lowest.ratio) lowest = {ratio, ground, x: px, y: py};
+      }
+    }
+  } finally {
+    await page.evaluate(() => globalThis.renderContrastPixels.show());
+    await restore();
+  }
+  assert.ok(lowest, `no panel pixels beside ${fieldSelector} are on screen`);
+  return lowest;
+}
 const signInFacts = async (page, formSelector) => {
   const facts = await page.evaluate(`${SIGN_IN_FACTS}('${formSelector}')`);
+  const border = parseColour(facts.border);
   return {...facts, amber: parseColour(facts.amber), label: {...facts.label, colour: parseColour(facts.label.colour)},
-    border: parseColour(facts.border), panel: groundBehind(facts.panel)};
+    border, ring: await panelBesideField(page, `${formSelector} input`, border)};
 };
+// Which ring pixel the border contrasts least with, and its colour (round 5: record the reading).
+const ringPixel = ({ring}) => `ring pixel (${ring.x}, ${ring.y}) ${['r', 'g', 'b'].map((channel) => Math.round(ring.ground[channel])).join(',')}`;
 const sameColour = (one, two) => one && two && ['r', 'g', 'b'].every((channel) => Math.abs(one[channel] - two[channel]) < 2);
 
 for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName}, the held GM access sign-in matches the Settings sign-in (#666)`, async () => {
     const engine = engineName === 'chromium' ? browser : webkitBrowser;
     const problems = [];
+    const report = [];
     for (const [viewport, rootFontSize] of [[PHONE, '16px'], [{width: 320, height: 740}, '32px'], [DESKTOP, '16px']]) {
       const at = `${viewport.width}x${viewport.height} ${rootFontSize}`;
       await withConsolePage(HELD_PLAYER, viewport, async (page) => {
@@ -4861,8 +4944,9 @@ for (const engineName of ['chromium', 'webkit']) {
         }
         if (facts.padding < 8) problems.push(`${at}: hold field has ${facts.padding}px inner padding`);
         if (facts.radius !== '0px') problems.push(`${at}: hold field corner radius is ${facts.radius}`);
-        const border = contrastRatio(facts.border, facts.panel);
-        if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel`);
+        const border = contrastRatio(facts.border, facts.ring.ground);
+        report.push(`${at}: hold field border ${border.toFixed(2)}:1, ${ringPixel(facts)}`);
+        if (border < 3) problems.push(`${at}: hold field border is ${border.toFixed(2)}:1 against its panel, ${ringPixel(facts)}`);
         if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
             !sameColour(parseColour(focus.colour), facts.amber)) {
           problems.push(`${at}: hold field focus outline is ${JSON.stringify(focus)}`);
@@ -4883,14 +4967,16 @@ for (const engineName of ['chromium', 'webkit']) {
           return {visible: input.matches(':focus-visible'), style: style.outlineStyle, width: parseFloat(style.outlineWidth),
             colour: style.outlineColor};
         });
-        const border = contrastRatio(facts.border, facts.panel);
-        if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel`);
+        const border = contrastRatio(facts.border, facts.ring.ground);
+        report.push(`${at}: Settings field border ${border.toFixed(2)}:1, ${ringPixel(facts)}`);
+        if (border < 3) problems.push(`${at}: Settings field border is ${border.toFixed(2)}:1 against its panel, ${ringPixel(facts)}`);
         if (!focus.visible || focus.style !== 'solid' || focus.width < 2 ||
             !sameColour(parseColour(focus.colour), facts.amber)) {
           problems.push(`${at}: Settings field focus outline is ${JSON.stringify(focus)}`);
         }
       }, {rootFontSize, engine});
     }
+    console.log(report.join('\n'));
     assert.deepEqual(problems, [], problems.join('\n'));
   });
 }

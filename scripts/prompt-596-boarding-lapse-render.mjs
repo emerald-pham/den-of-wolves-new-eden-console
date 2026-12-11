@@ -59,7 +59,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
-import { withLowestContrast } from './render-contrast.mjs';
+import { measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-596-boarding-lapse-render.mjs';
@@ -105,13 +105,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
   const inspect = (page, selector) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true };
-    // Each text element's computed colour and background layers, from the element outward, as the engine
-    // reports them; scripts/render-contrast.mjs reads and measures them in Node (#686).
-    const grounds = (element) => {
-      const layers = [];
-      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
-      return layers;
-    };
+    // Each text element is sampled by the shared sampler that measureContrast installs, which reports
+    // what its ground is made of; scripts/render-contrast.mjs reads and measures it in Node (#686).
     const contrastSamples = [];
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
@@ -154,7 +149,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      contrastSamples.push({ color: style.color, grounds: grounds(element) });
+      contrastSamples.push(globalThis.renderContrastSample(element));
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const controls = target.querySelectorAll('a[href], button, input, select, textarea, [tabindex]').length;
@@ -181,7 +176,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-boarding-lapse-render' }
           await dismiss.first().click().catch(() => {});
           await delay(300);
         }
-        const result = withLowestContrast(await inspect(page, selector));
+        // A ground its background colours cannot give is read from pixels (review N10).
+        const result = await measureContrast(page, () => inspect(page, selector));
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });

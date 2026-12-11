@@ -32,7 +32,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
-import { withLowestContrast } from './render-contrast.mjs';
+import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
@@ -60,11 +60,6 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     const notice = [...document.querySelectorAll('aside.cic-notice[role="alert"]')]
       .find((element) => new RegExp(pattern, 'i').test(element.textContent ?? ''));
     if (!notice) return { missing: true };
-    const grounds = (element) => {
-      const layers = [];
-      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
-      return layers;
-    };
     const box = notice.getBoundingClientRect();
     const header = document.querySelector('header.app-header')?.getBoundingClientRect() ?? null;
     const problems = [];
@@ -86,7 +81,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      contrastSamples.push({ color: style.color, grounds: grounds(element) });
+      contrastSamples.push(globalThis.renderContrastSample(element));
       fonts.add(style.fontFamily.split(',')[0].trim());
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
@@ -137,6 +132,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     for (let second = 1; second <= 75; second += 1) {
       await delay(Math.max(0, refusedAt + second * 1_000 - Date.now()));
       const state = await member.observe();
+      // The once-a-second read samples its text too, so it needs the page sampler that measureContrast installs.
+      await page.evaluate(CONTRAST_SAMPLER_SOURCE);
       const measured = await inspect(page);
       const resumes = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
       evidence.timeline.push({ second, connection: state.connection, freshness: state.freshness,
@@ -173,7 +170,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
         await delay(300);
         const where = { view: view.name, motion };
-        const result = withLowestContrast(await inspect(page));
+        const result = await measureContrast(page, () => inspect(page));
         if (result.missing) { problem(where, 'the wait notice is missing'); continue; }
         evidence.layout.push({ ...where, ...result });
         for (const text of result.problems) problem(where, text);
