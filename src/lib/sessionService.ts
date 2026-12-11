@@ -1892,7 +1892,9 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
       isRateLimitedCommandError(cause) &&
-      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) && resumeRateLimitHold
+      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) && resumeRateLimitHold &&
+      // The hold is recorded either way; the reselect instruction, which never clears by itself, stays (review N9).
+      store.communicationError?.kind !== 'station-selection-required'
     ) store.setCommunicationError(resumeWaitNotice(cause, resumeRateLimitHold.retryAtMs));
     if (attemptedSessionId === undefined) return 'ended';
     return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
