@@ -32,7 +32,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
-import { measureContrast } from './render-contrast.mjs';
+import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
@@ -132,6 +132,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     for (let second = 1; second <= 75; second += 1) {
       await delay(Math.max(0, refusedAt + second * 1_000 - Date.now()));
       const state = await member.observe();
+      // The once-a-second read samples its text too, so it needs the page sampler that measureContrast installs.
+      await page.evaluate(CONTRAST_SAMPLER_SOURCE);
       const measured = await inspect(page);
       const resumes = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
       evidence.timeline.push({ second, connection: state.connection, freshness: state.freshness,
