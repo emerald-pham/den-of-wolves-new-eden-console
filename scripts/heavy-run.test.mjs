@@ -365,3 +365,29 @@ test('a live earlier waiter whose label contains " started " and " pid N" keeps 
   assert.equal(readFileSync(order, 'utf8'), 'AB', 'The earlier waiter runs first.');
   assert.equal(secondLines.some(line => line.includes('passed over')), false, 'The live waiter is not passed over.');
 });
+
+// #530 review N-8 (b): the interrupt itself reaches the suite's workers, not only the direct child.
+// Each records the signal it got; a worker reached only by the leftover sweep would record SIGTERM.
+test('an interrupt is sent to the whole group, so each worker gets the interrupt itself', async () => {
+  const { dir, slotsDir } = fixture();
+  const pidFile = join(dir, 'worker.pid');
+  const signalFile = join(dir, 'worker.signal');
+  const workerSource = `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { fs.writeFileSync(${JSON.stringify(signalFile)}, signal); process.exit(0); });
+    setInterval(() => {}, 1000);`;
+  const suiteSource = `const { spawn } = require('node:child_process');
+    spawn(process.execPath, ['-e', ${JSON.stringify(workerSource)}], { stdio: 'ignore' });
+    process.on('SIGINT', () => setTimeout(() => process.exit(130), 300)); setInterval(() => {}, 1000);`;
+  const wrapper = spawn(process.execPath, [CLI, '--slots-dir', slotsDir, '--label', 'lane-n8b', '--max-load', '1000',
+    '--poll-seconds', '0.02', '--', process.execPath, '-e', suiteSource], { stdio: 'ignore' });
+  const exited = new Promise(resolve => wrapper.on('exit', (code, signal) => resolve({ code, signal })));
+  await until('the worker starts', () => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '');
+  const workerPid = Number(readFileSync(pidFile, 'utf8'));
+  wrapper.kill('SIGINT');
+  try {
+    assert.deepEqual(await exited, { code: 130, signal: null });
+    assert.equal(readFileSync(signalFile, 'utf8'), 'SIGINT', 'The worker got the interrupt, not the leftover SIGTERM.');
+  } finally {
+    if (processAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
+  }
+});
