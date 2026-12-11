@@ -30726,6 +30726,13 @@ function wolfAttackDecisionSummary(
         supportTargetsPending = bundles.status === 'ready' &&
           bundles.actions.some(({ actionId }) => !bundles!.actionTargets[actionId]);
       }
+      // 0.6.3 (N1): once its support is settled, the range step reads the operator role's owners, so an escape
+      // record that does not read holds it there too.
+      if (!supportNote && bundles && bundles.status !== 'unsupported' && bundles.status !== 'waiting' &&
+          unreadableEscapePlayers.length > 0 && executiveOfficerRoleConfigured &&
+          wolfAttackActiveVesselIds(session).includes('aegis') && wolfAttackDefends(state, 'aegis')) {
+        supportNote = { reason: 'escape-record-unreadable', holders: unreadableEscapePlayers.map(actor) };
+      }
     }
     range = {
       range: currentStep, status,
