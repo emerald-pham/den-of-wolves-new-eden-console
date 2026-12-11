@@ -1122,4 +1122,3 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
       expect.objectContaining({ path: expect.stringContaining('replacementAssignments') }), expect.anything());
   });
 });
-
