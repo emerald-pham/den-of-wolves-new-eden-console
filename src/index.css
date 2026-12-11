@@ -3171,8 +3171,18 @@ body {
   pointer-events: none;
 }
 
-/* Where its notices outgrow it, the region is a named Tab stop (CicNotice), and shows where the keyboard is. */
+/* Where its notices outgrow it, the region is a named Tab stop (CicNotice), and shows where the keyboard is. WebKit
+   scrolls a focused scroller from the keyboard only if it takes pointer events, so the scrolling region does (it holds
+   only its notices and the gaps between them). */
+.cic-notice-region[tabindex] { pointer-events: auto; }
 .cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
+/* On a short screen (844x390 landscape) the region is wider, so the ticket 692 resume notice's wait line stays inside its
+   half-screen height at rest in WebKit at default text. */
+@media (max-height: 32rem) {
+  .cic-notice-region {
+    width: min(36rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
+  }
+}
 
 /* With two notices stacked, the region may pass half the screen so both stay
    inside the viewport at default text (the ticket 550 check wins over the
