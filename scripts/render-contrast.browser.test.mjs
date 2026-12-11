@@ -528,3 +528,17 @@ test('samples the page afresh when it re-renders the text while its ground is re
     '<div style="height: 1200px"></div>');
   assert.equal(result.minContrast, 4.69);
 });
+
+// 0.6.3 run 12 (#596 attack-stalls render): measuring the page afresh after every move showed and hid
+// the glyphs again each time, and the page, which settles only once that stops, kept moving the text
+// until the reading was refused. A text that is still in the page is placed again with the glyphs
+// kept hidden; only a replaced one is sampled afresh.
+test('reads text the page stops moving once the glyphs stay hidden, without showing them again between tries', async () => {
+  const result = await measure(`<script>window.hidden = 0; { ${ONE_PAGE}` +
+    "if (document.querySelector('style[data-render-contrast]') ? window.hidden === 0 : window.hidden !== 0) window.hidden = Date.now() * " +
+    "(document.querySelector('style[data-render-contrast]') ? 1 : 0); if (scrollY > 0 && Date.now() - window.hidden < 1000) scrollTo(0, 0); }); " +
+    'observer.observe(document, { childList: true, subtree: true }); }</script><div style="height: 1200px; background: #000"></div>' +
+    '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
+    '<div style="height: 1200px"></div>');
+  assert.equal(result.minContrast, 4.69);
+});
