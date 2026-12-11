@@ -140,8 +140,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       // A disabled control is faded with opacity; its label is exempt from the contrast minimum (WCAG 1.4.3).
       // Each pass samples the text not yet sampled whose top is on screen, so its ground is read where it is
       // painted, and marks it with a data attribute (the sweep clears the marks first).
+      const glyphs = document.createRange();
+      glyphs.selectNodeContents(element);
+      const first = [...glyphs.getClientRects()].find((part) => part.width > 0 && part.height > 0);
+      const hit = first && first.top >= 0 && first.bottom <= innerHeight
+        ? document.elementFromPoint(first.left + Math.min(4, first.width / 2), first.top + first.height / 2) : null;
+      // Only a line the page shows uncovered here is sampled; a covered one waits for a later pass.
       const onScreen = rect.top >= 0 && rect.top < innerHeight - 8 &&
-        (rect.bottom <= innerHeight || element.hasAttribute('data-render-691-next'));
+        (rect.bottom <= innerHeight || element.hasAttribute('data-render-691-next')) &&
+        Boolean(hit && (hit === element || element.contains(hit) || hit.contains(element)));
       if (!element.closest('button:disabled') && !element.hasAttribute('data-render-691-sampled') && onScreen) {
         contrastSamples.push(globalThis.renderContrastSample(element));
         element.setAttribute('data-render-691-sampled', '');
@@ -203,17 +210,25 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
           }, TARGET);
           if (next === null) break;
           // scrollIntoView also scrolls a pane that scrolls inside the page, as the GM console's do.
+          // A fixed header or ticker can cover the line where it lands: try the centre, the top and the bottom,
+          // and keep the first place where the line's own first glyphs are what the page shows.
           const onScreen = await page.evaluate(() => {
             const element = document.querySelector('[data-render-691-next]');
-            element.scrollIntoView({ block: 'center' });
-            const rect = element.getBoundingClientRect();
-            if (rect.top >= 0 && rect.top < innerHeight - 8) return true;
+            for (const block of ['center', 'start', 'end', 'nearest']) {
+              element.scrollIntoView({ block });
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              const first = [...range.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
+              if (!first || first.top < 0 || first.bottom > innerHeight) continue;
+              const hit = document.elementFromPoint(first.left + Math.min(4, first.width / 2), first.top + first.height / 2);
+              if (hit && (hit === element || element.contains(hit) || hit.contains(element))) return true;
+            }
             element.setAttribute('data-render-691-sampled', '');
             return false;
           });
           if (!onScreen) {
             evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
-              problems: ['a text line could not be brought on screen to read its contrast'] });
+              problems: ['a text line stays covered or off screen at every scroll position'] });
             continue;
           }
           await delay(150);
@@ -419,7 +434,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
 
     // 4. The replacement panel names an unreadable escape record.
     const joinCode = (await f.session.get()).get('joinCode');
-    const gmMember = await openFacilitator(engine, joinCode, `gm-${engine}`);
+    // The browser GM join has timed out at "joined" before (0.6.1 record, cause unconfirmed): one retry
+    // with a fresh page, recorded in the evidence.
+    let gmMember;
+    try {
+      gmMember = await openFacilitator(engine, joinCode, `gm-${engine}`);
+    } catch (error) {
+      evidence.notices.push({ view: 'gm-join', engine, retried: String(error?.message ?? error).slice(0, 300) });
+      gmMember = await openFacilitator(engine, joinCode, `gm-${engine}-retry`);
+    }
     const admiral = f.byRole('admiral');
     const admiralName = (await players(admiral.localId).get()).get('displayName');
     const PANEL = 'section[aria-label="Facilitator replacement roles"]';
