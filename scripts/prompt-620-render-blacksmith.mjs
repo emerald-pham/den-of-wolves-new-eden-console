@@ -196,7 +196,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   /** The contrast of every sampled element, each read where it is on screen and uncovered. */
   const uncoveredContrast = async (page, where) => {
     // A transient interstitial over the panel (the cycle transmission) is waited out first, with the bound.
+    const waitStarted = Date.now();
     await awaitClear(page, null, { onScreenOnly: true });
+    const clearWaitMs = Date.now() - waitStarted;
     let alone = [];
     const result = await measureContrast(page, async () => {
       const found = await inspect(page);
@@ -247,7 +249,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       await page.locator(PANEL).scrollIntoViewIfNeeded();
       await delay(200);
     }
-    return { ...result, contrastMoved: moved.length, contrastMovedText: moved, contrastCovered: covered };
+    // How long the view waited for the panel to clear and then measured it, so a timed leg can see where its time went.
+    return { ...result, contrastMoved: moved.length, contrastMovedText: moved, contrastCovered: covered, clearWaitMs,
+      measureMs: Date.now() - waitStarted - clearWaitMs };
   };
 
   const liveHolder = (member, f, holder) => member.until('live Blacksmith holder', (s) => s.connection === 'live' &&
