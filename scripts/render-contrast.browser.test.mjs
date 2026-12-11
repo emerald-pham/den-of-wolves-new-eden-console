@@ -490,3 +490,24 @@ test('names the one node whose paint changes once the glyphs are hidden, not eve
     '<p data-text style="position: relative; color: rgb(230, 230, 230)">Over two grounds</p></div>'),
   (error) => /div\.ghost paints its background differently once the glyphs are hidden/.test(error.message) && !/div\.wash/.test(error.message));
 });
+
+// 0.6.3 run 10 (#596 boarding-lapse render, WebKit): the app's landmark follow scrolled the page
+// back to the console heading between the sampler's scroll and its screenshot, so the pixels showed
+// whatever lay at the text's old place, not its ground. A page that moves the text while its ground
+// is read must not be read where the text no longer is.
+const FOLLOW = (times) => '<script>let moves = 0; new MutationObserver(() => { if (scrollY > 0 && moves < ' + times + ') ' +
+  '{ moves += 1; scrollTo(0, 0); } }).observe(document, { childList: true, subtree: true });</script>';
+
+test('reads text where it lies once the page has stopped moving it back, not the ground left at its old place', async () => {
+  const result = await measure(`${FOLLOW(2)}<div style="height: 1200px; background: #000"></div>` +
+    '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
+    '<div style="height: 1200px"></div>');
+  assert.equal(result.minContrast, 4.69);
+});
+
+test('refuses text the page keeps moving while its ground is read, saying so', async () => {
+  await assert.rejects(measure(`${FOLLOW(Infinity)}<div style="height: 1200px; background: #000"></div>` +
+    '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
+    '<div style="height: 1200px"></div>'),
+  /ground unreadable: .*the page moved the text while its ground was read/i);
+});
