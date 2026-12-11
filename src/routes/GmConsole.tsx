@@ -1645,7 +1645,11 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         : reason === 'replacement-target-kicked'
           ? `ASSIGNMENT REJECTED // ${targetName} was kicked from this session, so they cannot take a replacement ` +
             'role. Choose another player record.'
-          : 'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
+          // 0.6.3 (#681): the repair for an unreadable escape record is this panel's Repair escape record.
+          : reason === 'escape-record-unreadable'
+            ? `ASSIGNMENT REJECTED // ${targetName}'s escape record cannot be read. Use Repair escape record in ` +
+              'this panel, then assign the role again.'
+            : 'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
     } finally {
       setReplacementBusy(false);
     }

@@ -68,6 +68,7 @@ import {
   DEMO_COMPLETE_RESULT,
   getSinglePlayerDemoAdvanceBoundary,
   getSinglePlayerDemoJumpDenial,
+  singlePlayerDemoShuttleControl,
   publicSinglePlayerDemoState,
 } from './singlePlayerDemoPolicy';
 import {
@@ -436,7 +437,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { readShuttleFuelled } from './shuttleFuel';
+import { cycleOneShuttleFuelled, readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -4442,6 +4443,16 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
   return (current as number) + 1;
 }
 
+/**
+ * A shuttle resolver's refusal as a callable refusal. 0.6.3 (#691): a typed shuttle-rule refusal
+ * keeps its reason (missing fuel or a used allowance), so the client shows that fixed line rather
+ * than the generic conflict line.
+ */
+function shuttleRuleRejected(cause: unknown, fallback: string): HttpsError {
+  return commandError('failed-precondition', cause instanceof Error ? cause.message : fallback, 'conflict',
+    cause instanceof ShuttleUseRefusal ? cause.reason : undefined);
+}
+
 /** Where the facilitator repairs an unreadable escape record (#620). */
 const ESCAPE_RECORD_REPAIR_REMEDY =
   'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
@@ -4455,6 +4466,8 @@ function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeS
       'failed-precondition',
       `This crew member's escape record cannot be read. ${ESCAPE_RECORD_REPAIR_REMEDY}`,
       'malformed-input',
+      // 0.6.3 (#681): the client shows its own escape-record line, never this text.
+      'escape-record-unreadable',
     );
   }
   return parsed;
@@ -4921,6 +4934,11 @@ function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: Ac
   requirePhaseBeforeCoordinationDeadline(session.get('turnPhase'), action, now);
 }
 
+/** 0.6.3 (660-681 follow-up 2): a phase refusal opens with its action in sentence case ("Transfer is …"). */
+function actionPhaseSubject(action: ActionId): string {
+  return `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+}
+
 /**
  * #679 round 4: a player's new Coordination action closes with the
  * Coordination deadline of the phase it reads (the spared part's phase while a
@@ -4934,7 +4952,7 @@ function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: Ac
 function requirePhaseBeforeCoordinationDeadline(turnPhase: unknown, action: ActionId, now: number): void {
   const phase = turnPhaseState(turnPhase);
   if (!phase || phaseWindowDeadlinePassed(phase, 'open', now)) {
-    throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
+    throw commandError('failed-precondition', `${actionPhaseSubject(action)} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
 
@@ -4970,7 +4988,7 @@ function requireActionPhase(
   const label = ACTION_METADATA[action].requiredPhase === 'team' ? 'Team' : 'Coordination';
   throw commandError(
     'failed-precondition',
-    `${action} is only available during ${label} Phase.`,
+    `${actionPhaseSubject(action)} is only available during ${label} Phase.`,
     'invalid-phase',
   );
 }
@@ -7799,12 +7817,15 @@ export const startGame = onCall<{
           fleetRedAlert: authority.session.get('fleetRedAlert'),
           pressDispatch: authority.session.get('pressDispatch'),
         });
+        // 0.6.3 (#691): cycle 1 starts with the fuel record stored, every docked shuttle unfuelled.
+        const shuttleFuelled = cycleOneShuttleFuelled(currentDockingsForManifest, authority.session.get('shuttleFuelled'));
         const transition = advanceTurnInTransaction(writes, sessionRef, start.sessionId, authority.session, false, {
           phase: 'active',
           configurationLocked: true,
           setupRevision: committedSetupRevision,
           pursuitGroups: removeLegacyNavigationField(),
           shuttleControl,
+          ...(shuttleFuelled ? { shuttleFuelled } : {}),
           ...turnOneState,
         });
         const result = {
@@ -8110,6 +8131,8 @@ function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], 
       `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
         `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
+      // 0.6.3 (#681): the client shows its own line for a loss an escape record holds back.
+      'escape-record-blocks-loss',
     );
   }
 }
@@ -9512,11 +9535,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const rechargeRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
-      'conflict',
-    );
+    const rechargeRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Service-shuttle recharge was rejected.');
     // Everything a new recharge checks before its compare-and-set over the
     // control and maintenance revisions, in the order it always ran.
     const read = readOnce(() => {
@@ -9870,11 +9889,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const repairRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
-      'conflict',
-    );
+    const repairRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Blacksmith repair was rejected.');
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       requireCandidateCraftNotConsumed(session, ['blacksmith']);
@@ -10166,11 +10181,7 @@ export const repairConsolesFromPhilia = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const repairRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Philia repair was rejected.',
-      'conflict',
-    );
+    const repairRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Philia repair was rejected.');
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       requireCandidateCraftNotConsumed(session, ['philia']);
@@ -10483,11 +10494,7 @@ export const repairConsolesFromMacaw = onCall<{
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
         });
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Macaw repair was rejected.',
-          'conflict',
-        );
+        throw shuttleRuleRejected(cause, 'Macaw repair was rejected.');
       }
       if (result.status === 'stale') {
         return { current: ledger.revision, stale: {
@@ -10601,11 +10608,7 @@ export const recycleWithBoa = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const recyclingRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
-      'conflict',
-    );
+    const recyclingRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Boa recycling was rejected.');
     // Everything a new recycling checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
@@ -10961,7 +10964,7 @@ export const repairConsolesFromChacau = onCall(async request => {
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger: current.ledger,
         });
       } catch (cause) {
-        throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Chacau repair was rejected.', 'conflict');
+        throw shuttleRuleRejected(cause, 'Chacau repair was rejected.');
       }
     };
     // The unstored stale reply, once the module finds the repair, cycle or control moved on.
@@ -11327,11 +11330,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
           currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
-          'conflict',
-        );
+        throw shuttleRuleRejected(cause, 'Endeavour field upgrades were rejected.');
       }
     });
     const outcome = await runCommandReceipt<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply>(tx, db, {
@@ -25682,8 +25681,22 @@ export const startSinglePlayerDemo = onCall<{
     // facilitator devices (#666), so the demo's transmission plays and releases itself.
     const airspaceClosureHandled = false;
     const holdBriefingForFacilitator = false;
+    // 0.6.3 (#691): the demo enters cycle 1 as a game start does. It stores shuttle control for the lone
+    // player's docked craft, so the Shuttle console mounts its control (the Blacksmith among them), and the
+    // fuel record with every docked shuttle unfuelled. Neither replaces a stored value.
+    const demoRoleIds = sessionActiveRoleIds(session);
+    const demoDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(demoRoleIds);
+    const shuttleControl = singlePlayerDemoShuttleControl({
+      craft: roleOwnedCraftForRoles(demoRoleIds), dockings: demoDockings, playerUid: uid,
+      assignedRoleId: player.get('assignedRoleId'), stored: session.get('shuttleControl'),
+    });
+    const shuttleFuelled = cycleOneShuttleFuelled(demoDockings, session.get('shuttleFuelled'));
     const result = advanceTurnInTransaction(
-      tx, sessionRef, sessionId, session, false, { singlePlayerDemo: marker },
+      tx, sessionRef, sessionId, session, false, {
+        singlePlayerDemo: marker,
+        ...(shuttleControl ? { shuttleControl } : {}),
+        ...(shuttleFuelled ? { shuttleFuelled } : {}),
+      },
       undefined, undefined, airspaceClosureHandled, holdBriefingForFacilitator,
     );
     return { ...result, singlePlayerDemo: marker };
@@ -39287,7 +39300,9 @@ export const commitWolfBoardingSpecialChoice = onCall<{
           const dockings = rawDockings as WolfBoardingCraftAuthorityInput['dockings'];
           const visits = (session.get('shuttleVisitLog') ?? initialShuttleVisitsForDockings(dockings)) as WolfBoardingCraftAuthorityInput['visits'];
           const control = session.get('shuttleControl');
-          if (!control || !isRecord(session.get('shuttleFuelled'))) {
+          // 0.6.3 (#691 item 5): the shared fuel reader, so a malformed record is refused as every shuttle refuses it.
+          const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+          if (!control || !fuelled) {
             throw commandError('failed-precondition', 'Current shuttle control and fuel state are required for relocation.', 'conflict');
           }
           let moved: ReturnType<typeof relocateWolfBoardingSupportCraft>;
@@ -39300,7 +39315,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             moved = relocateWolfBoardingSupportCraft({ authority,
               targetShipId,
               requestId, now: committedAt, activeRoleIds, activeVesselIds, dockings, visits,
-              control, fuelled: session.get('shuttleFuelled') });
+              control, fuelled });
           } catch (error) {
             throw commandError('failed-precondition', error instanceof Error ? error.message : 'The shuttle did not relocate.', 'conflict');
           }
@@ -47771,8 +47786,7 @@ export const runHighwallMining = onCall<{
           cargo: highwallCargo(authority!.session),
         });
       } catch (cause) {
-        throw commandError('failed-precondition',
-          cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
+        throw shuttleRuleRejected(cause, 'Highwall mining was rejected.');
       }
     };
     return runCommandReceipt<HighwallMiningResult>(tx, db, {
@@ -48435,7 +48449,9 @@ async function requireHummingbirdExplorerAuthority(
   }
   const fuelled = session.get('shuttleFuelled');
   if (!isRecord(fuelled) || fuelled.hummingbird !== true) {
-    throw commandError('failed-precondition', 'Hummingbird must be fuelled during the Team Phase first.', 'conflict');
+    // 0.6.3 (#691): a missing or readable record without fuel names the missing fuel; a malformed one does not.
+    throw commandError('failed-precondition', 'Hummingbird must be fuelled during the Team Phase first.', 'conflict',
+      fuelled === undefined || isRecord(fuelled) ? 'shuttle-not-fuelled' : undefined);
   }
   requireActiveGameplayPhase(session);
   requireTurnOneForGameplay(session);

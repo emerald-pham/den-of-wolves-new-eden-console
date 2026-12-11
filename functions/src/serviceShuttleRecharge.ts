@@ -11,6 +11,7 @@ import type { ShuttleControlEntry } from './shuttleControl';
 import type { AuthoritativeShuttleDocking } from './shuttleDocking';
 import { INITIAL_SHIP_RESOURCES, isResourceShipId } from './resources';
 import type { ShipResourceInventory } from './resources';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 export const SERVICE_SHUTTLE_IDS = ['black-sheep', 'condor', 'wobbly'] as const;
 export type ServiceShuttleId = typeof SERVICE_SHUTTLE_IDS[number];
@@ -162,7 +163,7 @@ export function resolveServiceShuttleRecharge(input: Readonly<{
   }
   const hostShipId = currentDockings[0]!.shipId;
   if (input.fuelled[input.shuttleId] !== true) {
-    throw new Error('Fuel this service shuttle before recharging a console.');
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Fuel this service shuttle before recharging a console.');
   }
   if (input.damage.destroyed) throw new Error('A destroyed host cannot receive a console charge.');
   const maintenanceCycle = parseMaintenanceCycle(input.maintenanceCycle);

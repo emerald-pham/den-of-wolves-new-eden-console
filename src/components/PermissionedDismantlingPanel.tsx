@@ -16,8 +16,10 @@ import {
 import { shipSystemName, vesselName } from '@/lib/personName';
 import { fleetPauseNotice } from '@/lib/fleetPause';
 import { liftedCoordinationOpen, phaseWindowClosedNotice, usePhaseWindowClosed } from '@/lib/phaseWindow';
+import { parseMacawRepairLedger } from '@/lib/macawRepairLedger';
 import { sessionServerNow } from '@/lib/useServerClock';
 import { useSessionStore } from '@/store/useSessionStore';
+import type { GameSession } from '@/types/game';
 import './PermissionedDismantlingPanel.css';
 
 type CraftId = DismantlingProposalCommand['craftId'];
@@ -137,6 +139,39 @@ function inboxRewardSummary(inbox: PermissionedDismantlingInbox): string {
     : `${inbox.materialGain} materials // target balance ${inbox.materialsAfter ?? 'pending'}`;
 }
 
+/**
+ * 0.6.3 (#691 review N4): Macaw dismantles against the allowance its repairs use, as the server
+ * checks it at apply (`recordMacawSalvageUse`): each console once and two consoles on one ship each
+ * cycle, and a second ship only when fuelled, two at most. The reason a request or apply would be
+ * refused, in the server's order, or undefined when the allowance admits it.
+ */
+const MACAW_ALLOWANCE_COPY = {
+  consoleUsed: 'Macaw has already repaired or dismantled this console this cycle. Choose another console.',
+  shipFull: 'Macaw has already used both of its consoles on this ship this cycle. Its allowance resets next cycle.',
+  needsFuel: 'Macaw has already worked on another ship this cycle. ' +
+    'Dismantling on a second ship needs fuel from Team Phase maintenance.',
+  shipsUsed: 'Macaw has already worked on two ships this cycle. Its allowance resets next cycle.',
+} as const;
+
+function macawAllowanceRefusal(
+  session: GameSession | undefined,
+  shipId: string | undefined,
+  consoleId: string | undefined,
+): string | undefined {
+  if (!session || !shipId) return undefined;
+  const ledger = parseMacawRepairLedger(session.macawRepairs);
+  // A ledger from an earlier cycle is spent; an unreadable one is left to the server to refuse.
+  if (!ledger || ledger.cycle !== session.currentTurn) return undefined;
+  const host = ledger.hosts.find((entry) => entry.shipId === shipId);
+  if (host) {
+    if (consoleId && host.systemIds.includes(consoleId)) return MACAW_ALLOWANCE_COPY.consoleUsed;
+    return host.systemIds.length >= 2 ? MACAW_ALLOWANCE_COPY.shipFull : undefined;
+  }
+  const shipsUsed = ledger.totalHostsUsed ?? ledger.hosts.length;
+  if (shipsUsed === 1 && session.shuttleFuelled?.macaw !== true) return MACAW_ALLOWANCE_COPY.needsFuel;
+  return shipsUsed >= 2 ? MACAW_ALLOWANCE_COPY.shipsUsed : undefined;
+}
+
 function connectionMessage(connection: Connection): string {
   if (connection === 'offline') return 'OFFLINE // reconnect before changing dismantling state.';
   if (connection === 'connecting') return 'CONNECTING // wait for a live facilitator connection.';
@@ -200,8 +235,17 @@ function ProposerPanel(props: ProposerProps) {
   const disabledBeforePause = !props.canAct || props.connection !== 'live' || !targetShipId ||
     eligibleSystems.length === 0 || busy;
   const disabled = disabledBeforePause || fleetPause !== undefined;
+  // #691: a new Macaw request the allowance would refuse closes with its reason; the exact retry of a
+  // sent request is the server's to replay. A consented apply closes the same way.
+  const macawSession = props.craftId === 'macaw' ? session as GameSession | undefined : undefined;
+  const proposalAllowance = command ? undefined
+    : macawAllowanceRefusal(macawSession, targetShipId, targetConsoleId || undefined);
+  const applyAllowance = inbox?.status === 'consented'
+    ? macawAllowanceRefusal(macawSession, inbox.targetShipId, inbox.targetConsoleId) : undefined;
+  const allowanceReason = inbox?.status === 'consented' ? applyAllowance : proposalAllowance;
   // Only a request whose last outcome is unknown keeps its exact retry open during the pause.
-  const requestDisabled = command && requestOutcomeUnknown ? disabledBeforePause : disabled;
+  const requestDisabled = command && requestOutcomeUnknown ? disabledBeforePause
+    : disabled || proposalAllowance !== undefined;
   const copy = dismantlingCopy(props.craftId);
   // #645: the proposer reads the target console by its printed name, never its id.
   const consoleName = (consoleId: string) =>
@@ -268,7 +312,8 @@ function ProposerPanel(props: ProposerProps) {
   }
 
   async function applyConsent(): Promise<void> {
-    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || fleetPause || busy) return;
+    if (!inbox || inbox.status !== 'consented' || !props.canAct || !applyWindowOpen || fleetPause || applyAllowance ||
+        busy) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -333,9 +378,13 @@ function ProposerPanel(props: ProposerProps) {
         </label>
         <p className="permissioned-dismantling__guidance" id={`${id}-proposal-help`}>The target-ship player acts next: they grant or decline permission. Sending a request does not damage the console or add {copy.resourceLabel}.</p>
         {fleetPause && <p className="permissioned-dismantling__guidance" id={`${id}-fleet-pause`} role="status">{fleetPause}</p>}
+        {allowanceReason && <p className="permissioned-dismantling__guidance" id={`${id}-macaw-allowance`} role="status">
+          {allowanceReason}
+        </p>}
         <div className="permissioned-dismantling__actions">
           {(!inbox || inbox.status === 'pending') ? (
-            <button className="cic-action-button" type="button" aria-describedby={fleetPause ? `${id}-proposal-help ${id}-fleet-pause` : `${id}-proposal-help`}
+            <button className="cic-action-button" type="button" aria-describedby={[`${id}-proposal-help`,
+              ...(fleetPause ? [`${id}-fleet-pause`] : []), ...(proposalAllowance ? [`${id}-macaw-allowance`] : [])].join(' ')}
               onClick={() => void submitProposal()}
               disabled={requestDisabled || (!command && !targetConsoleId)}>
               {busy ? 'Sending permission request…' : command ? 'Retry the same permission request' : 'Request target-player permission'}
@@ -343,8 +392,9 @@ function ProposerPanel(props: ProposerProps) {
           ) : null}
           {inbox?.status === 'consented' && (
             <button className="cic-action-button" type="button" onClick={() => void applyConsent()}
-              aria-describedby={fleetPause ? `${id}-fleet-pause` : applyClosedNotice ? `${id}-apply-window` : undefined}
-              disabled={!props.canAct || !applyWindowOpen || fleetPause !== undefined || busy}>
+              aria-describedby={fleetPause ? `${id}-fleet-pause` : applyAllowance ? `${id}-macaw-allowance`
+                : applyClosedNotice ? `${id}-apply-window` : undefined}
+              disabled={!props.canAct || !applyWindowOpen || fleetPause !== undefined || applyAllowance !== undefined || busy}>
               {busy ? 'Applying approved dismantling…' : 'Apply consented dismantling'}
             </button>
           )}
