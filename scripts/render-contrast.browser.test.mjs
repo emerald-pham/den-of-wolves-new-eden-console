@@ -542,3 +542,19 @@ test('reads text the page stops moving once the glyphs stay hidden, without show
     '<div style="height: 1200px"></div>');
   assert.equal(result.minContrast, 4.69);
 });
+
+// 0.6.3 run 13 (#596 boarding-lapse render): the 16 s bound ran from the start of the whole
+// measurement, so text moved once late in a long reading was refused at once. It runs from the
+// start of each stall: here the first text is moved for 14 s and the second for 3 s.
+test('bounds each stall of a moving page on its own, not the whole measurement, which may take longer', async () => {
+  const result = await measure(`<script>window.loaded = Date.now(); window.secondSeen = 0; { ${ONE_PAGE}if (scrollY > 0) { ` +
+    "const on = (id) => { const box = document.getElementById(id).getBoundingClientRect(); return box.bottom > 0 && box.top < innerHeight; }; " +
+    "if (on('first') && Date.now() - window.loaded < 14000) scrollTo(0, 0); else if (on('second')) { " +
+    'window.secondSeen ||= Date.now(); if (Date.now() - window.secondSeen < 3000) scrollTo(0, 0); } } }); ' +
+    'observer.observe(document, { childList: true, subtree: true }); }</script><div style="height: 1200px; background: #000"></div>' +
+    '<div style="background: linear-gradient(#777, #777)"><p id="first" data-text style="color: #000">First</p></div>' +
+    '<div style="height: 1200px; background: #000"></div>' +
+    '<div style="background: linear-gradient(#777, #777)"><p id="second" data-text style="color: #000">Second</p></div>' +
+    '<div style="height: 1200px"></div>');
+  assert.equal(result.minContrast, 4.69);
+});
