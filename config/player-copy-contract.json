@@ -1,7 +1,8 @@
 {
   "version": 1,
   "sourceRoots": [
-    "src"
+    "src",
+    "functions/src"
   ],
   "staticFiles": [
     "index.html",
@@ -9,8 +10,42 @@
   ],
   "developerOnlyFiles": [
     "src/lib/firebase.ts",
-    "src/lib/firebaseConfig.ts"
+    "src/lib/firebaseConfig.ts",
+    "functions/src/actionAdmission.ts"
   ],
+  "developerOnlyDirectories": [
+    "functions/src/testing"
+  ],
+  "serverRefusals": {
+    "roots": [
+      "functions/src"
+    ],
+    "errorBuilders": [
+      "HttpsError",
+      "commandError",
+      "Error",
+      "TypeError",
+      "RangeError",
+      "invalid",
+      "precondition",
+      "fail",
+      "failClosed",
+      "denied",
+      "permissionDenied",
+      "shuttleRevisionChanged",
+      "briefingChanged",
+      "airspaceCycleChanged",
+      "rejectLegacySetupMutation",
+      "makeCallableError",
+      "toCallableError",
+      "withCallableError"
+    ],
+    "loggers": [
+      "console",
+      "logger"
+    ],
+    "reason": "#681 (0.6.3): the guard reads the Functions text a player reads verbatim, which is what the server stores in documents players can read (notices, ticker lines, summaries). A thrown refusal reaches a player only as the client’s fixed line (src/lib/commandErrors.ts), and logs reach no player, so literals under a throw, an error builder or a log call are outside the guard. How far the guard should reach over refusal lines is the owner’s call."
+  },
   "approvedLexicon": [
     {
       "concept": "numbered game clock",
@@ -75,6 +110,14 @@
     {
       "scope": "ordinary non-clock verb usage",
       "reason": "The guard still rejects the standalone word turn in rendered copy. Rephrase controls with enable or disable so the exception never weakens the player-facing rule."
+    },
+    {
+      "scope": "server admission metadata and test fixtures",
+      "files": [
+        "functions/src/actionAdmission.ts",
+        "functions/src/testing/"
+      ],
+      "reason": "actionAdmission.ts holds the admission descriptions the admission module and its tests read, never shown; functions/src/testing/ holds test helpers."
     }
   ],
   "facilitatorWording": {
@@ -465,6 +508,54 @@
         "reason": "The View ship consoles card, shown only to the GM.",
         "strings": [
           "Quiet GM ship view // read only"
+        ]
+      },
+      {
+        "file": "functions/src/boardingSecurityTeamCallable.ts",
+        "reason": "#681 item 9: the field label of an invalid-argument refusal (\"GM instance ID is invalid.\"). A refusal reaches its reader, the facilitator, only as the client’s fixed line; the label is passed to the error builder, so the guard sees it outside the throw.",
+        "strings": [
+          "GM instance ID"
+        ]
+      },
+      {
+        "file": "functions/src/castingCompanionCallable.ts",
+        "reason": "#681 item 9: the fallback name of a GM instance the casting companion lists; the casting companion is a facilitator and casting-staff tool.",
+        "strings": [
+          "GM"
+        ]
+      },
+      {
+        "file": "functions/src/commandReceipt.ts",
+        "reason": "#681 item 9: the shared not-verified-facilitator admission refusal, held in the denial map. Only a facilitator action raises it, and the client shows its fixed line.",
+        "strings": [
+          "Active GM instance required."
+        ]
+      },
+      {
+        "file": "functions/src/index.ts",
+        "reason": "#681 item 9: facilitator-only refusal wording held in constants and denial maps (LIVE_GM_INSTANCE_WORDING, politicsActorWording, GM_SEAT_RELEASE_REQUIRED, VOYAGE_33_RECONCILE_REQUIRED and the not-verified-facilitator denialWording entries). Each is raised only to a facilitator action, and the client shows its fixed line.",
+        "strings": [
+          "This GM instance is no longer active.",
+          "Select this ship for GM write access first.",
+          "A live GM instance and release reason are required.",
+          "Active GM instance required.",
+          "An active GM instance is required to reconcile maintenance."
+        ]
+      },
+      {
+        "file": "functions/src/index.ts",
+        "reason": "#681 item 9: stored labels no player view shows. \"GM\" is the createSession display-name fallback (player views withhold the facilitator’s identity) and the timer-pause event actor (the rules let only a facilitator read events); \"GM instance\" is the GM instances panel’s name fallback; \"GM instance kick\" is the command label used in the kick’s receipt refusals, raised only to a facilitator.",
+        "strings": [
+          "GM",
+          "GM instance",
+          "GM instance kick"
+        ]
+      },
+      {
+        "file": "functions/src/index.ts",
+        "reason": "#681 item 9: the failed-jump adjudication summary stored under maintenanceCycles.<ship>.results.ftl. The facilitator writes it; MaintenanceSystems renders only the numbered step results and no console reads results.ftl, so no player sees it. If a player view ever renders it, reword it then.",
+        "strings": [
+          "GM failed-jump adjudication ("
         ]
       }
     ]
