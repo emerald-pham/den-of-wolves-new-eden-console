@@ -97,12 +97,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
 
   /** Holds the next request to one callable; resolves with Playwright's route once the browser sends it. */
   const holdNext = (page, name) => new Promise((resolve) => {
-    const pattern = new RegExp(`/${name}$`);
-    const handler = async (route) => {
-      await page.unroute(pattern, handler);
-      resolve(route);
-    };
-    void page.route(pattern, handler);
+    // One request only: Playwright drops the handler after it, and the held route stays this script's to settle.
+    void page.route(new RegExp(`/${name}$`), (route) => { resolve(route); }, { times: 1 });
   });
   const notesHeld = async (sessionId, groupId, text) => {
     const data = (await f.db.doc(`sessions/${sessionId}/fleetGroupMessages/${groupId}`).get()).data() ?? {};
