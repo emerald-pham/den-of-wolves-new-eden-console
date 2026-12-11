@@ -5610,6 +5610,29 @@ it('#596 names no escape record once the range it would hold has gone on (regres
   expect(note?.reason).not.toBe('escape-record-unreadable');
 });
 
+// Lane risk review N2: the escape-record note names a record only where it holds the range. The operator at the console
+// with dice to aim resolves the range with their own commands, and a record the operator lookup skips holds nothing.
+it('#596 names no escape record while the operator at the console still has dice to aim', async () => {
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range',
+    decisionSummary: { range: { range: 'long-range', status: 'pending', actors: [{ uid: 'xo-1' }] } } });
+  expect((state.decisionSummaryRangeReason as Fields | null)?.reason).not.toBe('escape-record-unreadable');
+});
+
+it.each([
+  ['a player awaiting a re-role', { replacementStatus: 'awaiting-re-role' }],
+  ['a Wolf Commander', { replacementRoleId: 'wolf-commander' }],
+] as const)('#596 names no escape record the operator lookup never reads: %s', async (_case, fields) => {
+  put('sessions/s1/players/bystander-1', { uid: 'bystander-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    escapeState: 'corrupt', ...fields });
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, activeConsoleRoleId: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const note = testState.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummaryRangeReason as Fields | null;
+  expect(note?.reason).not.toBe('escape-record-unreadable');
+});
+
 // ---------------------------------------------------------------------------------------------------------
 // #596 (0.6.3, items 3 and 4; 596-A13): every other cause that holds a range is named. Two Gorgoneion Captains are named
 // with each one's presence, as the other shared roles are. A launched craft or wing whose launch choice is missing or
