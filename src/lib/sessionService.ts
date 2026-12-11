@@ -845,11 +845,61 @@ function recordAmbiguousCommand(): void {
   });
 }
 
+/**
+ * The remembered GM claims (the store's pointer objects) whose call this page has sent and is still waiting on
+ * (#694 round 3). Such a claim belongs to its own reply, which installs it or, when the reply is dropped, confirms it
+ * with the server; the reload recovery, which looks for a claim remembered from before a reload, leaves it alone.
+ * Keyed by the pointer object, not its id: a reload's pointer is a new object read back from storage, so it is always
+ * recovered. A pointer is unmarked as soon as its reply (or a failure) arrives, before the reply is applied.
+ */
+const gmClaimPointersAwaitingReply = new WeakSet<object>();
+
 /** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
-  return sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
-    ? { ...command.payload, requestId: command.id }
-    : command.payload);
+  const pointer = useSessionStore.getState().gmClaimInFlight;
+  const awaiting = command.kind === 'claimGmInstance' && pointer?.instanceId === command.payload.instanceId
+    ? pointer : null;
+  if (awaiting) gmClaimPointersAwaitingReply.add(awaiting);
+  try {
+    return await sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
+      ? { ...command.payload, requestId: command.id }
+      : command.payload);
+  } finally {
+    if (awaiting) gmClaimPointersAwaitingReply.delete(awaiting);
+  }
+}
+
+/**
+ * 0.6.2 H1: a GM claim's reply can be dropped by the fences above when this page hydrated its own member identity
+ * while the claim was in flight (a Join as GM pressed just after opening or reloading the app). The server committed
+ * the claim and now lists this member as GM, but the device would show Join as GM with no GM instance until the next
+ * reconnect. Confirm it with the server instead: the reload recovery lists the member's instances and adopts only the
+ * one under this claim's id, with its own identity, access and claim fences. Only while the device still remembers
+ * this claim, has no instance and is GM on the server. If the member does not read GM yet, or the link is not live,
+ * the dropped claim's id is kept, and the first store state that shows this member as GM on a live link (the member
+ * snapshot that turns GM, or the link coming back) confirms it once (#694 review N1). Only a dropped claim is watched,
+ * never one still in flight, whose remembered id the recovery would otherwise forget before its own reply arrives.
+ */
+let droppedGmClaim: { readonly instanceId: string; readonly stop: () => void } | null = null;
+function forgetDroppedGmClaim(): void {
+  droppedGmClaim?.stop();
+  droppedGmClaim = null;
+}
+function confirmDroppedGmClaim(instanceId: string): void {
+  if (droppedGmClaim?.instanceId === instanceId) forgetDroppedGmClaim();
+  const store = useSessionStore.getState();
+  if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null) return;
+  if (store.me?.role !== 'gm' || store.connection !== 'live') {
+    forgetDroppedGmClaim();
+    const stop = useSessionStore.subscribe((state) => {
+      if (droppedGmClaim?.instanceId === instanceId && state.me?.role === 'gm' && state.connection === 'live') {
+        confirmDroppedGmClaim(instanceId);
+      }
+    });
+    droppedGmClaim = { instanceId, stop };
+    return;
+  }
+  void recoverGmClaimInFlight();
 }
 
 function applyCommandResult(
@@ -862,7 +912,10 @@ function applyCommandResult(
   claimContext?: GmClaimApplyContext,
 ): void {
   const authorityCurrent = isCleanupCommand(command) || authorityCheckpointIsCurrent(checkpoint, allowConnecting);
-  if (!authorityCurrent && !canApplyGmClaimAfterServerHydration(command, result, checkpoint, claimContext)) return;
+  if (!authorityCurrent && !canApplyGmClaimAfterServerHydration(command, result, checkpoint, claimContext)) {
+    if (command.kind === 'claimGmInstance') confirmDroppedGmClaim(command.payload.instanceId);
+    return;
+  }
   const store = useSessionStore.getState();
   if (
     (command.kind === 'authorFacilitatorRuleCall' || command.kind === 'setCandidatePlanCheckpoint' || command.kind === 'recordZealotryResponse' || command.kind === 'recordCivilUnrestResolution') &&
@@ -3374,6 +3427,10 @@ async function recoverGmClaimInFlight(): Promise<void> {
   const before = useSessionStore.getState();
   const claim = before.gmClaimInFlight;
   if (!claim) return;
+  // A claim this page is still waiting on is not a claim lost to a reload: a reconnect whose resume lands while the
+  // reply is out (the member not yet GM) would otherwise forget it, and the reply, dropped by the hydration fence,
+  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it.
+  if (gmClaimPointersAwaitingReply.has(claim)) return;
   const connectGeneration = latestConnectAttemptGeneration;
   const stillCurrent = (): boolean => {
     const store = useSessionStore.getState();
