@@ -187,9 +187,11 @@ describe('render contrast parser guard (#686)', () => {
       ].join('\n'));
       await writeFile(join(root, 'scripts', 'planted-weights.mjs'),
         'export const weigh = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;\n');
+      // 0.6.3 (#686 item 6): the clean control reads through contrastRatio, since textContrast, which
+      // takes hand-built grounds, is now itself a finding.
       await writeFile(join(root, 'scripts', 'clean-render.mjs'),
-        "import { textContrast } from './render-contrast.mjs';\n// Reads rgb() and color(srgb …) through the shared parser.\n" +
-        'export const lowest = (samples) => Math.min(...samples.map(textContrast));\n');
+        "import { contrastRatio } from './render-contrast.mjs';\n// Reads rgb() and color(srgb …) through the shared parser.\n" +
+        'export const lowest = (pairs) => Math.min(...pairs.map(([text, ground]) => contrastRatio(text, ground)));\n');
       expect(await guard(root)).toEqual([
         'scripts/planted-hex.mjs:1: hex colour regex',
         'scripts/planted-outline.mjs:1: digit-scraping colour parser',
@@ -236,13 +238,14 @@ describe('render contrast parser guard (#686)', () => {
       ]);
       await plant('record-only.mjs', ['export const note = (element) => ({ color: getComputedStyle(element).color });']);
       await plant('control-coordinates.mjs', ['export const coordinates = (text) => text.match(/\\d{4}/g) ?? [];']);
+      // 0.6.3 (#686 item 6): the control reads through contrastRatio, since textContrast is now a finding.
       await plant('control-shared.mjs', [
-        "import { textContrast } from './render-contrast.mjs';",
+        "import { contrastRatio } from './render-contrast.mjs';",
         '/**',
         ' * The 0.2126 red weight lives in the shared module; this check only reads colours.',
         ' */',
         'export const sample = (element) => ({ color: getComputedStyle(element).color, grounds: [] });',
-        'export const lowest = (samples) => Math.min(...samples.map(textContrast));',
+        'export const lowest = (pairs) => Math.min(...pairs.map(([text, ground]) => contrastRatio(text, ground)));',
       ]);
       const recordOnly = {
         'scripts/record-only.mjs': 'records a computed colour beside other facts; no colour arithmetic',
