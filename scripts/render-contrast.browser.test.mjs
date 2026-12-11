@@ -484,7 +484,7 @@ test('reads text over a plot that draws from its own text colour, since hiding t
 // from the text colour. It now compares each node with itself, by paint, and names only the node
 // whose paint changes once the glyphs are hidden.
 test('names the one node whose paint changes once the glyphs are hidden, not every node after it', async () => {
-  await assert.rejects(measure('<style>head:has(style[data-render-contrast]) + body .ghost { background: rgb(20, 20, 60); }</style>' +
+  await assert.rejects(measure('<style>head:has(style[data-render-contrast]) + body .ghost { background: rgb(20, 20, 60) !important; }</style>' +
     `<div style="${OUTER}; position: relative"><div class="ghost" style="position: absolute; inset: 0; background: rgb(60, 20, 20)"></div>` +
     '<div class="wash" style="position: absolute; inset: 0; background: rgba(0, 0, 40, 0.2)"></div>' +
     '<p data-text style="position: relative; color: rgb(230, 230, 230)">Over two grounds</p></div>'),
