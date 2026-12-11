@@ -47,7 +47,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
-import { withLowestContrast } from './render-contrast.mjs';
+import { measureContrast } from './render-contrast.mjs';
 import { memberReadHold, startPausableProxy } from './native-runner-checks.mjs';
 import { emulatorEnvironment, enterReconnectRow, openReconnectMember, repository, startEmulatorApp }
   from './pc10-3-reconnect-harness.mjs';
@@ -93,13 +93,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   const inspect = (page) => page.evaluate(({ selector, repair, retry }) => {
     const panel = document.querySelector(selector);
     if (!panel) return { missing: true };
-    // Each text element's computed colour and background layers, from the element outward;
-    // scripts/render-contrast.mjs reads and measures them in Node.
-    const grounds = (element) => {
-      const layers = [];
-      for (let node = element; node; node = node.parentElement) layers.push(getComputedStyle(node).backgroundColor);
-      return layers;
-    };
+    // Each text element is sampled by the shared page sampler that measureContrast installs;
+    // scripts/render-contrast.mjs reads the painted pixels behind it and measures them in Node.
     const box = panel.getBoundingClientRect();
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
@@ -115,7 +110,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      contrastSamples.push({ color: style.color, grounds: grounds(element) });
+      contrastSamples.push(globalThis.renderContrastSample(element));
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const button = (name) => {
@@ -262,7 +257,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
       await page.locator(PANEL).scrollIntoViewIfNeeded();
       await delay(200);
-      const result = withLowestContrast(await inspect(page));
+      const result = await measureContrast(page, () => inspect(page));
       evidence.recovery.push({ ...where, ...result });
       if (result.missing) { problem(where, 'the Blacksmith panel is missing'); continue; }
       for (const text of result.problems) problem(where, text);
