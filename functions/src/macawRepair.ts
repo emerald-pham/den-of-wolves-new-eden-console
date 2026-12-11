@@ -193,7 +193,7 @@ export function resolveMacawRepair(input: Readonly<{
     throw new Error('Macaw may repair at most two consoles on one ship each cycle.');
   }
   if (!priorHost && priorHosts.length === 1 && !input.fuelled) {
-    throw new Error('Fuel Macaw before repairing a second ship this cycle.');
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Fuel Macaw before repairing a second ship this cycle.');
   }
   if (!priorHost && priorHosts.length >= MACAW_MAX_HOSTS_PER_CYCLE) {
     throw new Error('Macaw may repair at most two ships each cycle.');
