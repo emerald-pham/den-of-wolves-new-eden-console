@@ -9447,3 +9447,62 @@ for (const engineName of ['chromium', 'webkit']) {
   if (engineName === 'chromium') test(name, {todo: UNCERTAIN_CONTRAST_TODO}, check);
   else test(name, {todo: UNCERTAIN_CONTRAST_TODO}, (t) => withWebKit(t, check));
 }
+
+// Round 3, F8 (lane 2's #692 render on the 0.6.3 integration tip): in short landscape the facilitator's resume wait
+// notice stood in front of the facilitator status header's lower readouts (Next action, Failure state, part of
+// Authority): at 844x390 the notice began at 179 px and the header ended at 256 px. On the facilitator's console, at
+// every short-landscape size the gate covers, in both engines, live and not live, the notice's wait line shows at rest
+// without scrolling and no status readout (its label or its value) lies under the notice.
+const FACILITATOR_NOTICE_LANDSCAPES = [{width: 844, height: 390}, {width: 932, height: 430}, {width: 1024, height: 600},
+  {width: 1366, height: 650}];
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} in short landscape, the facilitator's #692 resume wait notice keeps its wait line in view and covers no facilitator status readout (#617, #692)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      await withDevApp(async (appUrl) => {
+        for (const [live, waitLine] of [[true, 'no reload is needed'], [false, '^Reconnecting in about']]) {
+          for (const viewport of FACILITATOR_NOTICE_LANDSCAPES) {
+            const at = `${live ? 'live' : 'not live'} ${atCase(viewport, '16px')}`;
+            await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+              await page.locator('.primary-status').waitFor({state: 'visible', timeout: 20_000});
+              await showResumeWaitNotice(page, live);
+              await page.screenshot({path: shot0603(`facilitator-wait-notice-${live ? 'live' : 'not-live'}`, engineName, viewport, '16px')});
+              const facts = await noticeFacts(page, waitLine);
+              if (!facts.line) { problems.push(`${at}: the notice shows no wait line matching /${waitLine}/`); return; }
+              if (!facts.shown) {
+                problems.push(`${at}: "${facts.line.slice(0, 40)}…" lies at y ${facts.lineTop}-${facts.lineBottom}, outside its region `
+                  + `(y ${facts.regionTop}-${facts.regionBottom}) at rest`);
+              }
+              const covered = await page.evaluate(() => {
+                const notice = document.querySelector('.cic-notice-region aside.cic-notice').getBoundingClientRect();
+                const status = document.querySelector('.primary-status').getBoundingClientRect();
+                const under = [];
+                for (const field of document.querySelectorAll('.primary-status__field')) {
+                  for (const part of field.querySelectorAll('dt, dd')) {
+                    const range = document.createRange();
+                    range.selectNodeContents(part);
+                    for (const rect of range.getClientRects()) {
+                      if (rect.width > 0 && rect.left < notice.right && rect.right > notice.left
+                        && rect.top < notice.bottom && rect.bottom > notice.top) {
+                        under.push(`${part.tagName.toLowerCase()} "${part.textContent.trim().slice(0, 32)}" at `
+                          + `${Math.round(rect.left)}-${Math.round(rect.right)}x${Math.round(rect.top)}-${Math.round(rect.bottom)}`);
+                        break;
+                      }
+                    }
+                  }
+                }
+                return {under, notice: [notice.left, notice.right, notice.top, notice.bottom].map(Math.round),
+                  statusBottom: Math.round(status.bottom), statusTop: Math.round(status.top)};
+              });
+              report.push(`${at}: status ${covered.statusTop}-${covered.statusBottom}px, notice x ${covered.notice[0]}-${covered.notice[1]} `
+                + `y ${covered.notice[2]}-${covered.notice[3]}, region ${facts.clientHeight}/${facts.scrollHeight}px`);
+              problems.push(...covered.under.map((part) => `${at}: the notice (y ${covered.notice[2]}-${covered.notice[3]}) covers ${part}`));
+            }, {rootFontSize: '16px', engine: engineFor(engineName)});
+          }
+        }
+      });
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
