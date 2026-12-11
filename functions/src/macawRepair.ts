@@ -3,6 +3,7 @@ import type { AuthoritativeShuttleDocking } from './shuttleDocking';
 import type { ShipDamageState } from './shipDamage';
 import { PUBLIC_SHIP_SYSTEM_IDS } from './publicShipSystems';
 import { isResourceShipId } from './resources';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 export const MACAW_REPAIR_COST = 1;
 export const MACAW_MAX_CONSOLES_PER_HOST = 2;
@@ -61,16 +62,17 @@ export function recordMacawSalvageUse(input: Readonly<{
   const priorHost = priorHosts.find(({ shipId }) => shipId === input.hostShipId);
   const priorSystemIds = priorHost?.systemIds ?? [];
   if (priorSystemIds.includes(input.systemId)) {
-    throw new Error('Macaw has already repaired or dismantled this console this cycle.');
+    throw new ShuttleUseRefusal('shuttle-allowance-used', 'Macaw has already repaired or dismantled this console this cycle.');
   }
   if (priorSystemIds.length >= MACAW_MAX_CONSOLES_PER_HOST) {
-    throw new Error('Macaw may repair or dismantle at most two consoles on one ship each cycle.');
+    throw new ShuttleUseRefusal('shuttle-allowance-used',
+      'Macaw may repair or dismantle at most two consoles on one ship each cycle.');
   }
   if (!priorHost && priorHosts.length === 1 && !input.fuelled) {
-    throw new Error('Fuel Macaw before repairing or dismantling on a second ship this cycle.');
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Fuel Macaw before repairing or dismantling on a second ship this cycle.');
   }
   if (!priorHost && priorHosts.length >= MACAW_MAX_HOSTS_PER_CYCLE) {
-    throw new Error('Macaw may repair or dismantle on at most two ships each cycle.');
+    throw new ShuttleUseRefusal('shuttle-allowance-used', 'Macaw may repair or dismantle on at most two ships each cycle.');
   }
   const nextHost = { shipId: input.hostShipId, systemIds: [...priorSystemIds, input.systemId] };
   return {
