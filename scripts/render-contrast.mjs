@@ -783,7 +783,8 @@ const THROUGH_TOLERANCE = 16;
  * on screen for up to 15 s after a route mounts, which scrolled the text away between the sampler's
  * scroll and its screenshot (0.6.3 run 10, WebKit), and a panel that re-renders replaces the sampled
  * element (run 11, Blacksmith): the page is sampled afresh until it holds still, rather than read at
- * the text's old place or refused as having no text on screen.
+ * the text's old place or refused as having no text on screen. Each run of moves is bounded from its
+ * own start, since a long measurement may meet one late (run 13).
  */
 const MOVE_LIMIT_MS = 16_000;
 const MOVE_PAUSE_MS = 250;
@@ -813,7 +814,7 @@ function keptMovingError() {
  * text colour, the reading is each strong glyph pixel's effective colour against its own ground,
  * and the paint is named.
  */
-async function pixelReading(page, sample, started) {
+async function pixelReading(page, sample, stall) {
   let lowest = null;
   const through = ancestorPseudoPaint(sample);
   const above = new Set();
@@ -903,13 +904,15 @@ async function pixelReading(page, sample, started) {
           // Still in the page: placed again with the glyphs kept hidden, since showing them can move it
           // again (run 12). Replaced by a re-render: the render samples the page afresh.
           if (!(await page.evaluate((index) => globalThis.renderContrastPixels.connected(index), sample.index))) throw movedError();
-          if (Date.now() - started > MOVE_LIMIT_MS) throw keptMovingError();
+          stall.since ??= Date.now();
+          if (Date.now() - stall.since > MOVE_LIMIT_MS) throw keptMovingError();
           await page.waitForTimeout(MOVE_PAUSE_MS);
           found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
           centred = new Set();
           attempt = -1;
           continue;
         }
+        stall.since = null;
         for (const rect of clear) done.add(rect);
       }
       const next = found.findIndex((part, rect) => !done.has(rect) && !part.hidden);
@@ -948,23 +951,25 @@ function area(box) {
  * B1); since 0.6.3 the glyphs are hidden through their fill colour alone, so paint drawn from
  * currentColor stays and is read. Text the page moves while its ground is read is placed again with
  * the glyphs kept hidden, and text it replaces is sampled afresh by running `measure` again, until the
- * page holds still; either is refused after MOVE_LIMIT_MS.
+ * page holds still; either is refused once one run of moves lasts MOVE_LIMIT_MS.
  */
 export async function measureContrast(page, measure) {
-  const started = Date.now();
+  // When the page began its current run of moving or replacing the text; each run is bounded on its own.
+  const stall = { since: null };
   for (;;) {
     try {
-      return await measureOnce(page, measure, started);
+      return await measureOnce(page, measure, stall);
     } catch (error) {
       if (!error?.moved) throw error;
-      if (Date.now() - started > MOVE_LIMIT_MS) throw keptMovingError();
+      stall.since ??= Date.now();
+      if (Date.now() - stall.since > MOVE_LIMIT_MS) throw keptMovingError();
       await page.waitForTimeout(MOVE_PAUSE_MS);
     }
   }
 }
 
 /** One measurement of the page as it is now; throws a moved error when the page replaces the text meanwhile. */
-async function measureOnce(page, measure, started) {
+async function measureOnce(page, measure, stall) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
   const measured = await measure();
   if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
@@ -990,7 +995,7 @@ async function measureOnce(page, measure, started) {
       // there a backdrop-filter ground is read as it is before the filter; the reading says so.
       const webkit = page.context?.()?.browser?.()?.browserType?.().name?.() === 'webkit';
       for (const { sample, unreadable } of fromPixels) {
-        const { through, ...reading } = await pixelReading(page, sample, started);
+        const { through, ...reading } = await pixelReading(page, sample, stall);
         const unfiltered = webkit && unreadable.some((reason) => reason.endsWith('has a backdrop-filter'))
           ? ['WebKit screenshots leave the backdrop-filter out, so the ground was read unfiltered'] : [];
         readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? []), ...unfiltered] });
