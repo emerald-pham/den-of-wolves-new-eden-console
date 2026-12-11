@@ -99,15 +99,20 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
       await page.setViewportSize({ width: view.width, height: view.height });
       await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
     }
-    if (anchor === 'line') {
-      await page.evaluate((source) => [...document.querySelectorAll('[role="status"], [role="alert"]')]
-        .find((element) => new RegExp(source).test(element.textContent ?? ''))?.scrollIntoView({ block: 'nearest' }), pattern.source);
-    } else if (anchor) await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    // The scroll is made again on every pass of the wait below, so a page that moves while the transmission clears
+    // is read where the member would look, not where it stood a minute before.
+    const place = async () => {
+      if (anchor === 'line') {
+        await page.evaluate((source) => [...document.querySelectorAll('[role="status"], [role="alert"]')]
+          .find((element) => new RegExp(source).test(element.textContent ?? ''))?.scrollIntoView({ block: 'nearest' }), pattern.source);
+      } else if (anchor) await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    };
     // Rendered reads wait for the page to be clear: the cycle-initialization transmission (which takes no pointer
     // events, so a hit-test passes through it) or the ticker can cover the line for a while (lane-common). Up to
     // 60 s; a line still covered then is reported with what covers it.
     const deadline = Date.now() + 60_000;
     for (;;) {
+      await place();
       const cover = await page.evaluate((source) => {
         if (document.querySelector('.intrusion--fleet, .turn-start-announcement__console')) return 'the cycle transmission';
         const line = [...document.querySelectorAll('[role="status"], [role="alert"]')]
@@ -123,6 +128,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
       await delay(250);
     }
     await delay(300);
+    await place();
     const result = await measureContrast(page, () => inspect(page, pattern));
     await page.screenshot({ path: join(directory, `${engine}-${label}-${viewName}.png`) });
     if (result.missing) { problem({ label, view: viewName }, 'the line is missing'); return result; }
@@ -195,6 +201,19 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     await firstSend.abort('internetdisconnected');
     const HELD = /^Note may not have been sent:/;
     await page.getByText(HELD).first().waitFor({ timeout: 15_000 }).catch(() => problem({ label: 'held' }, 'no held-note notice'));
+    // Where the notice stands from the moment it appears, every 250 ms for 10 s: the page's scroll, its height and
+    // the notice's top in the view. It shows whether the app brought it into view and whether a later change moved it.
+    evidence.heldPlacement = [];
+    for (let at = 0; at <= 10_000; at += 250) {
+      evidence.heldPlacement.push(await page.evaluate(({ source, at }) => {
+        const line = [...document.querySelectorAll('[role="status"], [role="alert"]')]
+          .find((element) => new RegExp(source).test(element.textContent ?? ''));
+        const box = line?.getBoundingClientRect();
+        return { at, scrollY: Math.round(scrollY), height: document.documentElement.scrollHeight,
+          lineTop: box ? Math.round(box.top) : null, transmission: !!document.querySelector('.intrusion--fleet, .turn-start-announcement__console') };
+      }, { source: HELD.source, at }));
+      await delay(250);
+    }
     // In place, as the app left it: no scroll by this script.
     evidence.held.push({ inPlace: true, ...await layOut(page, null, null, HELD, 'held-note-in-place') });
     for (const view of VIEWS) evidence.held.push(await layOut(page, view, sendNote, HELD, 'held-note'));
