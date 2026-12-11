@@ -617,3 +617,17 @@ test('refuses text the page replaced while its ground was read when sampling it 
     return { contrastSamples: texts.map((element) => globalThis.renderContrastSample(element)) };
   })), /ground unreadable: .*the page replaced the text while its ground was read, and sampling it again found none/i);
 });
+
+// 0.6.3 run 17 (#681 render, WebKit desktop 200% text; and the 3.56:1 of #596's range section in run
+// 16): with a line height below the font's own height, a text run's rectangles run past its line
+// box, over the divider of the record beside it, so the divider was read as the text's ground (3.56:1)
+// in Chromium, and in WebKit the next record was named as covering the text. A run of text is laid
+// out in a line box as tall as its line height, so its ground is read within that box.
+test('reads text whose glyph boxes run past its line box within the line box, not over the divider beside it', async () => {
+  const result = await measure('<style>.log { margin: 0; padding: 10px; list-style: none; ' +
+    'background: linear-gradient(#0000, #0000), #080f14; font: 20px/1 ui-monospace, Menlo, monospace; } ' +
+    '.log li + li { border-top: 1px solid rgb(92, 51, 18); } .log p { padding: 0; color: rgb(131, 151, 160); }</style>' +
+    '<ul class="log"><li><p data-text>wolf-supply // wolf-supply-2</p></li><li><p data-text>Cycle 1 // gjpqy</p></li></ul>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.equal(result.minContrast, 6.34);
+});
