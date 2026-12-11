@@ -225,7 +225,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       const [first] = remaining;
       await page.evaluate(({ tag, i }) => (0, eval)(tag)[i]?.scrollIntoView({ block: 'center' }), { tag: TAG_SAMPLED, i: first });
       const [entry] = await awaitClear(page, [first]);
-      if (!entry?.clear) {
+      if (!entry) {
+        // The panel re-rendered with fewer elements: this one has left it and cannot be read.
+        problem(where, `sampled element ${first} left the panel when it re-rendered, before its contrast was read`);
+        remaining = remaining.slice(1);
+        continue;
+      }
+      if (!entry.clear) {
         const text = entry?.text ?? `sampled element ${first}`;
         moved.push(text);
         covered.push(text);
@@ -240,9 +246,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       const indices = batch.map((candidate) => candidate.index);
       const reading = await measureContrast(page, () => page.evaluate(({ tag, indices }) => {
         const elements = (0, eval)(tag);
-        return { contrastSamples: indices.map((i) => globalThis.renderContrastSample(elements[i])) };
+        // The panel re-renders, and the module samples it afresh when it does: an element that has left it
+        // by then is not sampled but counted, and named as a problem below.
+        const left = indices.filter((i) => elements[i]);
+        const gone = indices.length - left.length;
+        return left.length ? { contrastSamples: left.map((i) => globalThis.renderContrastSample(elements[i])), gone }
+          : { contrastSamples: [], gone, textless: true, textlessReason: 'every element to read alone left the panel when it re-rendered' };
       }, { tag: TAG_SAMPLED, indices }));
-      read = true;
+      if (reading.gone) problem(where, `${reading.gone} sampled element(s) left the panel when it re-rendered, before their contrast was read`);
+      if (reading.minContrast !== Infinity) read = true;
       if (reading.minContrast < result.minContrast) {
         Object.assign(result, { minContrast: reading.minContrast, minContrastSample: reading.minContrastSample });
       }
