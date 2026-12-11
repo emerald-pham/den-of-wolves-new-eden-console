@@ -8991,9 +8991,9 @@ for (const engineName of ['chromium', 'webkit']) {
               for (const {text, size} of facts.sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
               if (facts.sideways) problems.push(`${at}: the notice runs past the screen's side`);
               problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
-              const contrast = await contrastWithin(page, '.cic-notice-region');
-              report.push(`${at}: notice ${facts.sizes[0]?.size}px, lowest contrast ${contrast.minContrast}:1, region ${facts.clientHeight}/${facts.scrollHeight}px`);
-              if (contrast.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${contrast.minContrast}:1`);
+              const reading = await contrastWithin(page, '.cic-notice-region');
+              report.push(`${at}: notice ${facts.sizes[0]?.size}px, lowest contrast ${reading.minContrast}:1, region ${facts.clientHeight}/${facts.scrollHeight}px`);
+              if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
               if (facts.scrolls) {
                 if (facts.tabIndex !== 0 || facts.role !== 'region' || !facts.label) {
                   problems.push(`${at}: the scrolling notice region is not a named Tab stop (tabIndex ${facts.tabIndex}, role ${facts.role}, label ${facts.label})`);
@@ -9027,9 +9027,9 @@ for (const engineName of ['chromium', 'webkit']) {
             .map((element) => ({text: element.textContent.trim().slice(0, 28), size: parseFloat(getComputedStyle(element).fontSize)})));
           for (const {text, size} of sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
-          const contrast = await contrastWithin(page, '.cic-notice-region');
-          report.push(`${at}: station-loss notice lowest contrast ${contrast.minContrast}:1`);
-          if (contrast.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${contrast.minContrast}:1`);
+          const reading = await contrastWithin(page, '.cic-notice-region');
+          report.push(`${at}: station-loss notice lowest contrast ${reading.minContrast}:1`);
+          if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
         }, {rootFontSize, engine: engineFor(engineName)});
       }
       console.log(report.join('\n'));
@@ -9261,9 +9261,9 @@ for (const engineName of ['chromium', 'webkit']) {
           await page.locator('.confetti-dispenser').screenshot({path: shot0603('confetti-notice', engineName, viewport, rootFontSize)});
           const size = await notice.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
           if (size < 12 - 0.05) problems.push(`${at}: the notice is ${size}px, under 0.75rem at default text (12px)`);
-          const contrast = await contrastWithin(page, '.confetti-dispenser__notice');
-          report.push(`${at}: confetti notice ${size}px, ${contrast.minContrast}:1`);
-          if (contrast.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: the notice reads ${contrast.minContrast}:1`);
+          const reading = await contrastWithin(page, '.confetti-dispenser__notice');
+          report.push(`${at}: confetti notice ${size}px, ${reading.minContrast}:1`);
+          if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: the notice reads ${reading.minContrast}:1`);
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'p', '.confetti-dispenser')).map((split) => `${at}: ${shownSplit(split)}`));
         }, {rootFontSize, engine: engineFor(engineName)});
       }
@@ -9371,6 +9371,40 @@ for (const engineName of ['chromium', 'webkit']) {
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, DIALOG_TEXT, POPULATION_ALERT.dialog)).map((split) => `${at}: ${shownSplit(split)}`));
         }, {rootFontSize, engine: engineFor(engineName)});
       }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// The 0.6.2 release typography review could not reach the facilitator's uncertain group action wording. A fleet action
+// whose server reply cannot be confirmed leaves "The group action result is uncertain. Retry the exact action." as the
+// fleet group workspace's notice; it reads whole, at the console's floor and at 4.5:1 at every size, in both engines.
+const UNCERTAIN_GROUP_ACTION = 'The group action result is uncertain. Retry the exact action.';
+const GM_FLEET_UNCERTAIN = {...GM_FLEET_GROUP, name: 'gm-fleet-uncertain', live: {...GM_FLEET_GROUP.live,
+  states: GM_FLEET_GROUP.live.states.map((state) => state.name === 'notice' ? {...state, value: UNCERTAIN_GROUP_ACTION} : state)}};
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the facilitator's uncertain group action notice reads whole at the floor and 4.5:1 (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(GM_FLEET_UNCERTAIN, viewport, async (page) => {
+          await applyLiveState(page, GM_FLEET_UNCERTAIN.live);
+          const notice = page.locator('.fleet-group-workspace > p[role="status"]', {hasText: UNCERTAIN_GROUP_ACTION});
+          await notice.waitFor({state: 'visible', timeout: 15_000});
+          await notice.scrollIntoViewIfNeeded();
+          await settle(page);
+          await page.locator('.fleet-group-workspace').screenshot({path: shot0603('fleet-uncertain-action', engineName, viewport, rootFontSize)});
+          const size = await notice.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+          if (size < 14 - 0.05) problems.push(`${at}: the notice is ${size}px`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.fleet-group-workspace > p[role="status"]', '.fleet-group-workspace'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+          const reading = await contrastWithin(page, '.fleet-group-workspace > p[role="status"]');
+          report.push(`${at}: uncertain group action notice ${size}px, ${reading.minContrast}:1`);
+          if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: the notice reads ${reading.minContrast}:1`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      console.log(report.join('\n'));
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
