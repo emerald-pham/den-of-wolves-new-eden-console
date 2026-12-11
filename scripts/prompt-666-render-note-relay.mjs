@@ -88,12 +88,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
       line: { top: box.top, bottom: box.bottom }, viewport: { width: innerWidth, height: innerHeight } };
   }, pattern.source);
 
-  /** Lays a line out in one view: Send note (or Relay) scrolled into view first, as the member pressed it. */
+  /**
+   * Lays a line out in one view. With an anchor, that control is put mid-view first; with `null` the page is read
+   * where it stands (the in-place check of a notice the app itself must bring into view); with 'line' the line is
+   * scrolled into view by the least scroll (a readability check, where the member looks at it).
+   */
   const layOut = async (page, view, anchor, pattern, label) => {
-    await page.setViewportSize({ width: view.width, height: view.height });
-    await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
-    // The control the member pressed, in the middle of the view (where a press most often lands).
-    await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const viewName = view?.name ?? 'as-pressed-320-200-text';
+    if (view) {
+      await page.setViewportSize({ width: view.width, height: view.height });
+      await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
+    }
+    if (anchor === 'line') {
+      await page.evaluate((source) => [...document.querySelectorAll('[role="status"], [role="alert"]')]
+        .find((element) => new RegExp(source).test(element.textContent ?? ''))?.scrollIntoView({ block: 'nearest' }), pattern.source);
+    } else if (anchor) await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     // Rendered reads wait for the page to be clear: the cycle-initialization transmission (which takes no pointer
     // events, so a hit-test passes through it) or the ticker can cover the line for a while (lane-common). Up to
     // 60 s; a line still covered then is reported with what covers it.
@@ -105,21 +114,23 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
           .find((element) => new RegExp(source).test(element.textContent ?? ''));
         if (!line) return 'missing';
         const box = line.getBoundingClientRect();
+        // A line off the screen is not covered; the layout check reports where it is.
+        if (box.top + 4 >= innerHeight || box.bottom <= 0) return null;
         const hit = document.elementFromPoint(box.left + Math.min(box.width / 2, 20), Math.max(0, box.top) + 4);
         return hit && line.contains(hit) ? null : `${hit?.tagName.toLowerCase() ?? 'nothing'}.${String(hit?.className ?? '')}`;
       }, pattern.source);
-      if (cover === null || Date.now() >= deadline) { if (cover) problem({ label, view: view.name }, `covered by ${cover}`); break; }
+      if (cover === null || Date.now() >= deadline) { if (cover) problem({ label, view: viewName }, `covered by ${cover}`); break; }
       await delay(250);
     }
     await delay(300);
     const result = await measureContrast(page, () => inspect(page, pattern));
-    await page.screenshot({ path: join(directory, `${engine}-${label}-${view.name}.png`) });
-    if (result.missing) { problem({ label, view: view.name }, 'the line is missing'); return result; }
+    await page.screenshot({ path: join(directory, `${engine}-${label}-${viewName}.png`) });
+    if (result.missing) { problem({ label, view: viewName }, 'the line is missing'); return result; }
     const found = [...result.problems];
     if (result.fontFamily !== 'ui-monospace') found.push(`line font ${result.fontFamily}`);
     if (!(result.minContrast >= 4.5)) found.push(`text contrast ${result.minContrast}:1 is not at least 4.5:1`);
-    for (const text of found) problem({ label, view: view.name }, text);
-    return { view: view.name, ...result, findings: found };
+    for (const text of found) problem({ label, view: viewName }, text);
+    return { view: viewName, ...result, findings: found };
   };
 
   /** Holds the next request to one callable; resolves with Playwright's route once the browser sends it. */
@@ -156,7 +167,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
 
     // A. The held-note notice.
     const heldText = `Held note ${engine} ${Date.now()}`;
+    // The press is made at a 320 px phone with 200% text, Send note brought into view as the member would, so the
+    // notice's own reveal is what puts it on screen (0.6.1 typography N2).
+    const PHONE_LARGE = VIEWS[0];
+    await page.setViewportSize({ width: PHONE_LARGE.width, height: PHONE_LARGE.height });
+    await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, PHONE_LARGE.root);
     await noteField.fill(heldText);
+    await sendNote.scrollIntoViewIfNeeded();
     const sendRoute = holdNext(page, 'sendFleetGroupMessage');
     await sendNote.click();
     const firstSend = await sendRoute;
@@ -178,6 +195,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     await firstSend.abort('internetdisconnected');
     const HELD = /^Note may not have been sent:/;
     await page.getByText(HELD).first().waitFor({ timeout: 15_000 }).catch(() => problem({ label: 'held' }, 'no held-note notice'));
+    // In place, as the app left it: no scroll by this script.
+    evidence.held.push({ inPlace: true, ...await layOut(page, null, null, HELD, 'held-note-in-place') });
     for (const view of VIEWS) evidence.held.push(await layOut(page, view, sendNote, HELD, 'held-note'));
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -220,7 +239,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     evidence.noteSent.stored = await notesHeld(f.sessionId, groupId, hiddenText);
     if (evidence.noteSent.stored !== 1) problem({ label: 'note-sent' }, `the note is stored ${evidence.noteSent.stored} times`);
     evidence.noteSent.views = [];
-    for (const view of VIEWS) evidence.noteSent.views.push(await layOut(page, view, sendNote, SENT, 'note-sent'));
+    for (const view of VIEWS) evidence.noteSent.views.push(await layOut(page, view, 'line', SENT, 'note-sent'));
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
     // C. A relay after a reload.
@@ -248,7 +267,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     if (evidence.relay.secondRequestId !== evidence.relay.firstRequestId) problem({ label: 'relay' }, 'the reloaded relay used a new request id');
     if (evidence.relay.stored !== 1) problem({ label: 'relay' }, `the news is stored ${evidence.relay.stored} times`);
     evidence.relay.views = [];
-    for (const view of VIEWS) evidence.relay.views.push(await layOut(page, view, relayButton, RELAYED, 'relayed'));
+    for (const view of VIEWS) evidence.relay.views.push(await layOut(page, view, 'line', RELAYED, 'relayed'));
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
     evidence.browserErrors = member.errors;
