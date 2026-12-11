@@ -202,7 +202,20 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
             return first.getBoundingClientRect().top + scrollY;
           }, TARGET);
           if (next === null) break;
-          await page.evaluate((y) => window.scrollTo(0, Math.max(0, y - innerHeight * 0.2)), next);
+          // scrollIntoView also scrolls a pane that scrolls inside the page, as the GM console's do.
+          const onScreen = await page.evaluate(() => {
+            const element = document.querySelector('[data-render-691-next]');
+            element.scrollIntoView({ block: 'center' });
+            const rect = element.getBoundingClientRect();
+            if (rect.top >= 0 && rect.top < innerHeight - 8) return true;
+            element.setAttribute('data-render-691-sampled', '');
+            return false;
+          });
+          if (!onScreen) {
+            evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
+              problems: ['a text line could not be brought on screen to read its contrast'] });
+            continue;
+          }
           await delay(150);
           const reading = await measureContrast(page, () => inspect(page));
           if (!result) result = reading;
