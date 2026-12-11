@@ -121,12 +121,15 @@ export default function FleetGroupWorkspace() {
   const shown = ready || held;
   const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
+  const shownNow = useRef(shown); shownNow.current = shown;
   // A committed note's draft belongs to its audience, whether or not the panel is shown when the reply lands (#666 R2-2).
   // The audience, not the audience key: a role ending or a placement change keeps the draft, so it keeps this too (N1).
   const activeAudience = useRef(audience); activeAudience.current = audience;
   // A command's reply can land while the panel is held (#666 review S1). Its closure predates the hold,
   // so it reads the current held state here.
   const heldNow = useRef(held); heldNow.current = held;
+  // A note that committed while the panel was hidden says so when the panel returns for its audience (#666).
+  const sentWhileHidden = useRef<string | null>(null);
   const { transport } = useCommandClient();
   // The actions belong to the audience, not to whether the panel is shown: an uncertain note keeps its attempt and
   // request id while the panel hides for an offline spell, so a resend after reconnecting replays it (#666 review B1).
@@ -155,7 +158,9 @@ export default function FleetGroupWorkspace() {
   const [navigationRefresh, setNavigationRefresh] = useState(0);
   const [navigationNotice, setNavigationNotice] = useState('');
   useEffect(() => {
-    let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
+    let current = true; setLoaded(null); setLoadedNavigation(null); setBusy(false); setConnectedPlayers([]);
+    setNotice(shown && sentWhileHidden.current === audience ? 'Note sent.' : '');
+    if (shown) sentWhileHidden.current = null;
     setFacilitatorRoster([]);
     if (!shown) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
@@ -175,7 +180,7 @@ export default function FleetGroupWorkspace() {
       return () => { current = false; unsubscribe(); };
     }
     return () => { current = false; };
-  }, [actions, key, shown]);
+  }, [actions, audience, key, shown]);
   useEffect(() => {
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -227,7 +232,10 @@ export default function FleetGroupWorkspace() {
         // the send is the member's new text, and stays.
         if (activeAudience.current !== audience) return;
         setDraft(current => current === sent ? '' : current);
-        if (activeKey.current !== key) return;
+        if (activeKey.current !== key) {
+          if (!shownNow.current) sentWhileHidden.current = audience;
+          return;
+        }
         setNotice('Note sent.');
       }
       if (kind === 'partition') {
