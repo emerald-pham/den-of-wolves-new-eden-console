@@ -478,6 +478,11 @@ function queuedCommandWaitEnd(createdAt: number, now: number): number {
     ? outageEndedAt : now;
 }
 
+/** The ids the server's request guards accept: 1 to 128 letters, digits, `_` or `-`. */
+function isCanonicalId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
 function commandId(): string {
   return window.crypto.randomUUID();
 }
@@ -3418,9 +3423,15 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   // server releases that claim and the member's gm role instead of keeping them (#672, 0.6.2 review R2-a).
   const remembered = store.gmClaimInFlight;
   const queuedClaim = store.pendingCommands.find((queued) => queued.kind === 'claimGmInstance');
-  const claimed = remembered ? { sessionId: remembered.sessionId, instanceId: remembered.instanceId }
-    : queuedClaim?.kind === 'claimGmInstance'
-      ? { sessionId: queuedClaim.payload.sessionId, instanceId: queuedClaim.payload.instanceId } : null;
+  // Only a well-formed claim is named, the remembered one first. A record that edited or corrupted storage left
+  // malformed would be refused by the server's request guard before it clears GM access, so the sign-out goes
+  // without it; it is discarded below (0.6.3 review N3).
+  const claimed = [
+    remembered && { sessionId: remembered.sessionId, instanceId: remembered.instanceId },
+    queuedClaim?.kind === 'claimGmInstance'
+      && { sessionId: queuedClaim.payload.sessionId, instanceId: queuedClaim.payload.instanceId },
+  ].find((named): named is { sessionId: string; instanceId: string } => !!named
+    && isCanonicalId(named.sessionId) && isCanonicalId(named.instanceId)) ?? null;
   // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
   store.setGmClaimInFlight(null);
   // For the same reason a claim queued while offline is dropped: replayed after this sign-out (or an expiry, which

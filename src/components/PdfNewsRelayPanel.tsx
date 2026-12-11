@@ -244,6 +244,8 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
         setDraft('');
         setHandToPress(false);
       }
+      // The outcome replaces whatever a press during the flight showed, such as its pending refusal (review N2).
+      setError('');
       setNotice(relayedNotice(reply.handedToPress));
     }, (cause: unknown) => {
       if (!current) return;
