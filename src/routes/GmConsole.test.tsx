@@ -2088,6 +2088,14 @@ describe('#596 the replacement panel says why it refused', () => {
     expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
   });
 
+  // 0.6.3 risk review B1: a kicked player record stays in the list, so the panel names the kick, not the general line.
+  it('names a kicked player record, which cannot take a replacement role', async () => {
+    const panel = await refuse({ commandError: 'conflict', reason: 'replacement-target-kicked' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari was ' +
+      'kicked from this session, so they cannot take a replacement role. Choose another player record.');
+    expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
+  });
+
   it.each([
     ['no reason', undefined],
     ['another reason', { commandError: 'conflict', reason: 'ship-in-mutiny' }],

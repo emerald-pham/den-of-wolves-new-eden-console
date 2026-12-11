@@ -1114,6 +1114,23 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
       expect.not.objectContaining({ stalePointerCleared: expect.anything() }));
   });
 
+  // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, so every kicked seat holder has a stale pointer.
+  // A kicked record can never rejoin or play a role, and a role given to it stays occupied for everyone else, so the
+  // replacement refuses it, names why, and ends no claim.
+  it.each([
+    ['as Kick leaves it', { roleId: 'admiral', status: 'open', holderUid: null }],
+    ['after another player took the seat', { roleId: 'admiral', status: 'claimed', holderUid: 'player-2' }],
+  ] as const)('refuses a kicked player whose station pointer is stale, naming the kick, and writes nothing: %s',
+    async (_case, seat) => {
+      Object.assign(mock.target, { activeConsoleRoleId: null, fleetGroupId: null, kickedAt: 'server-time' });
+      withSeat(seat);
+      await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
+        details: { commandError: 'conflict', reason: 'replacement-target-kicked' } });
+      expect(mock.update).not.toHaveBeenCalled();
+      expect(mock.set).not.toHaveBeenCalledWith(
+        expect.objectContaining({ path: expect.stringContaining('replacementAssignments') }), expect.anything());
+    });
+
   it('refuses a caller who is not a facilitator and writes nothing', async () => {
     withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-2' });
     await expect(assign('player-2')).rejects.toMatchObject({ code: 'permission-denied' });
