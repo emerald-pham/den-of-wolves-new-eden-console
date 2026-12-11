@@ -241,7 +241,8 @@ test('every case removes its dice-retry folder when it ends', async () => {
   const { rm } = await import('node:fs/promises');
   const fresh = await mkdtemp(join(tmpdir(), 'dice-retry-cleanup-'));
   // Without the outer runner's NODE_TEST_CONTEXT, the child runs as a test run of its own.
-  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
   try {
     const { stdout } = await promisify(execFile)(process.execPath, ['--test', '--test-reporter', 'tap', '--test-name-pattern',
       '^(fresh-process|real child|a child records|a missed)', fileURLToPath(import.meta.url)], { env: { ...env, TMPDIR: fresh } });
