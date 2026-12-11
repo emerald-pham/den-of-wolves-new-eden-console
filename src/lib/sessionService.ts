@@ -1810,7 +1810,11 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       // As the refusal itself (#666 S3): listeners that heard from the server
       // keep a live view live while the hold is waited out (#692).
       if (!selectHasLiveServerSnapshot(store)) store.setConnection('offline');
-      setConnectRateLimitWait(hold);
+      // Closed history the server already returned owes no resume, so a tab return or an `online` event, which start
+      // an attempt outside the App's retry tick, does not say the console will reconnect (review N10).
+      if (!(store.session?.phase === 'closed' && store.sessionSnapshotFreshness === 'server')) {
+        setConnectRateLimitWait(hold);
+      }
       // The resume is still owed: the App keeps retrying at its pace and the
       // first retry after the hold reclaims the seat.
       return 'failed';
