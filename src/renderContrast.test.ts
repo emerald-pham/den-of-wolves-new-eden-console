@@ -169,3 +169,11 @@ describe('a render check\'s page measurement (#686)', () => {
     expect(withLowestContrast({ missing: true })).toEqual({ missing: true });
   });
 });
+
+describe('textless views carry their reason (#686 item 6)', () => {
+  it('refuses a textless declaration with no reason, and keeps the reason in the result', () => {
+    expect(() => withLowestContrast({ problems: [], textless: true, contrastSamples: [] })).toThrow(/textlessReason/);
+    expect(withLowestContrast({ problems: [], textless: true, textlessReason: 'the hold shows only a picture', contrastSamples: [] }))
+      .toEqual({ problems: [], textless: true, textlessReason: 'the hold shows only a picture', minContrast: Infinity });
+  });
+});

@@ -353,3 +353,37 @@ test('reads text holding an svg icon stroked from its colour, which is foregroun
     'viewBox="0 0 20 20"><path d="M2 2 L18 18" stroke="currentColor" stroke-width="3"/></svg></p></div>');
   assert.ok(result.minContrast > 14, `read ${result.minContrast}`);
 });
+
+// 0.6.3 (#686 items 4 and 5, round 5 P2 and P3, review N6): text in a control nested inside the
+// sampled element gets a sample of its own; an element with only controls is read through them and
+// one with nothing to read is refused for that; text an overflow: hidden box has scrolled out of
+// reach is not scrolled back by the reader; and the result says how each sample was read.
+test('reads the text of a button nested in the sampled element as its own sample (P2)', async () => {
+  // The li reads 21:1; its button's text is 100,100,100 on 70,70,70, 1.61:1.
+  const result = await measure('<ul style="margin: 0"><li data-text style="color: #000">Station ' +
+    '<button style="color: rgb(100, 100, 100); background: rgb(70, 70, 70); border: 0">Engage</button></li></ul>');
+  assert.ok(result.minContrast < 1.7, `read ${result.minContrast}`);
+});
+
+test('reads an li that holds only a button through the button, not refusing it for having no text (P3)', async () => {
+  const result = await measure('<ul style="margin: 0"><li data-text><button style="color: #fff; background: #000; border: 0">' +
+    'Only a button</button></li></ul>');
+  assert.equal(result.minContrast, 21);
+});
+
+test('refuses an element with no text of its own and no control to read, saying so', async () => {
+  await assert.rejects(measure('<div data-text class="empty" style="height: 20px; background: #777"></div>'),
+    /ground unreadable: div\.empty has no text of its own to read/i);
+});
+
+test('refuses text an overflow: hidden box has run on past, which no player scroll reaches (Q1d)', async () => {
+  await assert.rejects(measure('<div style="height: 40px; overflow: hidden; background: linear-gradient(#777, #777)">' +
+    '<div style="height: 60px"></div><p data-text style="color: #000">Below the hidden fold</p></div>'),
+  /ground unreadable: none of the text is painted on screen/i);
+});
+
+test('counts the samples a view read from layers and from pixels, with every reason for pixels (N6)', async () => {
+  const result = await measure('<p data-text style="color: #000">Plain</p>' +
+    '<div style="background: linear-gradient(#777, #777), #fff"><p data-text class="imaged" style="color: #000">Imaged</p></div>');
+  assert.deepEqual(result.contrastMethods, { layers: 1, pixels: 1, pixelReasons: ['div has a background image'] });
+});
