@@ -1094,6 +1094,16 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
     expect(mock.update).not.toHaveBeenCalled();
   });
 
+  // Lane mutant RC5: a seat that still names the player but is open is not theirs.
+  it('leaves an open seat that still names the disconnected player untouched', async () => {
+    withSeat({ roleId: 'admiral', status: 'open', holderUid: 'player-1' });
+    await expect(assign()).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).not.toHaveBeenCalledWith(expect.objectContaining({ path: seatPath }), expect.anything());
+    expect(mock.set).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-stale' }),
+      expect.objectContaining({ seatReleased: false, stalePointerCleared: true }));
+  });
+
   it('still releases the seat of a disconnected player who still holds it (regression pin)', async () => {
     withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-1' });
     await expect(assign()).resolves.toMatchObject({ status: 'committed' });
@@ -1112,3 +1122,4 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
       expect.objectContaining({ path: expect.stringContaining('replacementAssignments') }), expect.anything());
   });
 });
+
