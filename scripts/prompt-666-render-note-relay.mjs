@@ -91,7 +91,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
   /**
    * Lays a line out in one view. With an anchor, that control is put mid-view first; with `null` the page is read
    * where it stands (the in-place check of a notice the app itself must bring into view); with 'line' the line is
-   * scrolled into view by the least scroll (a readability check, where the member looks at it).
+   * put mid-view, clear of the fixed header (a readability check, where the member looks at it).
    */
   const layOut = async (page, view, anchor, pattern, label) => {
     const viewName = view?.name ?? 'as-pressed-320-200-text';
@@ -104,7 +104,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     const place = async () => {
       if (anchor === 'line') {
         await page.evaluate((source) => [...document.querySelectorAll('[role="status"], [role="alert"]')]
-          .find((element) => new RegExp(source).test(element.textContent ?? ''))?.scrollIntoView({ block: 'nearest' }), pattern.source);
+          .find((element) => new RegExp(source).test(element.textContent ?? ''))?.scrollIntoView({ block: 'center' }), pattern.source);
       } else if (anchor) await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     };
     // Rendered reads wait for the page to be clear: the cycle-initialization transmission (which takes no pointer
