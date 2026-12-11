@@ -9392,10 +9392,10 @@ for (const engineName of ['chromium', 'webkit']) {
 
 // The 0.6.2 release typography review could not reach the facilitator's uncertain group action wording. A fleet action
 // whose server reply cannot be confirmed leaves "The group action result is uncertain. Retry the exact action." as the
-// fleet group workspace's notice; it reads whole and at the console's floor at every size, in both engines. Its
-// 4.5:1 contrast is a known failure kept under node:test's todo option (it prints `not ok … # TODO`): the workspace
-// has no ground of its own, so on the facilitator's console the fixed DRADIS globe shows behind its text (2.2:1 to
-// 3.8:1 in 0.6.3). The ground belongs to FleetGroupWorkspace.css; drop the todo option in the change that adds it.
+// fleet group workspace's notice; it reads whole and at the console's floor at every size, in both engines, and at
+// least 4.5:1. The workspace had no ground of its own, so on the facilitator's console the fixed DRADIS globe showed
+// behind its text (2.2:1 to 3.8:1 in 0.6.3, kept under node:test's todo option until the ground in
+// FleetGroupWorkspace.css; 0.6.3 typography review N1).
 const UNCERTAIN_GROUP_ACTION = 'The group action result is uncertain. Retry the exact action.';
 const GM_FLEET_UNCERTAIN = {...GM_FLEET_GROUP, name: 'gm-fleet-uncertain', live: {...GM_FLEET_GROUP.live,
   states: GM_FLEET_GROUP.live.states.map((state) => state.name === 'notice' ? {...state, value: UNCERTAIN_GROUP_ACTION} : state)}};
@@ -9424,7 +9424,6 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
-const UNCERTAIN_CONTRAST_TODO = 'the fleet group workspace needs a ground behind its text (0.6.3 not-a-weakening review N1)';
 for (const engineName of ['chromium', 'webkit']) {
   const name = `in ${engineName} at every size, the facilitator's uncertain group action notice reads at least 4.5:1 (#617)`;
   const check = async () => {
@@ -9444,6 +9443,6 @@ for (const engineName of ['chromium', 'webkit']) {
     }
     assert.deepEqual(problems, [], problems.join('\n'));
   };
-  if (engineName === 'chromium') test(name, {todo: UNCERTAIN_CONTRAST_TODO}, check);
-  else test(name, {todo: UNCERTAIN_CONTRAST_TODO}, (t) => withWebKit(t, check));
+  if (engineName === 'chromium') test(name, check);
+  else test(name, (t) => withWebKit(t, check));
 }
