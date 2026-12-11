@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '@/App';
 import { prepareReturningScientist, returningScientist, scientistSession, stationLossServer } from '@/test/stationLossReconnect';
 import { useSessionStore } from '@/store/useSessionStore';
+import { normalizeCommandError } from '@/lib/commandErrors';
 
 vi.mock('firebase/functions', async () =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.callableBoundary());
@@ -615,7 +616,12 @@ it.each([
 // offline for the wait, with the same wait line.
 const RATE_LIMIT_WINDOW_MS = 40_000;
 
-async function rateLimitedResume(id: string, listener: 'live' | 'cold') {
+async function rateLimitedResume(
+  id: string,
+  listener: 'live' | 'cold',
+  // Something that happens to the table at a given second of the wait.
+  at: Readonly<Record<number, (handlers: Parameters<typeof subscribeSessionState>[2] | undefined) => void>> = {},
+) {
   let handlers: Parameters<typeof subscribeSessionState>[2] | undefined;
   vi.mocked(subscribeSessionState).mockImplementation((_sessionId, _uid, next) => {
     handlers = next;
@@ -647,10 +653,17 @@ async function rateLimitedResume(id: string, listener: 'live' | 'cold') {
   render(<App />);
   const waitLines: (string | null)[] = [];
   const states: { connection: string; freshness: string }[] = [];
+  // Every alert's text, each second of the whole minute.
+  const alerts: string[][] = [];
+  const sessions: (string | null)[] = [];
   for (let second = 1; second <= 60; second += 1) {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     // The live listener hears from the server at t = 1 s and every 5 s after.
-    if (listener === 'live' && second % 5 === 1) reportFresh();
+    if (listener === 'live' && second % 5 === 1 && useSessionStore.getState().session) reportFresh();
+    const event = at[second];
+    if (event) act(() => event(handlers));
+    alerts.push(screen.queryAllByRole('alert').map((alert) => alert.textContent ?? ''));
+    sessions.push(useSessionStore.getState().session?.id ?? null);
     if (second < 41) {
       const notice = screen.queryAllByRole('alert')
         .find((alert) => /reconnects automatically/i.test(alert.textContent ?? ''));
@@ -659,7 +672,7 @@ async function rateLimitedResume(id: string, listener: 'live' | 'cold') {
       states.push({ connection: state.connection, freshness: state.sessionSnapshotFreshness });
     }
   }
-  return { waitLines, states };
+  return { waitLines, states, alerts, sessions };
 }
 
 it('keeps a live view live and the wait line visible while a rate-limited resume waits out its window', async () => {
@@ -670,6 +683,11 @@ it('keeps a live view live and the wait line visible while a rate-limited resume
   waitLines.forEach((line, index) => {
     expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/in about \d+ seconds/) });
     expect(line).not.toMatch(/then retry|private limiter detail/);
+    // Review N1: beside a live, in-session header the wait line says the console stays in
+    // session and needs no reload, rather than "Reconnecting".
+    expect({ second: index + 1, line }).toEqual({ second: index + 1,
+      line: expect.stringMatching(/stays in session.*no reload is needed/i) });
+    expect(line).not.toMatch(/Reconnecting in about/);
   });
   // One refused resume on mount, then one more after the window reclaims the seat.
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(2);
@@ -685,9 +703,45 @@ it('keeps the wait line visible through the whole window after a cold reload, th
   states.forEach((state, index) => expect({ second: index + 1, ...state })
     .toEqual({ second: index + 1, connection: 'offline', freshness: 'cache' }));
   waitLines.forEach((line, index) => {
-    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/in about \d+ seconds/) });
+    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/Reconnecting in about \d+ seconds/) });
+    expect(line).not.toMatch(/stays in session/i);
   });
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(2);
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
   expect(screen.queryByText(/reconnects automatically/i)).not.toBeInTheDocument();
+}, 30_000);
+
+// Review R3: once the session ends during the wait (here the facilitator removes the member), no
+// resume is owed, so the line that says the console will reconnect goes within one 2 s retry tick
+// instead of staying up on the landing screen for the rest of the wait.
+it('clears the reconnect wait line within one retry tick when the member is removed during the wait', async () => {
+  const kickAt = 10;
+  const { alerts, sessions } = await rateLimitedResume('rate-limit-kicked', 'live', {
+    [kickAt]: (handlers) => handlers?.onKicked?.(),
+  });
+
+  expect(sessions[kickAt - 2]).toBe('rate-limit-kicked');
+  expect(alerts[kickAt - 2]!.some((text) => /reconnects automatically/i.test(text))).toBe(true);
+  expect(sessions[kickAt - 1]).toBeNull();
+  alerts.slice(kickAt + 1).forEach((texts, index) => expect({ second: kickAt + 2 + index,
+    reconnectLine: texts.some((text) => /reconnects automatically/i.test(text)) })
+    .toEqual({ second: kickAt + 2 + index, reconnectLine: false }));
+  // No resume is sent for a session that has ended.
+  expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
+}, 30_000);
+
+// Review N2: the station-loss instruction never clears by itself. The wait's paced retries must
+// not replace it with the wait line while the member still has to reselect.
+it('keeps the station-loss instruction up through the paced retries of a rate-limited wait', async () => {
+  const lossAt = 5;
+  const { alerts } = await rateLimitedResume('rate-limit-station-loss', 'live', {
+    [lossAt]: () => useSessionStore.getState().setCommunicationError(normalizeCommandError({
+      code: 'functions/permission-denied', details: { commandError: 'station-selection-required' },
+    })),
+  });
+
+  // Paced retries fall inside the wait several times between the loss and the window's end.
+  alerts.slice(lossAt - 1, 39).forEach((texts, index) => expect({ second: lossAt + index,
+    reselect: texts.some((text) => /reselect your role/i.test(text)) })
+    .toEqual({ second: lossAt + index, reselect: true }));
 }, 30_000);
