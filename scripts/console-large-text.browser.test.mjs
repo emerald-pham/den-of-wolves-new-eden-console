@@ -9566,3 +9566,28 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// Round 4, R3-3: at 200% text in short landscape, with a corner notice up, the compact facilitator status split its
+// values mid-word (ACTIV / E, FA / CILITATOR, REVI / EW, FACILITATO / R). In both engines, live and not live, every
+// status label and value the header shows keeps whole words at 844x390 and 932x430 with 200% text.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} in short landscape at 200% text with the wait notice up, the facilitator status keeps whole words (#617, #692)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        for (const live of [true, false]) {
+          for (const viewport of [{width: 844, height: 390}, {width: 932, height: 430}]) {
+            const at = `${live ? 'live' : 'not live'} ${atCase(viewport, '32px')}`;
+            await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+              await page.locator('.primary-status').waitFor({state: 'visible', timeout: 20_000});
+              await showResumeWaitNotice(page, live);
+              await page.screenshot({path: shot0603(`facilitator-status-words-${live ? 'live' : 'not-live'}`, engineName, viewport, '32px')});
+              problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.primary-status__field dt, .primary-status__field dd', '.primary-status'))
+                .map((split) => `${at}: ${shownSplit(split)}`));
+            }, {rootFontSize: '32px', engine: engineFor(engineName)});
+          }
+        }
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
