@@ -234,3 +234,62 @@ it('lets the member relay without the Press once the closed Press refuses a kept
   await commit(2);
   expect(stored).toEqual([expect.objectContaining({ text: NEWS, handToPress: false })]);
 });
+
+// Pins for edge (a)'s stored attempt: it follows the page-long hold and the restored draft, nothing wider.
+const attemptKeys = () => Object.keys(sessionStorage).filter((key) => key.startsWith('pc10:pdf-news-relay-attempt:'));
+
+it('forgets the stored attempt once the relay commits, so after a reload the same words are new news', async () => {
+  const view = await relay(NEWS);
+  expect(attemptKeys()).toHaveLength(1);
+  await commit(0);
+  expect(attemptKeys()).toEqual([]);
+  view.unmount();
+  newPage();
+  render(panel());
+  await userEvent.setup().type(box(), NEWS);
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+});
+
+it('does not restore a stored attempt after a reload when the restored draft is other text, and forgets it', async () => {
+  const view = await relay(NEWS);
+  await lose(0);
+  const user = userEvent.setup();
+  await user.clear(box());
+  await user.type(box(), 'Different news.');
+  view.unmount();
+  newPage();
+  render(panel());
+
+  expect(box().value).toBe('Different news.');
+  expect(attemptKeys()).toEqual([]);
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+  expect(screen.queryByText(/^Your last news may not have been relayed/)).toBeNull();
+});
+
+it('keeps a relay the server answered with a failure out of the tab\'s storage, so a reload ends it (S8b)', async () => {
+  const view = await relay(NEWS);
+  await serverFails(0);
+  expect(attemptKeys()).toEqual([]);
+  view.unmount();
+  newPage();
+  render(panel());
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+});
+
+it('restores a stored attempt only for its own member: another member on the tab relays the same words under their own id', async () => {
+  const view = await relay(NEWS);
+  await lose(0);
+  view.unmount();
+  newPage();
+  act(() => {
+    const { me } = useSessionStore.getState();
+    useSessionStore.setState({ me: { ...me!, uid: 'colonel-2' } as never });
+  });
+  render(panel());
+  await userEvent.setup().type(box(), NEWS);
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+});
