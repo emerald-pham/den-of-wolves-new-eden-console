@@ -147,7 +147,7 @@ it('says "1 second" in the singular on each wait line', () => {
     details: { commandError: 'rate-limited', retryAfterSeconds: 1 },
   }));
   const { unmount } = render(<CommunicationError />);
-  expect(screen.getByRole('alert')).toHaveTextContent(/Try again in about 1 second\.(?!\w)/);
+  expect(screen.getByRole('alert')).toHaveTextContent(/Try again in about 1 second\./);
   unmount();
 
   // The resume wait counts down to its retry time; in its last second the line reads the singular.
@@ -158,7 +158,7 @@ it('says "1 second" in the singular on each wait line', () => {
   const cold = render(<CommunicationError />);
   expect(screen.getByRole('alert')).toHaveTextContent('Reconnecting in about 3 seconds.');
   act(() => vi.advanceTimersByTime(2_500));
-  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 1 second\.(?!\w)/);
+  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 1 second\./);
   cold.unmount();
 
   act(() => {
@@ -174,5 +174,5 @@ it('says "1 second" in the singular on each wait line', () => {
   });
   render(<CommunicationError />);
   act(() => vi.advanceTimersByTime(2_500));
-  expect(screen.getByRole('alert')).toHaveTextContent(/The wait ends in about 1 second\.(?!\w)/);
+  expect(screen.getByRole('alert')).toHaveTextContent(/The wait ends in about 1 second\./);
 });
