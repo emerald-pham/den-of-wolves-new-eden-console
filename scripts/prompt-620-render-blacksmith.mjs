@@ -102,6 +102,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     }
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`panel spans ${Math.round(box.left)}-${Math.round(box.right)}`);
     const contrastSamples = [];
+    // A disabled control is faded with opacity, which the shared module refuses to measure (it changes
+    // the text as well as its ground). Its text is an inactive control's label, which WCAG 1.4.3 exempts
+    // from the contrast minimum, so it is listed, not sampled; its overflow, size and target are checked.
+    const disabledText = [];
     let minFontPx = Infinity;
     for (const element of panel.querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
       const rect = element.getBoundingClientRect();
@@ -110,7 +114,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
-      contrastSamples.push(globalThis.renderContrastSample(element));
+      if (element.closest('button:disabled')) disabledText.push(element.textContent.trim().slice(0, 60));
+      else contrastSamples.push(globalThis.renderContrastSample(element));
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const button = (name) => {
@@ -122,7 +127,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         rowIndex: [...(element.parentElement?.children ?? [])].indexOf(element) };
     };
     const notice = [...panel.querySelectorAll('p[role="status"]')].map((element) => element.textContent.trim());
-    return { problems, contrastSamples, minFontPx, repair: button(repair), retry: button(retry), notice,
+    return { problems, contrastSamples, disabledText, minFontPx, repair: button(repair), retry: button(retry), notice,
       viewport: { width: innerWidth, height: innerHeight } };
   }, { selector: PANEL, repair: REPAIR, retry: RETRY });
 
