@@ -3183,6 +3183,14 @@ body {
   .cic-notice-region {
     width: min(48rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
   }
+
+  /* On the facilitator's console a notice never rises into the fixed header's status readouts (0.6.3 F8, round 4): its
+     region stops 0.5rem below the measured header, whatever the readouts say (a view that is not live reads a longer
+     Authority), and scrolls there; it keeps at least a quarter of the screen. */
+  html:has(.primary-status) .cic-notice-region {
+    max-height: min(50dvh, max(25dvh, calc(100dvh - max(min(1rem, 16px), env(safe-area-inset-bottom))
+      - max(0.75rem, env(safe-area-inset-top)) - var(--app-header-height, 0px) - 0.5rem)));
+  }
 }
 
 /* With two notices stacked, the region may pass half the screen so both stay
