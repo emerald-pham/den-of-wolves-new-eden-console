@@ -10,10 +10,18 @@ afterEach(() => {
   for (const root of temporaryRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
+// The real-tree scan parses every production file in src/ and functions/src/ (730 files, 10.4 MB, most of
+// the time in the TypeScript parser). Measured 2026-12-11 (0.6.3, #681): about 0.65 s cold alone on a
+// developer machine and about 3.1 s each with 11 scans at once on 11 cores; before functions/src joined
+// it, 0.46 s and 2.05 s. CI's saturated unit run passed the smaller scan inside 5 s and timed out at 5 s
+// on the larger one, so CI runs it at 1.6 to 2.5 times the contended local time (about 5 to 8 s). The
+// limit is this test's own: about six times the local contended time and 2.5 times the CI estimate's top.
+const REAL_TREE_SCAN_TIMEOUT_MS = 20_000;
+
 describe('player-facing copy contract', () => {
   it('keeps production, accessible, update, error, install, and changelog copy on the approved vocabulary', () => {
     expect(scanPlayerCopyContract()).toEqual([]);
-  });
+  }, REAL_TREE_SCAN_TIMEOUT_MS);
 
   it('rejects visible text, accessible names, and changelog literals while ignoring internal wire names', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'player-copy-contract-'));
