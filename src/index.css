@@ -5715,8 +5715,9 @@ body {
 .turn-phase-timer[data-tone='red'] { color: var(--cic-danger); }
 .turn-phase-timer > span { color: var(--cic-muted); }
 .turn-phase-timer > strong { font-size: 0.78rem; font-variant-numeric: tabular-nums; }
-/* Ticket 617 (0.6.0 typography review N5): the hold line read 0.5rem (8px); it reads 0.65rem. */
-.turn-phase-timer > small { color: var(--cic-danger); font-size: 0.65rem; }
+/* Ticket 617 (0.6.0 typography review N5): the hold line read 0.5rem (8px); it reads 0.65rem, without the clock's
+   letter spacing, so FACILITATOR still fits beside ZOOM on a phone's corner plot in WebKit. */
+.turn-phase-timer > small { color: var(--cic-danger); font-size: 0.65rem; letter-spacing: 0; }
 
 .ship-plot__toggle {
   position: absolute;
