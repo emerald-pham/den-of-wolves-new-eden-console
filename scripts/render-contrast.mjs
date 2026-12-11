@@ -19,6 +19,11 @@
 // background image, a painted pseudo-element or overlay), and refused ("ground unreadable") where
 // neither can (opacity, a filter or a blend mode on the text or an ancestor). A view that measured
 // no text fails unless it declares `textless: true` (review N10).
+//
+// Text a player cannot see is not read (0.6.3, #686 item 1): the hit tests count elements with
+// pointer-events: none, and text that a painted element other than an ancestor still covers where
+// its pixels are read (a scrim, the full-screen cycle transmission) is refused, naming that element.
+// Paint an ancestor's ::before or ::after lays over the glyphs is read through, from the glyphs.
 
 import { inflateSync } from 'node:zlib';
 
@@ -143,6 +148,26 @@ export const CONTRAST_SAMPLE_FORMAT = 'render-contrast-sample/1';
 
 const paints = (value) => colour(value).alpha > 0;
 
+/** An SVG fill or stroke as the engine computes it: `none`, a paint server (`url(…)`) or a colour. */
+const svgPaints = (value) => value !== 'none' && (value.startsWith('url(') || paints(value));
+
+/**
+ * Whether a node the hit test found paints anything at the text: its background colour or image, a
+ * visible border, outline or shadow, an image, canvas or drawing, an SVG fill or stroke, its own text
+ * at that point, or a painted ::before or ::after (#686 items 1 and 2).
+ */
+function overlayPaints(overlay) {
+  return Boolean(overlay.image || paints(overlay.color) || (overlay.borders ?? []).some(paints) || overlay.shadow ||
+    (overlay.outline && paints(overlay.outline)) || overlay.replaced || (overlay.svg ?? []).some(svgPaints) || overlay.text ||
+    (overlay.pseudo ?? []).some((part) => part.image || paints(part.color)));
+}
+
+/** The painted ::before and ::after of the text's ancestors, any of which may lie over the glyphs. */
+function ancestorPseudoPaint(sample) {
+  return sample.layers.flatMap((layer) => (layer.pseudo ?? []).filter((part) => part.image || paints(part.color))
+    .map((part) => `${layer.node}${part.pseudo}`));
+}
+
 /**
  * What stops one sample's ground being read from its background colours, as two lists: `refused`
  * (opacity, a filter or a blend mode on the text or an ancestor change the text as well as its
@@ -174,8 +199,14 @@ export function groundUnreadable(sample) {
   const top = base === -1 ? sample.layers.length : base;
   for (const overlay of sample.overlays ?? []) {
     if (!overlay.aboveText && overlay.aboveLayer > top) continue;
-    if (overlay.image || paints(overlay.color)) pixels.push(`${overlay.node} paints over the text or its ground`);
-    pixels.push(...paintedPseudo(overlay.node, overlay.pseudo ?? []));
+    if (overlayPaints(overlay)) {
+      pixels.push(`${overlay.node} paints over the text or its ground`);
+    }
+  }
+  // An outer ancestor's positioned ::before or ::after can paint over the text even beyond the opaque
+  // ground; the pixel reading reads the glyphs through it.
+  for (const layer of sample.layers.slice(base === -1 ? sample.layers.length : base + 1)) {
+    pixels.push(...paintedPseudo(layer.node, layer.pseudo ?? []));
   }
   if (!sample.hitTested) pixels.push('the text was not hit-tested on screen, so overlays were not checked');
   return { refused: [...new Set(refused)], pixels: [...new Set(pixels)] };
@@ -256,9 +287,50 @@ function installSampler(format) {
     if (style.content === 'none' || style.content === 'normal') return [];
     return [{ pseudo, color: style.backgroundColor, image: style.backgroundImage !== 'none' }];
   });
+  const REPLACED = new Set(['img', 'svg', 'canvas', 'video', 'iframe', 'object', 'embed', 'input', 'select', 'textarea', 'meter', 'progress']);
+  const SIDES = ['Top', 'Right', 'Bottom', 'Left'];
+  /** A node's own paint, as computed strings and flags; the module decides in Node what paints. */
   const paint = (node) => {
     const style = getComputedStyle(node);
-    return { node: label(node), color: style.backgroundColor, image: style.backgroundImage !== 'none', pseudo: pseudoPaint(node) };
+    const tag = node.tagName.toLowerCase();
+    const svg = node instanceof SVGElement && tag !== 'svg' ? [style.fill, style.stroke] : [];
+    return { node: label(node), color: style.backgroundColor, image: style.backgroundImage !== 'none', pseudo: pseudoPaint(node),
+      borders: SIDES.filter((side) => !/none|hidden/.test(style[`border${side}Style`]) && parseFloat(style[`border${side}Width`]) > 0)
+        .map((side) => style[`border${side}Color`]),
+      outline: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 ? style.outlineColor : null,
+      shadow: style.boxShadow !== 'none', replaced: REPLACED.has(tag), svg };
+  };
+  /** Whether a text node of `node`'s own (not a descendant's) has a line box at x, y. */
+  const ownTextAt = (node, x, y) => [...node.childNodes].some((child) => {
+    if (child.nodeType !== Node.TEXT_NODE || !child.data.trim()) return false;
+    const range = document.createRange();
+    range.selectNodeContents(child);
+    return [...range.getClientRects()].some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
+  });
+  /**
+   * The stacks at `points`, top first, with every element hit-testable for the moment: an overlay
+   * with pointer-events: none (the cycle transmission, a scrim) paints but elementsFromPoint skips it
+   * (0.6.2 release F1, review N2 P6).
+   */
+  const stacksAt = (points) => {
+    const style = document.createElement('style');
+    style.textContent = '*, *::before, *::after { pointer-events: auto !important; }';
+    document.head.append(style);
+    try {
+      return points.map(([x, y]) => document.elementsFromPoint(x, y));
+    } finally {
+      style.remove();
+    }
+  };
+  /** Points along the middle of a line's part on screen, at most 24 px apart (review N2 P10). */
+  const linePoints = (rect) => {
+    const left = Math.max(rect.left, 0);
+    const right = Math.min(rect.right, innerWidth);
+    const top = Math.max(rect.top, 0);
+    const bottom = Math.min(rect.bottom, innerHeight);
+    if (right - left < 1 || bottom - top < 1) return null;
+    const count = Math.min(40, Math.max(1, Math.ceil((right - left) / 24)));
+    return Array.from({ length: count }, (_, at) => [left + (right - left) * (at + 0.5) / count, (top + bottom) / 2]);
   };
   /**
    * The line boxes of the element's own text, one rectangle per run of a line. Only text nodes
@@ -294,31 +366,26 @@ function installSampler(format) {
       return { ...paint(node), opacity: Number(style.opacity), filter: style.filter !== 'none',
         blend: style.mixBlendMode !== 'normal' };
     });
-    const points = textRects(element).map((rect) => {
-      const left = Math.max(rect.left, 0);
-      const right = Math.min(rect.right, innerWidth);
-      const top = Math.max(rect.top, 0);
-      const bottom = Math.min(rect.bottom, innerHeight);
-      return right - left >= 1 && bottom - top >= 1 ? [(left + right) / 2, (top + bottom) / 2] : null;
-    });
-    let hitTested = points.length > 0 && points.every(Boolean);
+    const lines = textRects(element).map(linePoints);
+    let hitTested = lines.length > 0 && lines.every(Boolean);
+    const points = lines.filter(Boolean).flat();
     const overlays = new Map();
-    for (const point of points.filter(Boolean)) {
-      const stack = document.elementsFromPoint(point[0], point[1]);
+    stacksAt(points).forEach((stack, point) => {
       const self = stack.findIndex((node) => element.contains(node));
       if (self === -1) {
         hitTested = false;
-        continue;
+        return;
       }
       stack.forEach((node, at) => {
         if (element.contains(node) || ancestors.includes(node)) return;
         const beneath = stack.slice(at + 1).find((other) => ancestors.includes(other));
         const aboveLayer = beneath ? ancestors.indexOf(beneath) : ancestors.length;
         const seen = overlays.get(node);
-        overlays.set(node, { ...paint(node), aboveText: (seen?.aboveText ?? false) || at < self,
-          aboveLayer: Math.min(seen?.aboveLayer ?? aboveLayer, aboveLayer) });
+        overlays.set(node, { ...(seen ?? paint(node)), aboveText: (seen?.aboveText ?? false) || at < self,
+          aboveLayer: Math.min(seen?.aboveLayer ?? aboveLayer, aboveLayer),
+          text: (seen?.text ?? false) || ownTextAt(node, points[point][0], points[point][1]) });
       });
-    }
+    });
     painters.push([...ancestors, ...element.querySelectorAll('*'), ...overlays.keys()]);
     return { format, index: elements.push(element) - 1, color: getComputedStyle(element).color, layers,
       overlays: [...overlays.values()], hitTested };
@@ -336,6 +403,7 @@ function installSampler(format) {
     right: Math.min(one.right, two.right), bottom: Math.min(one.bottom, two.bottom) });
   const area = (box) => Math.max(0, box.right - box.left) * Math.max(0, box.bottom - box.top);
   let saved = null;
+  let paused = [];
 
   /**
    * Each text rectangle's part to read: `shown` (on screen, inside every clipping ancestor), or
@@ -365,6 +433,26 @@ function installSampler(format) {
     });
   };
 
+  /**
+   * The elements above the text, not ancestors or its own content, at points along each part of its
+   * lines now on screen, each with its paint and whether its own text is at a point (#686 item 1).
+   */
+  const above = (element) => {
+    const ancestors = ancestry(element);
+    const points = textRects(element).map(linePoints).filter(Boolean).flat();
+    const found = new Map();
+    stacksAt(points).forEach((stack, at) => {
+      const self = stack.findIndex((node) => element.contains(node));
+      for (const node of stack.slice(0, Math.max(self, 0))) {
+        if (element.contains(node) || ancestors.includes(node)) continue;
+        const seen = found.get(node) ?? paint(node);
+        found.set(node, { ...seen, text: seen.text || ownTextAt(node, points[at][0], points[at][1]) });
+      }
+    });
+    return [...found.values()];
+  };
+  const marked = (name) => document.querySelectorAll(`[${name}]`);
+
   globalThis.renderContrastPixels = {
     /**
      * Hides every glyph without moving anything, so a screenshot shows only the ground. Hiding sets
@@ -377,8 +465,20 @@ function installSampler(format) {
       style.dataset.renderContrast = '';
       style.textContent = '*, *::before, *::after, *::marker { color: transparent !important; ' +
         '-webkit-text-fill-color: transparent !important; text-shadow: none !important; ' +
-        'text-decoration-color: transparent !important; caret-color: transparent !important; transition: none !important; }';
+        'text-decoration-color: transparent !important; caret-color: transparent !important; transition: none !important; } ' +
+        // Reading through paint above the text (#686 item 1): one sample's glyphs in two sentinel
+        // colours with its ancestors' ::before and ::after hidden, then in its own colour.
+        '[data-render-contrast-glyphs="a"], [data-render-contrast-glyphs="a"] * { color: rgb(255, 0, 255) !important; ' +
+        '-webkit-text-fill-color: rgb(255, 0, 255) !important; } ' +
+        '[data-render-contrast-glyphs="b"], [data-render-contrast-glyphs="b"] * { color: rgb(0, 255, 0) !important; ' +
+        '-webkit-text-fill-color: rgb(0, 255, 0) !important; } ' +
+        '[data-render-contrast-glyphs="text"], [data-render-contrast-glyphs="text"] * { color: var(--render-contrast-text) !important; ' +
+        '-webkit-text-fill-color: var(--render-contrast-text) !important; } ' +
+        '[data-render-contrast-veil]::before, [data-render-contrast-veil]::after { visibility: hidden !important; }';
       document.head.append(style);
+      // Several screenshots of one place must show the same frame.
+      paused = document.getAnimations().filter((animation) => animation.playState === 'running');
+      for (const animation of paused) animation.pause();
       return indices.map((index, at) => {
         const now = groundPaint(index);
         return [...new Set(before[at].flatMap(({ node, paint }, part) => (now[part]?.paint === paint ? [] : [node])))];
@@ -386,6 +486,8 @@ function installSampler(format) {
     },
     show() {
       for (const style of document.querySelectorAll('style[data-render-contrast]')) style.remove();
+      for (const animation of paused) animation.play();
+      paused = [];
       for (const animation of document.getAnimations()) if (animation instanceof globalThis.CSSTransition) animation.finish();
     },
     /** Saves every scroll position the element's ancestry holds, centres the element and gives its parts. */
@@ -423,6 +525,29 @@ function installSampler(format) {
         top: (box.top + box.bottom - innerHeight) / 2, behavior: 'instant' });
       await frames();
       return parts(element);
+    },
+    /** The elements that paint above the text where it is now read. */
+    covering(index) {
+      return above(elements[index]);
+    },
+    /**
+     * Shows one sample's glyphs as `mode`: `a` or `b`, a sentinel colour with its ancestors'
+     * ::before and ::after hidden; `text`, its own colour `color` with everything else in place;
+     * `off`, hidden again like every other glyph.
+     */
+    async glyphs(index, mode, color) {
+      for (const node of marked('data-render-contrast-glyphs')) {
+        node.removeAttribute('data-render-contrast-glyphs');
+        node.style.removeProperty('--render-contrast-text');
+      }
+      for (const node of marked('data-render-contrast-veil')) node.removeAttribute('data-render-contrast-veil');
+      if (mode !== 'off') {
+        const element = elements[index];
+        element.setAttribute('data-render-contrast-glyphs', mode);
+        if (mode === 'text') element.style.setProperty('--render-contrast-text', color);
+        else for (const node of ancestry(element)) node.setAttribute('data-render-contrast-veil', '');
+      }
+      await frames();
     },
     async restore() {
       if (!saved) return;
@@ -477,28 +602,90 @@ export function decodePng(png) {
 }
 
 /**
+ * Only glyph pixels the two sentinel colours show fully covered are read through paint: an engine
+ * antialiases a glyph's edge differently for different text colours, so a part-covered pixel's
+ * sentinel coverage is not the text's own.
+ */
+const STRONG_GLYPH = 0.98;
+/**
+ * How far, in 8-bit levels, a glyph pixel's effective colour may stray from the text colour before
+ * paint above it is named: WebKit draws dark text a few levels lighter than a sentinel colour's full
+ * coverage gives (black text read 3 to 8 where the sentinels showed full cover). A layer over the
+ * glyphs that moves them less than this changes the ratio by a few percent at most.
+ */
+const THROUGH_TOLERANCE = 16;
+
+/**
  * The lowest ratio of the sample's text colour against every ground pixel behind its text, with
  * all glyphs hidden: the element is scrolled into view, each text rectangle read where it is
- * painted, and the page's scroll positions put back. Refuses text it cannot bring on screen.
+ * painted, and the page's scroll positions put back. Refuses text it cannot bring on screen, and
+ * text that a painted element other than an ancestor covers where it is read (#686 item 1).
+ *
+ * Where an ancestor paints a ::before or ::after, that paint may lie over the glyphs, which changes
+ * the text as well as its ground (review N1, P2). The glyphs are then shown in two sentinel
+ * colours with those pseudo-elements hidden, which gives each pixel's glyph coverage, and in their
+ * own colour with everything in place. A pixel's effective text colour is the ground plus the glyph
+ * pixel's difference from it divided by the coverage: the text colour itself where nothing lies
+ * over the glyphs, and the colour through the paint where something does. Where it differs from the
+ * text colour, the reading is each strong glyph pixel's effective colour against its own ground,
+ * and the paint is named.
  */
 async function pixelReading(page, sample) {
   let lowest = null;
+  const through = ancestorPseudoPaint(sample);
+  const above = new Set();
+  let unchecked = false;
+  const shot = async (clip) => decodePng(await page.screenshot({ clip, scale: 'css', caret: 'hide' }));
   const read = async (shown) => {
     const left = Math.max(0, Math.floor(Math.min(...shown.map((box) => box.left))));
     const top = Math.max(0, Math.floor(Math.min(...shown.map((box) => box.top))));
     const right = Math.ceil(Math.max(...shown.map((box) => box.right)));
     const bottom = Math.ceil(Math.max(...shown.map((box) => box.bottom)));
-    const image = decodePng(await page.screenshot({ clip: { x: left, y: top, width: right - left, height: bottom - top },
-      scale: 'css', caret: 'hide' }));
+    const clip = { x: left, y: top, width: right - left, height: bottom - top };
+    const image = await shot(clip);
+    const glyphs = {};
+    if (through.length) {
+      for (const mode of ['a', 'b', 'text']) {
+        await page.evaluate(({ index, mode, color }) => globalThis.renderContrastPixels.glyphs(index, mode, color),
+          { index: sample.index, mode, color: sample.color });
+        glyphs[mode] = await shot(clip);
+      }
+      await page.evaluate((index) => globalThis.renderContrastPixels.glyphs(index, 'off'), sample.index);
+    }
+    const plain = [];
+    const throughPaint = [];
     for (const box of shown) {
       for (let y = Math.ceil(box.top); y < Math.floor(box.bottom); y += 1) {
         for (let x = Math.ceil(box.left); x < Math.floor(box.right); x += 1) {
           if (x - left >= image.width || y - top >= image.height) continue;
           const ground = image.pixel(x - left, y - top);
-          const ratio = contrastRatio(sample.color, ground);
-          if (!lowest || ratio < lowest.ratio) lowest = { ratio, ground };
+          plain.push({ ratio: contrastRatio(sample.color, ground), ground });
+          if (!through.length) continue;
+          const [a, b, text] = ['a', 'b', 'text'].map((mode) => glyphs[mode].pixel(x - left, y - top));
+          // Each channel's own coverage: an engine may antialias text per subpixel.
+          const coverage = Object.fromEntries(['r', 'g', 'b'].map((channel) => [channel, Math.abs(a[channel] - b[channel]) / 255]));
+          if (Math.min(coverage.r, coverage.g, coverage.b) < STRONG_GLYPH) continue;
+          const effective = { alpha: 1 };
+          for (const channel of ['r', 'g', 'b']) {
+            effective[channel] = Math.min(255, Math.max(0, ground[channel] + (text[channel] - ground[channel]) / coverage[channel]));
+          }
+          const expected = composite(sample.color, ground);
+          const strays = ['r', 'g', 'b'].some((channel) => Math.abs(effective[channel] - expected[channel]) > THROUGH_TOLERANCE);
+          throughPaint.push({ ratio: contrastRatio(effective, ground), ground, strays });
         }
       }
+    }
+    const readings = throughPaint.some((entry) => entry.strays) ? throughPaint : plain;
+    if (readings === throughPaint) for (const name of through) above.add(name);
+    if (through.length && plain.length && !throughPaint.length) unchecked = true;
+    for (const reading of readings) if (!lowest || reading.ratio < lowest.ratio) lowest = reading;
+  };
+  /** Refuses the text if a painted element other than an ancestor lies over it where it is read. */
+  const uncovered = async () => {
+    const covering = (await page.evaluate((index) => globalThis.renderContrastPixels.covering(index), sample.index))
+      .filter(overlayPaints).map((overlay) => overlay.node);
+    if (covering.length) {
+      throw unreadableError([`${[...new Set(covering)].join(', ')} covers the text where it is read, so a player cannot read it there`]);
     }
   };
   let found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
@@ -507,6 +694,7 @@ async function pixelReading(page, sample) {
     for (let attempt = 0; done.size < found.length; attempt += 1) {
       const ready = found.flatMap((part, rect) => (!done.has(rect) && !part.hidden && !part.partial && area(part.shown) ? [rect] : []));
       if (ready.length) {
+        await uncovered();
         await read(ready.map((rect) => found[rect].shown));
         for (const rect of ready) done.add(rect);
       }
@@ -522,7 +710,9 @@ async function pixelReading(page, sample) {
     await page.evaluate(() => globalThis.renderContrastPixels.restore());
   }
   if (!lowest) throw unreadableError(['none of the text is painted on screen, so its ground could not be read from pixels']);
-  return { ratio: lowest.ratio, ground: lowest.ground, method: 'pixels' };
+  const notes = [...above].map((name) => `paint above the text: ${name}, read through it from the glyphs`);
+  if (unchecked) notes.push(`no fully covered glyph pixel showed whether ${through.join(', ')} paints above the text`);
+  return { ratio: lowest.ratio, ground: lowest.ground, method: 'pixels', ...(notes.length ? { through: notes } : {}) };
 }
 
 function area(box) {
@@ -562,7 +752,10 @@ export async function measureContrast(page, measure) {
         throw unreadableError(erased.map((node) => `${node} paints its background from the text colour, which hiding ` +
           'the glyphs to read the ground from pixels would erase'));
       }
-      for (const { sample, unreadable } of fromPixels) readings.push({ ...await pixelReading(page, sample), sample, unreadable });
+      for (const { sample, unreadable } of fromPixels) {
+        const { through, ...reading } = await pixelReading(page, sample);
+        readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? [])] });
+      }
     } finally {
       await page.evaluate(() => globalThis.renderContrastPixels.show());
     }
