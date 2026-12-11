@@ -1087,7 +1087,7 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
   });
 
   it('still refuses a connected player whose station pointer is stale, naming the reason, and writes nothing', async () => {
-    Object.assign(mock.target, { connected: true, lastSeenAt: new Date() });
+    Object.assign(mock.target, { connected: true });
     withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-2' });
     await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
       details: { commandError: 'unavailable-service', reason: 'station-pointer-stale' } });
