@@ -784,6 +784,25 @@ it('clears the reconnect wait line within one retry tick when the session closes
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
 }, 30_000);
 
+// Review N10: on closed history the server already returned, a return to the tab or an `online` event during the
+// window starts an attempt outside the retry tick; it must not raise the reconnect line again, since no resume is owed.
+it('does not raise the reconnect wait line again on closed history when the tab returns or the browser comes online', async () => {
+  const closeAt = 10;
+  const { alerts } = await rateLimitedResume('rate-limit-closed-return', 'live', {
+    [closeAt]: (handlers) => {
+      handlers?.onSession?.({ ...scientistSession, id: 'rate-limit-closed-return', phase: 'closed',
+        updatedAt: '2026-09-12T02:00:00.000Z' } as typeof scientistSession);
+      handlers?.onSessionFreshness?.(true);
+    },
+    14: () => { document.dispatchEvent(new Event('visibilitychange')); },
+    20: () => { window.dispatchEvent(new Event('online')); },
+  });
+
+  alerts.slice(closeAt + 1).forEach((texts, index) => expect({ second: closeAt + 2 + index,
+    reconnectLine: texts.some((text) => /reconnects automatically/i.test(text)) })
+    .toEqual({ second: closeAt + 2 + index, reconnectLine: false }));
+}, 30_000);
+
 // Review N2: the station-loss instruction never clears by itself. The wait's paced retries must
 // not replace it with the wait line while the member still has to reselect.
 it('keeps the station-loss instruction up through the paced retries of a rate-limited wait', async () => {
