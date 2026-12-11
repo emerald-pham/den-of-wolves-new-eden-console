@@ -5295,10 +5295,12 @@ body {
   color: color-mix(in srgb, var(--cic-ink) 45%, transparent);
 }
 
+/* Ticket 617 (0.6.0 typography review N5): the authority caption read 0.48rem (7.68px) at 2.8:1 in cyan-dim. It reads
+   at 0.75rem in cyan, as the fleet-alert and newspaper captions do. */
 .confetti-dispenser__notice {
   margin-top: 0.65rem;
-  color: var(--cic-cyan-dim);
-  font-size: 0.48rem;
+  color: var(--cic-cyan);
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
