@@ -64,6 +64,40 @@ describe('GM claim recovery after a reload', () => {
     expect(state().gmClaimInFlight).toBeNull();
   });
 
+  // Pin (#672, "a GM page reloaded right after claiming GM loses the claim id"): the claim's id is in storage before
+  // its request leaves, so a reload at once, with the claim's reply never applied, still has it; the reloaded page's
+  // reconnect adopts the instance the server lists under it. In-memory pin: a browser reload in WebKit is not run here.
+  it('a reload right after Join as GM keeps the claim id in storage and the reconnect adopts the claimed instance', async () => {
+    seed({ claim: null as never, role: 'player' });
+    let claimedId = '';
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise(() => undefined);
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    void claimGmInstance('Bridge laptop').catch(() => undefined);
+    // Read at once, before any await: what a reload at this moment would find.
+    const stored = localStorage.getItem(SESSION_STORAGE_KEY)!;
+    expect(JSON.parse(stored).state.gmClaimInFlight).toMatchObject({ sessionId: 's1', uid: 'u1' });
+    await vi.waitFor(() => expect(claimedId).not.toBe(''));
+    expect(JSON.parse(stored).state.gmClaimInFlight.instanceId).toBe(claimedId);
+
+    // The reload: the page's memory is gone, storage is what it was when the claim left.
+    useSessionStore.getState().reset();
+    localStorage.setItem(SESSION_STORAGE_KEY, stored);
+    await useSessionStore.persist.rehydrate();
+    expect(state().gmClaimInFlight?.instanceId).toBe(claimedId);
+    serve({ list: () => ({ data: { instances: [instance({ id: claimedId })] } }) });
+    await connect();
+
+    expect({ installed: state().gmInstance?.id, pointer: state().gmClaimInFlight, lists: listCalls })
+      .toEqual({ installed: claimedId, pointer: null, lists: 1 });
+  });
+
   it('forgets, without listing, a pointer left by another uid on this device', async () => {
     seed({ claim: { ...pointer, uid: 'u-old' } });
     serve({ list: () => ({ data: { instances: [instance({ uid: 'u-old' })] } }) });
