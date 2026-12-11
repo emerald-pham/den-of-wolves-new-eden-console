@@ -364,6 +364,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own5 = { ...session, id: 's-h1-reconnect-mid-claim' };
   const own6 = { ...session, id: 's-h1-watched-reconnect' };
   const own7 = { ...session, id: 's-h1-dropped-not-live' };
+  const own8 = { ...session, id: 's-h1-watch-closes' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -690,5 +691,52 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     state().setConnection('live');
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(lists).toBe(1);
+  });
+
+  // #694 risk review R23-b: the watch on a dropped claim closes itself once the device no longer remembers that claim
+  // (here a leave before the member read GM), instead of staying subscribed to the store for the rest of the page.
+  it('the watch on a dropped claim closes once the device forgets the claim (#694)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own8, { ...player, sessionId: own8.id });
+    acceptCallableSessionAuthority(own8, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => { lists += 1; return { data: { instances: [] } }; }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const subscribe = useSessionStore.subscribe;
+    let open = 0;
+    vi.spyOn(useSessionStore, 'subscribe').mockImplementation(((listener: never) => {
+      const stop = subscribe(listener);
+      open += 1;
+      let stopped = false;
+      return () => { if (!stopped) { stopped = true; open -= 1; } stop(); };
+    }) as never);
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const later = { ...own8, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own8.id });
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own8.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().gmClaimInFlight?.instanceId).toBe(claimedId);
+    expect(open).toBe(1);
+
+    state().disconnect();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(open).toBe(0);
+    expect(lists).toBe(0);
   });
 });
