@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp as makeTemporaryFolder, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { DicePreconditionMiss, recordDicePreconditionMiss, retryInFreshProcesses,
   retryOnDicePreconditionMiss, spawnScriptAttempt, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
+
+// #530 item 12: every temporary folder a case makes is removed when that case ends.
+const made = [];
+const mkdtemp = async prefix => {
+  const folder = await makeTemporaryFolder(prefix);
+  made.push(folder);
+  return folder;
+};
+afterEach(async () => {
+  await Promise.all(made.splice(0).map(folder => rm(folder, { recursive: true, force: true })));
+});
 
 test('the first attempt whose dice meet the precondition proves the claims, and each earlier miss is recorded with its dice', async () => {
   const sessions = [];
@@ -238,7 +249,6 @@ test('every case removes its dice-retry folder when it ends', async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const { fileURLToPath } = await import('node:url');
-  const { rm } = await import('node:fs/promises');
   const fresh = await mkdtemp(join(tmpdir(), 'dice-retry-cleanup-'));
   // Without the outer runner's NODE_TEST_CONTEXT, the child runs as a test run of its own.
   const env = { ...process.env };
