@@ -6,7 +6,8 @@
 // refuses the reload's resume. The check samples the page once a second. Until the app sends its
 // next resume the console stays live and server-fresh, because its listeners heard from the server.
 // Until the server's retry time (the wait the first notice gives) the wait notice is up, says the
-// console reconnects automatically and gives the wait; it may clear once that time passes, before
+// console reconnects automatically and gives the wait, and on the live console says it stays in
+// session and needs no reload (review N1); it may clear once that time passes, before
 // the app's next paced retry sends the resume (the gap is recorded).
 // After the window exactly one more resume reclaims the seat; while it is out the view is
 // connecting from cache, as every resume of a live view is (#666), and it ends live and
@@ -156,6 +157,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         if (measured.missing) problem({ second }, 'the wait notice is missing during the wait');
         else if (!/in about \d+ seconds/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
         else if (/then retry/i.test(measured.text)) problem({ second }, 'the wait notice asks the player to retry');
+        // Review N1: beside a live, in-session header it says the console stays in session.
+        else if (live(state) && !/stays in session.*no reload is needed/i.test(measured.text)) {
+          problem({ second }, 'the live console\'s wait notice does not say it stays in session');
+        }
       } else if (resumes === 0 && measured.missing) {
         (evidence.clearedBeforeResumeSeconds ??= []).push(second);
       }
