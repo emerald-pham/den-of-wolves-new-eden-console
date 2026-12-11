@@ -192,7 +192,13 @@ interface ResumeRateLimitHold {
 }
 
 let latestConnectAttemptGeneration = 0;
+/** A refused `resumeSession`: the session's resume waits until its retry time (#692). */
 let resumeRateLimitHold: ResumeRateLimitHold | null = null;
+/**
+ * A refused `listGmInstances` (#692 review N3). The limiter keeps one budget per callable, so this holds only the GM
+ * reconcile's list, never the resume: until its retry time the GM console stays held for recovery without listing.
+ */
+let gmListRateLimitHold: Omit<ResumeRateLimitHold, 'requestGeneration'> | null = null;
 
 /**
  * Test isolation only (#692 review N6): the hold is module state, so a test case that aborts mid-wait would leave it set
@@ -200,6 +206,7 @@ let resumeRateLimitHold: ResumeRateLimitHold | null = null;
  */
 export function forgetConnectRateLimitHoldsForTests(): void {
   resumeRateLimitHold = null;
+  gmListRateLimitHold = null;
 }
 
 function rateLimitHoldMatches(hold: ResumeRateLimitHold, sessionId: string, uid: string): boolean {
@@ -1793,6 +1800,8 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
   let attemptedSessionId: string | undefined;
   let attemptedUid: string | undefined;
   let resumeAccepted = false;
+  // Only a refused resume holds the resume (#692 review N3): the limiter's budgets are per callable.
+  let resumeRefused = false;
   let markedConnecting = false;
   try {
     if (!window.navigator.onLine) {
@@ -1849,7 +1858,10 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
           clearConnectRateLimitAfterAuthority(rememberedSession.id, attemptedUid, requestGeneration);
         }
       } catch (cause) {
-        if (!TERMINAL_RESUME_ERRORS.has(errorCode(cause) ?? '')) throw cause;
+        if (!TERMINAL_RESUME_ERRORS.has(errorCode(cause) ?? '')) {
+          resumeRefused = true;
+          throw cause;
+        }
         // A denied resume belongs to the session it requested. The player may
         // have left and joined another session while that request was pending.
         if (useSessionStore.getState().session?.id === rememberedSession.id) {
@@ -1865,7 +1877,8 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       try {
         await reconcileGmAuthority();
       } catch (cause) {
-        if (!isTransientCommandError(cause)) throw cause;
+        // A rate-limited list holds only the list and the GM console's recovery, not this accepted resume (N3).
+        if (!isTransientCommandError(cause) && !isRateLimitedCommandError(cause)) throw cause;
       }
     } else if (useSessionStore.getState().gmClaimInFlight) {
       await recoverGmClaimInFlight();
@@ -1895,7 +1908,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     // offline. The caller keeps the resume outstanding instead.
     if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
-      isRateLimitedCommandError(cause) &&
+      resumeRefused && isRateLimitedCommandError(cause) &&
       rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) && resumeRateLimitHold &&
       // The hold is recorded either way; the reselect instruction, which never clears by itself, stays (review N9).
       store.communicationError?.kind !== 'station-selection-required'
@@ -3870,6 +3883,13 @@ export async function reconcileGmAuthority(): Promise<void> {
   const before = useSessionStore.getState();
   const remembered = before.gmInstance;
   if (!remembered) return;
+  // While the list is rate-limited, the GM console stays held for recovery and nothing is listed (#692 review N3).
+  const listHold = gmListRateLimitHold;
+  if (listHold && listHold.sessionId === remembered.sessionId && listHold.uid === remembered.uid &&
+      Date.now() < listHold.retryAtMs) {
+    before.setGmRecoveryPending(true);
+    return;
+  }
   const generation = ++latestGmReconciliationGeneration;
   const connectionGeneration = latestConnectAttemptGeneration;
   let memberRevision = before.gmRecoveryMemberRevision;
@@ -3903,7 +3923,12 @@ export async function reconcileGmAuthority(): Promise<void> {
   try {
     instances = await listGmInstances();
   } catch (cause) {
-    if (sameInputs()) {
+    if (isRateLimitedCommandError(cause)) {
+      // The server answered: the link and the session view are current, only the list waits out its window (N3).
+      gmListRateLimitHold = { sessionId: remembered.sessionId, uid: remembered.uid,
+        retryAtMs: Date.now() + (normalizeCommandError(cause).retryAfterSeconds ?? 60) * 1_000 };
+      if (sameInputs()) useSessionStore.getState().setGmRecoveryPending(true);
+    } else if (sameInputs()) {
       const store = useSessionStore.getState();
       store.setGmRecoveryPending(true);
       store.setSessionSnapshotFreshness('cache');
