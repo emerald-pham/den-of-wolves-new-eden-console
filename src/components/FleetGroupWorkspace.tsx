@@ -5,6 +5,7 @@ import { fleetGroupPartName, fleetGroupPartPhrase } from '@/lib/fleetPartName';
 import { subscribeConnectedPlayers, subscribeSessionPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetPartitionRetiredArrival,
   type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
+import { isServerAnsweredGroupFailure } from '@/lib/serverAnsweredGroupFailure';
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
 import { hasEndedRole } from '../../functions/src/endedRole';
@@ -75,6 +76,13 @@ const NOTE_REPLY_LOST = 'Note may not have been sent: the fleet link dropped bef
 /** A reply came back but did not confirm the note; its attempt is kept, so the resend replays it (0.6.2 review N9). */
 const NOTE_NOT_CONFIRMED = 'Note may not have been sent: the fleet link could not confirm it. ' +
   'Press Send note again; it will not post twice.';
+/**
+ * The server answered the note with a failure that is never a refusal (#666 0.6.2 review N10, as the relay's R2-c): the
+ * link held, so the line does not blame it, and it promises nothing about posting twice. The attempt is kept by this
+ * panel, so a retry here replays the same request; leaving the console ends it.
+ */
+const NOTE_SERVER_FAILED = 'Note may not have been sent: the server reported a problem. ' +
+  'Your draft is kept; press Send note again to retry it.';
 /**
  * While a note that may not have been sent is kept, the service sends only that exact note again, so it cannot post
  * twice. A different draft is refused; this names the kept note instead of the service's developer line (R2-3). The
@@ -267,6 +275,7 @@ export default function FleetGroupWorkspace() {
       // A server refusal still shows, and the in-place re-read after the resume lists what was committed.
       // A note whose send failed in transport is the exception (#666 RN1): the player is told it was not
       // sent. The draft stays, and pressing Send note again replays the same request, so it never posts twice.
+      if (kind === 'send' && isServerAnsweredGroupFailure(error)) { setNotice(NOTE_SERVER_FAILED); return; }
       if (heldNow.current && error instanceof ClientGuardError) {
         if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_MAY_NOT_BE_SENT);
         return;
