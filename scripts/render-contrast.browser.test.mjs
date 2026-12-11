@@ -596,3 +596,22 @@ test('reads lines a notice came up over while their glyphs were read once centre
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
+
+// 0.6.3 run 17 (#596 range-wait render): the app reloaded while a view's ground was read, so the
+// module sampled the page afresh and the render's own sampling found its view gone and gave
+// `{ missing: true }`, which came back to the render as if it were a reading. The render had checked
+// its view before the first sampling only, and crashed on it. A sampling run again after the page
+// replaced the text that finds nothing to sample is refused, saying so.
+test('refuses text the page replaced while its ground was read when sampling it again finds none', async () => {
+  await page.setContent(`${BASE}<script>window.replaced = 0; { ${ONE_PAGE}if (scrollY > 0 && window.replaced < 1) ` +
+    "{ window.replaced += 1; const text = document.querySelector('[data-text]'); const copy = text.cloneNode(true); " +
+    "copy.removeAttribute('data-text'); text.replaceWith(copy); } }); " +
+    'observer.observe(document, { childList: true, subtree: true }); }</script><div style="height: 1200px; background: #000"></div>' +
+    '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
+    '<div style="height: 1200px"></div>');
+  await assert.rejects(measureContrast(page, () => page.evaluate(() => {
+    const texts = [...document.querySelectorAll('[data-text]')];
+    if (!texts.length) return { missing: true };
+    return { contrastSamples: texts.map((element) => globalThis.renderContrastSample(element)) };
+  })), /ground unreadable: .*the page replaced the text while its ground was read, and sampling it again found none/i);
+});
