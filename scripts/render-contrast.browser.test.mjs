@@ -212,3 +212,63 @@ test('reads text inside a frame whose ::before brackets sit at its corners, away
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
   assert.doesNotMatch(result.minContrastSample.unreadable.join('; '), /paint above the text/);
 });
+
+// 0.6.3 (#686 item 2, review N2): ground paint the background-colour walk does not see goes to the
+// pixel reading, so each of these planted grounds fails at its rendered ratio, not the walk's.
+test('reads an inset box-shadow glow on the ground from pixels (P4)', async () => {
+  // Rendered truth: 150,150,150 on 114,114,114 (40% white over 20,20,20), 1.63:1; the walk read 6.23.
+  const result = await measure('<div style="background: rgb(20, 20, 20); box-shadow: inset 0 0 0 200px rgba(255, 255, 255, 0.4)">' +
+    '<p data-text style="color: rgb(150, 150, 150)">Inside an inset glow</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 1.8, `read ${result.minContrast}`);
+  assert.match(result.minContrastSample.unreadable.join('; '), /div has an inset box-shadow/);
+});
+
+test('reads an svg drawing under the text from pixels (P5)', async () => {
+  // Rendered truth: 255,255,255 on 200,200,200, 1.67:1; the walk read 18.42 off the dark panel.
+  const result = await measure('<div style="position: relative; background: rgb(20, 20, 20)">' +
+    '<svg style="position: absolute; inset: 0; width: 100%; height: 100%"><rect width="100%" height="100%" fill="rgb(200, 200, 200)"/></svg>' +
+    '<p data-text style="position: relative; color: rgb(255, 255, 255)">Over a picture</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 1.8, `read ${result.minContrast}`);
+});
+
+test('reads a pointer-events: none slab under the text from pixels (P6)', async () => {
+  const result = await measure('<div style="position: relative; background: rgb(20, 20, 20)"><div class="ghost" style="position: absolute; ' +
+    'inset: 0; background: rgb(200, 200, 200); pointer-events: none"></div>' +
+    '<p data-text style="position: relative; color: rgb(255, 255, 255)">Over a ghost slab</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 1.8, `read ${result.minContrast}`);
+});
+
+test('reads a slab under only the start of a long line from pixels (P10)', async () => {
+  // Rendered truth: black on 60,60,60 at the start of the line, 1.9:1; the centre hit test read 21.
+  const result = await measure('<div style="position: relative; background: rgb(255, 255, 255)"><div class="patch" style="position: absolute; ' +
+    'left: 0; top: 0; width: 60px; height: 100%; background: rgb(60, 60, 60)"></div>' +
+    '<p data-text style="position: relative; color: rgb(0, 0, 0)">A long line that runs on and on</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 2, `read ${result.minContrast}`);
+});
+
+test('reads a ground changed by a backdrop-filter on an ancestor from pixels', async () => {
+  // invert(1) turns the white page behind the transparent ancestor black, so black text reads 1:1, not 21:1.
+  const result = await measure('<div style="backdrop-filter: invert(1)"><p data-text style="color: #000">Over an inverted backdrop</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 1.5, `read ${result.minContrast}`);
+  assert.match(result.minContrastSample.unreadable.join('; '), /div has a backdrop-filter/);
+});
+
+test('reads a ground cut by a clip-path on an ancestor from pixels', async () => {
+  // The dark panel is clipped to its left half: text on its right half sits on the white page.
+  const result = await measure('<div style="background: rgb(20, 20, 20); clip-path: inset(0 0 0 0)"><div style="background: #fff">' +
+    '<div style="background: rgb(20, 20, 20); clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%)"><p data-text style="color: rgb(230, 230, 230)">' +
+    'Light text running past the clip</p></div></div></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 1.5, `read ${result.minContrast}`);
+  assert.match(result.minContrastSample.unreadable.join('; '), /has a clip-path/);
+});
+
+test('refuses a mask on an ancestor, which fades the text as well as its ground', async () => {
+  await assert.rejects(measure('<div style="background: #fff; mask-image: linear-gradient(90deg, #000, transparent)">' +
+    '<p data-text style="color: #000">Fading out</p></div>'), /ground unreadable: div has a mask/i);
+});
