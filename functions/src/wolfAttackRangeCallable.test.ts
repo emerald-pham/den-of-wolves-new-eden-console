@@ -5577,3 +5577,20 @@ it('#596 keeps the Long Range decision summary when an escape record does not re
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     decisionSummary: { range: { range: 'long-range' } } });
 });
+
+it('#596 names an escape record that does not read as what holds Long Range', async () => {
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
+    decisionSummaryRangeReason: { range: 'long-range', reason: 'escape-record-unreadable',
+      holders: [{ uid: 'bystander-1', connected: true }] } });
+});
+
+it('#596 names no escape record once the range it would hold has gone on (regression pin)', async () => {
+  putUnreadableEscapeRecord();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, rangeDecisions: { 'long-range': { status: 'passed' } } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const note = testState.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummaryRangeReason as Fields | null;
+  expect(note?.reason).not.toBe('escape-record-unreadable');
+});
