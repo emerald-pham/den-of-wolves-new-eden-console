@@ -667,7 +667,9 @@ async function rateLimitedResume(
     alerts.push(screen.queryAllByRole('alert').map((alert) => alert.textContent ?? ''));
     sessions.push(useSessionStore.getState().session?.id ?? null);
     resumes.push(stationLossServer.callsTo('resumeSession').length);
-    if (second < 41) {
+    // The window ends at t = 40 s, when the reclaiming resume goes out (#692 follow-up, handback item 2), so the
+    // wait is read through t = 39 s; at 40 s the notice has gone with the wait.
+    if (second < 40) {
       const notice = screen.queryAllByRole('alert')
         .find((alert) => /reconnects automatically/i.test(alert.textContent ?? ''));
       waitLines.push(notice?.textContent ?? null);
