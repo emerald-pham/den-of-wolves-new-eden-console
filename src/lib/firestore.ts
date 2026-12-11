@@ -2064,14 +2064,17 @@ const WOLF_RANGE_HELD_STATE_IDS: readonly WolfRangeHeldStateId[] = ['maliades', 
   'aegis-fighter-wings'];
 
 /**
- * #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): what holds the summary's pending range, from the server's
- * note. It is read beside any operator reason the summary gives, so the facilitator learns both. A note for
- * another range, for a range that is no longer pending, or with a cause or holder that does not read, holds nothing.
+ * #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): what holds the summary's pending range, or (0.6.3) locked dice
+ * an escape record holds, from the server's note. It is read beside any operator reason the summary gives, so the
+ * facilitator learns both. A note for another range, for a range that is no longer pending (but for those locked
+ * dice), or with a cause or holder that does not read, holds nothing.
  */
 function wolfRangeHold(summary: WolfAttackDecisionSummary | null | undefined, rawNote: unknown): WolfRangeHold | undefined {
   const range = summary?.range;
   const note = recordValue(rawNote);
-  if (!range || !note || note.range !== range.range || range.status !== 'pending') return undefined;
+  // Lane risk review N1 (0.6.3): an escape record that does not read also holds locked dice, since their release reads it.
+  if (!range || !note || note.range !== range.range || (range.status !== 'pending' &&
+      !(range.status === 'targets-required' && note.reason === 'escape-record-unreadable'))) return undefined;
   if (note.reason === 'support-record-unreadable' || note.reason === 'aegis-maintenance-unreadable' ||
       note.reason === 'aegis-damage-unreadable' || note.reason === 'aegis-upgrades-unreadable') {
     return { range: range.range, reason: note.reason };

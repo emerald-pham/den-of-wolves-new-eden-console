@@ -30755,8 +30755,8 @@ function wolfAttackDecisionSummary(
     // #596 (596-A2, 596-A3): the range, and dice locked in it, never wait on an
     // operator whose seat the server opened after their lease lapsed.
     const rangeOperators = executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
-    // 0.6.3 (lane risk review N2): the escape records that the range's operator lookup reads and refuses, as the
-    // range step reads every player. Each unreadable record is read alone beside the readable ones, so a record the
+    // 0.6.3 (lane risk review N1, N2): the escape records that the range's operator lookup reads and refuses, as the
+    // range step and the release of locked dice read every player. Each unreadable record is read alone beside the readable ones, so a record the
     // lookup skips (a player awaiting a re-role, or holding another replacement role) is never named.
     const escapeBlockers = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
       ? unreadableEscapePlayers.filter((player) => {
@@ -30768,7 +30768,12 @@ function wolfAttackDecisionSummary(
     const entitledOperators = locked && rangeOperators.length === 0
       ? currentWolfRoleOwners(ownerPlayers, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
         .filter((player) => !lapsedOperatorUids.has(player.id)) : [];
-    const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0;
+    // Lane risk review N1: with no operator at the console, the facilitator's release of locked dice reads every
+    // player's escape record, so one the lookup refuses refuses the release too. The dice then wait on that record,
+    // which is named, not on a missing operator, so Release range is not offered.
+    const lockEntitlementUnreadable = locked && rangeOperators.length === 0 && escapeBlockers.length > 0;
+    const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0 &&
+      !lockEntitlementUnreadable;
     // R3-S1: a seated operator who is offline or away from the console holds the
     // release closed, so the facilitator is told who they are and that they are absent.
     const lockHolderAway = locked && !rangeOperators.some((player) => isActiveSessionMember(player)) &&
@@ -30831,6 +30836,9 @@ function wolfAttackDecisionSummary(
           escapeBlockers.length > 0 && !operatorAssigns) {
         supportNote = { reason: 'escape-record-unreadable', holders: escapeBlockers.map(actor) };
       }
+    }
+    if (!supportNote && lockEntitlementUnreadable) {
+      supportNote = { reason: 'escape-record-unreadable', holders: escapeBlockers.map(actor) };
     }
     range = {
       range: currentStep, status,
