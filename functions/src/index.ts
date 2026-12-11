@@ -4934,6 +4934,11 @@ function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: Ac
   requirePhaseBeforeCoordinationDeadline(session.get('turnPhase'), action, now);
 }
 
+/** 0.6.3 (660-681 follow-up 2): a phase refusal opens with its action in sentence case ("Transfer is …"). */
+function actionPhaseSubject(action: ActionId): string {
+  return `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+}
+
 /**
  * #679 round 4: a player's new Coordination action closes with the
  * Coordination deadline of the phase it reads (the spared part's phase while a
@@ -4947,7 +4952,7 @@ function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: Ac
 function requirePhaseBeforeCoordinationDeadline(turnPhase: unknown, action: ActionId, now: number): void {
   const phase = turnPhaseState(turnPhase);
   if (!phase || phaseWindowDeadlinePassed(phase, 'open', now)) {
-    throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
+    throw commandError('failed-precondition', `${actionPhaseSubject(action)} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
 
@@ -4983,7 +4988,7 @@ function requireActionPhase(
   const label = ACTION_METADATA[action].requiredPhase === 'team' ? 'Team' : 'Coordination';
   throw commandError(
     'failed-precondition',
-    `${action} is only available during ${label} Phase.`,
+    `${actionPhaseSubject(action)} is only available during ${label} Phase.`,
     'invalid-phase',
   );
 }
