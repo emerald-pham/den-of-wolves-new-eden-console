@@ -855,12 +855,30 @@ async function executeCommand(command: PendingCommand): Promise<unknown> {
  * the claim and now lists this member as GM, but the device would show Join as GM with no GM instance until the next
  * reconnect. Confirm it with the server instead: the reload recovery lists the member's instances and adopts only the
  * one under this claim's id, with its own identity, access and claim fences. Only while the device still remembers
- * this claim, has no instance and is GM on the server; otherwise the remembered claim waits for the next reconnect.
+ * this claim, has no instance and is GM on the server. If the member does not read GM yet, or the link is not live,
+ * the dropped claim's id is kept, and the first store state that shows this member as GM on a live link (the member
+ * snapshot that turns GM, or the link coming back) confirms it once (#694 review N1). Only a dropped claim is watched,
+ * never one still in flight, whose remembered id the recovery would otherwise forget before its own reply arrives.
  */
+let droppedGmClaim: { readonly instanceId: string; readonly stop: () => void } | null = null;
+function forgetDroppedGmClaim(): void {
+  droppedGmClaim?.stop();
+  droppedGmClaim = null;
+}
 function confirmDroppedGmClaim(instanceId: string): void {
+  if (droppedGmClaim?.instanceId === instanceId) forgetDroppedGmClaim();
   const store = useSessionStore.getState();
-  if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null || store.me?.role !== 'gm' ||
-      store.connection !== 'live') return;
+  if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null) return;
+  if (store.me?.role !== 'gm' || store.connection !== 'live') {
+    forgetDroppedGmClaim();
+    const stop = useSessionStore.subscribe((state) => {
+      if (droppedGmClaim?.instanceId === instanceId && state.me?.role === 'gm' && state.connection === 'live') {
+        confirmDroppedGmClaim(instanceId);
+      }
+    });
+    droppedGmClaim = { instanceId, stop };
+    return;
+  }
   void recoverGmClaimInFlight();
 }
 
