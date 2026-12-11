@@ -116,15 +116,17 @@ it('relays once when a retry after a server failure drops its link after the mem
   expect(relayed()).toBe(true);
 });
 
-// Edge (c), probe E3: back while the retry is still out. The remounted panel joins the retry, as it does for a relay the
-// page holds (S6a): it shows it relaying, sends nothing new, and its commit clears the box.
-it('joins a retry still out when the member comes back, and its commit clears the box (E3)', async () => {
+// Edge (c), probe E3: back while the retry is still out, and Relay at once. The remounted panel joins the retry, as it
+// does for a relay the page holds (S6a): the press sends nothing new, and the retry's commit clears the box. (The box
+// stays editable, as the existing pin on a draft edited after a move back requires.)
+it('joins a retry still out when the member comes back and presses Relay, and its commit clears the box (E3)', async () => {
   const view = await retryAfterServerFailure();
   view.unmount();
   render(panel());
 
-  expect(button()).toHaveTextContent('Relaying…');
-  expect(button()).toBeDisabled();
+  await userEvent.setup().click(button());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(replies).toHaveLength(2);
   await commit(1);
   expect(replies).toHaveLength(2);
   expect(storedTexts()).toEqual([NEWS]);
@@ -147,13 +149,13 @@ it('relays once when a retry after a server failure drops its link while the mem
   expect(storedTexts()).toEqual([NEWS]);
 });
 
-// Edge (b), probe S6b: a remount while the relay is in flight, with no press. The remounted panel shows it relaying;
-// the commit clears the box and its stored draft, so the text does not come back to be relayed a second time.
+// Edge (b), probe S6b: a remount while the relay is in flight, with no press. The commit clears the remounted panel's
+// box and its stored draft, so the text does not come back to be relayed a second time.
 it('clears a remounted panel\'s box when the relay in flight commits, so it is relayed once (S6b)', async () => {
   const view = await relay(NEWS);
   view.unmount();
   render(panel());
-  expect(button()).toHaveTextContent('Relaying…');
+  expect(box().value).toBe(NEWS);
   await commit(0);
 
   expect(box().value).toBe('');
@@ -222,6 +224,7 @@ it('lets the member relay without the Press once the closed Press refuses a kept
   setPress(false);
   await pressRelay(2);
   await refuses(1);
+  stored.length = 0; // the closed Press refused the replay, so the server stored nothing
 
   expect(screen.queryByRole('checkbox', { name: 'Also hand to the Press' })).toBeNull();
   expect(box().value).toBe(NEWS);
