@@ -364,3 +364,81 @@ test('a session tree still not deleted after the last pass is a named failure', 
   await assert.rejects(deleteTreeInPasses(db, 'sessions/s1', { passes: 2, pauseMs: 1 }),
     /sessions\/s1 was not deleted after 2 passes: pass 1: 10 ABORTED; pass 2: 10 ABORTED/);
 });
+
+// 0.6.3 (#530 items 8 and 9; 530-flake N1 and N2): the PC10.3 teardown helpers live with the casting
+// session. A delete that reports success but leaves the session tree behind is a failure; the run's
+// exit code is set inside the after hook's finally, so an evidence-write error cannot skip it; and
+// every PC10.3 browser runner deletes its session through them, never through recursiveDelete with
+// BulkWriter's own retries.
+const castingSession = await import('./pc10-3-casting-session.mjs');
+
+const sessionRef = ({ exists = false, collections = [] } = {}) => ({ path: 'sessions/s1',
+  get: async () => ({ exists }), listCollections: async () => collections.map(id => ({ id })) });
+const deletingFirestore = (outcomes) => ({ writers: [],
+  bulkWriter() {
+    const writer = { onWriteError(handler) { writer.retries = handler({ code: 10, failedAttempts: 1 }); }, close: async () => {} };
+    this.writers.push(writer);
+    return writer;
+  },
+  // A planted lost retry: a writer that lets BulkWriter retry never settles, as in 0.6.2.
+  recursiveDelete(ref, writer) {
+    if (!writer || writer.retries !== false) return new Promise(() => {});
+    const outcome = outcomes.shift();
+    return outcome ? Promise.reject(new Error(outcome)) : Promise.resolve();
+  } });
+
+test('the casting session owns the PC10.3 teardown helpers, and the runner checks still export them', () => {
+  assert.equal(typeof castingSession.deleteTreeInPasses, 'function');
+  assert.equal(typeof castingSession.teardownProblem, 'function');
+  assert.equal(deleteTreeInPasses, castingSession.deleteTreeInPasses);
+  assert.equal(teardownProblem, castingSession.teardownProblem);
+});
+
+test('a session tree delete that loses a retry is finished by a later pass, and the tree is checked empty', async () => {
+  const db = deletingFirestore(['10 ABORTED: Transaction lock timeout', undefined]);
+  const result = await castingSession.deleteSessionTree(db, sessionRef(), { passes: 3, pauseMs: 1 });
+  assert.equal(result.passes, 2);
+  assert.deepEqual(db.writers.map(writer => writer.retries), [false, false]);
+  assert.deepEqual(result.left, { exists: false, collections: [] });
+});
+
+test('a session tree delete that reports success but leaves the session or a subcollection is a named failure', async () => {
+  await assert.rejects(castingSession.deleteSessionTree(deletingFirestore([undefined]), sessionRef({ exists: true }), { pauseMs: 1 }),
+    /sessions\/s1 still exists after its delete/);
+  await assert.rejects(castingSession.deleteSessionTree(deletingFirestore([undefined]),
+    sessionRef({ collections: ['players', 'events'] }), { pauseMs: 1 }), /sessions\/s1 still has players, events after its delete/);
+});
+
+test('settling a teardown sets the exit code and arms an exit when a step did not finish, and leaves a clean run alone', () => {
+  const exits = [];
+  const host = { exitCode: undefined, exit: code => exits.push(code) };
+  const timers = [];
+  const setTimer = (run, ms) => { timers.push(ms); run(); return { unref() {} }; };
+  assert.equal(castingSession.settleTeardown([{ name: 'session cleanup', outcome: 'ok', ms: 5 }], { host, setTimer }), null);
+  assert.equal(host.exitCode, undefined);
+  const problem = castingSession.settleTeardown([{ name: 'session cleanup', outcome: 'timeout', ms: 60_001 }], { host, setTimer });
+  assert.match(problem, /session cleanup timed out after 60001 ms/);
+  assert.equal(host.exitCode, 1);
+  assert.deepEqual(timers, [10_000]);
+  assert.deepEqual(exits, [1]);
+});
+
+test('every PC10.3 browser runner and the casting session delete the session through the bounded helpers', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const runners = ['reconnect', 'station-loss', 'attack-reconnect', 'all-player-disconnect', 'mission-reconnect', 'role-reassignment'];
+  const problems = [];
+  for (const runner of runners) {
+    const source = await readFile(new URL(`./test-pc10-3-${runner}.emulator.mjs`, import.meta.url), 'utf8');
+    if (/recursiveDelete\(/.test(source)) problems.push(`${runner} calls recursiveDelete itself`);
+    if (!/\bboundedTeardown\(/.test(source)) problems.push(`${runner} does not bound its teardown steps`);
+    if (!/\bsettleTeardown\(/.test(source)) problems.push(`${runner} does not settle its teardown inside the finally`);
+    if (!/\bdeleteSessionTree\(|\bf\?\.cleanup\(\)/.test(source)) problems.push(`${runner} does not delete its session tree in passes`);
+    const finallyBlock = source.slice(source.indexOf('} finally {', source.indexOf('after(async')));
+    if (!/settleTeardown\(/.test(finallyBlock.slice(0, finallyBlock.indexOf('\n      }\n')))) {
+      problems.push(`${runner} settles its teardown outside the after hook's finally`);
+    }
+  }
+  const casting = await readFile(new URL('./pc10-3-casting-session.mjs', import.meta.url), 'utf8');
+  if (/db\.recursiveDelete\(session\)/.test(casting)) problems.push('the casting session deletes with BulkWriter retries');
+  assert.deepEqual(problems, []);
+});
