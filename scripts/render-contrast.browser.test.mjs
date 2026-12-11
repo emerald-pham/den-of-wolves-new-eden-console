@@ -444,3 +444,16 @@ test('refuses a line that a pinned bar still covers when the line is centred, na
     '<aside class="ticker" style="position: fixed; left: 0; right: 0; top: 120px; height: 120px; background: #000"></aside>'),
   /ground unreadable: .*aside\.ticker covers the text/i);
 });
+
+// The fleet ticker draws its border and window from its own text colour. Over the text it is not
+// the text's ground: a covered line is read only once centred clear of it, so its paint is not
+// checked as ground (found on the same #596 rerun).
+test('does not count a pinned bar that paints from its own text colour as the ground of the lines it covers', async () => {
+  const lines = Array.from({ length: 10 }, (_, at) => `Line ${at + 1} of the long notice`).join('<br>');
+  // The notice starts at 250 px, so at rest the bar lies over its first lines.
+  const result = await measure('<div style="height: 250px"></div>' +
+    `<p data-text style="color: #000; background: #fff">${lines}</p><div style="height: 400px"></div>` +
+    '<aside class="ticker" style="position: fixed; left: 0; right: 0; bottom: 0; height: 120px; color: #fc0; ' +
+    'background: #000; border-top: 2px solid currentColor"><p class="ticker__message">PRESS // FLEET</p></aside>');
+  assert.equal(result.minContrast, 21);
+});
