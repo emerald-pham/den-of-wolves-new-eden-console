@@ -469,7 +469,7 @@ function installSampler(format) {
    * select's own arrow lies beside it); an ancestor's outer shadow lies outside its box, so only
    * inset shadows count there; an SVG inside the text is foreground, like the glyphs.
    */
-  const groundPaint = (index, over = new Set()) => {
+  const groundNodes = (index, over = new Set()) => {
     const element = elements[index];
     const ancestors = ancestry(element);
     const rects = textRects(element);
@@ -479,7 +479,13 @@ function installSampler(format) {
     const meets = (node) => ancestors.includes(node) || (![...over].some((cover) => cover.contains(node)) &&
       [...node.getClientRects()].some((box) => rects.some((rect) =>
         box.left < rect.right - 0.5 && box.right > rect.left + 0.5 && box.top < rect.bottom - 0.5 && box.bottom > rect.top + 0.5)));
-    const parts = (node, pseudo) => {
+    return { nodes: painters[index].filter(meets), meets };
+  };
+  /** The paint of each of `nodes` (from groundNodes), by node, pseudo-element and part. */
+  const groundPaint = (index, nodes) => {
+    const element = elements[index];
+    const ancestors = ancestry(element);
+    const parts = (node, pseudo, at) => {
       const style = getComputedStyle(node, pseudo || null);
       if ((pseudo === '::before' || pseudo === '::after') && (style.content === 'none' || style.content === 'normal')) return [];
       const shadow = ancestors.includes(node) ? style.boxShadow.split(/,(?![^(]*\))/).filter((part) => /\binset\b/.test(part)).join(',')
@@ -489,11 +495,11 @@ function installSampler(format) {
       if (borders.length) found.push(['border', borders.map((side) => style[`border${side}Color`]).join(' ')]);
       if (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) found.push(['outline', style.outlineColor]);
       if (node instanceof SVGElement && !element.contains(node)) found.push(['fill', style.fill], ['stroke', style.stroke]);
-      return found.map(([part, paint]) => ({ node: label(node) + pseudo, part, paint }));
+      return found.map(([part, paint]) => ({ key: `${at}${pseudo} ${part}`, node: label(node) + pseudo, part, paint }));
     };
-    return painters[index].filter(meets).flatMap((node) => [
-      ...['', '::before', '::after'].flatMap((pseudo) => parts(node, pseudo)),
-      ...(ancestors.includes(node) ? ['::first-line', '::first-letter'].flatMap((pseudo) => parts(node, pseudo)) : []),
+    return nodes.flatMap((node, at) => [
+      ...['', '::before', '::after'].flatMap((pseudo) => parts(node, pseudo, at)),
+      ...(ancestors.includes(node) ? ['::first-line', '::first-letter'].flatMap((pseudo) => parts(node, pseudo, at)) : []),
     ]);
   };
 
@@ -583,8 +589,14 @@ function installSampler(format) {
     hide(indices = []) {
       // A transition caught mid-way would read as changed paint once transitions are turned off.
       for (const animation of document.getAnimations()) if (animation instanceof globalThis.CSSTransition) animation.finish();
+      // Several screenshots of one place must show the same frame. The frame is held before the
+      // paint snapshot: WebKit moves a composited animation (the DRADIS plot's turning rig) to the
+      // held time when it is paused, which would otherwise read as a node moving (0.6.3 run 4).
+      paused = document.getAnimations().filter((animation) => animation.playState === 'running');
+      for (const animation of paused) animation.pause();
       const over = indices.map((index) => overNodes(elements[index]));
-      const before = indices.map((index, at) => groundPaint(index, over[at]));
+      const ground = indices.map((index, at) => groundNodes(index, over[at]));
+      const before = indices.map((index, at) => groundPaint(index, ground[at].nodes));
       const style = document.createElement('style');
       style.dataset.renderContrast = '';
       // The glyphs are hidden through their fill colour alone (0.6.3): every colour stays, so paint
@@ -610,16 +622,17 @@ function installSampler(format) {
         '-webkit-text-fill-color: var(--render-contrast-text) !important; } ' +
         '[data-render-contrast-veil]::before, [data-render-contrast-veil]::after { visibility: hidden !important; }';
       document.head.append(style);
-      // Several screenshots of one place must show the same frame.
-      paused = document.getAnimations().filter((animation) => animation.playState === 'running');
-      for (const animation of paused) animation.pause();
+      // Each node is compared with itself: one that stops meeting the text has moved or gone, and
+      // the paint of every other node is compared part by part (0.6.3 run 4).
       return indices.map((index, at) => {
-        const now = groundPaint(index, over[at]);
-        const changed = before[at].flatMap(({ node, part, paint }, entry) => (now[entry]?.paint === paint ? [] : [`${node}\u0000${part}`]));
-        return [...new Set(changed)].map((key) => {
-          const [node, part] = key.split('\u0000');
-          return { node, part };
-        });
+        const { nodes } = ground[at];
+        const stillMeets = groundNodes(index, over[at]).meets;
+        const moved = nodes.filter((node) => !stillMeets(node)).map((node) => ({ node: label(node), part: null }));
+        const now = new Map(groundPaint(index, nodes).map((entry) => [entry.key, entry.paint]));
+        const changed = before[at].filter(({ key, paint }) => now.get(key) !== paint);
+        const seen = new Set();
+        return [...moved, ...changed.map(({ node, part }) => ({ node, part }))].filter(({ node, part }) =>
+          !seen.has(`${node} ${part}`) && seen.add(`${node} ${part}`));
       });
     },
     show() {
@@ -906,10 +919,11 @@ export async function measureContrast(page, measure) {
     const changed = await page.evaluate((indices) => globalThis.renderContrastPixels.hide(indices),
       fromPixels.map(({ sample }) => sample.index));
     try {
-      const erased = [...new Set(changed.flat().map(({ node, part }) => `${node} paints its ${part}`))];
+      const erased = [...new Set(changed.flat().map(({ node, part }) => (part
+        ? `${node} paints its ${part} differently once the glyphs are hidden`
+        : `${node} moves or disappears once the glyphs are hidden`)))];
       if (erased.length) {
-        throw unreadableError(erased.map((painted) => `${painted} from the text colour, which hiding ` +
-          'the glyphs to read the ground from pixels would erase'));
+        throw unreadableError(erased.map((changing) => `${changing}, so the pixels would not show the ground a player sees`));
       }
       // Playwright's headless WebKit (build 2336) leaves backdrop-filter out of its screenshots, so
       // there a backdrop-filter ground is read as it is before the filter; the reading says so.
