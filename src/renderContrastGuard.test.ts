@@ -239,4 +239,41 @@ describe('render contrast parser guard (#686)', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('fails on a render that hands withLowestContrast or measureContrast samples it built itself (#686 round 6, M1)', async () => {
+    // The #692 shape: a page.evaluate walks ancestors' background colours into { color, grounds }.
+    // The module refuses such samples at run time, but render checks do not run in CI.
+    const root = await mkdtemp(join(tmpdir(), 'render-contrast-guard-'));
+    try {
+      await mkdir(join(root, 'scripts'));
+      const plant = (name: string, lines: string[]) => writeFile(join(root, 'scripts', name), `${lines.join('\n')}\n`);
+      await plant('hand-samples.mjs', [
+        "import { withLowestContrast } from './render-contrast.mjs';",
+        'const inspect = (page) => page.evaluate(() => {',
+        '  const grounds = (element) => [getComputedStyle(element).backgroundColor];',
+        "  return { contrastSamples: [...document.querySelectorAll('p')].map((element) =>",
+        '    ({ color: getComputedStyle(element).color, grounds: grounds(element) })) };',
+        '});',
+        'export const read = async (page) => withLowestContrast(await inspect(page));',
+      ]);
+      await plant('hand-samples-measured.mjs', [
+        "import { measureContrast } from './render-contrast.mjs';",
+        'export const read = (page) => measureContrast(page, () => page.evaluate(() => ({',
+        "  contrastSamples: [...document.querySelectorAll('p')].map((element) => ({ color: getComputedStyle(element).color, grounds: [] })),",
+        '})));',
+      ]);
+      await plant('sampled.mjs', [
+        "import { measureContrast } from './render-contrast.mjs';",
+        'export const read = (page) => measureContrast(page, () => page.evaluate(() => ({',
+        "  contrastSamples: [...document.querySelectorAll('p')].map((element) => globalThis.renderContrastSample(element)),",
+        '})));',
+      ]);
+      expect(await guard(root)).toEqual([
+        'scripts/hand-samples-measured.mjs:2: measures contrast from samples it built itself; sample each text element with renderContrastSample',
+        'scripts/hand-samples.mjs:7: measures contrast from samples it built itself; sample each text element with renderContrastSample',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
