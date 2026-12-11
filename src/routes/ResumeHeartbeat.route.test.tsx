@@ -672,7 +672,7 @@ it('keeps a live view live and the wait line visible while a rate-limited resume
     expect(line).not.toMatch(/then retry|private limiter detail/);
   });
   // One refused resume on mount, then one more after the window reclaims the seat.
-  expect(stationLossServer.callsTo('resumeSession').length).toBeLessThanOrEqual(2);
+  expect(stationLossServer.callsTo('resumeSession')).toHaveLength(2);
   expect(stationLossServer.callsTo('resumeSession').at(-1)?.data).toMatchObject({ sessionId: 'rate-limit-live' });
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
   expect(screen.queryByText(/reconnects automatically/i)).not.toBeInTheDocument();
