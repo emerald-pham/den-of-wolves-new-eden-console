@@ -208,3 +208,33 @@ export async function startPausableProxy({ upstreamPort, host = '127.0.0.1' }) {
     }),
   };
 }
+
+/**
+ * Blacksmith render (review R2-1 and R2-2): the hold on a member's current-member reads. `committed`
+ * settles once the runner knows the server's newer repair revision (`serverRevision`); `released`
+ * settles when the runner releases the hold, or when its cap does, so a held read never reaches the
+ * app's own read timeout. `seen` records the repair revision each held read carried (null when its
+ * reply could not be parsed). `capProblem` names a release by the cap, after which checks made "while
+ * held" prove nothing; `waitMessage` names what every held read carried.
+ */
+export function memberReadHold({ capMs, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let markCommitted, markReleased, capFired = false;
+  const revisions = [];
+  const hold = {
+    serverRevision: Infinity,
+    newer: [],
+    revisions,
+    committed: new Promise(resolvePromise => { markCommitted = resolvePromise; }),
+    released: new Promise(resolvePromise => { markReleased = resolvePromise; }),
+    commit: () => markCommitted(),
+    release: () => { clearTimer(cap); markReleased(); },
+    seen: revision => { revisions.push(revision); },
+    capProblem: () => capFired
+      ? `the ${capMs / 1000} s cap released the held member reads before the checks made while they were held had finished`
+      : null,
+    waitMessage: withinMs => `No current-member read carrying repair revision ${hold.serverRevision} was held within `
+      + `${withinMs / 1000} s of the hold starting (${revisions.length} reads seen, carrying revisions ${JSON.stringify(revisions)}).`,
+  };
+  const cap = setTimer(() => { capFired = true; markReleased(); }, capMs);
+  return hold;
+}

@@ -48,7 +48,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { withLowestContrast } from './render-contrast.mjs';
-import { startPausableProxy } from './native-runner-checks.mjs';
+import { memberReadHold, startPausableProxy } from './native-runner-checks.mjs';
 import { emulatorEnvironment, enterReconnectRow, openReconnectMember, repository, startEmulatorApp }
   from './pc10-3-reconnect-harness.mjs';
 
@@ -308,6 +308,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       const response = await route.fetch();
       const revision = await response.json()
         .then((body) => body?.result?.session?.blacksmithRepairs?.revision ?? 0).catch(() => null);
+      gate.seen(revision);
       await gate.committed;
       if (typeof revision === 'number' && revision >= gate.serverRevision) {
         gate.newer.push(revision);
@@ -317,13 +318,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     });
     await selectConsole(page, 'Reactor');
     const before = (await f.session.get()).data();
-    let release, committed;
-    hold = { newer: [], serverRevision: Infinity,
-      released: new Promise((resolvePromise) => { release = resolvePromise; }),
-      committed: new Promise((resolvePromise) => { committed = resolvePromise; }) };
-    const holdStartedAt = Date.now();
     // Never past 12 s: a later view would then honestly show the caught-up page, not a timed-out read.
-    const holdCap = setTimeout(() => release(), 12_000);
+    hold = memberReadHold({ capMs: 12_000 });
+    const holdStartedAt = Date.now();
     proxy.pause();
     try {
       // The same member's second request repairs another console first.
@@ -335,7 +332,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       assert.equal(second.status, 'committed', 'The second request commits its repair.');
       hold.serverRevision = (await f.session.get()).data().blacksmithRepairs?.revision;
       assert.ok(hold.serverRevision > (before.blacksmithRepairs?.revision ?? 0), 'The second request raised the repair revision.');
-      committed();
+      hold.commit();
       await page.locator(PANEL).getByRole('button', { name: REPAIR, exact: true }).click();
       await page.locator(PANEL).getByText(WAITING, { exact: true }).waitFor({ timeout: 15_000 });
       await repliesIn(replies, 1, 'the stale reply');
@@ -352,8 +349,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       // over run 3's two seconds (0.6.2).
       const heldDeadline = holdStartedAt + 11_000;
       while (hold.newer.length === 0) {
-        assert.ok(Date.now() < heldDeadline, `No current-member read carrying repair revision ${hold.serverRevision} ` +
-          `was held within 11 s of the hold starting (${heldReads} reads seen).`);
+        assert.ok(Date.now() < heldDeadline, hold.waitMessage(11_000));
         await delay(100);
       }
       await delay(300);
@@ -361,16 +357,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         'The page still shows the waiting notice while the newer projection is held.');
       assert.equal(await page.locator(PANEL).getByRole('button', { name: RETRY, exact: true }).count(), 0,
         'The retry is not offered while the newer projection is held.');
+      // Review R2-1: had the cap released the held reads before here, "while held" would be unproven.
+      assert.equal(hold.capProblem(), null, hold.capProblem() ?? '');
       evidence[`heldBytes-${engine}`] = proxy.heldBytes();
     } finally {
       proxy.resume();
-      clearTimeout(holdCap);
       const gate = hold;
       hold = null;
-      committed();
-      release();
-      evidence[`memberReadHold-${engine}`] = { heldReads, heldNewer: gate.newer, serverRevision: gate.serverRevision,
-        heldMs: Date.now() - holdStartedAt };
+      gate.commit();
+      gate.release();
+      evidence[`memberReadHold-${engine}`] = { heldReads, heldRevisions: gate.revisions, heldNewer: gate.newer,
+        serverRevision: gate.serverRevision, capReleased: gate.capProblem() !== null, heldMs: Date.now() - holdStartedAt };
     }
     const retry = page.locator(PANEL).getByRole('button', { name: RETRY, exact: true });
     await retry.waitFor({ state: 'visible', timeout: 30_000 });
