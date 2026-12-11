@@ -145,11 +145,16 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       const glyphs = document.createRange();
       glyphs.selectNodeContents(element);
       const boxes = [...glyphs.getClientRects()].filter((part) => part.width >= 1 && part.height >= 1);
-      const onScreen = boxes.length > 0 && boxes.every((part) => {
-        if (part.top < 0 || part.bottom > innerHeight || part.left < 0 || part.right > innerWidth) return false;
+      const uncovered = (part) => {
         const hit = document.elementFromPoint((part.left + part.right) / 2, (part.top + part.bottom) / 2);
         return Boolean(hit && (element.contains(hit) || hit.contains(element)));
-      });
+      };
+      const whole = (part) => part.top >= 0 && part.bottom <= innerHeight && part.left >= 0 && part.right <= innerWidth;
+      // A text read in part (see the sweep) has no line above the screen, and its lines on screen are uncovered.
+      const onScreen = boxes.length > 0 && (element.hasAttribute('data-render-691-partial')
+        ? boxes.every((part) => part.top >= 0) && boxes.filter(whole).length > 0 && boxes.filter(whole).every(uncovered)
+        : boxes.every((part) => whole(part) && uncovered(part)));
+      element.removeAttribute('data-render-691-partial');
       if (!element.closest('button:disabled') && !element.hasAttribute('data-render-691-sampled') && onScreen) {
         contrastSamples.push(globalThis.renderContrastSample(element));
         element.setAttribute('data-render-691-sampled', '');
@@ -189,9 +194,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         // the top of the screen and samples every unsampled text whose top is then on screen; the layout
         // checks come from the first pass. Each pass samples at least that first text, so the loop ends.
         await page.evaluate((selector) => {
-          for (const element of document.querySelectorAll('[data-render-691-sampled], [data-render-691-next]')) {
+          for (const element of document.querySelectorAll('[data-render-691-sampled], [data-render-691-next], [data-render-691-partial]')) {
             element.removeAttribute('data-render-691-sampled');
             element.removeAttribute('data-render-691-next');
+            element.removeAttribute('data-render-691-partial');
           }
           void selector;
         }, TARGET);
@@ -226,22 +232,53 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
                 return Boolean(hit && (element.contains(hit) || hit.contains(element)));
               })) return true;
             }
+            // Text taller than the uncovered screen (a long line at 320 px with 200% text) is read with its top
+            // line just clear of any fixed header: the lines on screen are sampled, the rest run off the bottom.
+            element.scrollIntoView({ block: 'start' });
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            for (let step = 0; step < 40; step += 1) {
+              const first = [...range.getClientRects()].find((part) => part.width >= 1 && part.height >= 1);
+              const hit = first && first.top >= 0 && first.bottom <= innerHeight
+                ? document.elementFromPoint((first.left + first.right) / 2, (first.top + first.bottom) / 2) : null;
+              if (hit && (element.contains(hit) || hit.contains(element))) {
+                element.setAttribute('data-render-691-partial', '');
+                return 'partial';
+              }
+              const before = element.getBoundingClientRect().top;
+              window.scrollBy(0, -20);
+              if (element.getBoundingClientRect().top === before) break;
+            }
             element.setAttribute('data-render-691-sampled', '');
             return false;
           });
+          if (onScreen === 'partial') {
+            evidence.notices.push({ view, engine, viewport: viewport.name, text: text.name,
+              partiallyOnScreen: await page.evaluate(() =>
+                document.querySelector('[data-render-691-partial]')?.textContent.trim().slice(0, 60)) });
+          }
           if (!onScreen) {
             evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
               problems: ['a text line stays covered or off screen at every scroll position'] });
             continue;
           }
           await delay(150);
-          const reading = await measureContrast(page, () => inspect(page));
+          let reading;
+          try {
+            reading = await measureContrast(page, () => inspect(page));
+          } catch (error) {
+            if (!String(error?.message).startsWith('No text measured')) throw error;
+            await page.evaluate(() => document.querySelector('[data-render-691-next]')?.setAttribute('data-render-691-sampled', ''));
+            evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
+              problems: ['a text line could not be sampled where it was brought on screen'] });
+            continue;
+          }
           if (!result) result = reading;
           else if (reading.minContrast < result.minContrast) {
             result = { ...result, minContrast: reading.minContrast, minContrastSample: reading.minContrastSample };
           }
         }
-        if (!result) result = await measureContrast(page, () => inspect(page));
+        if (!result) throw new Error(`${view}: no text in the view could be sampled on screen`);
         await target.scrollIntoViewIfNeeded();
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
