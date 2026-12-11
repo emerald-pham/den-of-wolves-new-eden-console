@@ -90,7 +90,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   const problem = (where, text) => { evidence.problems.push({ ...where, problem: text }); };
 
   /** The panel's text, layout, buttons and contrast samples, as the engine reports them. */
-  const inspect = (page) => page.evaluate(({ selector, repair, retry }) => {
+  const inspect = (page, alone = []) => page.evaluate(({ selector, repair, retry, alone }) => {
     const panel = document.querySelector(selector);
     if (!panel) return { missing: true };
     // Each text element is sampled by the shared page sampler that measureContrast installs;
@@ -115,7 +115,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       }
       const style = getComputedStyle(element);
       if (element.closest('button:disabled')) disabledText.push(element.textContent.trim().slice(0, 60));
-      else contrastSamples.push(globalThis.renderContrastSample(element));
+      // Off screen or covered here: sampled on its own once it is scrolled clear (see `uncovered`).
+      else if (!alone.includes(Number(element.dataset.contrastIndex))) contrastSamples.push(globalThis.renderContrastSample(element));
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const button = (name) => {
@@ -129,7 +130,77 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     const notice = [...panel.querySelectorAll('p[role="status"]')].map((element) => element.textContent.trim());
     return { problems, contrastSamples, disabledText, minFontPx, repair: button(repair), retry: button(retry), notice,
       viewport: { width: innerWidth, height: innerHeight } };
-  }, { selector: PANEL, repair: REPAIR, retry: RETRY });
+  }, { selector: PANEL, repair: REPAIR, retry: RETRY, alone });
+
+  // #530 (M1-b): the shared module reads each sample's ground from the painted pixels, so a text element
+  // must be on screen and uncovered when it is sampled. In 0.6.2 a transient full-screen cycle
+  // interstitial covered the panel, and text above the viewport was read, giving 4.15:1 for amber text
+  // that reads 7.74:1 when visible. Each sampled element's centre must hit-test to the element or a
+  // descendant; one that is off screen or covered is scrolled to the centre and sampled on its own, and
+  // one still covered after the bound is a named problem with what covers it.
+  const COVER_BOUND_MS = 10_000;
+  const coverage = (page, indices) => page.evaluate(({ selector, indices }) => {
+    const panel = document.querySelector(selector);
+    const elements = [];
+    for (const element of panel.querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 2 || !element.textContent.trim() || element.closest('button:disabled')) continue;
+      element.dataset.contrastIndex = String(elements.length);
+      elements.push(element);
+    }
+    return elements.map((element, index) => ({ index, element })).filter(({ index }) => !indices || indices.includes(index))
+      .map(({ index, element }) => {
+        const rect = element.getBoundingClientRect();
+        const x = (rect.left + rect.right) / 2;
+        const y = (rect.top + rect.bottom) / 2;
+        const onScreen = x >= 0 && x < innerWidth && y >= 0 && y < innerHeight;
+        const hit = onScreen ? document.elementFromPoint(x, y) : null;
+        return { index, text: `${element.tagName.toLowerCase()}.${element.className} "${element.textContent.trim().slice(0, 40)}"`,
+          clear: Boolean(hit && element.contains(hit)), onScreen,
+          coveredBy: hit && !element.contains(hit) ? `${hit.tagName.toLowerCase()}.${String(hit.className)}` : null };
+      });
+  }, { selector: PANEL, indices });
+  /** Wait, up to the bound, until every listed element is clear; returns the last coverage. */
+  const awaitClear = async (page, indices) => {
+    const deadline = Date.now() + COVER_BOUND_MS;
+    for (;;) {
+      const state = await coverage(page, indices);
+      if (state.every((entry) => entry.clear) || Date.now() >= deadline) return state;
+      await delay(250);
+    }
+  };
+  /** The contrast of every sampled element, each read where it is on screen and uncovered. */
+  const uncoveredContrast = async (page, where) => {
+    const atRest = await coverage(page, null);
+    // A covered on-screen element may be under a transient overlay; wait for it before moving anything.
+    const waited = atRest.some((entry) => entry.onScreen && !entry.clear)
+      ? await awaitClear(page, atRest.filter((entry) => entry.onScreen).map((entry) => entry.index)) : [];
+    const clearNow = new Set([...atRest.filter((entry) => entry.clear), ...waited.filter((entry) => entry.clear)]
+      .map((entry) => entry.index));
+    const alone = atRest.filter((entry) => !clearNow.has(entry.index)).map((entry) => entry.index);
+    const result = await measureContrast(page, () => inspect(page, alone));
+    if (result.missing) return result;
+    const moved = [];
+    const covered = [];
+    for (const index of alone) {
+      await page.evaluate((i) => document.querySelector(`[data-contrast-index="${i}"]`).scrollIntoView({ block: 'center' }), index);
+      const [entry] = await awaitClear(page, [index]);
+      moved.push(entry.text);
+      if (!entry.clear) {
+        covered.push(entry.text);
+        problem(where, `${entry.text} is still covered by ${entry.coveredBy ?? 'the edge of the screen'} after ${COVER_BOUND_MS} ms, so its contrast was not read`);
+        continue;
+      }
+      const reading = await measureContrast(page, () => page.evaluate((i) =>
+        ({ contrastSamples: [globalThis.renderContrastSample(document.querySelector(`[data-contrast-index="${i}"]`))] }), index));
+      if (reading.minContrast < result.minContrast) Object.assign(result, { minContrast: reading.minContrast, minContrastSample: reading.minContrastSample });
+    }
+    if (alone.length) {
+      await page.locator(PANEL).scrollIntoViewIfNeeded();
+      await delay(200);
+    }
+    return { ...result, contrastMoved: moved.length, contrastMovedText: moved, contrastCovered: covered };
+  };
 
   const liveHolder = (member, f, holder) => member.until('live Blacksmith holder', (s) => s.connection === 'live' &&
     s.freshness === 'server' && s.sessionId === f.sessionId && s.uid === holder.localId &&
@@ -262,7 +333,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
       await page.locator(PANEL).scrollIntoViewIfNeeded();
       await delay(200);
-      const result = await measureContrast(page, () => inspect(page));
+      const result = await uncoveredContrast(page, where);
       evidence.recovery.push({ ...where, ...result });
       if (result.missing) { problem(where, 'the Blacksmith panel is missing'); continue; }
       for (const text of result.problems) problem(where, text);
