@@ -9,6 +9,9 @@ import { MAINTENANCE_EVENT_ACTIONS as CLIENT_MAINTENANCE_EVENT_ACTIONS, MAINTENA
 import { MAINTENANCE_EVENT_ACTIONS as SERVER_MAINTENANCE_EVENT_ACTIONS, MAINTENANCE_EVENT_RESULT_STEPS as SERVER_MAINTENANCE_EVENT_RESULT_STEPS } from '../../functions/src/maintenanceEvent';
 import { firstTurnWolfAttackComposition } from '../../functions/src/wolfAttackComposition';
 import { resolveWolfTargeting } from '../../functions/src/wolfCombatMath';
+import { cycleOneShuttleFuelled } from '../../functions/src/shuttleFuel';
+import { initialShuttleDockingsForRoles } from '../../functions/src/shuttlecraft';
+import { recommendedRoleIds as serverRecommendedRoleIds } from '../../functions/src/roleConfiguration';
 
 vi.mock('firebase/firestore', () => ({
   collection: vi.fn(),
@@ -7833,4 +7836,13 @@ describe('#596 range notes keep the reasons they are not for', () => {
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
     expect(onState.mock.lastCall?.[0]).not.toHaveProperty('rangeHold');
   });
+});
+
+// 0.6.3 (#691 item 1): the start now stores the fuel record with every docked shuttle unfuelled. This
+// client parser is unchanged since 0.6.2, so a 0.6.2 client keeps every seeded entry and reads each
+// shuttle as unfuelled, exactly as it read the missing record before.
+it('keeps every entry of the cycle-1 fuel seed, each unfuelled (#691)', () => {
+  const seed = cycleOneShuttleFuelled(initialShuttleDockingsForRoles(serverRecommendedRoleIds(20)), undefined);
+  expect(seed && Object.keys(seed).length).toBeGreaterThan(0);
+  expect(sessionFrom('seeded-fuel', { ...sessionData(20), shuttleFuelled: seed }).shuttleFuelled).toEqual(seed);
 });
