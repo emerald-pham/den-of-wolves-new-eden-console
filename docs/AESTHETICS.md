@@ -1245,10 +1245,10 @@ which also covers a 320px phone at default text.
 In short landscape its orientation compass also stops at its default-text size,
 so it never covers the galactic coordinates above it.
 The facilitator's compact Fleet DRADIS, like a phone's compact plot, leaves its
-returns' names to the zoomed view where it is under 13.5rem across (short
-landscape at default text, such as 844x390 and 932x430, or a phone-sized plot
-with 200% text), since it could only fit them by breaking them; a laptop's,
-tablet's and desktop's compact plot (1024x768 and wider at default text) keeps
+returns' names to the zoomed view where it is under 15rem across (short
+landscape at default text, such as 844x390 and 932x430, a 1024x768 laptop, or a
+phone-sized plot with 200% text), since it could only fit them by breaking them;
+a tablet's and desktop's compact plot (1180x820 and wider at default text) keeps
 them whole. A dialog's focus trap asks for the focus
 ring on each Tab move, so a pointer-opened dialog shows where the keyboard is in
 WebKit too.

@@ -7906,10 +7906,11 @@ body {
 .gm-dradis-modal .contact-plot__tag { font-size: min(clamp(0.45rem, 1.4vw, 0.55rem), 3.4cqmin); }
 /* Ticket 617 (0.6.0 typography review N2): the facilitator's compact Fleet DRADIS in short landscape (a 186px plot
    at 844x390, 206px at 932x430, 321px with 200% text) had room for its returns' names only by breaking them
-   (ICEBRE / AKER, HUMMING / BIRD). Under 13.5rem across (those plots are 11.6 to 12.9rem, and 10rem with 200% text),
-   as on a phone's compact plot, the names stay in the zoomed Fleet DRADIS, whole. Plots with room for them keep
-   them: a laptop's and a tablet's (225px at 1024x768, 260px at 1180x820, 14.1 and 16.25rem) and the desktop's. */
-@container ship-plot (width < 13.5rem) {
+   (ICEBRE / AKER, HUMMING / BIRD), as did a laptop's (225px at 1024x768, 14.1rem: SHEPHER / D, HUMMINGBIR / D).
+   Under 15rem across (short landscape is 11.6 to 12.9rem, and 10rem with 200% text), as on a phone's compact plot,
+   the names stay in the zoomed Fleet DRADIS, whole. Plots with room for them keep them: a tablet's (260px at
+   1180x820, 16.25rem) and the desktop's. */
+@container ship-plot (width < 15rem) {
   .gm-dradis .ship-plot[data-expanded='false'] .contact-plot__tag { display: none; }
 }
 .gm-dradis-modal .contact-plot__range { font-size: min(0.46rem, 2.85cqmin); }
