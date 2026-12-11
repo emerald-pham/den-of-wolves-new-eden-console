@@ -248,13 +248,30 @@ function textSamples(measured) {
   const { contrastSamples, ...rest } = measured;
   if (measured.textless === true) {
     if (contrastSamples.length) throw new Error('A view declared textless measured text; drop the declaration.');
+    if (typeof measured.textlessReason !== 'string' || !measured.textlessReason.trim()) {
+      throw new Error('A view declared textless must say why in `textlessReason`, which its evidence lists (#686 item 6).');
+    }
     return { rest, samples: null };
   }
   if (!contrastSamples.length) {
     throw new Error('No text measured in this view, so its contrast was not checked. Measure its text, ' +
-      'or declare `textless: true` if the view has no text on purpose.');
+      'or declare `textless: true` with a `textlessReason` if the view has no text on purpose.');
   }
-  return { rest, samples: contrastSamples };
+  return { rest, samples: contrastSamples.flatMap(withNested) };
+}
+
+/**
+ * A sample and the samples of the controls nested in it (round 5 P2), whose text has the control's
+ * ground; a sample with no text of its own is read through its controls alone (P3), and one with
+ * neither is refused for that, by name.
+ */
+function withNested(sample) {
+  const nested = Array.isArray(sample?.nested) ? sample.nested.flatMap(withNested) : [];
+  if (sample?.format === CONTRAST_SAMPLE_FORMAT && sample.ownText === false) {
+    if (!nested.length) throw unreadableError([`${sample.layers?.[0]?.node ?? 'the element'} has no text of its own to read`]);
+    return nested;
+  }
+  return [sample, ...nested];
 }
 
 /**
@@ -264,8 +281,8 @@ function textSamples(measured) {
  *
  * No text measured is refused (review N10): it used to score Infinity and pass, so a view whose
  * text selectors matched nothing passed its contrast check. A view with no text on purpose says
- * so with `textless: true` and gets Infinity. A ground its background colours cannot give is
- * refused here; measureContrast reads it from pixels.
+ * so with `textless: true` and a `textlessReason`, and gets Infinity. A ground its background
+ * colours cannot give is refused here; measureContrast reads it from pixels.
  */
 export function withLowestContrast(measured) {
   if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
@@ -280,9 +297,11 @@ export function withLowestContrast(measured) {
  * Runs in the page (installed by measureContrast) and defines `globalThis.renderContrastSample`,
  * which a render check calls on each text element inside its page.evaluate. It reads facts only,
  * never a colour's value: each background layer from the element outward (colour, whether it has
- * an image, its painted ::before and ::after, opacity, filter and blend mode), the painted elements
- * that are not ancestors at the centre of each text rectangle, and whether that hit test could be
- * made. `globalThis.renderContrastPixels` serves measureContrast's pixel readings.
+ * an image, its painted ::before and ::after, opacity, filter, blend mode, mask, inset shadow,
+ * backdrop-filter and clip-path), the elements that are not ancestors at points along each line of
+ * its text (pointer-events: none counted), whether that hit test could be made, and a sample for
+ * each enabled control nested in it. `globalThis.renderContrastPixels` serves measureContrast's
+ * pixel readings.
  */
 function installSampler(format) {
   const elements = [];
@@ -347,7 +366,27 @@ function installSampler(format) {
    * is left to a sample of its own.
    */
   const CONTROLS = 'button, select, option, textarea';
+  /**
+   * A select or textarea shows its text in its content box, not in text nodes of its own. Where a
+   * rounded corner reaches into that box (WebKit rounds a select by 5 px), the box is narrowed
+   * clear of it, since the page behind the corner is not under the text.
+   */
+  const contentBox = (element) => {
+    const box = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const corner = (side) => Math.max(...['Top', 'Bottom'].map((edge) => parseFloat(style[`border${edge}${side}Radius`]) || 0));
+    const inset = (side) => {
+      const edge = parseFloat(style[`border${side}Width`]) + parseFloat(style[`padding${side}`]);
+      return side === 'Left' || side === 'Right' ? Math.max(edge, corner(side)) : edge;
+    };
+    const left = box.left + inset('Left');
+    const top = box.top + inset('Top');
+    const width = box.width - inset('Left') - inset('Right');
+    const height = box.height - inset('Top') - inset('Bottom');
+    return width > 0 && height > 0 ? [new DOMRect(left, top, width, height)] : [];
+  };
   const textRects = (element) => {
+    if (element.matches('select, textarea')) return contentBox(element);
     const rects = [];
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
@@ -397,11 +436,16 @@ function installSampler(format) {
       });
     });
     painters.push([...ancestors, ...element.querySelectorAll('*'), ...overlays.keys()]);
-    return { format, index: elements.push(element) - 1, color: getComputedStyle(element).color, layers,
-      overlays: [...overlays.values()], hitTested };
+    const index = elements.push(element) - 1;
+    // Controls nested in the element, enabled and shown, each with a sample of its own (round 5 P2);
+    // a control inside another is left to that control's sample.
+    const nested = [...element.querySelectorAll(CONTROLS)].filter((control) => control.tagName !== 'OPTION' &&
+      !control.disabled && control.getClientRects().length && control.parentElement.closest(CONTROLS) === element.closest(CONTROLS))
+      .map((control) => globalThis.renderContrastSample(control));
+    return { format, index, color: getComputedStyle(element).color, layers, overlays: [...overlays.values()], hitTested,
+      ownText: textRects(element).length > 0, ...(nested.length ? { nested } : {}) };
   };
 
-  /** The paint each node behind or inside the sample's text gives its ground, as computed strings. */
   /**
    * The paint each node behind, inside or over the sample's text gives it, as computed strings by
    * part (#686 item 3, round 3 B1-a and B1-b): background, inset shadow, border, outline, and an
@@ -502,8 +546,10 @@ function installSampler(format) {
       const before = indices.map(groundPaint);
       const style = document.createElement('style');
       style.dataset.renderContrast = '';
-      style.textContent = '*, *::before, *::after, *::marker { color: transparent !important; ' +
-        '-webkit-text-fill-color: transparent !important; text-shadow: none !important; ' +
+      // A select or textarea keeps its colour, so paint drawn from it (the select arrow) stays as a
+      // player sees it; its text is hidden through the fill colour alone.
+      style.textContent = '*:not(select):not(textarea), *::before, *::after, *::marker { color: transparent !important; } ' +
+        '*, *::before, *::after, *::marker { -webkit-text-fill-color: transparent !important; text-shadow: none !important; ' +
         'text-decoration-color: transparent !important; caret-color: transparent !important; transition: none !important; } ' +
         // Reading through paint above the text (#686 item 1): one sample's glyphs in two sentinel
         // colours with its ancestors' ::before and ::after hidden, then in its own colour.
@@ -538,6 +584,14 @@ function installSampler(format) {
       const element = elements[index];
       saved = { x: scrollX, y: scrollY, nodes: ancestry(element).map((node) => [node, node.scrollLeft, node.scrollTop]) };
       element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      // scrollIntoView also scrolls overflow: hidden boxes, which no player can (round 5 Q1d): put
+      // those back, so text such a box has run on past stays out of reach.
+      for (const [node, left, top] of saved.nodes) {
+        const style = getComputedStyle(node);
+        if (node !== document.documentElement && node !== document.body && !/auto|scroll/.test(style.overflowX + style.overflowY)) {
+          node.scrollTo({ left, top, behavior: 'instant' });
+        }
+      }
       await frames();
       return parts(element);
     },
@@ -797,7 +851,7 @@ export async function measureContrast(page, measure) {
       }
       // Playwright's headless WebKit (build 2336) leaves backdrop-filter out of its screenshots, so
       // there a backdrop-filter ground is read as it is before the filter; the reading says so.
-      const webkit = page.context().browser()?.browserType().name() === 'webkit';
+      const webkit = page.context?.()?.browser?.()?.browserType?.().name?.() === 'webkit';
       for (const { sample, unreadable } of fromPixels) {
         const { through, ...reading } = await pixelReading(page, sample);
         const unfiltered = webkit && unreadable.some((reason) => reason.endsWith('has a backdrop-filter'))
@@ -808,5 +862,8 @@ export async function measureContrast(page, measure) {
       await page.evaluate(() => globalThis.renderContrastPixels.show());
     }
   }
-  return lowestReading(rest, readings);
+  // Review N6: how each sample was read, so a release sees any view read from pixels, and why.
+  const pixelReasons = [...new Set(readings.filter((reading) => reading.method === 'pixels').flatMap((reading) => reading.unreadable ?? []))];
+  return { ...lowestReading(rest, readings), contrastMethods: { layers: readings.filter((reading) => reading.method === 'layers').length,
+    pixels: readings.filter((reading) => reading.method === 'pixels').length, pixelReasons } };
 }
