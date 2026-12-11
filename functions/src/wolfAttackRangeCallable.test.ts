@@ -5633,6 +5633,17 @@ it.each([
   expect(note?.reason).not.toBe('escape-record-unreadable');
 });
 
+// Round 2 mutant N2-B: beside a record that holds the range, a record the lookup skips is still not named.
+it('#596 names only the escape record the operator lookup reads, beside one it never reads', async () => {
+  putUnreadableEscapeRecord();
+  put('sessions/s1/players/rerole-1', { uid: 'rerole-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
+    escapeState: 'corrupt', replacementStatus: 'awaiting-re-role' });
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, activeConsoleRoleId: null });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.decisionSummaryRangeReason).toMatchObject({
+    range: 'long-range', reason: 'escape-record-unreadable', holders: [{ uid: 'bystander-1', connected: true }] });
+});
+
 // Lane risk review N1: locked dice whose operator left the console with an escape record that does not read. The
 // facilitator's release reads that record and is refused, so the summary names the record, not a missing operator,
 // and never offers Release range.
