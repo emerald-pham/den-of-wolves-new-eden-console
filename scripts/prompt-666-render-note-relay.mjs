@@ -90,7 +90,23 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
   const layOut = async (page, view, anchor, pattern, label) => {
     await page.setViewportSize({ width: view.width, height: view.height });
     await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
-    await anchor.scrollIntoViewIfNeeded();
+    // The control the member pressed, in the middle of the view (where a press most often lands).
+    await anchor.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    // Rendered reads wait for the page to be clear: a cycle interstitial or the ticker can cover the line for a
+    // while (lane-common). Up to 20 s; a line still covered then is reported with what covers it.
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const cover = await page.evaluate((source) => {
+        const line = [...document.querySelectorAll('[role="status"], [role="alert"]')]
+          .find((element) => new RegExp(source).test(element.textContent ?? ''));
+        if (!line) return 'missing';
+        const box = line.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + Math.min(box.width / 2, 20), Math.max(0, box.top) + 4);
+        return hit && line.contains(hit) ? null : `${hit?.tagName.toLowerCase() ?? 'nothing'}.${String(hit?.className ?? '')}`;
+      }, pattern.source);
+      if (cover === null || Date.now() >= deadline) { if (cover) problem({ label, view: view.name }, `covered by ${cover}`); break; }
+      await delay(250);
+    }
     await delay(300);
     const result = await measureContrast(page, () => inspect(page, pattern));
     await page.screenshot({ path: join(directory, `${engine}-${label}-${view.name}.png`) });
@@ -163,7 +179,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
       document.documentElement.style.fontSize = '';
     });
-    if (resume) await resume.continue();
+    // The app may give up on the held resume itself (its own timeout), which settles the route; either way it goes on.
+    if (resume) await resume.continue().catch((error) => { evidence.heldResumeSettledByApp = String(error.message); });
     await member.until('live after the held resume', live);
     // The notice's resend replays the same request: stored once.
     const replay = page.waitForRequest(/\/sendFleetGroupMessage$/);
