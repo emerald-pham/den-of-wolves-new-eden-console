@@ -20,9 +20,14 @@ function noticeRegion(): HTMLElement {
 
 /**
  * The shared region scrolls on its own where its notices outgrow it (200% text on a phone or in short
- * landscape). While it can scroll it is a named Tab stop, so a keyboard user reaches and scrolls it, in
- * Safari too (Option-Tab skips a scroller that takes no focus); elsewhere it costs no Tab press (#617,
- * 0.6.2 typography review S1). The region lives for the page, so its observers do too.
+ * landscape, or under a facilitator's tall header). While it can scroll it is a named Tab stop, so a keyboard
+ * user reaches and scrolls it, in Safari too (Option-Tab skips a scroller that takes no focus); elsewhere it
+ * costs no Tab press (#617, 0.6.2 typography review S1). The region lives for the page, so its observers do too.
+ *
+ * It re-measures when a notice changes size, when the root's style changes (the header publishes its height
+ * there, which caps the region on a facilitator's short screen) and when the window resizes, in the next frame.
+ * It does not observe the region itself: the region sits shallower than the header, so a ResizeObserver on it
+ * that the header's height change resized again in the same frame left WebKit reporting a ResizeObserver loop.
  */
 function keepScrollableTabStop(region: HTMLElement): void {
   if (typeof ResizeObserver === 'undefined') return;
@@ -37,9 +42,16 @@ function keepScrollableTabStop(region: HTMLElement): void {
       region.removeAttribute('aria-label');
     }
   };
-  const resize = new ResizeObserver(measure);
+  let frame = 0;
+  const schedule = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      measure();
+    });
+  };
+  const resize = new ResizeObserver(schedule);
   const observeParts = () => {
-    resize.observe(region);
     for (const part of region.children) resize.observe(part);
   };
   observeParts();
@@ -49,8 +61,10 @@ function keepScrollableTabStop(region: HTMLElement): void {
       for (const node of record.removedNodes) if (node instanceof Element) resize.unobserve(node);
     }
     observeParts();
-    measure();
+    schedule();
   }).observe(region, { childList: true });
+  new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  window.addEventListener('resize', schedule);
 }
 
 interface CicNoticeProps {
