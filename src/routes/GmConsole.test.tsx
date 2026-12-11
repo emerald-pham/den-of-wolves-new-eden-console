@@ -2046,6 +2046,59 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   );
 });
 
+// #596 (0.6.3, the 0.6.2 risk review's R3-N1 and the 660-681 copy review's N4): the replacement panel names why the
+// server refused, for the one refusal no eligibility or role choice settles: a connected player whose station record
+// names a seat they do not hold. Every other refusal keeps the general line.
+describe('#596 the replacement panel says why it refused', () => {
+  const refuse = async (details: Record<string, unknown> | undefined) => {
+    const user = userEvent.setup();
+    useSessionStore.getState().setSession({
+      ...useSessionStore.getState().session!, phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+      activeRoleIds: ['admiral'], expansion: 'base',
+    });
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{ uid: 'u2', sessionId: 's1', displayName: 'Ari', role: 'player', seatId: 'admiral',
+        assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: true,
+        joinedAt: '2026-01-01T00:01:00.000Z' }]);
+      return vi.fn();
+    });
+    vi.mocked(setReplacementEligibility).mockResolvedValue({
+      status: 'committed', sessionId: 's1', targetUid: 'u2', revision: 1, setupRevision: 5,
+      actorUid: 'u1', recordedAt: '2026-09-20T17:00:00.000Z',
+    });
+    vi.mocked(assignReplacementRole).mockRejectedValue(Object.assign(new Error('refused'),
+      { code: 'functions/failed-precondition', ...(details ? { details } : {}) }));
+    renderConsole();
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+    await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+    await waitFor(() => expect(setReplacementEligibility).toHaveBeenCalled());
+    await user.click(within(panel).getByRole('button', { name: 'Assign replacement role' }));
+    await waitFor(() => expect(assignReplacementRole).toHaveBeenCalled());
+    return panel;
+  };
+
+  it('names a connected player\'s out-of-date station record and how it is repaired', async () => {
+    const panel = await refuse({ commandError: 'unavailable-service', reason: 'station-pointer-stale' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari is ' +
+      'connected, but their station record names a seat they no longer hold. Reloading the app repairs it; then ' +
+      'assign the role again.');
+    expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
+  });
+
+  it.each([
+    ['no reason', undefined],
+    ['another reason', { commandError: 'conflict', reason: 'ship-in-mutiny' }],
+  ])('keeps the general line for a refusal with %s', async (_case, details) => {
+    const panel = await refuse(details);
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent(
+      'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
+    expect(panel).not.toHaveTextContent('station record names a seat');
+  });
+});
+
 // #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
 it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
   useSessionStore.getState().setSession({
@@ -5546,30 +5599,25 @@ describe('#596 a held range always says why', () => {
   });
 
   // #596 round 3 (risk review R2-B1, probes N3b to N3g; replaces the round-2 row, whose copy said no control ends an
-  // offline holder's claim): Facilitator replacement roles refuses only a holder whose station record is out of
-  // date, not an offline one, so the facilitator tries the offline holder first and waits for them only if refused.
-  // Presence uses the decision row's words (R2-N5).
-  const OFFLINE_REMEDY = 'Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
-    'unless it refuses them because their station record is out of date. Try them first: record all but one holder ' +
-    'removed there, starting with those whose reconnect is pending, then assign each a replacement role.';
-  // Round 3 re-check (R3-N1): a refusal for eligibility or role availability is settled without a rejoin, so the wait
-  // applies only to a holder whose eligibility and replacement role are in order. Stronger than the round 3 row it
-  // replaces: it also pins that the unconditional sentence is gone.
-  const OFFLINE_REFUSED = 'If it still refuses a holder whose eligibility and replacement role are in order, no control ' +
-    'in the app ends that holder\'s claim until they rejoin; try again once they have.';
-  const UNCONDITIONAL_REFUSED = 'If it refuses a holder, no control';
-  it('says to try the offline holder first, to wait only if refused, and not to re-role the connected holder', async () => {
+  // offline holder's claim). 0.6.3 (596-A14): Facilitator replacement roles now ends the claim of a holder whose
+  // reconnect is pending even when their station record is out of date, so the round-3 copy, which said the
+  // facilitator waits for a holder it refused, is no longer true. These rows change in their own test commit, before
+  // the copy, and now pin that the wait sentence is gone. Presence uses the decision row's words (R2-N5).
+  const OFFLINE_REMEDY = 'Facilitator replacement roles ends the claim of a holder whose reconnect is pending, even ' +
+    'when their station record is out of date. Record all but one holder removed there, starting with those whose ' +
+    'reconnect is pending, then assign each a replacement role. The range then reads one holder.';
+  const ROUND_3_WAIT = 'until they rejoin';
+  it('says to re-role the offline holder first and not to re-role the connected holder', async () => {
     showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
     const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
     expect(hold).toHaveTextContent('Mira // Connected at last server update');
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
-    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
-    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
+    expect(hold).not.toHaveTextContent(ROUND_3_WAIT);
+    expect(hold).not.toHaveTextContent('unless it refuses them');
     expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
       'wait for a holder whose reconnect is pending.');
-    expect(hold).not.toHaveTextContent('The range then reads one holder.');
     expect(hold).not.toHaveTextContent('no control in the app ends it');
   });
 
@@ -5581,8 +5629,7 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('Mira // Reconnect pending');
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
-    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
-    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
+    expect(hold).not.toHaveTextContent(ROUND_3_WAIT);
     expect(hold).not.toHaveTextContent('connected holder');
   });
 });
