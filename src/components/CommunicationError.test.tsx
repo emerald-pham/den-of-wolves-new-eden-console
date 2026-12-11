@@ -120,3 +120,22 @@ it('shows the stored reason-specific refusal, not generic phase guidance', () =>
   );
   expect(alert).not.toHaveTextContent('This command is unavailable during the current phase');
 });
+
+// #692 copy nit: on a live view the resume wait names "this console" once. The notice's body already says this
+// console reconnects by itself, so the live line does not open with "This console" again.
+it('names this console once in the resume wait on a live view', () => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm', pressEnabled: true,
+      pressAvailabilityRevision: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } as never,
+    { uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player', seatId: null, connectionGeneration: 1,
+      joinedAt: '2026-01-01T00:00:00.000Z' } as never,
+  );
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  useSessionStore.getState().setCommunicationError(resumeRateLimitedNotice({ details: { retryAfterSeconds: 40 } }));
+  render(<CommunicationError />);
+
+  const text = screen.getByRole('alert').textContent ?? '';
+  expect(text).toMatch(/stays in session, so no reload is needed\. The wait ends in about 40 seconds\./);
+  expect(text.match(/this console/gi)).toHaveLength(1);
+});
