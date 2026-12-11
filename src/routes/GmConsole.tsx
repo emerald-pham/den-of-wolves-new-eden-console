@@ -1632,15 +1632,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         setReplacementMessage(`REPLACEMENT COMMITTED // ${replacementRoleId} // revision ${result.revision}`);
       }
     } catch (error) {
-      // #596 (0.6.3): the server names the one refusal no eligibility or role choice settles, a connected player
-      // whose station record names a seat they no longer hold, which their next resume repairs.
+      // #596 (0.6.3): the server names the refusals no eligibility or role choice settles: a connected player
+      // whose station record names a seat they no longer hold, which their next resume repairs, and a kicked player.
       const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
       const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
       const target = allPlayers.find((player) => player.uid === replacementTargetUid);
+      const targetName = normalizeDisplayName(target?.displayName) || 'This player';
+      // 0.6.3 risk review B1: a kicked player record stays in the list, but it can never take a replacement role.
       setReplacementMessage(reason === 'station-pointer-stale'
-        ? `ASSIGNMENT REJECTED // ${normalizeDisplayName(target?.displayName) || 'This player'} is connected, but ` +
+        ? `ASSIGNMENT REJECTED // ${targetName} is connected, but ` +
           'their station record names a seat they no longer hold. Reloading the app repairs it; then assign the role again.'
-        : 'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
+        : reason === 'replacement-target-kicked'
+          ? `ASSIGNMENT REJECTED // ${targetName} was kicked from this session, so they cannot take a replacement ` +
+            'role. Choose another player record.'
+          : 'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
     } finally {
       setReplacementBusy(false);
     }

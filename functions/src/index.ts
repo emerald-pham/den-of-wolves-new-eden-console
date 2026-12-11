@@ -14415,6 +14415,12 @@ export const assignReplacementRole = onCall<{
         // another player may then take. A player who is not connected keeps no seat through a stale pointer, so the
         // replacement ends their claim: it clears the pointer and leaves the seat, which is not theirs, untouched.
         // A connected player's stale pointer is still refused, with a reason the facilitator console names.
+        // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, and a kicked record never rejoins, so a role
+        // given to it would stay occupied for good. The replacement never ends a kicked player's claim.
+        if (targetSeatRef && !holdsTargetSeat && isKickedRecord(target)) {
+          throw commandError('failed-precondition', 'A kicked player cannot receive a replacement role.', 'conflict',
+            'replacement-target-kicked');
+        }
         const stalePointerCleared = targetSeatRef !== undefined && !holdsTargetSeat && !isActiveSessionMember(target);
         if (targetSeatRef && !holdsTargetSeat && !stalePointerCleared) {
           throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.',

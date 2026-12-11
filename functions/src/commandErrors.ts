@@ -25,7 +25,9 @@ export const REQUEST_RECOVERY_GUIDANCE =
  */
 export type CommandRefusalReason = 'ship-in-mutiny' | 'scout-target-unavailable' | 'fleet-part-shuttle-away' |
   /** #596 (0.6.3): a connected player's station pointer names a seat they do not hold. */
-  'station-pointer-stale';
+  'station-pointer-stale' |
+  /** #596 (0.6.3, risk review B1): a kicked player record cannot take a replacement role. */
+  'replacement-target-kicked';
 
 /**
  * Attach a non-secret, machine-readable taxonomy discriminant to a callable
