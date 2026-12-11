@@ -575,22 +575,24 @@ test('centres a line whose box a pinned bar reaches at its edge, not reading the
   assert.equal(result.minContrast, 21);
 });
 
-// 0.6.3 run 17 (#596 boarding-lapse render, Chromium narrow phone): an error toast came up over the
-// text between the sentinel screenshots and the one in the text's own colour, so the toast's panel
-// was taken for the glyphs and the line read 1.04:1. The text had not moved, so the move check
-// passed. Something that comes to lie over the text while its pixels are read must not be read as
-// the text or its ground: the text is read again once it is clear.
-test('reads text again once a toast that came up over it while its glyphs were read has gone', async () => {
-  const result = await measure(`<script>window.toasts = 0; { ${ONE_PAGE}` +
-    "if (window.toasts === 0 && document.querySelector('[data-render-contrast-glyphs=\"text\"]')) { window.toasts = 1; " +
-    "const toast = document.createElement('div'); toast.className = 'toast'; toast.style.cssText = " +
-    "'position: fixed; inset: 0; background: rgb(10, 14, 16)'; document.body.append(toast); setTimeout(() => toast.remove(), 1500); } }); " +
+// 0.6.3 run 17 (#596 boarding-lapse render, Chromium narrow phone): an error notice came up over the
+// foot of the screen between the sentinel screenshots and the one in the text's own colour, and
+// stayed, so the notice's panel was taken for the glyphs of the lines under it and the text read
+// 1.04:1. The text had not moved, so the move check passed. Something that comes to lie over the
+// text while its pixels are read must not be read as the text or its ground: the lines it covers are
+// centred clear of it and read there, as a line a pinned bar covers is.
+test('reads lines a notice came up over while their glyphs were read once centred clear of it', async () => {
+  const lines = Array.from({ length: 12 }, (_, at) => `Muted line ${at + 1}`).join('<br>');
+  const result = await measure(`<script>window.notices = 0; { ${ONE_PAGE}` +
+    "if (window.notices === 0 && document.querySelector('[data-render-contrast-glyphs=\"text\"]')) { window.notices = 1; " +
+    "const notice = document.createElement('div'); notice.className = 'notice'; notice.style.cssText = " +
+    "'position: fixed; left: 0; right: 0; bottom: 0; height: 120px; background: rgb(10, 14, 16)'; document.body.append(notice); } }); " +
     "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>" +
     '<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
     'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
     'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
-    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
-    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">Muted line in the frame</p></section>');
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style><div style="height: 400px"></div>' +
+    `<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">${lines}</p></section><div style="height: 400px"></div>`);
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
