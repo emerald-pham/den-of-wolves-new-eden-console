@@ -32,6 +32,8 @@ export interface NormalizedCommandError {
   readonly retryAfterSeconds?: number;
   /** Set when the client refused before sending, so the outcome is known: nothing committed. */
   readonly notSent?: true;
+  /** Set on a rate-limited resume: the app reconnects by itself when the wait ends (#692). */
+  readonly reconnectsAutomatically?: true;
 }
 
 export interface CommandErrorDetails {
@@ -298,6 +300,27 @@ export function normalizeCommandError(cause: unknown): NormalizedCommandError {
     : { kind, code, message, retryAfterSeconds: wait };
   NORMALIZED_ERRORS.add(normalized);
   return normalized;
+}
+
+/** The line for a rate-limited session resume, which the app retries by itself (#692). */
+export const RESUME_RATE_LIMITED =
+  'Too many reconnect requests reached the fleet link. This console reconnects automatically when the wait ends.';
+
+/**
+ * The notice for a rate-limited session resume: the limiter's wait, with the line that says the
+ * console reconnects by itself rather than asking the player to retry (#692).
+ */
+export function resumeRateLimitedNotice(cause: unknown): NormalizedCommandError {
+  const wait = retryAfterSeconds(cause);
+  const notice: NormalizedCommandError = {
+    kind: 'rate-limited',
+    code: 'resource-exhausted',
+    message: RESUME_RATE_LIMITED,
+    reconnectsAutomatically: true,
+    ...(wait === undefined ? {} : { retryAfterSeconds: wait }),
+  };
+  NORMALIZED_ERRORS.add(notice);
+  return notice;
 }
 
 export function commandErrorGuidance(kind: CommandErrorKind): string {

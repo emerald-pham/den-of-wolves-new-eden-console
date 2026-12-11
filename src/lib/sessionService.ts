@@ -109,6 +109,7 @@ import {
   isRateLimitedCommandError,
   GM_ACCESS_PASSWORD_REFUSED_REASON,
   normalizeCommandError,
+  resumeRateLimitedNotice,
 } from './commandErrors';
 import { reportServerReachability } from './serverReachability';
 
@@ -235,9 +236,11 @@ function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, req
 }
 
 function setConnectRateLimitWait(seconds: number): void {
-  useSessionStore.getState().setCommunicationError(normalizeCommandError({
-    code: 'functions/resource-exhausted',
-    details: { commandError: 'rate-limited', retryAfterSeconds: seconds },
+  // The station-loss instruction never clears by itself; the member still has to reselect, so the
+  // wait line does not replace it (review N2).
+  if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
+  useSessionStore.getState().setCommunicationError(resumeRateLimitedNotice({
+    details: { retryAfterSeconds: seconds },
   }));
 }
 
@@ -1713,9 +1716,13 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
       rateLimitHoldMatches(hold, attemptedSessionId, attemptedUid) && Date.now() < hold.retryAtMs
     ) {
       const remainingSeconds = Math.max(1, Math.ceil((hold.retryAtMs - Date.now()) / 1_000));
-      store.setConnection('offline');
+      // As the refusal itself (#666 S3): listeners that heard from the server
+      // keep a live view live while the hold is waited out (#692).
+      if (!selectHasLiveServerSnapshot(store)) store.setConnection('offline');
       setConnectRateLimitWait(remainingSeconds);
-      return 'ended';
+      // The resume is still owed: the App keeps retrying at its pace and the
+      // first retry after the hold reclaims the seat.
+      return 'failed';
     }
     if (store.gmInstance && store.gmInstance.uid === attemptedUid &&
         store.gmInstance.sessionId === store.session?.id) {
@@ -1795,7 +1802,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     if (
       isRateLimitedCommandError(cause) &&
       rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause)
-    ) store.setCommunicationError(interception(cause));
+    ) store.setCommunicationError(resumeRateLimitedNotice(cause));
     if (attemptedSessionId === undefined) return 'ended';
     return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
