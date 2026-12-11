@@ -236,6 +236,9 @@ function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, req
 }
 
 function setConnectRateLimitWait(seconds: number): void {
+  // The station-loss instruction never clears by itself; the member still has to reselect, so the
+  // wait line does not replace it (review N2).
+  if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
   useSessionStore.getState().setCommunicationError(resumeRateLimitedNotice({
     details: { retryAfterSeconds: seconds },
   }));

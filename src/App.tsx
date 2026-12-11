@@ -18,6 +18,7 @@ import ShipPlot from '@/components/ShipPlot';
 import { useFleetGroupNavigation } from '@/lib/useFleetGroupNavigation';
 import ScreenFade from '@/components/ScreenFade';
 import CommunicationError from '@/components/CommunicationError';
+import { commandErrorForDisplay } from '@/lib/commandErrors';
 import PopulationAlert from '@/components/PopulationAlert';
 import UnrestAlert from '@/components/UnrestAlert';
 import TurnStartAnnouncement from '@/components/TurnStartAnnouncement';
@@ -573,13 +574,23 @@ function AppRuntime() {
         run(renewPresence);
       }
     }, PRESENCE_HEARTBEAT_INTERVAL_MS);
+    // A resume wait line says the console reconnects by itself; once no resume is owed (the
+    // session ended or closed) that is no longer true, so it goes (#692 review R3).
+    const clearOwedResumeNotice = (state: ReturnType<typeof useSessionStore.getState>) => {
+      if (state.communicationError && commandErrorForDisplay(state.communicationError).reconnectsAutomatically) {
+        state.setCommunicationError(null);
+      }
+    };
     const retry = window.setInterval(() => {
       const state = useSessionStore.getState();
       // Every automatic retry for a remembered session uses one pace (#461);
       // coming back online or to the tab still reconnects at once.
       if (state.session) {
         // Closed history the server already returned needs no further resume.
-        if (closedHistory(state) && state.sessionSnapshotFreshness === 'server') return;
+        if (closedHistory(state) && state.sessionSnapshotFreshness === 'server') {
+          clearOwedResumeNotice(state);
+          return;
+        }
         if (!resumeOutstanding && state.connection === 'live') {
           resumeOnAnswer = false;
           answerResumeSpent = false;
@@ -590,7 +601,10 @@ function AppRuntime() {
             run(reconnect);
           }
         }
-      } else if (state.connection !== 'live') run(reconnect);
+      } else {
+        clearOwedResumeNotice(state);
+        if (state.connection !== 'live') run(reconnect);
+      }
     }, CONNECT_RETRY_INTERVAL_MS);
     const reconcileGm = window.setInterval(() => {
       const state = useSessionStore.getState();
