@@ -154,9 +154,11 @@ const svgPaints = (value) => value !== 'none' && (value.startsWith('url(') || pa
 /**
  * Whether a node the hit test found paints anything at the text: its background colour or image, a
  * visible border, outline or shadow, an image, canvas or drawing, an SVG fill or stroke, its own text
- * at that point, or a painted ::before or ::after (#686 items 1 and 2).
+ * at that point, or a painted ::before or ::after (#686 items 1 and 2). One faded to opacity 0, by
+ * itself or an ancestor, paints nothing.
  */
 function overlayPaints(overlay) {
+  if (overlay.shown === 0) return false;
   return Boolean(overlay.image || paints(overlay.color) || (overlay.borders ?? []).some(paints) || overlay.shadow ||
     (overlay.outline && paints(overlay.outline)) || overlay.replaced || (overlay.svg ?? []).some(svgPaints) || overlay.text ||
     (overlay.pseudo ?? []).some((part) => part.image || paints(part.color)));
@@ -320,7 +322,11 @@ function installSampler(format) {
     const style = getComputedStyle(node);
     const tag = node.tagName.toLowerCase();
     const svg = node instanceof SVGElement && tag !== 'svg' ? [style.fill, style.stroke] : [];
+    // The node's effective opacity: an overlay faded to 0 (a finished transmission) paints nothing.
+    let shown = 1;
+    for (let at = node; at instanceof Element; at = at.parentElement) shown *= Number(getComputedStyle(at).opacity);
     return { node: label(node), color: style.backgroundColor, image: style.backgroundImage !== 'none', pseudo: pseudoPaint(node),
+      shown,
       borders: SIDES.filter((side) => !/none|hidden/.test(style[`border${side}Style`]) && parseFloat(style[`border${side}Width`]) > 0)
         .map((side) => style[`border${side}Color`]),
       outline: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 ? style.outlineColor : null,
