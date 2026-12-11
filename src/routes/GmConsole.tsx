@@ -3437,6 +3437,38 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     {noControl}
                   </section>;
                 }
+                // 0.6.3 (#596 item 4): an AEGIS damage or upgrade record the range reads.
+                if (hold.reason === 'aegis-damage-unreadable' || hold.reason === 'aegis-upgrades-unreadable') {
+                  const damage = hold.reason === 'aegis-damage-unreadable';
+                  return <section className="gm-event-alert gm-event-alert--critical"
+                    aria-label={damage ? 'Range held on the AEGIS damage record' : 'Range held on the AEGIS upgrade record'}>
+                    {heading}
+                    <p>{damage ? 'The AEGIS damage record cannot be read, so the server cannot tell which AEGIS ' +
+                      'systems work and the attack stays here.' : 'The AEGIS upgrade record cannot be read, so the ' +
+                      'server cannot tell which AEGIS weapons are fitted and the attack stays here.'}</p>
+                    {noControl}
+                  </section>;
+                }
+                // 0.6.3 (#596 item 4): a launched source's launch choice, its custody, or a support choice.
+                if (hold.reason === 'support-launch-unrecorded' || hold.reason === 'support-custody-missing' ||
+                    hold.reason === 'support-choice-mismatch') {
+                  const source = { maliades: 'Maliades', 'pdf-escort-fighter-wing': 'P.D.F. Escort Fighter Wing',
+                    'fighter-wing-alpha': 'Alpha Fighter Wing', 'fighter-wing-bravo': 'Bravo Fighter Wing',
+                    highwall: 'Highwall', 'gorgoneion-missile-array': 'Gorgoneion Missile Array', boa: 'Boa' }[hold.sourceId];
+                  const [label, cause] = hold.reason === 'support-launch-unrecorded'
+                    ? ['Range held on a launch choice', `The ${source} is launched, but its launch choice for this ` +
+                      'attack is missing or does not match this attack and cycle']
+                    : hold.reason === 'support-custody-missing'
+                      ? ['Range held on craft custody', `The ${source} is launched, but no player has custody of it ` +
+                        'on record']
+                      : ['Range held on a support choice', `The ${source} choice recorded for this range no longer ` +
+                        'matches who holds the craft or where it is docked'];
+                  return <section className="gm-event-alert gm-event-alert--critical" aria-label={label}>
+                    {heading}
+                    <p>{cause}, so the server cannot resolve the range and the attack stays here.</p>
+                    {noControl}
+                  </section>;
+                }
                 if (hold.reason === 'support-state-unreadable') {
                   const source = { maliades: 'Maliades', 'pdf-escort-fighter-wing': 'P.D.F. Escort Fighter Wing',
                     'aegis-fighter-wings': 'AEGIS fighter wing' }[hold.sourceId];
@@ -3451,15 +3483,44 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   const displayName = allPlayers.find((player) => player.uid === holder.uid)?.displayName;
                   return displayName ? normalizeDisplayName(displayName) : 'Assigned player';
                 });
+                const presence = hold.holders.map((holder, index) => <p key={holder.uid}>
+                  {names[index]} // {holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
+                </p>);
+                const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+                // 0.6.3 (release security review N1): the repair is the player's Repair escape record control.
+                if (hold.reason === 'escape-record-unreadable') {
+                  return <section className="gm-event-alert gm-event-alert--critical"
+                    aria-label="Range held on an escape record">
+                    {heading}
+                    <p>{names.length === 1 ? `${listed}'s escape record cannot be read` : `The escape records of ${listed} ` +
+                      'cannot be read'}, so the server cannot tell which roles they hold and the attack stays here.</p>
+                    {presence}
+                    <p>Choose {names.length === 1 ? 'them' : 'each'} as the Player record in Facilitator replacement
+                      roles and use Repair escape record. The range then resolves.</p>
+                  </section>;
+                }
+                // 0.6.3 (#596 item 3): the Gorgoneion Captain is itself a replacement role, which a player already
+                // holding one cannot be given, so Leave session or Kick settles it, not a replacement role.
+                if (hold.roleId === 'gorgoneion-captain') {
+                  return <section className="gm-event-alert gm-event-alert--critical"
+                    aria-label="Range held on a shared support role">
+                    {heading}
+                    <p>{listed} each hold the Gorgoneion Captain role, so the server cannot tell whose support choice
+                      it is and the attack stays here.</p>
+                    {presence}
+                    <p>The Gorgoneion Captain is itself a replacement role, so Facilitator replacement roles cannot
+                      settle this. A connected Captain who should not hold it can use Leave session, which ends the
+                      role, or Kick removes them. A Captain whose reconnect is pending keeps the role until they
+                      return, and the range waits for that.</p>
+                  </section>;
+                }
                 return <section className="gm-event-alert gm-event-alert--critical"
                   aria-label="Range held on a shared support role">
                   {heading}
-                  <p>{`${names.slice(0, -1).join(', ')} and ${names.at(-1)}`} each hold
+                  <p>{listed} each hold
                     the {castingRoleLabel(hold.roleId)} role, so the server cannot tell whose support choice it is and
                     the attack stays here.</p>
-                  {hold.holders.map((holder, index) => <p key={holder.uid}>
-                    {names[index]} // {holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
-                  </p>)}
+                  {presence}
                   {/* 0.6.3 (596-A14): Facilitator replacement roles ends the claim of a holder whose reconnect is
                       pending even when their station pointer is stale, so the facilitator re-roles the offline holders
                       first; re-roling the connected holder first would leave the range waiting for an offline one. */}
