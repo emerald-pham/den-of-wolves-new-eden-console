@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  memberReadHold, pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  awaitBrowsersQuiet, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
   from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
@@ -307,4 +307,42 @@ test('the held-read timeout names the revision each held read carried, null for 
   assert.match(message, /repair revision 4/);
   assert.match(message, /within 11 s/);
   assert.match(message, /3 reads seen, carrying revisions \[3,null,0\]/);
+});
+
+// #530 (0.6.1 proof gap): the PC10.3 reconnect runner passed all three subtests, then its teardown hung
+// for 30 minutes and 3.5 hours, with member navigation reads still running in the Functions emulator
+// while the session was deleted. A teardown step that does not finish is a named failure, not a hang.
+test('a teardown whose steps all finished is clean; a step that timed out or threw is named with its bound', () => {
+  assert.equal(teardownProblem([{ name: 'browser.close', outcome: 'ok', ms: 400 }, { name: 'session cleanup', outcome: 'ok', ms: 1100 }]), null);
+  const problem = teardownProblem([
+    { name: 'browser.close', outcome: 'ok', ms: 400 },
+    { name: 'session cleanup', outcome: 'timeout', ms: 120_004 },
+    { name: 'firestore terminate', outcome: 'error', ms: 3, error: 'The client has already been terminated' },
+  ]);
+  assert.match(problem, /session cleanup timed out after 120004 ms/);
+  assert.match(problem, /firestore terminate failed after 3 ms: The client has already been terminated/);
+  assert.doesNotMatch(problem, /browser\.close/);
+  assert.match(teardownProblem([]), /no teardown steps ran/);
+});
+
+// The session is deleted only once no browser request is still open: every callable request a member's
+// browser sent has its reply or its failure recorded.
+const browserMember = (label, requests, responses = [], failures = []) =>
+  ({ label, callableRequests: requests, callableResponses: responses, callableFailures: failures });
+
+test('the browsers are quiet once every callable request they sent has a reply or a failure', async () => {
+  const explorer = browserMember('quellon-explorer',
+    [{ name: 'readFleetGroupNavigation', at: 100 }, { name: 'resumeSession', at: 200 }, { name: 'readFleetGroupNavigation', at: 300 }],
+    [{ name: 'readFleetGroupNavigation', sentAt: 100 }],
+    [{ name: 'resumeSession', sentAt: 200 }]);
+  setTimeout(() => explorer.callableResponses.push({ name: 'readFleetGroupNavigation', sentAt: 300 }), 40);
+  const quiet = await awaitBrowsersQuiet([explorer, browserMember('icebreaker-miner', [])], { timeoutMs: 2_000, pollMs: 10 });
+  assert.deepEqual(quiet, { requests: 3 });
+});
+
+test('a browser request still open at the bound is named, with its member and its send time', async () => {
+  const miner = browserMember('icebreaker-miner', [{ name: 'readFleetGroupNavigation', at: 500 }, { name: 'refreshPresence', at: 600 }],
+    [{ name: 'refreshPresence', sentAt: 600 }]);
+  await assert.rejects(awaitBrowsersQuiet([miner], { timeoutMs: 60, pollMs: 10 }),
+    /still open after 60 ms: .*icebreaker-miner.*readFleetGroupNavigation.*500/);
 });
