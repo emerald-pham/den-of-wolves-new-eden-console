@@ -397,7 +397,8 @@ how to read it:
   has come to lie over it; a line something now covers, such as an error
   notice that came up while it was read, is centred clear of it or refused,
   like any covered line. Text read through paint is read again if its content
-  changes between the glyph screenshots, as a ticking countdown does. If the
+  changes between the glyph screenshots, as a ticking countdown does, or if its
+  glyphs were not drawn as set when a screenshot was taken. If the
   page replaces the text and sampling it again finds none, the text is refused.
   Text the page moves (the
   console's landmark follow scrolls its heading back for up to 15 s after a
