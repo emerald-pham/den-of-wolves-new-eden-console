@@ -1287,7 +1287,7 @@ COORDINATION). In a narrow jump drive the power reading takes its own line when
 it no longer fits beside POWER THE JUMP DRIVE, so the label wraps at its spaces. Every panel button, Jump Drive
 digit steppers and the scaled confetti cover included, keeps a 44px target, as do the Jump Drive power rail, a link
 styled as a text button (it lays out as an inline flex box, where its 44px min-height applies) and the Settings
-contact address. The confetti dispenser's authority caption reads 0.75rem in cyan, and the DRADIS hold line 0.65rem without the
+contact address. The confetti dispenser's authority caption reads 0.75rem in cyan, and the DRADIS hold line 0.6rem without the
 clock's letter spacing, so FACILITATOR still fits beside ZOOM.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column
