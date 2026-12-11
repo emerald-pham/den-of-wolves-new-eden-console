@@ -362,6 +362,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own3 = { ...session, id: 's-h1-late-gm' };
   const own4 = { ...session, id: 's-h1-two-claims' };
   const own5 = { ...session, id: 's-h1-reconnect-mid-claim' };
+  const own6 = { ...session, id: 's-h1-watched-reconnect' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -573,6 +574,69 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     try {
       handlers.onPlayer(gmMember as never);
       if (state().connection !== 'live') state().setConnection('live');
+      await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+      expect(lists).toBe(1);
+    } finally {
+      listener.dispose();
+    }
+  });
+
+  // #694 round 4, risk review R23-a (the reviewer's probe R1, a tab return): the claim's reply lands while a reconnect's
+  // resume is out, and is dropped and watched. That resume read the member before the claim committed, so it says
+  // player, and the reconnect's reload recovery used to forget the watched claim; the member's GM snapshot then had
+  // nothing to confirm. The reconnect leaves a watched claim to its watch, which confirms it once the member reads GM.
+  it('a reconnect whose resume read the member before the commit leaves a watched claim to its watch (#694)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own6, { ...player, sessionId: own6.id });
+    acceptCallableSessionAuthority(own6, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let finishResume: (() => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'resumeSession') {
+        // Read when the request arrives, before the claim commits: the member is still a player.
+        const reply = { data: { session: { ...own6, updatedAt: '2026-01-01T00:00:09.000Z' }, player: { ...player, sessionId: own6.id } } };
+        return Object.assign(vi.fn(() => new Promise((resolve) => { finishResume = () => resolve(reply); })),
+          { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own6.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const reconnect = connect();
+    await vi.waitFor(() => expect(finishResume).toBeTypeOf('function'));
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own6.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().gmInstance).toBeNull();
+    finishResume!();
+    await reconnect;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lists).toBe(0);
+    expect(state().gmClaimInFlight?.instanceId).toBe(claimedId);
+
+    // The claim's own member snapshot then turns GM through the app's member listener.
+    const gmMember = { ...player, sessionId: own6.id, role: 'gm' as const };
+    const listener = createSessionListener({ sessionId: own6.id, playerUid: 'u1', gmInstanceId: undefined,
+      listenerAuthorityKey: playerAuthorityKey(state().me), isCurrent: () => true, pendingStationRelease: { current: null },
+      currentPath: { current: '/roles' } });
+    const handlers = listener.handlers(() => () => undefined);
+    try {
+      expect(state().connection).toBe('live');
+      handlers.onPlayer(gmMember as never);
       await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
       expect(lists).toBe(1);
     } finally {
