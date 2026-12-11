@@ -36,6 +36,11 @@ const RECORD_ONLY_COLOUR_READERS: Readonly<Record<string, string>> = {
  */
 const HAND_SAMPLE_MIGRATIONS_OWED: Readonly<Record<string, string>> = {};
 
+/** A capturing run of digits, as a regex literal (`(\d+)`) or a RegExp string (`(\\d+)`) writes it. */
+const DIGIT_RUN = String.raw`\((?:\\{1,2}d|\[[^\]\n]*(?:\\{1,2}d|0-9)[^\]\n]*\])[+*]\)`;
+/** A comma between channels, with spaces or `\s*` either side. */
+const CHANNEL_COMMA = String.raw`(?:\s|\\{1,2}s[*+?]?)*,(?:\s|\\{1,2}s[*+?]?)*`;
+
 /** What the guard refuses, each with the reason it prints. */
 const INLINE_COLOUR_CODE: ReadonlyArray<readonly [RegExp, string]> = [
   // `[\d.]+` with /g anywhere, and any global digit match on a line that reads a colour.
@@ -57,13 +62,34 @@ const INLINE_COLOUR_CODE: ReadonlyArray<readonly [RegExp, string]> = [
     'string-slicing colour parser'],
   [/(?:const|let|var|function)\s+\w*luminance\w*\b/i, 'inline luminance function'],
   [/\+\s*0?\.05\s*\)\s*\/\s*\(/, 'inline contrast formula'],
+  // 0.6.3 (#686 item 6): shapes the 0.6.2 reviews planted, caught even where the module is imported.
+  [/\b0\.299\b|\b0\.587\b|\b0\.114\b/, 'inline luma weights'],
+  [/\b2\.4\b|\b1\.055\b|\b0\.055\b|\*\*\s*2\.2\b|\bpow\([^)\n]*,\s*2\.2\s*\)/, 'inline sRGB gamma'],
+  // The WCAG offset split over two lines: `(lighter + 0.05)` ending one, `/ (darker + 0.05)` starting the next.
+  [/\(\s*[\w.]+\s*\+\s*0?\.05\s*\)\s*\/?\s*$|^\s*\/\s*\([^\n]*\+\s*0?\.05\b/, 'inline contrast formula'],
+  // Capturing digit runs separated by a comma, as colour channels are, in a regex literal or a
+  // RegExp string, colour word or not: (\d+), (\d+). Version, hunk and date patterns use dots,
+  // optional groups or fixed counts instead.
+  [new RegExp(String.raw`${DIGIT_RUN}${CHANNEL_COMMA}${DIGIT_RUN}`), 'capture-group colour parser'],
+  // Or any two capturing digit runs on a line that names a colour property.
+  [new RegExp(String.raw`^(?=.*(?:colou?r|rgb|background|outline|border|fill|stroke)).*${DIGIT_RUN}.*${DIGIT_RUN}`, 'i'),
+    'capture-group colour parser'],
+  [/(?<![\w'"`])(?:textContrast|groundBehind)\b(?!['"`])/,
+    'reads hand-built grounds with textContrast or groundBehind; measure with measureContrast'],
+  [/render-contrast-sample\/1|\bCONTRAST_SAMPLE_FORMAT\b/, "forges the page sampler's sample format"],
 ];
 
 /**
  * Review N4's stronger rule: a script that reads a computed `color` or `backgroundColor`, or reads
  * pixels (a canvas repaint, getImageData, a decoded screenshot), imports the shared module.
  */
-const COLOUR_READ = /\.(?:color|backgroundColor)\b|\[\s*['"`](?:color|backgroundColor)['"`]\s*\]|getPropertyValue\(\s*['"`](?:color|background-color)['"`]|\{[^}]*\b(?:color|backgroundColor)\b[^}]*\}\s*=\s*getComputedStyle/;
+// 0.6.3 (#686 item 6): border, outline and the other colour properties count as well as color and backgroundColor.
+const COLOUR_NAMES = String.raw`color|backgroundColor|border(?:Top|Right|Bottom|Left|Block|Inline)?(?:Start|End)?Color|outlineColor|textDecorationColor|columnRuleColor|caretColor|accentColor`;
+const COLOUR_PROPERTIES = String.raw`color|background-color|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?-color|outline-color|text-decoration-color|column-rule-color|caret-color|accent-color`;
+const COLOUR_READ = new RegExp(String.raw`\.(?:${COLOUR_NAMES})\b|\[\s*['"\`](?:${COLOUR_NAMES})['"\`]\s*\]|` +
+  String.raw`getPropertyValue\(\s*['"\`](?:${COLOUR_PROPERTIES})['"\`]|\{[^}]*\b(?:${COLOUR_NAMES})\b[^}]*\}\s*=\s*getComputedStyle`);
+/** A computed style read through the DevTools protocol, which needs no getComputedStyle in the page. */
+const CDP_STYLE_READ = /\bgetComputedStyleForNode\b|\bgetMatchedStylesForNode\b/;
 const PIXEL_READ = /\bgetImageData\b|\btoDataURL\b|\breadPixels\b|\bfillStyle\s*=|\binflateSync\b|\bPNG\.sync\b|from\s+['"]pngjs['"]/;
 const IMPORTS_SHARED_MODULE = /(?:from\s+|import\s*\(\s*)['"][^'"]*render-contrast\.mjs['"]/;
 const IMPORT_FINDING = 'reads computed colours or pixels without importing scripts/render-contrast.mjs';
@@ -73,6 +99,11 @@ const IMPORT_FINDING = 'reads computed colours or pixels without importing scrip
  * samples itself, which the module refuses at run time, and render checks do not run in CI.
  */
 const MEASURES_CONTRAST = /\b(?:withLowestContrast|measureContrast)\s*\(/;
+/** Round 6 G1 (a): any reference, the import line included, so a callback or a renamed import counts. */
+const REFERS_TO_MEASURE = /\b(?:withLowestContrast|measureContrast)\b/;
+/** 0.6.3 (#686 item 6): a view declared textless says why, and its evidence lists the reason. */
+const TEXTLESS = /\btextless\s*:\s*true\b/;
+const TEXTLESS_FINDING = 'declares a textless view without a textlessReason';
 const SAMPLES_WITH_SAMPLER = /\brenderContrastSample\s*\(/;
 const HAND_SAMPLES_FINDING = 'measures contrast from samples it built itself; sample each text element with renderContrastSample';
 
@@ -106,10 +137,14 @@ function inlineColourCode(text: string) {
     for (const reason of reasons) findings.push([number, reason]);
   }
   const computed = /getComputedStyle/.test(text);
-  const read = lines.find(([, line]) => (computed && COLOUR_READ.test(line)) || PIXEL_READ.test(line));
+  const read = lines.find(([, line]) => (computed && COLOUR_READ.test(line)) || PIXEL_READ.test(line) || CDP_STYLE_READ.test(line));
   const readsColour = Boolean(read) && !IMPORTS_SHARED_MODULE.test(text);
-  const measures = lines.find(([, line]) => MEASURES_CONTRAST.test(line));
+  // The first call, or else the first reference of any kind (a callback, a renamed import).
+  const measures = lines.find(([, line]) => MEASURES_CONTRAST.test(line)) ?? lines.find(([, line]) => REFERS_TO_MEASURE.test(line));
   if (measures && !lines.some(([, line]) => SAMPLES_WITH_SAMPLER.test(line))) findings.push([measures[0], HAND_SAMPLES_FINDING]);
+  if (!/\btextlessReason\b/.test(text)) {
+    for (const [number, line] of lines) if (TEXTLESS.test(line)) findings.push([number, TEXTLESS_FINDING]);
+  }
   return { findings, read: readsColour ? read![0] : null };
 }
 
