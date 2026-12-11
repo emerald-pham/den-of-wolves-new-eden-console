@@ -788,9 +788,14 @@ const THROUGH_TOLERANCE = 16;
 const MOVE_LIMIT_MS = 16_000;
 const MOVE_PAUSE_MS = 250;
 
-/** The text left the place it was found at while its ground was read: the page is sampled again. */
+/** The page replaced the text while its ground was read: the page is sampled again. */
 function movedError() {
-  return Object.assign(new Error('The page moved the text while its ground was read.'), { moved: true });
+  return Object.assign(new Error('The page replaced the text while its ground was read.'), { moved: true });
+}
+
+/** The refusal once the page has kept moving or replacing the text for MOVE_LIMIT_MS. */
+function keptMovingError() {
+  return unreadableError(['the page moved the text while its ground was read, so the pixels did not show its ground']);
 }
 
 /**
@@ -808,7 +813,7 @@ function movedError() {
  * text colour, the reading is each strong glyph pixel's effective colour against its own ground,
  * and the paint is named.
  */
-async function pixelReading(page, sample) {
+async function pixelReading(page, sample, started) {
   let lowest = null;
   const through = ancestorPseudoPaint(sample);
   const above = new Set();
@@ -889,12 +894,22 @@ async function pixelReading(page, sample) {
   let found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
   try {
     const done = new Set(found.flatMap((part, rect) => (part.hidden ? [rect] : [])));
-    const centred = new Set();
+    let centred = new Set();
     for (let attempt = 0; done.size < found.length; attempt += 1) {
       const ready = found.flatMap((part, rect) => (!done.has(rect) && !part.hidden && !part.partial && area(part.shown) ? [rect] : []));
       const clear = ready.length ? await uncovered(ready, centred) : [];
       if (clear.length) {
-        if (!(await read(clear))) throw movedError();
+        if (!(await read(clear))) {
+          // Still in the page: placed again with the glyphs kept hidden, since showing them can move it
+          // again (run 12). Replaced by a re-render: the render samples the page afresh.
+          if (!(await page.evaluate((index) => globalThis.renderContrastPixels.connected(index), sample.index))) throw movedError();
+          if (Date.now() - started > MOVE_LIMIT_MS) throw keptMovingError();
+          await page.waitForTimeout(MOVE_PAUSE_MS);
+          found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
+          centred = new Set();
+          attempt = -1;
+          continue;
+        }
         for (const rect of clear) done.add(rect);
       }
       const next = found.findIndex((part, rect) => !done.has(rect) && !part.hidden);
@@ -931,26 +946,25 @@ function area(box) {
  * the text or an ancestor is still refused: those change the text too, which pixels of the ground
  * cannot show. So is any ground paint that hiding the glyphs for the screenshot would change (review
  * B1); since 0.6.3 the glyphs are hidden through their fill colour alone, so paint drawn from
- * currentColor stays and is read. A page that moves or replaces the text while its ground is read is
- * sampled afresh, by running `measure` again, until it holds still, and refused after MOVE_LIMIT_MS.
+ * currentColor stays and is read. Text the page moves while its ground is read is placed again with
+ * the glyphs kept hidden, and text it replaces is sampled afresh by running `measure` again, until the
+ * page holds still; either is refused after MOVE_LIMIT_MS.
  */
 export async function measureContrast(page, measure) {
   const started = Date.now();
   for (;;) {
     try {
-      return await measureOnce(page, measure);
+      return await measureOnce(page, measure, started);
     } catch (error) {
       if (!error?.moved) throw error;
-      if (Date.now() - started > MOVE_LIMIT_MS) {
-        throw unreadableError(['the page moved the text while its ground was read, so the pixels did not show its ground']);
-      }
+      if (Date.now() - started > MOVE_LIMIT_MS) throw keptMovingError();
       await page.waitForTimeout(MOVE_PAUSE_MS);
     }
   }
 }
 
-/** One measurement of the page as it is now; throws a moved error when the page moves the text meanwhile. */
-async function measureOnce(page, measure) {
+/** One measurement of the page as it is now; throws a moved error when the page replaces the text meanwhile. */
+async function measureOnce(page, measure, started) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
   const measured = await measure();
   if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
@@ -976,7 +990,7 @@ async function measureOnce(page, measure) {
       // there a backdrop-filter ground is read as it is before the filter; the reading says so.
       const webkit = page.context?.()?.browser?.()?.browserType?.().name?.() === 'webkit';
       for (const { sample, unreadable } of fromPixels) {
-        const { through, ...reading } = await pixelReading(page, sample);
+        const { through, ...reading } = await pixelReading(page, sample, started);
         const unfiltered = webkit && unreadable.some((reason) => reason.endsWith('has a backdrop-filter'))
           ? ['WebKit screenshots leave the backdrop-filter out, so the ground was read unfiltered'] : [];
         readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? []), ...unfiltered] });
