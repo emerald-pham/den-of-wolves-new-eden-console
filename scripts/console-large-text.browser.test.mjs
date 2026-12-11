@@ -1226,9 +1226,16 @@ function decodePng(png) {
 // decodePng is an opaque [r, g, b].
 const pixelColour = ([r, g, b]) => ({r, g, b, alpha: 1});
 const pixelContrast = (colour, pixel) => contrastRatio(colour, pixelColour(pixel));
+// Each console contrast check records its lowest measured ratio in the gate output (#617, 0.6.2 handback), so a
+// release reads how close each surface sits to 4.5:1, not only that it passed.
+const recordLowest = (check, ratios) => {
+  const lowest = Math.min(...ratios);
+  console.log(`[contrast] ${check}: lowest ${Number.isFinite(lowest) ? `${lowest.toFixed(2)}:1` : 'none measured'} over ${ratios.length} reads`);
+};
 
 test('the Roles screen fleet-card nation lines have readable contrast against their panels (#612)', async () => {
   const failures = [];
+  const nationRatios = [];
   let checked = 0;
   await withConsolePage(ROLES_PAGE, DESKTOP, async (page) => {
     await page.locator('.fleet-card__nation').first().waitFor({state: 'visible', timeout: 15_000});
@@ -1250,11 +1257,13 @@ test('the Roles screen fleet-card nation lines have readable contrast against th
       const ink = parseColour(line.color);
       const strip = await page.screenshot({clip: line.strip, fullPage: true});
       const lowest = Math.min(...decodePng(strip).map((pixel) => pixelContrast(ink, pixel)));
+      nationRatios.push(lowest);
       if (lowest < MIN_TEXT_CONTRAST) {
         failures.push(`"${line.text}" in ${line.color} reaches only ${lowest.toFixed(2)}:1 against its panel`);
       }
     }
   });
+  recordLowest('#612 Roles fleet-card nation lines', nationRatios);
   assert.ok(checked > 0, 'the Roles screen shows fleet-card nation lines');
   assert.deepEqual(failures, [], `Nation lines below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
 });
@@ -1350,10 +1359,16 @@ async function measureBlueTextContrast(page, within) {
     return found;
   }, within);
   const chosen = parts.map((part) => ({...part, rgb: blue(part.color)})).filter(({rgb}) => rgb);
-  const probes = chosen.map(({element, color, rgb, part, label}, index) => ({index, element, ink: parseColour(color), rgb, part, label}));
+  // One probe per element, holding each of its blue parts (its text, ::before and ::after). Each part had its own
+  // probe index before, and the element took only its last part's, so an element with two blue parts lost its first
+  // part's probe (#617, 0.6.1 carried item). Each part is still read against the element's pixels with its own ink.
+  const elementIndex = new Map();
+  for (const {element} of chosen) if (!elementIndex.has(element)) elementIndex.set(element, elementIndex.size);
+  const probes = [...elementIndex].map(([element, index]) => ({index, element,
+    parts: chosen.filter((part) => part.element === element)
+      .map(({color, rgb, part, label}) => ({ink: parseColour(color), rgb, part, label}))}));
   await page.evaluate((probes) => {
     for (const {index, element} of probes) {
-      // An element's last part wins its probe index, as before the shared parser.
       document.querySelectorAll(`[data-colour-probe="${element}"]`).forEach((node) => { node.dataset.blueProbe = String(index); });
     }
     document.querySelectorAll('[data-colour-probe]').forEach((node) => { delete node.dataset.colourProbe; });
@@ -1385,9 +1400,11 @@ async function measureBlueTextContrast(page, within) {
       return right - left >= 2 && bottom - top >= 2 ? {x: left, y: top, width: right - left, height: bottom - top} : null;
     }, probe.index);
     if (!box) continue;
-    const shot = await page.screenshot({clip: box});
-    const lowest = Math.min(...decodePng(shot).map((pixel) => pixelContrast(probe.ink, pixel)));
-    results.push({...probe, lowest});
+    const pixels = decodePng(await page.screenshot({clip: box}));
+    for (const part of probe.parts) {
+      results.push({...part, index: probe.index, element: probe.element,
+        lowest: Math.min(...pixels.map((pixel) => pixelContrast(part.ink, pixel)))});
+    }
   }
   await page.evaluate(() => document.querySelector('[data-blue-probe-hide]')?.remove());
   return results;
@@ -1397,12 +1414,14 @@ const AEGIS_CONSOLE = {...ESCAPE_PAGES.find(({name}) => name === 'admiral-ship')
 
 test('the AEGIS ship console\'s ICN-blue text and glyphs have readable contrast (#621)', async () => {
   const failures = [];
+  const blueRatios = [];
   let checked = 0;
   for (const viewport of [DESKTOP, NARROW_PHONE]) {
     await withConsolePage(AEGIS_CONSOLE, viewport, async (page) => {
       await page.screenshot({path: `${EVIDENCE}/aegis-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
       for (const probe of await measureBlueTextContrast(page, '.ship-console')) {
         checked += 1;
+        blueRatios.push(probe.lowest);
         if (probe.lowest < MIN_TEXT_CONTRAST) {
           failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
             `reaches only ${probe.lowest.toFixed(2)}:1`);
@@ -1410,6 +1429,7 @@ test('the AEGIS ship console\'s ICN-blue text and glyphs have readable contrast 
       }
     });
   }
+  recordLowest('#621 AEGIS console ICN-blue text', blueRatios);
   assert.ok(checked > 0, 'the AEGIS console shows ICN-blue text');
   assert.deepEqual(failures, [], `AEGIS console blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
 });
@@ -1569,6 +1589,7 @@ test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, syste
 // 4.5:1 its nation line holds (#612).
 test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow have readable contrast', async () => {
   const failures = [];
+  const cardRatios = [];
   const checked = new Set();
   for (const viewport of [DESKTOP, NARROW_PHONE]) {
     await withConsolePage(ROLES_PAGE, viewport, async (page) => {
@@ -1576,6 +1597,7 @@ test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow ha
       await page.screenshot({path: `${EVIDENCE}/roles-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
       for (const probe of await measureBlueTextContrast(page, '.fleet-card--aegis')) {
         checked.add(probe.label.replace(/ ".*$/, ''));
+        cardRatios.push(probe.lowest);
         if (probe.lowest < MIN_TEXT_CONTRAST) {
           failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
             `reaches only ${probe.lowest.toFixed(2)}:1`);
@@ -1583,6 +1605,7 @@ test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow ha
       }
     });
   }
+  recordLowest('Roles AEGIS card ICN-blue status and arrow', cardRatios);
   for (const part of ['span.fleet-card__console-status', 'span.fleet-card__action::after']) {
     assert.ok([...checked].some((label) => label.startsWith(part)), `the AEGIS card shows ${part} in ICN blue (checked ${[...checked].join(', ')})`);
   }
@@ -4556,6 +4579,7 @@ async function labelContrasts(page, selector) {
 
 test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinations in red text that reads at least 4.5:1 (#617)', async () => {
   const problems = [];
+  const pursuitRatios = [];
   let checked = 0;
   for (const rootFontSize of ['16px', '32px']) {
     await withConsolePage(GM_EMERGENCY_WINDOW, PHONE, async (page) => {
@@ -4565,10 +4589,12 @@ test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinati
       await window.screenshot({path: `${EVIDENCE}/gm-emergency-window-390-root${parseInt(rootFontSize, 10)}.png`});
       for (const label of await labelContrasts(page, '.emergency-destinations__row[data-at-limit="true"] dt')) {
         checked += 1;
+        pursuitRatios.push(label.lowest);
         if (label.lowest < MIN_TEXT_CONTRAST) problems.push(`${rootFontSize}: "${label.text}" in ${label.color} reaches ${label.lowest.toFixed(2)}:1`);
       }
     }, {rootFontSize});
   }
+  recordLowest('facilitator pursuit 10 red labels', pursuitRatios);
   assert.ok(checked > 0, 'the window shows a pursuit 10 label');
   assert.deepEqual(problems, [], problems.join('\n'));
 });
@@ -5366,6 +5392,7 @@ for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName}, the "If Damaged" labels on the Icebreaker and AEGIS consoles read at least 4.5:1 on phones and desktops (#617)`,
     async () => {
       const problems = [];
+      const damagedRatios = [];
       let checked = 0;
       for (const target of [ICEBREAKER_PAGE, AEGIS_CONSOLE]) {
         for (const viewport of [NARROW_PHONE, DESKTOP]) {
@@ -5387,6 +5414,7 @@ for (const engineName of ['chromium', 'webkit']) {
               const lowest = Math.min(...decodePng(await page.screenshot({clip: box})).map((pixel) => pixelContrast(ink, pixel)));
               await page.evaluate((index) => { document.querySelector(`[data-damaged-probe="${index}"]`).style.color = ''; }, label.index);
               checked += 1;
+              damagedRatios.push(lowest);
               if (lowest < MIN_TEXT_CONTRAST) {
                 problems.push(`${target.name} ${viewport.width}px: "If Damaged" ${label.index} in ${label.raw} reads ${lowest.toFixed(2)}:1`);
               }
@@ -5394,6 +5422,7 @@ for (const engineName of ['chromium', 'webkit']) {
           }, {engine: engineFor(engineName)});
         }
       }
+      recordLowest(`${engineName} "If Damaged" labels`, damagedRatios);
       assert.ok(checked > 0, 'the consoles show "If Damaged" labels');
       assert.deepEqual(problems, [], problems.join('\n'));
     });
@@ -8767,3 +8796,4 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
