@@ -270,3 +270,20 @@ it('says "Note sent." on return when the note committed while the panel was hidd
   expect(await screen.findByText('Note sent.')).toBeVisible();
   expect((await field()).value).toBe('');
 });
+
+// #666 (0.6.3), the 0.6.2 review's N10 (note side), red first: a note the server answered with a failure that is never
+// a refusal (an `internal` with an HTTP status) is not a dropped link. As for the P.D.F. relay, the line names the
+// server and promises nothing about posting twice; the draft is kept and a retry in this panel replays the same request.
+it('says the server reported a problem when a note fails on the server, and a retry here replays the same request', async () => {
+  await typeAndSend();
+  await act(async () => { pending[0]!.reject(Object.assign(new Error('INTERNAL [500]'), { code: 'functions/internal' })); });
+
+  expect(await screen.findByText('Note may not have been sent: the server reported a problem. ' +
+    'Your draft is kept; press Send note again to retry it.')).toBeVisible();
+  expect(screen.queryByText(/will not post twice|fleet link/)).toBeNull();
+  expect((await field()).value).toBe('Stay together.');
+  await pressSend(2);
+  await commit(1);
+  expect(sendIds()[1]).toBe(sendIds()[0]);
+  expect(await screen.findByText('Note sent.')).toBeVisible();
+});
