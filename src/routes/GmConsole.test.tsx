@@ -2096,6 +2096,15 @@ describe('#596 the replacement panel says why it refused', () => {
     expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
   });
 
+  // 0.6.3 (#681 item 6): an unreadable escape record holds the replacement; the panel names it and its repair,
+  // which sits in this same panel, and keeps lane 596's stale-station and kicked lines.
+  it('names an unreadable escape record and the repair in this panel', async () => {
+    const panel = await refuse({ commandError: 'malformed-input', reason: 'escape-record-unreadable' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
+      'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+    expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
+  });
+
   it.each([
     ['no reason', undefined],
     ['another reason', { commandError: 'conflict', reason: 'ship-in-mutiny' }],
