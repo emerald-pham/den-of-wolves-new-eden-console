@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  memberReadHold, pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
   from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
@@ -266,4 +266,45 @@ test('an open event overwritten at any time after it was created is a named fail
     /overwritten.*00:00:00.123456Z.*00:00:00.170000Z/);
   assert.match(singleWriteProblem({ createTime: undefined, updateTime: undefined }), /write times/);
   assert.match(singleWriteProblem(undefined), /write times/);
+});
+
+// #530 review R2-1: the Blacksmith render's hold on current-member reads is capped at 12 s, so a held
+// read is never timed out by the app. If the cap, not the runner, released the hold, the checks that
+// ran "while held" may have run after the read was delivered, so they prove nothing.
+const manualTimer = () => {
+  const timers = [];
+  return { timers, setTimer: (run, ms) => { const timer = { run, ms, cleared: false }; timers.push(timer); return timer; },
+    clearTimer: timer => { if (timer) timer.cleared = true; } };
+};
+
+test('a member-read hold that its cap released is a named problem; one the runner released is not', async () => {
+  const capped = manualTimer();
+  const hold = memberReadHold({ capMs: 12_000, setTimer: capped.setTimer, clearTimer: capped.clearTimer });
+  assert.equal(capped.timers[0].ms, 12_000);
+  assert.equal(hold.capProblem(), null, 'Nothing has released the hold yet.');
+  capped.timers[0].run();
+  await hold.released;
+  assert.match(hold.capProblem(), /12 s cap released/);
+
+  const runner = manualTimer();
+  const released = memberReadHold({ capMs: 12_000, setTimer: runner.setTimer, clearTimer: runner.clearTimer });
+  released.release();
+  await released.released;
+  assert.equal(runner.timers[0].cleared, true, 'Releasing the hold clears its cap.');
+  assert.equal(released.capProblem(), null);
+});
+
+// #530 review R2-2: the wait for a held read carrying the newer revision names what every held read
+// carried, null for a reply that could not be parsed.
+test('the held-read timeout names the revision each held read carried, null for one that could not be parsed', () => {
+  const quiet = manualTimer();
+  const hold = memberReadHold({ capMs: 12_000, setTimer: quiet.setTimer, clearTimer: quiet.clearTimer });
+  hold.serverRevision = 4;
+  hold.seen(3);
+  hold.seen(null);
+  hold.seen(0);
+  const message = hold.waitMessage(11_000);
+  assert.match(message, /repair revision 4/);
+  assert.match(message, /within 11 s/);
+  assert.match(message, /3 reads seen, carrying revisions \[3,null,0\]/);
 });
