@@ -472,10 +472,11 @@ dismiss control's offset stop at their default-text size, so the screen goes to
 words: the #692 resume notice keeps its wait line inside its half-screen region at
 rest on 320 and 375px phones and at 844x390 with 200% text; on a screen under
 32rem tall (844x390, 932x430) the region widens to 48rem, so the notice's heading
-and wait line each take one line, and the facilitator's status readouts compact
-to four columns, Failure state across the last three of the second row, with each
-label on its value's line: every readout stays shown, and the #692 notice starts
-below them instead of in front of them. Where its notices
+and wait line each take one line, and while a notice is up the facilitator's
+status readouts compact to four columns, Failure state across the last three of
+the second row, with each label on its value's line: every readout stays shown,
+and the #692 notice starts below them instead of in front of them. Without a
+notice the readouts keep their accepted layout. Where its notices
 still outgrow it, the region is a named Tab stop (`Notices`) with an amber focus
 ring. While it has focus it takes pointer events, which WebKit needs before it
 scrolls a focused scroller from the keyboard; unfocused, the gaps between its
