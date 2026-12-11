@@ -52,7 +52,13 @@ vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({
   getFirestore: () => testState.db,
   FieldValue: { serverTimestamp: () => 'server-time' },
-  Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
+  // #596 (0.6.3, R2-N4): a class, so a player's stored lease reads through `instanceof`; `now()` is unchanged.
+  Timestamp: class Timestamp {
+    static now() { return { toMillis: () => Date.now() }; }
+    constructor(private readonly millis: number) {}
+    toDate() { return new Date(this.millis); }
+    toMillis() { return this.millis; }
+  },
 }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
@@ -5696,4 +5702,54 @@ it.each([
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
     decisionSummaryRangeReason: { range: 'long-range', reason } });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// #596 (0.6.3, the 0.6.2 risk review's R2-N3 and R2-N4): pins for the shared-role note's gates. Two Recyclers share
+// the role in each row below, beside two Gorgoneion Captains; a Recycler role the range does not read must not be
+// named, so the note names the Captains. Each row kills one surviving mutant: the active-role (RG3), owner-role (RG5)
+// and shuttle-kind (RG6) checks. With the Capybara not an active vessel the summary computes no range note in any
+// state these fixtures could build, so the active-vessel check (RG4) stays unpinned (see the 0.6.3 handback). The
+// last row reads a holder's presence from their lease.
+// ---------------------------------------------------------------------------------------------------------
+async function recyclersBesideTwoCaptains(change: () => void): Promise<Fields> {
+  await useSupportWeaponsAtShortRange();
+  secondPlayerAs('gorg-captain-2', 'gorg-captain-1', 'aegis');
+  secondPlayerAs('recycler-2', 'recycler-1', 'capybara');
+  change();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('short-range');
+  return state.decisionSummaryRangeReason as Fields;
+}
+
+function changeBoaAction(patch: Fields): void {
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, battleTableCraftActions:
+    (attack.battleTableCraftActions as Fields[]).map((action) => action.craftId === 'boa' ? { ...action, ...patch } : action) });
+}
+
+it('#596 names the two Recyclers while their Boa is registered (gate baseline)', async () => {
+  await expect(recyclersBesideTwoCaptains(() => undefined)).resolves.toMatchObject({ roleId: 'capybara-recycler' });
+});
+
+it.each([
+  ['the Recycler role is not active (RG3)', () => {
+    const session = testState.documents.get('sessions/s1')!;
+    put('sessions/s1', { ...session, activeRoleIds: (session.activeRoleIds as string[]).filter((id) => id !== 'capybara-recycler') });
+  }],
+  ['the Boa is registered under another owner role (RG5)', () => changeBoaAction({ ownerRoleId: 'icebreaker-miner' })],
+  ['the Boa is registered as another kind (RG6)', () => changeBoaAction({ kind: 'small-ship' })],
+] as const)('#596 names no Recyclers while %s', async (_name, change) => {
+  await expect(recyclersBesideTwoCaptains(change)).resolves.toMatchObject({ roleId: 'gorgoneion-captain' });
+});
+
+it('#596 reads a holder whose presence lease lapsed as reconnect pending (R2-N4)', async () => {
+  const { Timestamp } = await import('firebase-admin/firestore') as unknown as {
+    Timestamp: new (millis: number) => unknown };
+  await expect(recyclersBesideTwoCaptains(() => {
+    put('sessions/s1/players/recycler-2', { ...testState.documents.get('sessions/s1/players/recycler-2')!,
+      connected: true, lastSeenAt: new Timestamp(Date.now() - 60 * 60 * 1000) });
+  })).resolves.toMatchObject({ roleId: 'capybara-recycler',
+    holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
 });
