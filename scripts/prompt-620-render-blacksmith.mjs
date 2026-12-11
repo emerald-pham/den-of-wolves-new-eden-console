@@ -106,6 +106,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     // the text as well as its ground). Its text is an inactive control's label, which WCAG 1.4.3 exempts
     // from the contrast minimum, so it is listed, not sampled; its overflow, size and target are checked.
     const disabledText = [];
+    let sampledIndex = -1;
     let minFontPx = Infinity;
     for (const element of panel.querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
       const rect = element.getBoundingClientRect();
@@ -115,8 +116,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       }
       const style = getComputedStyle(element);
       if (element.closest('button:disabled')) disabledText.push(element.textContent.trim().slice(0, 60));
-      // Off screen or covered here: sampled on its own once it is scrolled clear (see `uncovered`).
-      else if (!alone.includes(Number(element.dataset.contrastIndex))) contrastSamples.push(globalThis.renderContrastSample(element));
+      // Off screen or covered here: sampled on its own once it is scrolled clear (see uncoveredContrast).
+      else if (!alone.includes(sampledIndex += 1)) contrastSamples.push(globalThis.renderContrastSample(element));
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
     const button = (name) => {
@@ -139,15 +140,20 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   // descendant; one that is off screen or covered is scrolled to the centre and sampled on its own, and
   // one still covered after the bound is a named problem with what covers it.
   const COVER_BOUND_MS = 10_000;
-  const coverage = (page, indices) => page.evaluate(({ selector, indices }) => {
-    const panel = document.querySelector(selector);
+  // The panel re-renders, so every call tags the sampled elements afresh, in the order inspect walks them.
+  const TAG_SAMPLED = `(() => {
     const elements = [];
-    for (const element of panel.querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
+    for (const element of document.querySelector(${JSON.stringify(PANEL)})
+      .querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim() || element.closest('button:disabled')) continue;
-      element.dataset.contrastIndex = String(elements.length);
       elements.push(element);
     }
+    return elements;
+  })()`;
+  /** Where each listed sampled element is: on screen, and whether its centre hit-tests to itself. */
+  const coverage = (page, indices) => page.evaluate(({ tag, indices }) => {
+    const elements = (0, eval)(tag);
     return elements.map((element, index) => ({ index, element })).filter(({ index }) => !indices || indices.includes(index))
       .map(({ index, element }) => {
         const rect = element.getBoundingClientRect();
@@ -159,8 +165,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
           clear: Boolean(hit && element.contains(hit)), onScreen,
           coveredBy: hit && !element.contains(hit) ? `${hit.tagName.toLowerCase()}.${String(hit.className)}` : null };
       });
-  }, { selector: PANEL, indices });
-  /** Wait, up to the bound, until every listed element is clear; returns the last coverage. */
+  }, { tag: TAG_SAMPLED, indices });
+  /** Wait, up to the bound, until the listed elements are clear; returns the last coverage. */
   const awaitClear = async (page, indices) => {
     const deadline = Date.now() + COVER_BOUND_MS;
     for (;;) {
@@ -172,28 +178,36 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   /** The contrast of every sampled element, each read where it is on screen and uncovered. */
   const uncoveredContrast = async (page, where) => {
     const atRest = await coverage(page, null);
-    // A covered on-screen element may be under a transient overlay; wait for it before moving anything.
-    const waited = atRest.some((entry) => entry.onScreen && !entry.clear)
-      ? await awaitClear(page, atRest.filter((entry) => entry.onScreen).map((entry) => entry.index)) : [];
-    const clearNow = new Set([...atRest.filter((entry) => entry.clear), ...waited.filter((entry) => entry.clear)]
-      .map((entry) => entry.index));
-    const alone = atRest.filter((entry) => !clearNow.has(entry.index)).map((entry) => entry.index);
+    const alone = atRest.filter((entry) => !entry.clear).map((entry) => entry.index);
     const result = await measureContrast(page, () => inspect(page, alone));
     if (result.missing) return result;
     const moved = [];
     const covered = [];
-    for (const index of alone) {
-      await page.evaluate((i) => document.querySelector(`[data-contrast-index="${i}"]`).scrollIntoView({ block: 'center' }), index);
-      const [entry] = await awaitClear(page, [index]);
-      moved.push(entry.text);
-      if (!entry.clear) {
-        covered.push(entry.text);
-        problem(where, `${entry.text} is still covered by ${entry.coveredBy ?? 'the edge of the screen'} after ${COVER_BOUND_MS} ms, so its contrast was not read`);
+    let remaining = [...alone];
+    while (remaining.length) {
+      const [first] = remaining;
+      await page.evaluate(({ tag, i }) => (0, eval)(tag)[i]?.scrollIntoView({ block: 'center' }), { tag: TAG_SAMPLED, i: first });
+      const [entry] = await awaitClear(page, [first]);
+      if (!entry?.clear) {
+        const text = entry?.text ?? `sampled element ${first}`;
+        moved.push(text);
+        covered.push(text);
+        problem(where, `${text} is still covered by ${entry?.coveredBy ?? 'the edge of the screen'} after ${COVER_BOUND_MS} ms, so its contrast was not read`);
+        remaining = remaining.slice(1);
         continue;
       }
-      const reading = await measureContrast(page, () => page.evaluate((i) =>
-        ({ contrastSamples: [globalThis.renderContrastSample(document.querySelector(`[data-contrast-index="${i}"]`))] }), index));
-      if (reading.minContrast < result.minContrast) Object.assign(result, { minContrast: reading.minContrast, minContrastSample: reading.minContrastSample });
+      // Every element this scroll also brought clear is sampled with it.
+      const batch = (await coverage(page, remaining)).filter((candidate) => candidate.clear);
+      moved.push(...batch.map((candidate) => candidate.text));
+      const indices = batch.map((candidate) => candidate.index);
+      const reading = await measureContrast(page, () => page.evaluate(({ tag, indices }) => {
+        const elements = (0, eval)(tag);
+        return { contrastSamples: indices.map((i) => globalThis.renderContrastSample(elements[i])) };
+      }, { tag: TAG_SAMPLED, indices }));
+      if (reading.minContrast < result.minContrast) {
+        Object.assign(result, { minContrast: reading.minContrast, minContrastSample: reading.minContrastSample });
+      }
+      remaining = remaining.filter((index) => !indices.includes(index));
     }
     if (alone.length) {
       await page.locator(PANEL).scrollIntoViewIfNeeded();
