@@ -3136,20 +3136,24 @@ body {
 .cic-notice-region {
   position: fixed;
   z-index: 20;
-  right: max(1rem, env(safe-area-inset-right));
-  bottom: max(1rem, env(safe-area-inset-bottom));
-  width: min(28rem, calc(100vw - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
+  /* Its insets and gap stop at their default-text size, so 200% text spends the screen on words (ticket 617). */
+  right: max(min(1rem, 16px), env(safe-area-inset-right));
+  bottom: max(min(1rem, 16px), env(safe-area-inset-bottom));
+  width: min(28rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
   /* One notice takes at most half the screen, so the station chooser it clears
      keeps the other half, even at 200% text on a phone or in short landscape
      (ticket 617). */
   max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh);
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: min(0.5rem, 8px);
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: none;
 }
+
+/* Where its notices outgrow it, the region is a named Tab stop (CicNotice), and shows where the keyboard is. */
+.cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
 
 /* With two notices stacked, the region may pass half the screen so both stay
    inside the viewport at default text (the ticket 550 check wins over the
@@ -3171,14 +3175,19 @@ body {
 
 .cic-notice-region:empty { display: none; }
 
+/* Ticket 617 (#692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
+   0.875rem floor at default text (it was 0.72rem, 11.52px). At 200% text it stops where the screen allows, never
+   under 14px: at 4.4vw across (a 320px phone) and 4vh down (844x390 short landscape), with its insets at their
+   default-text size, so the #692 resume notice keeps its "no reload is needed ... the wait ends" line inside its
+   half-screen region at rest on 320 and 375px phones and at 844x390. */
 .cic-notice {
   flex: none;
   display: grid;
-  gap: 0.45rem;
-  padding: 1rem 3rem 1rem 1rem;
+  gap: min(0.45rem, 7.2px);
+  padding: min(1rem, 16px) min(3rem, 48px) min(1rem, 16px) min(1rem, 16px);
   background: var(--cic-panel);
   color: var(--cic-ink);
-  font: 0.72rem/1.5 var(--cic-mono);
+  font: max(14px, min(0.875rem, 4.4vw, 4vh))/1.5 var(--cic-mono);
   pointer-events: auto;
 }
 
@@ -3187,14 +3196,14 @@ body {
 .cic-notice__reference { color: var(--cic-amber); }
 .cic-notice > button {
   position: absolute;
-  top: 0.4rem;
-  right: 0.4rem;
+  top: min(0.4rem, 6.4px);
+  right: min(0.4rem, 6.4px);
   width: 44px;
   height: 44px;
   border: 0;
   background: transparent;
   color: var(--cic-ink);
-  font-size: 1.5rem;
+  font-size: min(1.5rem, 24px);
 }
 
 .session-mode {

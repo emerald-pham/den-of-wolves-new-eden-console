@@ -14,7 +14,39 @@ function noticeRegion(): HTMLElement {
   const region = document.createElement('div');
   region.className = REGION_CLASS;
   document.body.append(region);
+  keepScrollableTabStop(region);
   return region;
+}
+
+/**
+ * The shared region scrolls on its own where its notices outgrow it (200% text on a phone or in short
+ * landscape). While it can scroll it is a named Tab stop, so a keyboard user reaches and scrolls it, in
+ * Safari too (Option-Tab skips a scroller that takes no focus); elsewhere it costs no Tab press (#617,
+ * 0.6.2 typography review S1). The region lives for the page, so its observers do too.
+ */
+function keepScrollableTabStop(region: HTMLElement): void {
+  if (typeof ResizeObserver === 'undefined') return;
+  const measure = () => {
+    if (region.scrollHeight > region.clientHeight + 1) {
+      region.tabIndex = 0;
+      region.setAttribute('role', 'region');
+      region.setAttribute('aria-label', 'Notices');
+    } else {
+      region.removeAttribute('tabindex');
+      region.removeAttribute('role');
+      region.removeAttribute('aria-label');
+    }
+  };
+  const resize = new ResizeObserver(measure);
+  const observeParts = () => {
+    resize.observe(region);
+    for (const part of region.children) resize.observe(part);
+  };
+  observeParts();
+  new MutationObserver(() => {
+    observeParts();
+    measure();
+  }).observe(region, { childList: true });
 }
 
 interface CicNoticeProps {
