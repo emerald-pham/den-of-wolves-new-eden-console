@@ -105,7 +105,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   }, { text, ancestor });
 
   /** Words split across lines, overflow, page horizontal scroll, the smallest font and text contrast. */
-  const inspect = (page, pass = { from: -Infinity, to: Infinity }) => page.evaluate(({ selector, pass }) => {
+  const inspect = (page) => page.evaluate((selector) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true, problems: ['target missing'], splitWords: [], contrastSamples: [] };
     const contrastSamples = [];
@@ -138,16 +138,20 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       // A disabled control is faded with opacity; its label is exempt from the contrast minimum (WCAG 1.4.3).
-      // Each pass samples only the text wholly on screen, so its ground is read where it is painted.
-      const onScreen = rect.top >= 0 && rect.bottom <= innerHeight;
-      const inPass = rect.top + scrollY >= pass.from && rect.top + scrollY < pass.to;
-      if (!element.closest('button:disabled') && onScreen && inPass) contrastSamples.push(globalThis.renderContrastSample(element));
+      // Each pass samples the text not yet sampled whose top is on screen, so its ground is read where it is
+      // painted, and marks it with a data attribute (the sweep clears the marks first).
+      const onScreen = rect.top >= 0 && rect.top < innerHeight - 8 &&
+        (rect.bottom <= innerHeight || element.hasAttribute('data-render-691-next'));
+      if (!element.closest('button:disabled') && !element.hasAttribute('data-render-691-sampled') && onScreen) {
+        contrastSamples.push(globalThis.renderContrastSample(element));
+        element.setAttribute('data-render-691-sampled', '');
+      }
       const fontPx = parseFloat(getComputedStyle(element).fontSize);
       if (fontPx < minFontPx) { minFontPx = fontPx; minFontText = element.textContent.trim().slice(0, 40); }
     }
     return { problems, splitWords, contrastSamples, minFontPx, minFontText,
       fontFamily: getComputedStyle(target).fontFamily, text: target.innerText.replace(/\s+/g, ' ').trim() };
-  }, { selector: TARGET, pass });
+  }, TARGET);
 
   /** Every viewport and text size: screenshot the view and its context; check words, layout and contrast. */
   const sweep = async (page, { engine, view, text: lineText, ancestor }) => {
@@ -173,25 +177,40 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         const target = page.locator(TARGET).first();
         await target.scrollIntoViewIfNeeded();
         await delay(300);
-        // A view taller than the screen is read in passes: each scrolls a band of the view on screen and
-        // samples the text inside it; the layout checks come from the first pass.
-        const bands = await page.evaluate((selector) => {
-          const box = document.querySelector(selector).getBoundingClientRect();
-          const top = box.top + scrollY, step = Math.max(80, Math.floor(innerHeight * 0.5));
-          const list = [];
-          for (let from = top; from < top + box.height; from += step) list.push({ from, to: from + step });
-          return list.length ? list : [{ from: top, to: top + 1 }];
+        // A view taller than the screen is read in passes: each scrolls the first text not yet sampled near
+        // the top of the screen and samples every unsampled text whose top is then on screen; the layout
+        // checks come from the first pass. Each pass samples at least that first text, so the loop ends.
+        await page.evaluate((selector) => {
+          for (const element of document.querySelectorAll('[data-render-691-sampled], [data-render-691-next]')) {
+            element.removeAttribute('data-render-691-sampled');
+            element.removeAttribute('data-render-691-next');
+          }
+          void selector;
         }, TARGET);
         let result;
-        for (const band of bands) {
-          await page.evaluate((y) => window.scrollTo(0, Math.max(0, y - innerHeight * 0.25)), band.from);
+        for (let pass = 0; pass < 60; pass += 1) {
+          const next = await page.evaluate((selector) => {
+            const target = document.querySelector(selector);
+            const elements = target.matches('p, li') ? [target]
+              : [...target.querySelectorAll('p, li, h2, h3, h4, legend, button')];
+            const first = elements.find((element) => element.getBoundingClientRect().width >= 2 &&
+              element.textContent.trim() && !element.querySelector('select, input, textarea') &&
+              !element.closest('button:disabled') && !element.hasAttribute('data-render-691-sampled'));
+            for (const element of document.querySelectorAll('[data-render-691-next]')) element.removeAttribute('data-render-691-next');
+            if (!first) return null;
+            first.setAttribute('data-render-691-next', '');
+            return first.getBoundingClientRect().top + scrollY;
+          }, TARGET);
+          if (next === null) break;
+          await page.evaluate((y) => window.scrollTo(0, Math.max(0, y - innerHeight * 0.2)), next);
           await delay(150);
-          const reading = await measureContrast(page, () => inspect(page, band));
+          const reading = await measureContrast(page, () => inspect(page));
           if (!result) result = reading;
           else if (reading.minContrast < result.minContrast) {
             result = { ...result, minContrast: reading.minContrast, minContrastSample: reading.minContrastSample };
           }
         }
+        if (!result) result = await measureContrast(page, () => inspect(page));
         await target.scrollIntoViewIfNeeded();
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
