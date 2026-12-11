@@ -498,6 +498,19 @@ function AppRuntime() {
     // A heartbeat sent before the latest accepted resume says nothing about
     // the session that resume restored (client review finding 6).
     let lastResumeAcceptedAt = 0;
+    // A rate-limited resume is sent again at the hold's retry time, when its wait notice ends, rather than at the next
+    // paced retry up to a pace later (#692).
+    let rateLimitRetry = 0;
+    const retryAtRateLimitEnd = (retryAtMs: number) => {
+      window.clearTimeout(rateLimitRetry);
+      rateLimitRetry = window.setTimeout(() => {
+        rateLimitRetry = 0;
+        const state = useSessionStore.getState();
+        if (!state.session || (closedHistory(state) && state.sessionSnapshotFreshness === 'server')) return;
+        if (!resumeOutstanding && state.connection === 'live') return;
+        run(reconnect);
+      }, Math.max(0, retryAtMs - Date.now()));
+    };
     const renewPresence = () => {
       const sentAt = Date.now();
       return refreshPresence(undefined, {
@@ -521,6 +534,7 @@ function AppRuntime() {
           resumeUnresolved = true;
           resumeUnanswered = reason === 'unanswered';
         },
+        onRateLimitHold: retryAtRateLimitEnd,
       });
       const state = useSessionStore.getState();
       // An accepted resume ends the retry even if a listener reports a cached
@@ -626,6 +640,7 @@ function AppRuntime() {
     document.addEventListener('visibilitychange', reconnectWhenVisible);
 
     return () => {
+      window.clearTimeout(rateLimitRetry);
       window.clearInterval(retry);
       window.clearInterval(reconcileGm);
       window.clearInterval(heartbeat);

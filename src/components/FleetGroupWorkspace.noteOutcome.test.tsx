@@ -257,3 +257,49 @@ it('tells a member in member words that a note whose reply did not confirm it ma
   await pressSend(2);
   expect(sendIds()[1]).toBe(sendIds()[0]);
 });
+
+// #666 (0.6.3), the 0.6.2 lane's follow-up 3, red first: a note whose committed reply lands while the panel is hidden
+// (the fleet link dropped, no tab return) clears its draft, and on return the panel says "Note sent." so the member
+// knows the note went out rather than wondering why the draft is empty.
+it('says "Note sent." on return when the note committed while the panel was hidden', async () => {
+  await typeAndSend();
+  offline();
+  await commit(0);
+  live();
+
+  expect(await screen.findByText('Note sent.')).toBeVisible();
+  expect((await field()).value).toBe('');
+});
+
+// #666 (0.6.3), the 0.6.2 review's N10 (note side), red first: a note the server answered with a failure that is never
+// a refusal (an `internal` with an HTTP status) is not a dropped link. As for the P.D.F. relay, the line names the
+// server and promises nothing about posting twice; the draft is kept and a retry in this panel replays the same request.
+it('says the server reported a problem when a note fails on the server, and a retry here replays the same request', async () => {
+  await typeAndSend();
+  await act(async () => { pending[0]!.reject(Object.assign(new Error('INTERNAL [500]'), { code: 'functions/internal' })); });
+
+  expect(await screen.findByText('Note may not have been sent: the server reported a problem. ' +
+    'Your draft is kept; press Send note again to retry it.')).toBeVisible();
+  expect(screen.queryByText(/will not post twice|fleet link/)).toBeNull();
+  expect((await field()).value).toBe('Stay together.');
+  await pressSend(2);
+  await commit(1);
+  expect(sendIds()[1]).toBe(sendIds()[0]);
+  expect(await screen.findByText('Note sent.')).toBeVisible();
+});
+
+// Pin (lane mutant 666-NOTE-SENT-ANY-AUDIENCE): "Note sent." on return belongs to the audience the note went to. A
+// member moved to another part of the fleet while the panel was hidden does not read it there.
+it('does not say "Note sent." on return in another part of the fleet', async () => {
+  await typeAndSend();
+  offline();
+  await commit(0);
+  act(() => {
+    const { me } = useSessionStore.getState();
+    useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-3' } as never });
+  });
+  live();
+
+  expect(await field()).toBeVisible();
+  expect(screen.queryByText('Note sent.')).toBeNull();
+});

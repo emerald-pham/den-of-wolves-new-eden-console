@@ -178,6 +178,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   back-off for the resumes after it. An answer starts at most one resume per
   back-off step, so a slow server whose heartbeats only look lost keeps the
   back-off.
+  A resume the server refuses for its rate limit holds that session's resumes
+  until the server's retry time: a live view stays live, the resume stays
+  owed, and the reconnect notice counts down to that time, when the app sends
+  the reclaiming resume (#692).
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
