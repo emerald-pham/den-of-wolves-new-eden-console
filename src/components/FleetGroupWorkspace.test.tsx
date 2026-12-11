@@ -676,3 +676,19 @@ it('brings a note\'s notice into view, by the least scroll, when it appears', as
     Element.prototype.scrollIntoView = original;
   }
 });
+
+// Pin (#666, 0.6.3): only a notice that answers the member's own press is brought into view; a notes load failure
+// when the panel opens does not move the page.
+it('does not bring a notes load failure into view when the panel opens', async () => {
+  const scrolled: Element[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); } as typeof Element.prototype.scrollIntoView;
+  try {
+    mocks.read.mockRejectedValue(new Error('offline'));
+    seed(); render(<FleetGroupWorkspace />);
+    const failure = await screen.findByText('Fleet notes could not be loaded.');
+    expect(scrolled.filter((element) => element === failure)).toEqual([]);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
