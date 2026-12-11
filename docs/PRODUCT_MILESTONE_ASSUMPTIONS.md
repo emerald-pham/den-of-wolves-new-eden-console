@@ -1063,3 +1063,36 @@ authority and receipt replay remain. See [owner feedback](PRODUCT_MILESTONE_FEED
 | Chosen reading | Kept until the member reads GM on a live link, then confirmed once by the same list-and-adopt step as a claim whose reply was dropped (#694). Nothing is listed while the member is a player. The wait needs current GM access, the same member, session and sign-in; a leave, a GM access sign-out, a newer claim or a closed session forgets it. A claim that never committed stays remembered and harmless: the next Join as GM replaces it, and a GM access sign-out names it so the server can release it. |
 | Effect and limits | `recoverGmClaimInFlight` and the dropped-claim watch in `src/lib/sessionService.ts`; it grants nothing, since only an instance the server lists under that id, member and session is adopted. Tests: the reload-before-commit case and the player-member pins in `src/lib/sessionService.gmClaimRecovery.test.ts`. |
 | Review state | **Provisional: chosen by the implementer, pending the owner.** Independent risk review (Opus max) follows the lane's handback. |
+
+### 691-A1 — The game start and the demo store a fuel record with every docked shuttle unfuelled, and the demo gives its lone player the shuttle control a start would
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | 691-A1; candidate #691, release 0.6.3 lane `691-681-refusals-0603`, 2026-12-11. |
+| Source | No rule text decides it. A shuttle is fuelled by its host's Team Phase maintenance, so at the start of cycle 1 no shuttle has been fuelled yet. The single-player demo is the app's own teaching mode, not a table procedure. |
+| Ambiguity and alternatives | (1) Before 0.6.3 the start stored no fuel record, and every reader treated a missing record as "no shuttle fuelled". The start could keep storing nothing, or store the same meaning explicitly. (2) The demo could leave shuttle control unset, so the Shuttle console offers nothing until a handoff, or give the lone player control of their own docked craft as a start does. |
+| Chosen reading | (1) The start and the demo store `shuttleFuelled` with each docked shuttle `false`, and a record already stored is kept unchanged. This has the same meaning as the missing record, so no refusal or allowance changes. It only makes the cycle-1 state readable in the stored session. (2) The demo stores the shuttle control that a start would build for the lone player's role, so its Shuttle console offers the Blacksmith from cycle 1. |
+| Effect and limits | `cycleOneShuttleFuelled` (`functions/src/shuttleFuel.ts`) and `singlePlayerDemoShuttleControl` (`functions/src/singlePlayerDemoPolicy.ts`), used by `startGame` and `startSinglePlayerDemo` in `functions/src/index.ts`. A 0.6.2 client parses the seeded record (pinned). A rollback to 0.6.2 Functions leaves the seeded record in place, and 0.6.2 readers treat an all-`false` record like a missing one. |
+| Review state | **Provisional: chosen by the implementer, pending the owner.** |
+
+### 691-A2 — A fuel refusal names fuel only where fuel would have allowed the request
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | 691-A2; candidate #691, release 0.6.3 lane `691-681-refusals-0603`, 2026-12-11. |
+| Source | No rule text. The shuttle rules give some craft a larger allowance when fuelled. A refusal that says "not fuelled" therefore promises that fuel would have allowed the request. |
+| Ambiguity and alternatives | A shuttle refusal could carry `shuttle-not-fuelled` whenever the shuttle is unfuelled, or only where fuel would have changed the answer. |
+| Chosen reading | Only where fuel would have changed the answer. Examples: the Endeavour's third and fourth upgrade, but not a fifth, which a fuelled Endeavour is refused too; the Highwall's third operation; the Macaw repair's second ship; the Blacksmith's or Philia's second host. Every other unfuelled refusal keeps its plain conflict line. A Hummingbird whose fuel record is not a record at all is refused without the reason, because the record, not the fuel, is what failed. Server text is unchanged: players see only the client's fixed line. |
+| Effect and limits | The typed `ShuttleUseRefusal` (`functions/src/shuttleFuel.ts`) and `shuttleRuleRejected` (`functions/src/index.ts`). The Macaw repair's allowance refusals (two consoles, or two ships while fuelled) carry no allowance reason in 0.6.3; that is a follow-up. |
+| Review state | **Provisional: chosen by the implementer, pending the owner.** |
+
+### 681-A1 — The copy guard reads the Functions text that the server stores for players, and lists facilitator-only text without guarding it
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | 681-A1; candidate #681, release 0.6.3 lane `691-681-refusals-0603`, 2026-12-11. |
+| Source | The player copy contract (`docs/PLAYER_COPY_LEXICON.md`); no rule text. |
+| Ambiguity and alternatives | The guard could read every string in `functions/src/`, or only the text that the server stores in documents players read. The facilitator-only strings it finds could be guarded, or listed. |
+| Chosen reading | The guard reads stored player-visible text. It skips thrown refusals, error builders, logs, tests and testing fixtures, because players never see server refusal text: the client shows a fixed line per reason. It lists the 16 reviewed facilitator-only strings in `config/player-copy-contract.json` without guarding them. Whether the guard should also reach the facilitator-only strings is left to the owner. The escape-record refusals carry `escape-record-unreadable` and `escape-record-blocks-loss`. Their client lines point to Repair escape record in Facilitator replacement roles, the name lane 596's range note and the GM console use. |
+| Effect and limits | `scripts/player-copy-contract.mjs`, `config/player-copy-contract.json`, `src/lib/commandErrors.ts`, and the replacement panel line in `src/routes/GmConsole.tsx`. The server's own escape-record remedy text still names the older panel title; players never see it. That is a follow-up. |
+| Review state | **Provisional: chosen by the implementer; the guard's reach is an owner question.** |

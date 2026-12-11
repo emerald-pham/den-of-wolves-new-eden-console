@@ -265,7 +265,7 @@ function requireLiveSessionPhase(
     turnPhase: rawTurnPhase,
   });
   if (!decision.allowed || phaseFromTurnPhase(rawTurnPhase) !== phase) {
-    precondition(`Voyage 33-0 ${phase === 'team' ? 'docking' : 'jumps'} are only available during ${phase === 'team' ? 'Team' : 'Coordination'} Phase.`);
+    precondition(`Voyage 33-0 ${phase === 'team' ? 'docking is' : 'jumps are'} only available during ${phase === 'team' ? 'Team' : 'Coordination'} Phase.`);
   }
   return currentTurn;
 }
@@ -298,7 +298,7 @@ async function requireBeforeTeamDeadline(
   if (phase && !teamPhaseDeadlinePassed(phase, now.getTime())) return;
   const attack = await tx.get(dependencies.db.doc(`sessions/${sessionId}/wolfAttackState/current`));
   if (phase && attack.exists && wolfAttackBlocksNormalMovement(attack.data())) return;
-  precondition('Voyage 33-0 docking are only available during Team Phase.');
+  precondition('Voyage 33-0 docking is only available during Team Phase.');
 }
 
 function requireActiveCoreRoster(value: unknown): readonly string[] {

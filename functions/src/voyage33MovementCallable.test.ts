@@ -559,7 +559,7 @@ describe('dockVoyage33 closes with the Team deadline on the server clock (#679)'
     const before = structuredClone(db.documents.get(sessionPath));
     await expect(callables.dockVoyage33(request(dockRequest))).rejects.toMatchObject({
       code: 'failed-precondition',
-      message: 'Voyage 33-0 docking are only available during Team Phase.',
+      message: 'Voyage 33-0 docking is only available during Team Phase.',
     });
     expect(db.documents.get(sessionPath)).toEqual(before);
     expect(db.documents.has('sessions/s1/commandReceipts/dock-1')).toBe(false);
@@ -573,7 +573,7 @@ describe('dockVoyage33 closes with the Team deadline on the server clock (#679)'
     });
     await expect(callables.dockVoyage33(request(dockRequest))).rejects.toMatchObject({
       code: 'failed-precondition',
-      message: 'Voyage 33-0 docking are only available during Team Phase.',
+      message: 'Voyage 33-0 docking is only available during Team Phase.',
     });
     expect(db.writes).toHaveLength(0);
   });
