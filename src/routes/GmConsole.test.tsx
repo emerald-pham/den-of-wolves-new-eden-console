@@ -5584,6 +5584,69 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
   });
 
+  // 0.6.3 (release security review N1): an escape record that does not read names its player and the repair.
+  it('names the player whose escape record holds the range and the repair', async () => {
+    showHold({ actionCount: 0, reason: 'escape-record-unreadable' }, { reason: 'escape-record-unreadable',
+      holders: [{ uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on an escape record' });
+    expect(hold).toHaveTextContent('Range held // short range');
+    expect(hold).toHaveTextContent("Tovah's escape record cannot be read, so the server cannot tell which roles " +
+      'they hold and the attack stays here.');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent('Choose them as the Player record in Facilitator replacement roles and use ' +
+      'Repair escape record. The range then resolves.');
+  });
+
+  // 0.6.3 (#596 item 4): each other cause that holds the range names itself.
+  it.each([
+    ['support-launch-unrecorded', 'maliades', 'Range held on a launch choice',
+      'The Maliades is launched, but its launch choice for this attack is missing or does not match this attack and ' +
+      'cycle, so the server cannot resolve the range and the attack stays here.'],
+    ['support-launch-unrecorded', 'fighter-wing-alpha', 'Range held on a launch choice',
+      'The Alpha Fighter Wing is launched, but its launch choice'],
+    ['support-custody-missing', 'maliades', 'Range held on craft custody',
+      'The Maliades is launched, but no player has custody of it on record, so the server cannot resolve the range ' +
+      'and the attack stays here.'],
+    ['support-choice-mismatch', 'highwall', 'Range held on a support choice',
+      'The Highwall choice recorded for this range no longer matches who holds the craft or where it is docked, so ' +
+      'the server cannot resolve the range and the attack stays here.'],
+  ])('names a %s hold for the %s', async (reason, sourceId, region, text) => {
+    showHold({ actionCount: 0, reason }, { reason, sourceId });
+    const hold = await screen.findByRole('region', { name: region });
+    expect(hold).toHaveTextContent(text);
+    expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+  });
+
+  it.each([
+    ['aegis-damage-unreadable', 'Range held on the AEGIS damage record',
+      'The AEGIS damage record cannot be read, so the server cannot tell which AEGIS systems work and the attack ' +
+      'stays here.'],
+    ['aegis-upgrades-unreadable', 'Range held on the AEGIS upgrade record',
+      'The AEGIS upgrade record cannot be read, so the server cannot tell which AEGIS weapons are fitted and the ' +
+      'attack stays here.'],
+  ])('names a %s hold', async (reason, region, text) => {
+    showHold({ reason }, { reason });
+    const hold = await screen.findByRole('region', { name: region });
+    expect(hold).toHaveTextContent(text);
+    expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+  });
+
+  // 0.6.3 (#596 item 3): the Gorgoneion Captain is itself a replacement role, so the replacement remedy does not
+  // settle it; the section names both Captains and what does.
+  it('names two Gorgoneion Captains and what settles them', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'gorgoneion-captain', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira and Tovah each hold the Gorgoneion Captain role');
+    expect(hold).toHaveTextContent('Mira // Connected at last server update');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent('The Gorgoneion Captain is itself a replacement role, so Facilitator replacement ' +
+      'roles cannot settle this. A connected Captain who should not hold it can use Leave session, which ends the ' +
+      'role, or Kick removes them. A Captain whose reconnect is pending keeps the role until they return, and the ' +
+      'range waits for that.');
+    expect(hold).not.toHaveTextContent('Record all but one');
+  });
+
   // Round 2 (risk review B1): this row now has every holder connected, the only case the replacement-role remedy
   // settles; the offline case below has its own copy. The row's own assertions are unchanged.
   it('names the players who share a support role and how to settle it', async () => {

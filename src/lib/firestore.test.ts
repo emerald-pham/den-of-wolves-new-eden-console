@@ -7795,6 +7795,17 @@ describe('#596 range notes keep the reasons they are not for', () => {
     [{ range: 'short-range', reason: 'support-state-unreadable', sourceId: 'aegis-fighter-wings' }, general],
     [{ range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'capybara-recycler',
       holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] }, general],
+    // 0.6.3 (#596 item 3): two Gorgoneion Captains are named now; the row that read no hold for them is replaced.
+    [{ range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain',
+      holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: false }] }, general],
+    // 0.6.3 (release security review N1; #596 item 4). The 0.6.2 client keeps the attack and its summary for each.
+    [{ range: 'short-range', reason: 'escape-record-unreadable', holders: [{ uid: 'a', connected: false }] }, general],
+    [{ range: 'short-range', reason: 'support-launch-unrecorded', sourceId: 'maliades' }, general],
+    [{ range: 'short-range', reason: 'support-launch-unrecorded', sourceId: 'fighter-wing-bravo' }, general],
+    [{ range: 'short-range', reason: 'support-custody-missing', sourceId: 'maliades' }, general],
+    [{ range: 'short-range', reason: 'support-choice-mismatch', sourceId: 'boa' }, general],
+    [{ range: 'short-range', reason: 'aegis-damage-unreadable' }, pendingNoReason],
+    [{ range: 'short-range', reason: 'aegis-upgrades-unreadable' }, pendingNoReason],
   ] as const)('reads the range hold %j and names it on the range', (note, summary) => {
     const { onState, deliver } = listen();
     deliver(summary, note);
@@ -7820,9 +7831,14 @@ describe('#596 range notes keep the reasons they are not for', () => {
     ['an unknown support state', general, { range: 'short-range', reason: 'support-state-unreadable', sourceId: 'ram' }],
     ['an unknown shared role', general, { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'admiral',
       holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
-    // The Gorgoneion Captain is a replacement role, so the replacement-role remedy does not settle it (0.6.2).
-    ['a shared Gorgoneion Captain role', general, { range: 'short-range', reason: 'support-holder-ambiguous',
-      roleId: 'gorgoneion-captain', holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
+    // 0.6.3 (#596 item 3): the 0.6.2 row for a shared Gorgoneion Captain role read no hold; it is named now, above.
+    ['an escape record with no holder', general, { range: 'short-range', reason: 'escape-record-unreadable', holders: [] }],
+    ['a launch choice for an unknown source', general, { range: 'short-range', reason: 'support-launch-unrecorded',
+      sourceId: 'highwall' }],
+    ['custody for a source with none', general, { range: 'short-range', reason: 'support-custody-missing',
+      sourceId: 'pdf-escort-fighter-wing' }],
+    ['a choice for a source with none', general, { range: 'short-range', reason: 'support-choice-mismatch',
+      sourceId: 'maliades' }],
     ['a shared role with one holder', general, { range: 'short-range', reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'a', connected: true }] }],
     ['a shared role with a holder that does not read', general, { range: 'short-range',
