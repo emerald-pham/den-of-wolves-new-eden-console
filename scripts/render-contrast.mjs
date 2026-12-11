@@ -469,13 +469,16 @@ function installSampler(format) {
    * select's own arrow lies beside it); an ancestor's outer shadow lies outside its box, so only
    * inset shadows count there; an SVG inside the text is foreground, like the glyphs.
    */
-  const groundPaint = (index) => {
+  const groundPaint = (index, over = new Set()) => {
     const element = elements[index];
     const ancestors = ancestry(element);
     const rects = textRects(element);
-    // Boxes that only touch (WebKit puts a select 0.01 px into the text before it) do not meet.
-    const meets = (node) => ancestors.includes(node) || [...node.getClientRects()].some((box) => rects.some((rect) =>
-      box.left < rect.right - 0.5 && box.right > rect.left + 0.5 && box.top < rect.bottom - 0.5 && box.bottom > rect.top + 0.5));
+    // Boxes that only touch (WebKit puts a select 0.01 px into the text before it) do not meet. An
+    // element lying over the text (a pinned ticker) is not its ground: a line it covers is read only
+    // once centred clear of it, or refused, so its paint, and its content's, does not count here.
+    const meets = (node) => ancestors.includes(node) || (![...over].some((cover) => cover.contains(node)) &&
+      [...node.getClientRects()].some((box) => rects.some((rect) =>
+        box.left < rect.right - 0.5 && box.right > rect.left + 0.5 && box.top < rect.bottom - 0.5 && box.bottom > rect.top + 0.5)));
     const parts = (node, pseudo) => {
       const style = getComputedStyle(node, pseudo || null);
       if ((pseudo === '::before' || pseudo === '::after') && (style.content === 'none' || style.content === 'normal')) return [];
@@ -533,6 +536,17 @@ function installSampler(format) {
    * The elements above the text, not ancestors or its own content, at points along each part of its
    * lines now on screen, each with its paint and whether its own text is at a point (#686 item 1).
    */
+  /** The elements, not ancestors or the text's own content, that lie over the text where it now is. */
+  const overNodes = (element) => {
+    const ancestors = ancestry(element);
+    const points = textRects(element).map(linePoints).filter(Boolean).flat();
+    const over = new Set();
+    for (const stack of stacksAt(points)) {
+      const self = stack.findIndex((node) => element.contains(node));
+      for (const node of stack.slice(0, Math.max(self, 0))) if (!element.contains(node) && !ancestors.includes(node)) over.add(node);
+    }
+    return over;
+  };
   const above = (element, rects = null) => {
     const ancestors = ancestry(element);
     const points = textRects(element).flatMap((rect, at) => (rects && !rects.includes(at) ? [] : [linePoints(rect)]))
@@ -568,7 +582,8 @@ function installSampler(format) {
     hide(indices = []) {
       // A transition caught mid-way would read as changed paint once transitions are turned off.
       for (const animation of document.getAnimations()) if (animation instanceof globalThis.CSSTransition) animation.finish();
-      const before = indices.map(groundPaint);
+      const over = indices.map((index) => overNodes(elements[index]));
+      const before = indices.map((index, at) => groundPaint(index, over[at]));
       const style = document.createElement('style');
       style.dataset.renderContrast = '';
       // A select or textarea keeps its colour, so paint drawn from it (the select arrow) stays as a
@@ -590,7 +605,7 @@ function installSampler(format) {
       paused = document.getAnimations().filter((animation) => animation.playState === 'running');
       for (const animation of paused) animation.pause();
       return indices.map((index, at) => {
-        const now = groundPaint(index);
+        const now = groundPaint(index, over[at]);
         const changed = before[at].flatMap(({ node, part, paint }, entry) => (now[entry]?.paint === paint ? [] : [`${node}\u0000${part}`]));
         return [...new Set(changed)].map((key) => {
           const [node, part] = key.split('\u0000');
