@@ -152,9 +152,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   // must be on screen and uncovered when it is sampled. In 0.6.2 the full-screen cycle transmission
   // (`.intrusion`, pointer-events: none, so a plain hit test saw through it) covered the panel, and amber
   // text that reads 7.74:1 when visible was read at 4.15:1 through it. The view first waits, up to the
-  // bound, for anything painted over its on-screen text to go; text still off screen or covered where it
-  // rests is scrolled to the centre and sampled on its own; one still covered after the bound is a named
-  // problem with what covers it.
+  // bound, until some of its on-screen text is clear, as it is once an interstitial over the panel has
+  // gone (a pinned bar over a line or two leaves the rest clear, 0.6.3 run 14); text still off screen or
+  // covered where it rests is scrolled to the centre and sampled on its own; one still covered after the
+  // bound is a named problem with what covers it.
   const COVER_BOUND_MS = 10_000;
   // The panel re-renders, so every call tags the sampled elements afresh, in the order inspect walks them.
   const TAG_SAMPLED = `(() => {
@@ -182,14 +183,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     return found.map(coverEntry);
   };
   /**
-   * Wait, up to the bound, until the listed elements are clear (`onScreenOnly`: until none on screen
-   * is covered, leaving text below the fold to be scrolled to); returns the last coverage.
+   * Wait, up to the bound, until the listed elements are clear (`anyClear`: until some text on screen
+   * is clear, as it is once an interstitial over the whole panel has gone; text a pinned bar covers
+   * for good is then scrolled to and read alone, instead of holding every view for the bound);
+   * returns the last coverage.
    */
-  const awaitClear = async (page, indices, { onScreenOnly = false } = {}) => {
+  const awaitClear = async (page, indices, { anyClear = false } = {}) => {
     const deadline = Date.now() + COVER_BOUND_MS;
     for (;;) {
       const state = await coverage(page, indices);
-      if (state.every((entry) => entry.clear || (onScreenOnly && !entry.onScreen)) || Date.now() >= deadline) return state;
+      const done = anyClear ? state.some((entry) => entry.clear) || state.every((entry) => !entry.onScreen)
+        : state.every((entry) => entry.clear);
+      if (done || Date.now() >= deadline) return state;
       await delay(250);
     }
   };
@@ -197,7 +202,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   const uncoveredContrast = async (page, where) => {
     // A transient interstitial over the panel (the cycle transmission) is waited out first, with the bound.
     const waitStarted = Date.now();
-    await awaitClear(page, null, { onScreenOnly: true });
+    await awaitClear(page, null, { anyClear: true });
     const clearWaitMs = Date.now() - waitStarted;
     let alone = [];
     const result = await measureContrast(page, async () => {
