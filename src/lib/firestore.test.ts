@@ -7813,6 +7813,27 @@ describe('#596 range notes keep the reasons they are not for', () => {
       decisionSummary: { ...summary, range: { ...summary.range, reason: note.reason } } }));
   });
 
+  // 0.6.3 lane risk review N1: locked dice wait on the escape record the release reads, so the escape note is read for a
+  // range whose dice are locked too. It relabels a locked range with no reason and stands beside an operator reason.
+  it('reads an escape record that holds locked dice and names it on the range', () => {
+    const { onState, deliver } = listen();
+    const locked = { ...base, range: { range: 'short-range', status: 'targets-required', actors: [],
+      actionCount: 1, selectedActionCount: 1 } };
+    const note = { range: 'short-range', reason: 'escape-record-unreadable', holders: [{ uid: 'xo-1', connected: true }] };
+    deliver(locked, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ rangeHold: note,
+      decisionSummary: { ...locked, range: { ...locked.range, reason: 'escape-record-unreadable' } } }));
+  });
+
+  it('keeps an absent lock holder\'s reason beside an escape record that holds locked dice', () => {
+    const { onState, deliver } = listen();
+    const away = { ...base, range: { range: 'short-range', status: 'targets-required',
+      actors: [{ uid: 'xo-2', connected: false }], actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' } };
+    const note = { range: 'short-range', reason: 'escape-record-unreadable', holders: [{ uid: 'xo-1', connected: true }] };
+    deliver(away, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ rangeHold: note, decisionSummary: away }));
+  });
+
   it.each(['no-current-executive-officer', 'lock-holder-away'])(
     'keeps the operator reason %s and still reads the support record that holds the range (R2-N2)', (reason) => {
       const { onState, deliver } = listen();

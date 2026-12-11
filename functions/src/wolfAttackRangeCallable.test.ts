@@ -5633,6 +5633,25 @@ it.each([
   expect(note?.reason).not.toBe('escape-record-unreadable');
 });
 
+// Lane risk review N1: locked dice whose operator left the console with an escape record that does not read. The
+// facilitator's release reads that record and is refused, so the summary names the record, not a missing operator,
+// and never offers Release range.
+it('#596 names the escape record, not a missing operator, for locked dice whose operator record does not read', async () => {
+  await commitWolfRangeActionChoice.run(request({
+    sessionId: 's1', requestId: 'lock-long-n1', expectedTurn: 1, expectedRevision: 4,
+    range: 'long-range', actionIds: ['aegis-missile-launchers-long'],
+  }));
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, activeConsoleRoleId: null,
+    escapeState: 'corrupt' });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state).toMatchObject({ currentStep: 'long-range',
+    decisionSummary: { range: { range: 'long-range', status: 'targets-required' } },
+    decisionSummaryRangeReason: { range: 'long-range', reason: 'escape-record-unreadable',
+      holders: [{ uid: 'xo-1', connected: true }] } });
+  expect(((state.decisionSummary as Fields).range as Fields).reason).not.toBe('lock-holder-not-operator');
+});
+
 // ---------------------------------------------------------------------------------------------------------
 // #596 (0.6.3, items 3 and 4; 596-A13): every other cause that holds a range is named. Two Gorgoneion Captains are named
 // with each one's presence, as the other shared roles are. A launched craft or wing whose launch choice is missing or
