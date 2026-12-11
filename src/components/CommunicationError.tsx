@@ -72,7 +72,7 @@ export default function CommunicationError() {
         ? <span>Try again in about {waitSeconds} seconds.</span>
         // A live view is still in session; only the background resume waits (review N1).
         : liveView
-          ? <span>This console stays in session, so no reload is needed. The wait ends in about {waitSeconds} seconds.</span>
+          ? <span>It stays in session, so no reload is needed. The wait ends in about {waitSeconds} seconds.</span>
           : <span>Reconnecting in about {waitSeconds} seconds.</span>
       )}
       <span className="cic-notice__reference">Reference: {reference(display.code)}</span>
