@@ -730,6 +730,26 @@ it('clears the reconnect wait line within one retry tick when the member is remo
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
 }, 30_000);
 
+// Review R4: the same holds when the session closes during the wait. The listener delivers the
+// closed history from the server, no further resume is owed, and the line goes within one tick.
+it('clears the reconnect wait line within one retry tick when the session closes during the wait', async () => {
+  const closeAt = 10;
+  const { alerts } = await rateLimitedResume('rate-limit-closed', 'live', {
+    [closeAt]: (handlers) => {
+      handlers?.onSession?.({ ...scientistSession, id: 'rate-limit-closed', phase: 'closed',
+        updatedAt: '2026-09-12T02:00:00.000Z' } as typeof scientistSession);
+      handlers?.onSessionFreshness?.(true);
+    },
+  });
+
+  expect(alerts[closeAt - 2]!.some((text) => /reconnects automatically/i.test(text))).toBe(true);
+  alerts.slice(closeAt + 1).forEach((texts, index) => expect({ second: closeAt + 2 + index,
+    reconnectLine: texts.some((text) => /reconnects automatically/i.test(text)) })
+    .toEqual({ second: closeAt + 2 + index, reconnectLine: false }));
+  // Closed history needs no further resume.
+  expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
+}, 30_000);
+
 // Review N2: the station-loss instruction never clears by itself. The wait's paced retries must
 // not replace it with the wait line while the member still has to reselect.
 it('keeps the station-loss instruction up through the paced retries of a rate-limited wait', async () => {
