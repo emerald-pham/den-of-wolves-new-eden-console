@@ -318,6 +318,25 @@ it.each([
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+// #666 risk review N11: the taxi's own navigation-revision check. The partition revision is current, so
+// only a navigation revision behind the server's refuses, with its line; the current one commits.
+it('refuses a taxi whose expected navigation revision is behind the server, with the navigation line, before any write', async () => {
+  Object.assign(mock.documents.get('sessions/s1')!, { fleetPartitionRevision: 1, maintenanceCycles: {
+    quellon: { turn: 3, step: 7, revision: 1, results: {}, charges: [], refuelled: ['hummingbird'] },
+  }, shuttleFuelled: { hummingbird: true }, shipResources: {
+    quellon: { ore: 0, fuel: 4, food: 10, water: 8, materials: 12 }, shepherd: { ore: 0, fuel: 1, food: 10, water: 8, materials: 12 },
+  } });
+  Object.assign(mock.documents.get('sessions/s1/serverState/navigation')!, { shipGalacticCoordinates: {
+    aegis: '0000', quellon: '0000', shepherd: '0000',
+  } });
+  await expect(calls.sendScoutTaxiTransfer.run(request({ ...transferData, requestId: 'nav-behind', expectedNavigationRevision: 1 })))
+    .rejects.toMatchObject({ code: 'failed-precondition',
+      message: 'Fleet membership or navigation changed; refresh before sending the taxi.' });
+  expect(mock.writes).not.toHaveBeenCalled();
+  await expect(calls.sendScoutTaxiTransfer.run(request(transferData)))
+    .resolves.toMatchObject({ status: 'committed', kind: 'fuel', targetShipId: 'shepherd', units: 2 });
+});
+
 it('refuses a non-holder\'s first taxi transfer with the taxi-authority refusal it always gave', async () => {
   // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
   seedPlayerTaxiScenario('0000');
@@ -535,6 +554,15 @@ it.each<[Fields, Fields]>([
   [{ targetCoordinate: '0000' }, INVALID_COURIER_REQUEST],
 ])('rejects stale or client-supplied taxi authority without any write: %j', async (changes, refusal) => {
   await expect(calls.sendScoutTaxiCourier.run(request({ ...data, ...changes }))).rejects.toMatchObject(refusal);
+  expect(mock.writes).not.toHaveBeenCalled();
+});
+
+// #666 risk review N11: the same-cycle cadence. A Hummingbird courier is the scout's one action this
+// cycle, so a second courier under a new request id is refused with nothing written.
+it('refuses a second Hummingbird courier in the same cycle under a new request id, before any write', async () => {
+  await expect(calls.sendScoutTaxiCourier.run(request())).resolves.toMatchObject({ status: 'committed' });
+  mock.writes.mockClear();
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId: 'taxi-2' }))).rejects.toMatchObject(STALE_TAXI_AUTHORITY);
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
