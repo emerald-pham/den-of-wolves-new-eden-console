@@ -627,7 +627,9 @@ it('shows a note\'s notice right after the note controls, ahead of the fleet too
     useSessionStore.getState().setSessionSnapshotFreshness('server');
     useSessionStore.getState().setConnection('live');
   });
-  fireEvent.click(await screen.findByRole('button', { name: 'Share scanned system' }));
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
   const shareNotice = await screen.findByText(/^System 1413 shared with/);
   expect(follows(screen.getByRole('region', { name: 'Scout taxi transfer' }), shareNotice)).toBe(true);
 });
