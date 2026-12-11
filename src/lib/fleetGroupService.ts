@@ -288,7 +288,6 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     flights.set(action, flight);
     try { return await flight; } finally { flights.delete(action); }
   };
-    /** The relay attempt kept for an exact replay, if any (#666 edge (a)). */
   /** The relay attempt kept for an exact replay, if any (#666 edge (a)). */
   const keptRelay = (): KeptPdfNewsRelay | null => {
     const attempt = attempts.get('relayPdfColonelNews');
