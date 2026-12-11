@@ -109,6 +109,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     // A notice in the page's flow can be scrolled out of view; the player sees it where it sits now.
     const topElement = document.elementFromPoint(box.left + box.width / 2, Math.max(0, box.top) + 4);
     if (!topElement || !notice.contains(topElement)) problems.push('another element covers the notice');
+    // The cycle-initialization transmission takes no pointer events, so the hit-test above passes through it.
+    if (document.querySelector('.intrusion--fleet, .turn-start-announcement__console')) problems.push('the cycle transmission covers the page');
     return { text: notice.innerText, problems, contrastSamples, fonts: [...fonts], minFontPx,
       notice: { top: box.top, bottom: box.bottom, left: box.left, right: box.right },
       headerBottom: header?.bottom ?? null, viewport: { width: innerWidth, height: innerHeight } };
