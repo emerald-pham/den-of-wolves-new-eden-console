@@ -351,7 +351,8 @@ describe('render contrast parser guard (#686)', () => {
       await plant('control-sizes.mjs', ['export const larger = (a, b) => a > b + 0.05;']);
       await plant('control-label.mjs', ["export const label = 'textContrast';"]);
       const hand = 'measures contrast from samples it built itself; sample each text element with renderContrastSample';
-      const grounds = 'reads hand-built grounds with textContrast or withLowestContrast; measure with measureContrast';
+      // withLowestContrast needs the sampler's samples (the rules above) and never reads pixels, so it is no bypass.
+      const grounds = 'reads hand-built grounds with textContrast or groundBehind; measure with measureContrast';
       const forged = "forges the page sampler's sample format";
       expect(await guard(root)).toEqual([
         'scripts/border-property.mjs:1: reads computed colours or pixels without importing scripts/render-contrast.mjs',
