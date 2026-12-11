@@ -235,7 +235,7 @@ const SHUTTLE_NOT_FUELLED =
 const SHUTTLE_ALLOWANCE_USED =
   'This shuttle has already used its allowance for that console, that ship or this cycle. It resets next cycle.';
 /** 0.6.3 (#681, 660-681 review N1): an unreadable escape record, with the facilitator's repair. */
-const ESCAPE_RECORD_REPAIR = 'The facilitator can fix it with Repair escape record in the Assign replacement role panel.';
+const ESCAPE_RECORD_REPAIR = 'The facilitator can fix it with Repair escape record in Facilitator replacement roles.';
 const ESCAPE_RECORD_UNREADABLE = `A crew escape record can’t be read, so this action is held. ${ESCAPE_RECORD_REPAIR}`;
 const ESCAPE_RECORD_BLOCKS_LOSS = 'A crew member’s escape record can’t be read, so this ship can’t be lost with ' +
   `them aboard. Nothing was rolled. ${ESCAPE_RECORD_REPAIR}`;
