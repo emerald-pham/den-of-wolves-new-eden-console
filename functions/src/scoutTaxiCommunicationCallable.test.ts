@@ -543,18 +543,23 @@ const COURIER_DENIALS: Readonly<Record<string, Fields>> = {
   'other-holder': STALE_TAXI_AUTHORITY,
   'wrong-role': STALE_TAXI_AUTHORITY,
   kicked: { code: 'permission-denied', message: 'A connected scout owner is required.' },
+  disconnected: { code: 'permission-denied', message: 'A connected scout owner is required.' },
   'closed-airspace': { code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.' },
   'out-of-range': STALE_TAXI_AUTHORITY,
   'in-transit': STALE_TAXI_AUTHORITY,
   'malformed-notes': { code: 'failed-precondition', message: 'Current group notes are malformed.' },
 };
-it.each(['other-holder', 'wrong-role', 'kicked', 'closed-airspace', 'out-of-range', 'in-transit', 'malformed-notes'])(
+// 660-681 review N6: "kicked" sets a kick record on a still-connected player, so it proves the kick
+// path; "disconnected" keeps the path the row used to prove.
+it.each(['other-holder', 'wrong-role', 'kicked', 'disconnected', 'closed-airspace', 'out-of-range', 'in-transit',
+  'malformed-notes'])(
 'denies %s before delivery, attempt consumption or any mutation', async reason => {
   const session = mock.documents.get('sessions/s1')!;
   const player = mock.documents.get('sessions/s1/players/explorer')!;
   if (reason === 'other-holder') (session.shuttleControl as Record<string, Fields>).hummingbird!.holderUid = 'wing';
   if (reason === 'wrong-role') player.replacementRoleId = 'comms-officer';
-  if (reason === 'kicked') player.connected = false;
+  if (reason === 'kicked') { player.kickedAt = 'kicked'; expect(player.connected).toBe(true); }
+  if (reason === 'disconnected') player.connected = false;
   if (reason === 'closed-airspace') (session.turnPhase as Fields).airspace = { state: 'restricted' };
   if (reason === 'out-of-range') (mock.documents.get('sessions/s1/serverState/navigation')!.shipGalacticCoordinates as Fields).aegis = '4888';
   if (reason === 'in-transit') put('sessions/s1/shuttleDepartures/hummingbird', { status: 'in-transit' });
