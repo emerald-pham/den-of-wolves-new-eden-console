@@ -151,6 +151,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         record.supersededRefusals = (record.supersededRefusals ?? 0) + 1;
         refusal = undefined;
         await member.until(`${who}: live after a superseded refusal`, live);
+      } else {
+        // The page applies the last refusal it hears (a resume still in flight may be refused after the first one);
+        // the wait is timed from that one.
+        refusal = resumeReplies().filter((later) => later.error?.status === 'RESOURCE_EXHAUSTED').at(-1);
       }
     }
     assert.ok(refusal, `${who}: a reload burst reaches the resume limit.`);
@@ -162,7 +166,6 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     let viewIndex = 0;
     let recoveredAt = null;
     let windowSeconds = null;
-    let firstShownSecond = 1;
     for (let second = 1; second <= 75; second += 1) {
       await delay(Math.max(0, refusedAt + second * 1_000 - Date.now()));
       const state = await member.observe();
@@ -186,7 +189,6 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       // The first notice gives the server's wait, rounded up to a whole second.
       if (windowSeconds === null && shownSeconds !== null) {
         windowSeconds = shownSeconds;
-        firstShownSecond = second;
         record.windowSeconds = windowSeconds;
       }
       // Until the app sends its next resume the console keeps its live authority.
@@ -202,9 +204,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         else if (live(state) && !/stays in session.*no reload is needed/i.test(measured.text)) {
           problem({ second }, 'the live console\'s wait notice does not say it stays in session');
         }
-        // 0.6.3: the line counts down to the retry time, a second per second from the first notice.
-        else if (windowSeconds !== null && Math.abs(shownSeconds - (windowSeconds + firstShownSecond - second)) > 1) {
-          problem({ second }, `the wait line says ${shownSeconds} s with ${windowSeconds + firstShownSecond - second} s left`);
+        // 0.6.3: the line counts down to the notice's retry time, read against the page's clock at the sample (the
+        // samples after a slow layout read come in a burst, so the script's second is not the page's).
+        else if (clock?.retryAt && Math.abs(shownSeconds - Math.max(1, Math.ceil((clock.retryAt - clock.pageNow) / 1_000))) > 1) {
+          problem({ second }, `the wait line says ${shownSeconds} s with ${Math.ceil((clock.retryAt - clock.pageNow) / 1_000)} s left`);
         }
       } else if (resumes === 0 && measured.missing) {
         (record.clearedBeforeResumeSeconds ??= []).push(second);
