@@ -602,3 +602,32 @@ it('shows any other client guard a share gives on a live panel', async () => {
 
   expect(await screen.findByText('Your place in the fleet or your station changed. Refresh to continue.')).toBeVisible();
 });
+
+// #666 (0.6.3), the 0.6.1 typography review's N2, red first: at 320 px with 200% text, a note's notice printed at the
+// end of the panel, below the shared-system and taxi tools, so the member who pressed Send note did not see it without
+// scrolling. A note's notice now follows the note controls; a tool's notice stays after the tools, next to its button.
+it('shows a note\'s notice right after the note controls, ahead of the fleet tools, and a share\'s after the tools', async () => {
+  let settle: (error: unknown) => void = () => undefined;
+  mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+  holdForResume();
+  await act(async () => { settle(new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE)); });
+
+  const follows = (first: Node, second: Node) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const noteNotice = screen.getByText(/^Note may not have been sent:/);
+  expect(follows(screen.getByRole('button', { name: 'Send note' }), noteNotice)).toBe(true);
+  expect(follows(noteNotice, screen.getByRole('region', { name: 'Share scanned system' }))).toBe(true);
+  expect(follows(noteNotice, screen.getByRole('region', { name: 'Scout taxi transfer' }))).toBe(true);
+
+  act(() => {
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    useSessionStore.getState().setConnection('live');
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Share scanned system' }));
+  const shareNotice = await screen.findByText(/^System 1413 shared with/);
+  expect(follows(screen.getByRole('region', { name: 'Scout taxi transfer' }), shareNotice)).toBe(true);
+});
