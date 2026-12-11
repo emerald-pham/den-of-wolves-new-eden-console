@@ -181,7 +181,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         (record.clearedBeforeResumeSeconds ??= []).push(second);
       }
       // Lay the notice out in each view early in the wait, while it is certainly up.
-      if (resumes === 0 && !measured.missing && second >= 3 && viewIndex < VIEWS.length * 2) {
+      // Only with at least 3 s left, so the notice cannot end (and its glyphs leave the screen) mid-measure.
+      if (resumes === 0 && !measured.missing && second >= 3 && shownSeconds >= 3 && viewIndex < VIEWS.length * 2) {
         const view = VIEWS[Math.floor(viewIndex / 2)];
         const motion = viewIndex % 2 === 0 ? 'full' : 'reduce';
         viewIndex += 1;
@@ -190,7 +191,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
         await delay(300);
         const where = { view: view.name, motion };
-        const result = await measureContrast(page, () => inspect(page));
+        let result;
+        try {
+          result = await measureContrast(page, () => inspect(page));
+        } catch (error) {
+          // A notice that ended during the measure is a wait too short for every view, not a layout fault.
+          const after = await inspect(page);
+          await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+          if (!after.missing) throw error;
+          (record.layoutNotReached ??= []).push({ ...where, reason: 'the wait ended during the measure' });
+          continue;
+        }
         await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
         if (result.missing) { problem(where, 'the wait notice is missing'); continue; }
         const found = [...result.problems];
@@ -208,6 +219,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       if (accepted && live(state) && measured.missing) { recoveredAt = second; break; }
     }
     record.recoveredAtSecond = recoveredAt;
+    // A short wait may end before every view is laid out; the views it did not reach are listed, not passed.
+    for (let index = viewIndex; index < VIEWS.length * 2; index += 1) {
+      (record.layoutNotReached ??= []).push({ view: VIEWS[Math.floor(index / 2)].name,
+        motion: index % 2 === 0 ? 'full' : 'reduce', reason: 'the wait ended first' });
+    }
     if (recoveredAt === null) problem({}, 'the console did not recover live with the notice cleared within 75 s');
     // 0.6.3: the reclaiming resume goes out at the retry time, so the notice ends with the wait, not seconds before.
     if ((record.clearedBeforeResumeSeconds?.length ?? 0) > 1) {
