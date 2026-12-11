@@ -27,7 +27,13 @@ vi.mock('firebase-admin/firestore', () => ({
     }),
   }),
   FieldValue: { serverTimestamp: () => 'server-time' },
-  Timestamp: { now: () => new Date('2026-09-12T12:00:00.000Z') },
+  // #596 (0.6.3, lane risk review N5): a class, so a stored presence lease reads through `instanceof`; `now()` is unchanged.
+  Timestamp: class Timestamp {
+    static now() { return new Date('2026-09-12T12:00:00.000Z'); }
+    constructor(private readonly millis: number) {}
+    toDate() { return new Date(this.millis); }
+    toMillis() { return this.millis; }
+  },
 }));
 
 import { assignReplacementRole, setReplacementEligibility } from './index';
@@ -1092,6 +1098,19 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
     await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
       details: { commandError: 'unavailable-service', reason: 'station-pointer-stale' } });
     expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // Lane risk review N5 (mutant RC-L): presence is the lease, not the connected flag. A player still marked connected
+  // whose lease lapsed before the sweep ran is not present, so the replacement ends their claim.
+  it('ends the claim of a player still marked connected whose presence lease lapsed before the sweep', async () => {
+    const { Timestamp } = await import('firebase-admin/firestore') as unknown as { Timestamp: new (ms: number) => unknown };
+    Object.assign(mock.target, { connected: true, lastSeenAt: new Timestamp(Date.now() - 50_000) });
+    withSeat({ roleId: 'admiral', status: 'claimed', holderUid: 'player-2' });
+    await expect(assign()).resolves.toMatchObject({ status: 'committed' });
+    expect(mock.update).not.toHaveBeenCalledWith(expect.objectContaining({ path: seatPath }), expect.anything());
+    expect(mock.set).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-stale' }),
+      expect.objectContaining({ seatReleased: false, stalePointerCleared: true }));
   });
 
   // Lane mutant RC5: a seat that still names the player but is open is not theirs.
