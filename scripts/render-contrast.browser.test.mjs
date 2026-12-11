@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { chromium } from 'playwright';
-import { measureContrast } from './render-contrast.mjs';
+import { CONTRAST_SAMPLER_SOURCE, measureContrast, paintedAbove } from './render-contrast.mjs';
 
 let browser;
 let page;
@@ -408,4 +408,20 @@ test('refuses text under an interstitial still part-way through its fade, naming
   await assert.rejects(measure('<p data-text style="color: #000; background: #fff">During the transmission</p>' +
     '<div class="intrusion" style="position: fixed; inset: 0; background: rgba(4, 7, 10, 0.92); pointer-events: none; ' +
     'opacity: 0.5"></div>'), /ground unreadable: .*div\.intrusion covers the text/i);
+});
+
+// 0.6.3 (#530 item 10, 530-flake N5; 0.6.2 release F1): a render asks, in the same evaluate that
+// samples its text, whether each element is on screen and clear, with the module's own hit test,
+// so a pass-through overlay counts and the coverage and the samples come from one moment.
+test('tells a render which text is on screen and which painted elements lie over it', async () => {
+  await page.setContent(`${BASE}<p id="clear" style="color: #000">Clear</p><p id="under" style="color: #000">Under</p>` +
+    '<div class="scrim" style="position: absolute; top: 40px; left: 0; right: 0; height: 40px; background: rgba(0, 0, 0, 0.5); ' +
+    'pointer-events: none"></div><div class="ghost" style="position: fixed; inset: 0; background: #000; opacity: 0"></div>' +
+    '<div style="height: 2000px"></div><p id="below" style="color: #000">Below the fold</p>');
+  await page.evaluate(CONTRAST_SAMPLER_SOURCE);
+  const found = await page.evaluate(() => Object.fromEntries(['clear', 'under', 'below'].map((id) =>
+    [id, globalThis.renderContrastAbove(document.getElementById(id))])));
+  assert.deepEqual([found.clear.onScreen, found.under.onScreen, found.below.onScreen], [true, true, false]);
+  assert.deepEqual(paintedAbove(found.clear), []);
+  assert.deepEqual(paintedAbove(found.under), ['div.scrim']);
 });
