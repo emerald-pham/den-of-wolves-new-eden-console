@@ -154,6 +154,14 @@ describe('GM claim recovery after a reload', () => {
     expect(listCalls).toBe(0);
   });
 
+  // Pin (0.6.3, mutant WAIT-NO-ACCESS): only a claim that GM access could still adopt waits for the member's GM read.
+  it('a player member without GM access forgets the pointer without listing', async () => {
+    seed({ role: 'player', access: null }); serve({ resumed: { player } });
+    await connect();
+    expect({ installed: state().gmInstance, pointer: state().gmClaimInFlight, lists: listCalls })
+      .toEqual({ installed: null, pointer: null, lists: 0 });
+  });
+
   it('adopts nothing for a closed session', async () => {
     seed(); serve({ resumed: { session: { ...session, phase: 'closed' } } });
     await connect();
