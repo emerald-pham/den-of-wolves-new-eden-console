@@ -3413,6 +3413,14 @@ export async function loginGmAccess(password: string): Promise<CommandDispositio
 
 export async function logoutGmAccess(): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
+  // With no instance installed, a join may still be committed on the server under the id this device made up: the
+  // remembered claim's, or a queued claim's, whose send may have reached the server. The logout names it, so the
+  // server releases that claim and the member's gm role instead of keeping them (#672, 0.6.2 review R2-a).
+  const remembered = store.gmClaimInFlight;
+  const queuedClaim = store.pendingCommands.find((queued) => queued.kind === 'claimGmInstance');
+  const claimed = remembered ? { sessionId: remembered.sessionId, instanceId: remembered.instanceId }
+    : queuedClaim?.kind === 'claimGmInstance'
+      ? { sessionId: queuedClaim.payload.sessionId, instanceId: queuedClaim.payload.instanceId } : null;
   // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
   store.setGmClaimInFlight(null);
   // For the same reason a claim queued while offline is dropped: replayed after this sign-out (or an expiry, which
@@ -3424,10 +3432,9 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   const command: PendingCommand = {
     id: commandId(),
     kind: 'logoutGmAccess',
-    payload: {
-      sessionId: instanceId ? store.session?.id ?? null : null,
-      instanceId,
-    },
+    payload: instanceId
+      ? { sessionId: store.session?.id ?? null, instanceId }
+      : { sessionId: claimed?.sessionId ?? null, instanceId: claimed?.instanceId ?? null },
     createdAt: new Date().toISOString(),
   };
   const disposition = await sendOrQueue(command);
