@@ -10,6 +10,12 @@
 //   2. "AEGIS weapons at each range" with a range where the weapons fired, one
 //      where they passed, and one where they were unavailable (the longest line
 //      the server writes).
+//   3. #596 (0.6.3): each new "Range held on ..." section, from the note the
+//      server writes beside the summary (an escape record, two Gorgoneion
+//      Captains, a launch choice, craft custody, a support choice, the AEGIS
+//      damage and upgrade records), with the longest craft name each takes.
+//   4. #596 (0.6.3): the replacement panel's refusal for a connected player whose
+//      station record names a seat they do not hold.
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for words
@@ -300,10 +306,124 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-gm-range-section-render'
     check('listShowsEveryRange', listText.includes('Long range // AEGIS Long Range weapons fired; 1 hit') &&
       listText.includes('Medium range // AEGIS passed Medium Range weapons') &&
       listText.includes(`Short range // ${unavailable}`), listText);
+    // ---- 3. #596 (0.6.3): each new range hold the server names in its note. ----
+    const admiral = f.byRole('admiral');
+    const admiralName = (await f.db.doc(`sessions/${f.sessionId}/players/${admiral.localId}`).get()).get('displayName');
+    const holdViews = [
+      ['gm-hold-escape-record', 'Range held on an escape record', { reason: 'escape-record-unreadable',
+        holders: [{ uid: eo.localId, connected: false }] }, `${eoName}'s escape record cannot be read`],
+      ['gm-hold-gorgoneion-captains', 'Range held on a shared support role', { reason: 'support-holder-ambiguous',
+        roleId: 'gorgoneion-captain', holders: [{ uid: eo.localId, connected: true }, { uid: admiral.localId, connected: false }] },
+      `${eoName} and ${admiralName} each hold the Gorgoneion Captain role`],
+      ['gm-hold-launch-choice', 'Range held on a launch choice', { reason: 'support-launch-unrecorded',
+        sourceId: 'pdf-escort-fighter-wing' }, 'The P.D.F. Escort Fighter Wing is launched, but its launch choice'],
+      ['gm-hold-craft-custody', 'Range held on craft custody', { reason: 'support-custody-missing', sourceId: 'maliades' },
+        'The Maliades is launched, but no player has custody of it on record'],
+      ['gm-hold-support-choice', 'Range held on a support choice', { reason: 'support-choice-mismatch',
+        sourceId: 'gorgoneion-missile-array' }, 'The Gorgoneion Missile Array choice recorded for this range'],
+      ['gm-hold-aegis-damage', 'Range held on the AEGIS damage record', { reason: 'aegis-damage-unreadable' },
+        'The AEGIS damage record cannot be read'],
+      ['gm-hold-aegis-upgrades', 'Range held on the AEGIS upgrade record', { reason: 'aegis-upgrades-unreadable' },
+        'The AEGIS upgrade record cannot be read'],
+    ];
+    for (const [view, label, note, expected] of holdViews) {
+      await driver.stateRef.update({ currentStep: 'short-range', rangeDecisions: {},
+        decisionSummary: { ...summary, range: { range: 'short-range', status: 'pending', actors: [], actionCount: 0,
+          reason: 'automatic-progress-pending' } },
+        decisionSummaryRangeReason: { range: 'short-range', ...note } });
+      const selector = `section[aria-label="${label}"]`;
+      for (const engine of ['chromium', 'webkit']) {
+        const page = gms[engine].page;
+        if (check(`${view}-shown-${engine}`, await soonOnPage(async () =>
+          (await page.locator(selector).filter({ hasText: expected }).count()) > 0))) {
+          await sweep(page, { engine, view, selector });
+        } else {
+          await page.screenshot({ path: join(directory, `missed-${view}-${engine}.png`) });
+        }
+      }
+      const text = evidence.views.find((entry) => entry.view === view)?.text ?? '';
+      check(`${view}-text`, text.includes(expected), text);
+    }
+    // Round 2 (lane risk review N6): the Boa choice names the target it lost.
+    await driver.stateRef.update({ decisionSummaryRangeReason: { range: 'short-range', reason: 'support-choice-mismatch',
+      sourceId: 'boa' } });
+    for (const engine of ['chromium', 'webkit']) {
+      check(`gm-hold-boa-choice-shown-${engine}`, await soonOnPage(async () => (await gms[engine].page
+        .locator('section[aria-label="Range held on a support choice"]')
+        .filter({ hasText: 'the Wolf ship it targeted is no longer a contact' }).count()) > 0));
+    }
+    // Round 2 (lane risk review N1): locked dice whose operator record does not read name the record and offer no
+    // Release range.
+    await driver.stateRef.update({ currentStep: 'short-range', rangeDecisions: {},
+      decisionSummary: { ...summary, range: { range: 'short-range', status: 'targets-required', actors: [],
+        actionCount: 1, selectedActionCount: 1 } },
+      decisionSummaryRangeReason: { range: 'short-range', reason: 'escape-record-unreadable',
+        holders: [{ uid: eo.localId, connected: true }] } });
+    for (const engine of ['chromium', 'webkit']) {
+      const page = gms[engine].page;
+      const selector = 'section[aria-label="Range held on an escape record"]';
+      if (check(`gm-hold-escape-locked-shown-${engine}`, await soonOnPage(async () =>
+        (await page.locator(selector).filter({ hasText: `${eoName}'s escape record cannot be read` }).count()) > 0))) {
+        await sweep(page, { engine, view: 'gm-hold-escape-locked', selector });
+        check(`gm-hold-escape-locked-no-release-${engine}`,
+          (await page.locator('section[aria-label="Range release"]').count()) === 0);
+      } else {
+        await page.screenshot({ path: join(directory, `missed-gm-hold-escape-locked-${engine}.png`) });
+      }
+    }
+    // ---- 4. #596 (0.6.3): the replacement panel names a connected player's out-of-date station record. ----
+    // Disclosed shortcut: the Admiral's station pointer is set with the Admin SDK to the Executive Officer's seat,
+    // which the Admiral does not hold; the refusal itself is the production callable's, through the panel.
+    const eoSeat = (await f.db.doc(`sessions/${f.sessionId}/players/${eo.localId}`).get()).get('seatId');
+    await f.db.doc(`sessions/${f.sessionId}/players/${admiral.localId}`).update({ seatId: eoSeat });
+    const PANEL = 'section[aria-label="Facilitator replacement roles"]';
+    const refusal = `ASSIGNMENT REJECTED // ${admiralName} is connected, but their station record names a seat they ` +
+      'no longer hold. Reloading the app repairs it; then assign the role again.';
+    for (const engine of ['chromium', 'webkit']) {
+      const page = gms[engine].page;
+      const panel = page.locator(PANEL).first();
+      await panel.locator('#replacement-target').selectOption(admiral.localId);
+      await panel.getByRole('button', { name: 'Record eligibility' }).click();
+      const assign = panel.getByRole('button', { name: 'Assign replacement role' });
+      await soonOnPage(async () => assign.isEnabled());
+      await assign.click();
+      if (check(`replacementRefusalShown-${engine}`, await soonOnPage(async () =>
+        (await panel.getByRole('status').filter({ hasText: 'their station record names a seat' }).count()) > 0))) {
+        await sweep(page, { engine, view: 'gm-replacement-refusal', selector: PANEL });
+      } else {
+        await page.screenshot({ path: join(directory, `missed-gm-replacement-refusal-${engine}.png`) });
+      }
+    }
+    check('replacementRefusalText', (evidence.views.find((view) => view.view === 'gm-replacement-refusal')?.text ?? '')
+      .includes(refusal), refusal);
+    // Round 2 (lane risk review B1): a kicked player record is refused and the panel names the kick.
+    // Disclosed shortcut: `kickedAt` is set with the Admin SDK on the Admiral, whose stale pointer stays as Kick leaves
+    // it; the refusal itself is the production callable's, through the panel.
+    await f.db.doc(`sessions/${f.sessionId}/players/${admiral.localId}`).update({ kickedAt: new Date() });
+    const kickedRefusal = `ASSIGNMENT REJECTED // ${admiralName} was kicked from this session, so they cannot take a ` +
+      'replacement role. Choose another player record.';
+    for (const engine of ['chromium', 'webkit']) {
+      const page = gms[engine].page;
+      const panel = page.locator(PANEL).first();
+      await panel.locator('#replacement-target').selectOption(admiral.localId);
+      await panel.getByRole('button', { name: 'Record eligibility' }).click();
+      const assign = panel.getByRole('button', { name: 'Assign replacement role' });
+      await soonOnPage(async () => assign.isEnabled());
+      await assign.click();
+      if (check(`replacementKickedShown-${engine}`, await soonOnPage(async () =>
+        (await panel.getByRole('status').filter({ hasText: 'was kicked from this session' }).count()) > 0))) {
+        await sweep(page, { engine, view: 'gm-replacement-kicked', selector: PANEL });
+      } else {
+        await page.screenshot({ path: join(directory, `missed-gm-replacement-kicked-${engine}.png`) });
+      }
+    }
+    check('replacementKickedText', (evidence.views.find((view) => view.view === 'gm-replacement-kicked')?.text ?? '')
+      .includes(kickedRefusal), kickedRefusal);
     check('noSplitWords', evidence.views.every((view) => view.splitWords.length === 0),
       evidence.views.filter((view) => view.splitWords.length).map(({ view, engine, viewport, text, splitWords }) =>
         ({ view, engine, viewport, text, splitWords })));
-    check('noControlsInSections', evidence.views.every((view) => view.controls === 0));
+    check('noControlsInSections', evidence.views.filter((view) => !['gm-replacement-refusal', 'gm-replacement-kicked'].includes(view.view))
+      .every((view) => view.controls === 0));
     evidence.browserErrors = { chromium: gms.chromium.errors, webkit: gms.webkit.errors };
     for (const member of [gms.chromium, gms.webkit]) await member.close();
     evidence.result = evidence.missedChecks.length ? 'missed-checks'
