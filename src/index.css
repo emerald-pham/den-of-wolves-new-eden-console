@@ -1551,6 +1551,9 @@ body {
 .aegis-cnc-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
 .aegis-cnc-panel__actions .cic-action-button,
 .aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 1rem; white-space: normal; }
+/* A link text button is inline, where its 44px min-height does not apply: the Starlight console link was about
+   40px tall (ticket 617, 0.6.0 review N5). */
+.aegis-craft .cic-text-button { display: inline-flex; align-items: center; }
 
 @media (max-width: 36rem) {
   /* On a phone at 200% text the revision line wraps, the gutters stop at their
@@ -2892,6 +2895,17 @@ body {
   border-width: 1px 0 0;
 }
 
+/* Ticket 617 (0.6.0 typography review N3): the settlement's number fields and reason box read at the console's
+   0.875rem floor (they were 0.72rem, 11.52px). On a phone at 200% text they stop at 4.5vw, never under 14px, with
+   the reason box's inset at its default-text size, so every typed word fits a line of the narrow box. */
+.gm-wolf-boarding-settlement :is(input, textarea) { font-size: 0.875rem; }
+@media (max-width: 42rem) {
+  .gm-wolf-boarding-settlement :is(input, textarea) {
+    padding: min(0.45rem, 7.2px);
+    font-size: min(0.875rem, max(14px, 4.5vw));
+  }
+}
+
 /* Ticket 617 (0.6.2): WebKit keeps a legend's laid-out width when the window narrows (a 390px phone rotated or resized
    to 320px), so SETTLE BOARDING AT THE TABLE and AEGIS // 22 BOARDING PARTIES ran over the hold's red border. The
    legend is no wider than its fieldset, and the 100vw term changes with the window, so WebKit lays it out again and it
@@ -3079,7 +3093,8 @@ body {
 .settings-dialog__gm-access-icon {
   display: inline-block;
   margin-right: 0.2rem;
-  font-family: initial;
+  /* The heading's console type, not the browser's serif default (ticket 617, 0.6.0 review N5). */
+  font-family: inherit;
   letter-spacing: normal;
 }
 
@@ -3126,7 +3141,11 @@ body {
 
 
 
+/* The address link keeps a 44px target in its line (ticket 617, 0.6.0 review N5: it was 16px tall). */
 .settings-dialog__gm-access a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: var(--cic-cyan);
   text-decoration: underline;
   text-decoration-color: var(--cic-amber-dim);
@@ -3136,19 +3155,33 @@ body {
 .cic-notice-region {
   position: fixed;
   z-index: 20;
-  right: max(1rem, env(safe-area-inset-right));
-  bottom: max(1rem, env(safe-area-inset-bottom));
-  width: min(28rem, calc(100vw - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
+  /* Its insets and gap stop at their default-text size, so 200% text spends the screen on words (ticket 617). */
+  right: max(min(1rem, 16px), env(safe-area-inset-right));
+  bottom: max(min(1rem, 16px), env(safe-area-inset-bottom));
+  width: min(28rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
   /* One notice takes at most half the screen, so the station chooser it clears
      keeps the other half, even at 200% text on a phone or in short landscape
      (ticket 617). */
   max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh);
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: min(0.5rem, 8px);
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: none;
+}
+
+/* Where its notices outgrow it, the region is a named Tab stop (CicNotice), and shows where the keyboard is. WebKit
+   scrolls a focused scroller from the keyboard only if it takes pointer events, so the region takes them while it has
+   focus; otherwise the gaps between its notices let clicks through to the console beneath. */
+.cic-notice-region[tabindex]:focus { pointer-events: auto; }
+.cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
+/* On a short screen (844x390 landscape) the region is wider, so the ticket 692 resume notice's wait line stays inside its
+   half-screen height at rest in WebKit at default text. */
+@media (max-height: 32rem) {
+  .cic-notice-region {
+    width: min(36rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
+  }
 }
 
 /* With two notices stacked, the region may pass half the screen so both stay
@@ -3171,14 +3204,19 @@ body {
 
 .cic-notice-region:empty { display: none; }
 
+/* Ticket 617 (ticket 692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
+   0.875rem floor at default text (it was 0.72rem, 11.52px). At 200% text it stops where the screen allows, never
+   under 14px: at 4.4vw across (a 320px phone) and 4vh down (844x390 short landscape), with its insets at their
+   default-text size, so the ticket 692 resume notice keeps its "no reload is needed ... the wait ends" line inside its
+   half-screen region at rest on 320 and 375px phones and at 844x390. */
 .cic-notice {
   flex: none;
   display: grid;
-  gap: 0.45rem;
-  padding: 1rem 3rem 1rem 1rem;
+  gap: min(0.45rem, 7.2px);
+  padding: min(1rem, 16px) min(3rem, 48px) min(1rem, 16px) min(1rem, 16px);
   background: var(--cic-panel);
   color: var(--cic-ink);
-  font: 0.72rem/1.5 var(--cic-mono);
+  font: max(14px, min(0.875rem, 4.4vw, 4vh))/1.5 var(--cic-mono);
   pointer-events: auto;
 }
 
@@ -3187,14 +3225,14 @@ body {
 .cic-notice__reference { color: var(--cic-amber); }
 .cic-notice > button {
   position: absolute;
-  top: 0.4rem;
-  right: 0.4rem;
+  top: min(0.4rem, 6.4px);
+  right: min(0.4rem, 6.4px);
   width: 44px;
   height: 44px;
   border: 0;
   background: transparent;
   color: var(--cic-ink);
-  font-size: 1.5rem;
+  font-size: min(1.5rem, 24px);
 }
 
 .session-mode {
@@ -4163,7 +4201,8 @@ body {
 
 .jump-drive__power-rail {
   width: 100%;
-  min-height: 2.25rem;
+  /* A 44px target at every text size (ticket 617, 0.6.0 review N5: it was 36px). */
+  min-height: max(44px, 2.25rem);
   accent-color: var(--ship-accent);
   cursor: ew-resize;
 }
@@ -4618,7 +4657,11 @@ body {
   inset: 0;
   z-index: 50;
   display: grid;
-  place-items: center;
+  /* Ticket 617 (0.6.2 typography review S2): in phone landscape the panel is taller than the screen, so the overlay
+     scrolls and the panel's auto margins centre it only where it fits; a pointer reaches Dismiss. */
+  place-items: start center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
     max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--cic-hostile) 72%, var(--cic-void));
@@ -4626,6 +4669,7 @@ body {
 
 .unrest-alert__panel {
   width: min(46rem, 100%);
+  margin-block: auto;
   padding: clamp(min(1.5rem, 24px), 5vw, 4rem);
   border: 2px solid var(--cic-scream);
   background: var(--cic-void);
@@ -5275,10 +5319,12 @@ body {
   color: color-mix(in srgb, var(--cic-ink) 45%, transparent);
 }
 
+/* Ticket 617 (0.6.0 typography review N5): the authority caption read 0.48rem (7.68px) at 2.8:1 in cyan-dim. It reads
+   at 0.75rem in cyan, as the fleet-alert and newspaper captions do. */
 .confetti-dispenser__notice {
   margin-top: 0.65rem;
-  color: var(--cic-cyan-dim);
-  font-size: 0.48rem;
+  color: var(--cic-cyan);
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -5679,7 +5725,9 @@ body {
 .turn-phase-timer[data-tone='red'] { color: var(--cic-danger); }
 .turn-phase-timer > span { color: var(--cic-muted); }
 .turn-phase-timer > strong { font-size: 0.78rem; font-variant-numeric: tabular-nums; }
-.turn-phase-timer > small { color: var(--cic-danger); font-size: 0.5rem; }
+/* Ticket 617 (0.6.0 typography review N5): the hold line read 0.5rem (8px); it reads 0.6rem, without the clock's
+   letter spacing, the most that keeps FACILITATOR beside ZOOM on a phone's corner plot in WebKit. */
+.turn-phase-timer > small { color: var(--cic-danger); font-size: 0.6rem; letter-spacing: 0; }
 
 .ship-plot__toggle {
   position: absolute;
@@ -6760,6 +6808,10 @@ body {
   .scout-request :is(.scout-request__description, .scout-request__phase, .scout-request__notice),
   .hummingbird-harvest { font-size: min(0.875rem, 6vw); }
   .shuttle-control .cic-action-button { padding-inline: min(1rem, 16px); }
+  /* Ticket 617 (0.6.2 review N3): a closed native select shows one line, so at 320px with 200% text
+     "Choose cargo" read "Choose car". The shuttle selects wrap their chosen text at spaces, as the
+     election selects do, and stop at the same 6vw as the panel's text. */
+  .shuttle-control select { height: auto; white-space: normal; font-size: min(1rem, 6vw); }
   .scout-request { padding: min(0.8rem, 12.8px); }
   .scout-request__notice { padding: min(0.65rem, 10.4px) min(0.75rem, 12px); }
 }
@@ -7852,6 +7904,15 @@ body {
    every plot the dialog draws is wide enough that the rem size applies, as before. */
 .gm-dradis-modal { container: gm-dradis-modal / inline-size; }
 .gm-dradis-modal .contact-plot__tag { font-size: min(clamp(0.45rem, 1.4vw, 0.55rem), 3.4cqmin); }
+/* Ticket 617 (0.6.0 typography review N2): the facilitator's compact Fleet DRADIS in short landscape (a 186px plot
+   at 844x390, 206px at 932x430, 321px with 200% text) had room for its returns' names only by breaking them
+   (ICEBRE / AKER, HUMMING / BIRD), as did a laptop's (225px at 1024x768, 14.1rem: SHEPHER / D, HUMMINGBIR / D).
+   Under 15rem across (short landscape is 11.6 to 12.9rem, and 10rem with 200% text), as on a phone's compact plot,
+   the names stay in the zoomed Fleet DRADIS, whole. Plots with room for them keep them: a tablet's (260px at
+   1180x820, 16.25rem) and the desktop's. */
+@container ship-plot (width < 15rem) {
+  .gm-dradis .ship-plot[data-expanded='false'] .contact-plot__tag { display: none; }
+}
 .gm-dradis-modal .contact-plot__range { font-size: min(0.46rem, 2.85cqmin); }
 .gm-dradis-modal .contact-plot__origin { font-size: min(0.56rem, 3.6cqmin); }
 /* Where the plot's column is under 18rem on a phone or a short landscape screen, which only
@@ -8451,6 +8512,15 @@ body {
 .gm-wolf-action-receipt__grid dd {
   color: var(--cic-ink);
 }
+
+/* Ticket 617 (0.6.1 typography review N3, ticket 681): ids and times break only at their hyphens and spaces. A value's size
+   stops where its longest unbroken part, the time after its date (06T20:03:00.000Z, 16 characters), fits its cell at
+   the widest monospace advance (0.64em), so "2026-12-06T20:03:00.000Z" breaks after "12-", never inside the time, and
+   a request id breaks only at its hyphens. Only a narrow cell with large text reaches the cap. The history's lines do
+   the same across their entry. */
+.gm-wolf-action-receipt__grid dd { font-size: min(1rem, 100cqi / (16 * 0.64)); }
+.gm-wolf-suspicion-history > li { container-type: inline-size; }
+.gm-wolf-suspicion-history p { font-size: min(1em, 100cqi / (16 * 0.64)); }
 
 .gm-wolf-action-receipt__instruction {
   padding-top: 0.65rem;

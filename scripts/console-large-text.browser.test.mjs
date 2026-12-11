@@ -14,7 +14,7 @@ import {chromium, webkit} from 'playwright';
 import {optionalProofEngine} from './proof-tooling-browser-lifecycle.mjs';
 import {withViteCacheServer} from './vite-cache-server.mjs';
 import {READABLE_TEXT, measureWordBreaks, shownSplit, unhyphenatedSplits} from './large-text-measure.mjs';
-import {CONTRAST_SAMPLER_SOURCE, contrastRatio, decodePng as decodeScreenshot, parseColour} from './render-contrast.mjs';
+import {CONTRAST_SAMPLER_SOURCE, contrastRatio, decodePng as decodeScreenshot, measureContrast, parseColour} from './render-contrast.mjs';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
 const STAMP = '2026-01-01T00:00:00.000Z';
@@ -1226,9 +1226,16 @@ function decodePng(png) {
 // decodePng is an opaque [r, g, b].
 const pixelColour = ([r, g, b]) => ({r, g, b, alpha: 1});
 const pixelContrast = (colour, pixel) => contrastRatio(colour, pixelColour(pixel));
+// Each console contrast check records its lowest measured ratio in the gate output (#617, 0.6.2 handback), so a
+// release reads how close each surface sits to 4.5:1, not only that it passed.
+const recordLowest = (check, ratios) => {
+  const lowest = Math.min(...ratios);
+  console.log(`[contrast] ${check}: lowest ${Number.isFinite(lowest) ? `${lowest.toFixed(2)}:1` : 'none measured'} over ${ratios.length} reads`);
+};
 
 test('the Roles screen fleet-card nation lines have readable contrast against their panels (#612)', async () => {
   const failures = [];
+  const nationRatios = [];
   let checked = 0;
   await withConsolePage(ROLES_PAGE, DESKTOP, async (page) => {
     await page.locator('.fleet-card__nation').first().waitFor({state: 'visible', timeout: 15_000});
@@ -1250,11 +1257,13 @@ test('the Roles screen fleet-card nation lines have readable contrast against th
       const ink = parseColour(line.color);
       const strip = await page.screenshot({clip: line.strip, fullPage: true});
       const lowest = Math.min(...decodePng(strip).map((pixel) => pixelContrast(ink, pixel)));
+      nationRatios.push(lowest);
       if (lowest < MIN_TEXT_CONTRAST) {
         failures.push(`"${line.text}" in ${line.color} reaches only ${lowest.toFixed(2)}:1 against its panel`);
       }
     }
   });
+  recordLowest('#612 Roles fleet-card nation lines', nationRatios);
   assert.ok(checked > 0, 'the Roles screen shows fleet-card nation lines');
   assert.deepEqual(failures, [], `Nation lines below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
 });
@@ -1350,10 +1359,16 @@ async function measureBlueTextContrast(page, within) {
     return found;
   }, within);
   const chosen = parts.map((part) => ({...part, rgb: blue(part.color)})).filter(({rgb}) => rgb);
-  const probes = chosen.map(({element, color, rgb, part, label}, index) => ({index, element, ink: parseColour(color), rgb, part, label}));
+  // One probe per element, holding each of its blue parts (its text, ::before and ::after). Each part had its own
+  // probe index before, and the element took only its last part's, so an element with two blue parts lost its first
+  // part's probe (#617, 0.6.1 carried item). Each part is still read against the element's pixels with its own ink.
+  const elementIndex = new Map();
+  for (const {element} of chosen) if (!elementIndex.has(element)) elementIndex.set(element, elementIndex.size);
+  const probes = [...elementIndex].map(([element, index]) => ({index, element,
+    parts: chosen.filter((part) => part.element === element)
+      .map(({color, rgb, part, label}) => ({ink: parseColour(color), rgb, part, label}))}));
   await page.evaluate((probes) => {
     for (const {index, element} of probes) {
-      // An element's last part wins its probe index, as before the shared parser.
       document.querySelectorAll(`[data-colour-probe="${element}"]`).forEach((node) => { node.dataset.blueProbe = String(index); });
     }
     document.querySelectorAll('[data-colour-probe]').forEach((node) => { delete node.dataset.colourProbe; });
@@ -1385,9 +1400,11 @@ async function measureBlueTextContrast(page, within) {
       return right - left >= 2 && bottom - top >= 2 ? {x: left, y: top, width: right - left, height: bottom - top} : null;
     }, probe.index);
     if (!box) continue;
-    const shot = await page.screenshot({clip: box});
-    const lowest = Math.min(...decodePng(shot).map((pixel) => pixelContrast(probe.ink, pixel)));
-    results.push({...probe, lowest});
+    const pixels = decodePng(await page.screenshot({clip: box}));
+    for (const part of probe.parts) {
+      results.push({...part, index: probe.index, element: probe.element,
+        lowest: Math.min(...pixels.map((pixel) => pixelContrast(part.ink, pixel)))});
+    }
   }
   await page.evaluate(() => document.querySelector('[data-blue-probe-hide]')?.remove());
   return results;
@@ -1397,12 +1414,14 @@ const AEGIS_CONSOLE = {...ESCAPE_PAGES.find(({name}) => name === 'admiral-ship')
 
 test('the AEGIS ship console\'s ICN-blue text and glyphs have readable contrast (#621)', async () => {
   const failures = [];
+  const blueRatios = [];
   let checked = 0;
   for (const viewport of [DESKTOP, NARROW_PHONE]) {
     await withConsolePage(AEGIS_CONSOLE, viewport, async (page) => {
       await page.screenshot({path: `${EVIDENCE}/aegis-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
       for (const probe of await measureBlueTextContrast(page, '.ship-console')) {
         checked += 1;
+        blueRatios.push(probe.lowest);
         if (probe.lowest < MIN_TEXT_CONTRAST) {
           failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
             `reaches only ${probe.lowest.toFixed(2)}:1`);
@@ -1410,6 +1429,7 @@ test('the AEGIS ship console\'s ICN-blue text and glyphs have readable contrast 
       }
     });
   }
+  recordLowest('#621 AEGIS console ICN-blue text', blueRatios);
   assert.ok(checked > 0, 'the AEGIS console shows ICN-blue text');
   assert.deepEqual(failures, [], `AEGIS console blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
 });
@@ -1569,6 +1589,7 @@ test('with Safari\'s SF Mono width on 320 and 390 px phones, console tabs, syste
 // 4.5:1 its nation line holds (#612).
 test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow have readable contrast', async () => {
   const failures = [];
+  const cardRatios = [];
   const checked = new Set();
   for (const viewport of [DESKTOP, NARROW_PHONE]) {
     await withConsolePage(ROLES_PAGE, viewport, async (page) => {
@@ -1576,6 +1597,7 @@ test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow ha
       await page.screenshot({path: `${EVIDENCE}/roles-blue-text-${viewport.width}x${viewport.height}-root16.png`, fullPage: true});
       for (const probe of await measureBlueTextContrast(page, '.fleet-card--aegis')) {
         checked.add(probe.label.replace(/ ".*$/, ''));
+        cardRatios.push(probe.lowest);
         if (probe.lowest < MIN_TEXT_CONTRAST) {
           failures.push(`${viewport.width}x${viewport.height} ${probe.label} in rgb(${probe.rgb.map(Math.round).join(', ')}) ` +
             `reaches only ${probe.lowest.toFixed(2)}:1`);
@@ -1583,6 +1605,7 @@ test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow ha
       }
     });
   }
+  recordLowest('Roles AEGIS card ICN-blue status and arrow', cardRatios);
   for (const part of ['span.fleet-card__console-status', 'span.fleet-card__action::after']) {
     assert.ok([...checked].some((label) => label.startsWith(part)), `the AEGIS card shows ${part} in ICN blue (checked ${[...checked].join(', ')})`);
   }
@@ -3125,9 +3148,10 @@ const LIVE_STATE_HELPERS = `window.__liveState = {
       for (const hook of this.stateHooks(fiber)) { const state = hook.queue.lastRenderedState;
         if (state && typeof state === 'object' && 'wolfAttackState' in state && 'arrestPosseCalculationGeneration' in state) {
           if (state.wolfAttackState !== value.wolfAttackState || state.status !== 'live'
-            || (value.instances && state.instances !== value.instances)) hook.queue.dispatch({...state, status: 'live',
+            || (value.instances && state.instances !== value.instances)
+            || Object.entries(value.extra ?? {}).some(([key, extra]) => state[key] !== extra)) hook.queue.dispatch({...state, status: 'live',
             loading: false, wolfAttackState: value.wolfAttackState, allPlayers: value.allPlayers ?? state.allPlayers,
-            ...(value.instances ? {instances: value.instances} : {}),
+            ...(value.instances ? {instances: value.instances} : {}), ...(value.extra ?? {}),
             connectedPlayers: (value.allPlayers ?? []).filter((player) => player.connected)});
           return true; } } }
     return false;
@@ -4556,6 +4580,7 @@ async function labelContrasts(page, selector) {
 
 test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinations in red text that reads at least 4.5:1 (#617)', async () => {
   const problems = [];
+  const pursuitRatios = [];
   let checked = 0;
   for (const rootFontSize of ['16px', '32px']) {
     await withConsolePage(GM_EMERGENCY_WINDOW, PHONE, async (page) => {
@@ -4565,10 +4590,12 @@ test('the facilitator\'s pursuit emergency window shows its pursuit 10 destinati
       await window.screenshot({path: `${EVIDENCE}/gm-emergency-window-390-root${parseInt(rootFontSize, 10)}.png`});
       for (const label of await labelContrasts(page, '.emergency-destinations__row[data-at-limit="true"] dt')) {
         checked += 1;
+        pursuitRatios.push(label.lowest);
         if (label.lowest < MIN_TEXT_CONTRAST) problems.push(`${rootFontSize}: "${label.text}" in ${label.color} reaches ${label.lowest.toFixed(2)}:1`);
       }
     }, {rootFontSize});
   }
+  recordLowest('facilitator pursuit 10 red labels', pursuitRatios);
   assert.ok(checked > 0, 'the window shows a pursuit 10 label');
   assert.deepEqual(problems, [], problems.join('\n'));
 });
@@ -5366,6 +5393,7 @@ for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName}, the "If Damaged" labels on the Icebreaker and AEGIS consoles read at least 4.5:1 on phones and desktops (#617)`,
     async () => {
       const problems = [];
+      const damagedRatios = [];
       let checked = 0;
       for (const target of [ICEBREAKER_PAGE, AEGIS_CONSOLE]) {
         for (const viewport of [NARROW_PHONE, DESKTOP]) {
@@ -5387,6 +5415,7 @@ for (const engineName of ['chromium', 'webkit']) {
               const lowest = Math.min(...decodePng(await page.screenshot({clip: box})).map((pixel) => pixelContrast(ink, pixel)));
               await page.evaluate((index) => { document.querySelector(`[data-damaged-probe="${index}"]`).style.color = ''; }, label.index);
               checked += 1;
+              damagedRatios.push(lowest);
               if (lowest < MIN_TEXT_CONTRAST) {
                 problems.push(`${target.name} ${viewport.width}px: "If Damaged" ${label.index} in ${label.raw} reads ${lowest.toFixed(2)}:1`);
               }
@@ -5394,6 +5423,7 @@ for (const engineName of ['chromium', 'webkit']) {
           }, {engine: engineFor(engineName)});
         }
       }
+      recordLowest(`${engineName} "If Damaged" labels`, damagedRatios);
       assert.ok(checked > 0, 'the consoles show "If Damaged" labels');
       assert.deepEqual(problems, [], problems.join('\n'));
     });
@@ -8766,4 +8796,654 @@ for (const engineName of ['chromium', 'webkit']) {
       }
       assert.deepEqual(problems, [], problems.join('\n'));
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// #617 and #672, 0.6.3 (lane 617-typography-0603). Each check below names the review finding it
+// protects. Every view is the real app shell: the built app offline, or, where the scene needs a
+// module the built bundle cannot be reached through (the #692 resume notice), the Vite dev server's.
+// The sizes are the brief's: 320, 390, 1440x900 and 844x390, each at default and 200% text.
+// ---------------------------------------------------------------------------------------------
+const CASES_0603 = [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [PHONE, '32px'], [PHONE, '16px'],
+  [DESKTOP, '32px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '32px'], [SHORT_LANDSCAPE, '16px']];
+const shot0603 = (name, engineName, viewport, rootFontSize) =>
+  `${EVIDENCE}/0603-${name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`;
+const settle = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+// The lowest text contrast inside `within` (every visible element holding its own text, fully inside the viewport
+// and inside every clipping box around it), read through scripts/render-contrast.mjs.
+const contrastWithin = (page, within) => measureContrast(page, () => page.evaluate((within) => {
+  const contrastSamples = [];
+  for (const root of document.querySelectorAll(within)) {
+    for (const element of [root, ...root.querySelectorAll('*')]) {
+      if (![...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim())) continue;
+      if (!element.checkVisibility({visibilityProperty: true, opacityProperty: true})) continue;
+      const box = element.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2 || box.top < 0 || box.left < 0 || box.bottom > innerHeight || box.right > innerWidth) continue;
+      let shown = true;
+      // The body and the root clip to the viewport, checked above.
+      for (let clip = element.parentElement; clip && clip !== document.body && shown; clip = clip.parentElement) {
+        const style = getComputedStyle(clip);
+        if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        shown = box.top >= bounds.top - 0.5 && box.bottom <= bounds.bottom + 0.5 && box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5;
+      }
+      if (shown) contrastSamples.push(globalThis.renderContrastSample(element));
+    }
+  }
+  return {contrastSamples};
+}, within));
+
+// Item 4 (#672, 0.6.1 typography review N8): offline, the private amnesty read fails. The captain's panel and the
+// facilitator's then say the record could not be read, and never that no offer is addressed to the ship, or that
+// none needs a ruling, since the panel could not tell.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, when the private amnesty read fails, the captain's and the facilitator's panels show the reconnect alert and no "no offer" line (#672)`,
+    async () => {
+      const problems = [];
+      for (const [target, brief, title, noOffer] of [
+        [AMNESTY_CAPTAIN, true, 'wolf-amnesty-captain-title', 'No private offer is addressed to this ship.'],
+        [AMNESTY_GM, false, 'wolf-amnesty-gm-title', 'No current amnesty offer needs a ruling.']]) {
+        for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [DESKTOP, '16px']]) {
+          const at = `${target.name} ${atCase(viewport, rootFontSize)}`;
+          await withConsolePage(target, viewport, async (page) => {
+            if (brief) await openBrief(page, target);
+            else await applyLiveState(page, target.live);
+            const section = page.locator(`section[aria-labelledby="${title}"]`);
+            await section.getByRole('alert').waitFor({state: 'visible', timeout: 15_000});
+            await section.scrollIntoViewIfNeeded();
+            await section.screenshot({path: shot0603(`amnesty-read-failed-${target.name}`, engineName, viewport, rootFontSize)});
+            const text = (await section.textContent()).replace(/\s+/g, ' ');
+            if (text.includes(noOffer)) problems.push(`${at}: the panel says "${noOffer}" beside the alert "${(await section.getByRole('alert').textContent()).trim()}"`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 1 (#617; the 0.6.2 #530 lane and the 0.6.2 release typography review N3): at 320 px with 200% text the shuttle
+// control's selects showed "Choose car▾" (and "Choose pla▾", "Choose shi▾", "Choose amo▾" on other craft). Every
+// shuttle-control select shows its whole chosen text, wrapping it at spaces where one line cannot hold it, keeps whole
+// words and leaves the page unscrolled sideways.
+const SHUTTLE_SELECT_SCENES = [HUMMINGBIRD_CLOSED, PAGES.find(({name}) => name === 'hummingbird-shuttle')];
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, each shuttle control select shows its whole choice and keeps whole words (#617)`,
+    async () => {
+      const problems = [];
+      for (const target of SHUTTLE_SELECT_SCENES) {
+        for (const [viewport, rootFontSize] of CASES_0603) {
+          const at = `${target.name} ${atCase(viewport, rootFontSize)}`;
+          await withConsolePage(target, viewport, async (page) => {
+            if (target.live) await applyLiveState(page, target.live);
+            await page.locator('.shuttle-control select').first().waitFor({state: 'visible', timeout: 15_000});
+            await settle(page);
+            const selects = await page.locator('.shuttle-control select').count();
+            if (target === HUMMINGBIRD_CLOSED && !(await page.locator('.shuttle-control select option', {hasText: 'Choose cargo'}).count())) {
+              problems.push(`${at}: the cargo select is not shown`);
+            }
+            await page.locator('.shuttle-control').first().screenshot({path: shot0603(`shuttle-selects-${target.name}`, engineName, viewport, rootFontSize)});
+            problems.push(...[...await measureChosenText(page, '.shuttle-control'),
+              ...unhyphenatedSplits(await measureWordBreaks(page, 'select, label', '.shuttle-control')).map(shownSplit)]
+              .map((problem) => `${at} (${selects} selects): ${problem}`));
+            const {scroll, reaching} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways (${reaching.slice(0, 3).join('; ')})`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 2 (#692 handback item 4) and the 0.6.2 release typography review S1. Every corner notice reads at least the
+// console's 0.875rem floor (14 px) at default text; at 200% text on a phone or in short landscape it stops where the
+// screen allows, never under that floor. The #692 resume notice keeps "no reload is needed … the wait ends in about N
+// seconds" on screen at rest inside its region, without scrolling, on 320 and 375 px phones and at 844x390 with 200%
+// text; and where its region scrolls, the region is a named Tab stop with a visible focus ring that the keyboard
+// scrolls, in WebKit too. The notice is the app's own, built by its own commandErrors module (the dev server's, the
+// same module instance the app renders it with), on a live view and on one that is not live ("Reconnecting in about N
+// seconds.", which the 0.6.2 review could not reach).
+const NOTICE_SCENE = {name: 'resume-wait-notice', route: '/ships/shepherd/roles/shepherd-scientist', ready: '.console-workspace',
+  fixture: {...DRADIS_ATTACK_SCENE.fixture, attack: undefined}};
+const NOTICE_CASES = [[NARROW_PHONE, '32px'], [{width: 375, height: 812}, '32px'], [SHORT_LANDSCAPE, '32px'],
+  [NARROW_PHONE, '16px'], [PHONE, '32px'], [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px']];
+const NOTICE_FLOOR_PX = 14;
+
+async function showResumeWaitNotice(page, live) {
+  await page.evaluate(async (live) => {
+    clearInterval(window.__largeTextKeeper);
+    const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+    const {resumeRateLimitedNotice} = await import('/src/lib/commandErrors.ts');
+    const notice = resumeRateLimitedNotice({details: {retryAfterSeconds: 39}});
+    const keep = () => {
+      const state = useSessionStore.getState();
+      const connection = live ? 'live' : 'offline';
+      if (state.connection !== connection) state.setConnection(connection);
+      if (live && state.sessionSnapshotFreshness !== 'server') state.setSessionSnapshotFreshness('server');
+      if (state.communicationError !== notice) state.setCommunicationError(notice);
+    };
+    keep();
+    window.__noticeKeeper = setInterval(keep, 200);
+  }, live);
+  await page.locator('aside.cic-notice[role="alert"]').first().waitFor({state: 'visible', timeout: 10_000});
+  await settle(page);
+}
+
+// The notice's sizes, where its wait line sits against its region at rest, and the region's keyboard facts.
+const noticeFacts = (page, waitLine) => page.evaluate((waitLine) => {
+  const region = document.querySelector('.cic-notice-region');
+  const notice = region.querySelector('aside.cic-notice[role="alert"]');
+  const regionBox = region.getBoundingClientRect();
+  const line = [...notice.querySelectorAll('span')].find((span) => new RegExp(waitLine).test(span.textContent));
+  const range = document.createRange();
+  if (line) range.selectNodeContents(line);
+  const rects = line ? [...range.getClientRects()].filter((rect) => rect.width > 0) : [];
+  const shown = rects.length > 0 && rects.every((rect) => rect.top >= Math.max(regionBox.top, 0) - 0.5
+    && rect.bottom <= Math.min(regionBox.bottom, innerHeight) + 0.5);
+  const sizes = [...notice.querySelectorAll('strong, span')].map((element) =>
+    ({text: element.textContent.trim().slice(0, 28), size: parseFloat(getComputedStyle(element).fontSize)}));
+  return {line: line?.textContent.trim() ?? null, shown, scrollTop: region.scrollTop,
+    scrolls: region.scrollHeight > region.clientHeight + 1, clientHeight: region.clientHeight, scrollHeight: region.scrollHeight,
+    lineTop: rects.length ? Math.round(Math.min(...rects.map((rect) => rect.top))) : null,
+    lineBottom: rects.length ? Math.round(Math.max(...rects.map((rect) => rect.bottom))) : null,
+    regionTop: Math.round(regionBox.top), regionBottom: Math.round(regionBox.bottom),
+    tabIndex: region.tabIndex, role: region.getAttribute('role'), label: region.getAttribute('aria-label'), sizes,
+    pointer: getComputedStyle(region).pointerEvents, focused: document.activeElement === region,
+    sideways: notice.getBoundingClientRect().left < -0.5 || notice.getBoundingClientRect().right > innerWidth + 0.5};
+}, waitLine);
+
+async function regionKeyboardProblems(page, engineName) {
+  const tab = engineName === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab';
+  await page.locator('aside.cic-notice[role="alert"] > button').first().focus();
+  await page.keyboard.press(tab);
+  const focus = await page.evaluate(() => {
+    const region = document.querySelector('.cic-notice-region');
+    const style = getComputedStyle(region);
+    return {focused: document.activeElement === region, visible: region.matches(':focus-visible'),
+      outline: style.outlineStyle, width: parseFloat(style.outlineWidth), before: region.scrollTop};
+  });
+  const problems = [];
+  if (!focus.focused) return [`moving back from the dismiss button with ${tab} does not reach the scrolling notice region`];
+  if (!focus.visible || focus.outline === 'none' || focus.width < 2) problems.push(`the focused notice region shows no focus ring (${JSON.stringify(focus)})`);
+  await page.keyboard.press('PageDown');
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => document.querySelector('.cic-notice-region').scrollTop);
+  if (!(after > focus.before)) problems.push(`PageDown on the focused notice region does not scroll it (scrollTop ${focus.before} to ${after})`);
+  return problems;
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the #692 resume wait notice reads at least 0.875rem, keeps its wait line on screen at rest at 200% text, and its scrolling region takes the keyboard (#617, #692)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      await withDevApp(async (appUrl) => {
+        for (const [live, waitLine] of [[true, 'no reload is needed'], [false, '^Reconnecting in about']]) {
+          for (const [viewport, rootFontSize] of NOTICE_CASES) {
+            const at = `${live ? 'live' : 'not live'} ${atCase(viewport, rootFontSize)}`;
+            await withDevAppPage(appUrl, NOTICE_SCENE, viewport, async (page) => {
+              await showResumeWaitNotice(page, live);
+              await page.screenshot({path: shot0603(`resume-wait-notice-${live ? 'live' : 'not-live'}`, engineName, viewport, rootFontSize)});
+              const facts = await noticeFacts(page, waitLine);
+              if (!facts.line) { problems.push(`${at}: the notice shows no wait line matching /${waitLine}/`); return; }
+              if (!facts.shown) {
+                problems.push(`${at}: "${facts.line.slice(0, 40)}…" lies at y ${facts.lineTop}-${facts.lineBottom}, outside its region `
+                  + `(y ${facts.regionTop}-${facts.regionBottom}, ${facts.clientHeight} of ${facts.scrollHeight}px shown) at rest`);
+              }
+              for (const {text, size} of facts.sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
+              if (facts.sideways) problems.push(`${at}: the notice runs past the screen's side`);
+              problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
+              const reading = await contrastWithin(page, '.cic-notice-region');
+              report.push(`${at}: notice ${facts.sizes[0]?.size}px, lowest contrast ${reading.minContrast}:1, region ${facts.clientHeight}/${facts.scrollHeight}px`);
+              if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
+              if (facts.scrolls) {
+                if (facts.tabIndex !== 0 || facts.role !== 'region' || !facts.label) {
+                  problems.push(`${at}: the scrolling notice region is not a named Tab stop (tabIndex ${facts.tabIndex}, role ${facts.role}, label ${facts.label})`);
+                }
+                // 0.6.3 not-a-weakening review N5: until the keyboard takes it, the scrolling region lets pointer events
+                // through, so the gaps between stacked notices do not catch clicks meant for the console beneath.
+                if (!facts.focused && facts.pointer !== 'none') problems.push(`${at}: the unfocused scrolling notice region takes pointer events (${facts.pointer})`);
+                problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
+              }
+            }, {rootFontSize, engine: engineFor(engineName)});
+          }
+        }
+      });
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 2 with the station-loss notice up: it reads the same floor, keeps whole words and readable contrast, and
+// still keeps the station chooser (the existing half-screen and 5rem checks above hold its region).
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the station-loss corner notice reads at least 0.875rem with whole words and readable contrast (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(STATION_LOSS, viewport, async (page) => {
+          await applyLiveState(page, STATION_LOSS.live);
+          await page.locator('.cic-notice').first().waitFor({state: 'visible', timeout: 10_000});
+          await settle(page);
+          await page.screenshot({path: shot0603('station-loss-notice', engineName, viewport, rootFontSize)});
+          const sizes = await page.evaluate(() => [...document.querySelectorAll('.cic-notice strong, .cic-notice span')]
+            .map((element) => ({text: element.textContent.trim().slice(0, 28), size: parseFloat(getComputedStyle(element).fontSize)})));
+          for (const {text, size} of sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
+          const reading = await contrastWithin(page, '.cic-notice-region');
+          report.push(`${at}: station-loss notice lowest contrast ${reading.minContrast}:1`);
+          if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 3 (#681; 0.6.1 typography review N3): the facilitator's Wolf action receipt and private suspicion history
+// broke the ISO time inside its numbers ("2026-12- / 06T20:03:0 / 0.000Z") at 320 px with 200% text. Every receipt
+// value and history line breaks only at a space or after a written hyphen, never inside a number or an id's part,
+// in both engines at every size. The ids are UUID-shaped, as the app's request ids are. The values stop where their
+// longest part fits, so they also keep the console's 14px floor on a 320 px phone with 200% text.
+const RECEIPT_REQUEST = '3f6b1c2e-8a4d-4e1f-9b2a-7c5d0e9f1a23';
+const RECEIPT_TIME = '2026-12-06T20:03:00.000Z';
+const WOLF_RECEIPT = {type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies', projectionRevision: 5,
+  sessionId: 'console-text', requestId: RECEIPT_REQUEST, cycle: 3, actorUid: 'p-xo', actorRoleId: 'executive-officer',
+  vesselId: 'philia', phase: 'active', revision: 1, idempotencyKey: RECEIPT_REQUEST,
+  auditId: `wolf-supply-sabotage-${RECEIPT_REQUEST}`, resourceId: 'food', destroyedAmount: 2, remainingAmount: 3,
+  oldSuspicion: 8, suspicionIncrement: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+  facilitatorInstruction: 'Tell someone a Wolf was behind this, and add a hint about who.', createdAt: RECEIPT_TIME};
+const WOLF_HISTORY = [{type: 'wolf-suspicion-history', sessionId: 'console-text', requestId: RECEIPT_REQUEST, cycle: 3,
+  actorUid: 'p-xo', actorRoleId: 'executive-officer', action: 'sabotage-supplies', source: 'wolf-supply-sabotage',
+  oldSuspicion: 8, increment: 2, newSuspicion: 10, roll: 6, total: 16, clueTier: 'wolf-activity-hint',
+  disclosure: 'Tell someone a Wolf was behind this, and add a hint about who.',
+  auditId: `wolf-supply-sabotage-${RECEIPT_REQUEST}`, createdAt: RECEIPT_TIME}];
+const GM_RECEIPT = {name: 'gm-wolf-receipt', route: '/gm', state: gmLiveSession(), ready: '.gm-console .ship-console__name',
+  live: {feed: {wolfAttackState: null, allPlayers: GM_FEED_PLAYERS,
+    extra: {wolfActionReceipt: WOLF_RECEIPT, wolfSuspicionHistory: WOLF_HISTORY}}, states: [SABOTAGE_ALERTS_READY]}};
+const RECEIPT_PANELS = ['section[aria-label="Latest Wolf action receipt"]', 'section[aria-label="Private Wolf suspicion history"]'];
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the facilitator's Wolf action receipt and suspicion history break ids and times only at spaces and hyphens (#617, #681)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(GM_RECEIPT, viewport, async (page) => {
+          await applyLiveState(page, GM_RECEIPT.live);
+          for (const [index, panel] of RECEIPT_PANELS.entries()) {
+            const section = page.locator(panel);
+            await section.waitFor({state: 'visible', timeout: 15_000});
+            await section.scrollIntoViewIfNeeded();
+            await settle(page);
+            await section.screenshot({path: shot0603(`wolf-${index ? 'history' : 'receipt'}`, engineName, viewport, rootFontSize)});
+            const text = await section.textContent();
+            if (!text.includes(RECEIPT_TIME) || !text.includes(RECEIPT_REQUEST)) problems.push(`${at}: ${panel} does not show the request id and time`);
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'dd, p', panel)).map((split) => `${at}: ${shownSplit(split)}`));
+            const sizes = await section.locator(index ? 'li p' : 'dd').evaluateAll((values) => values.map((value) => parseFloat(getComputedStyle(value).fontSize)));
+            const smallest = Math.min(...sizes);
+            console.log(`${at}: ${panel} values at least ${smallest}px`);
+            if (viewport === NARROW_PHONE && rootFontSize === '32px' && !(smallest >= 14 - 0.05)) problems.push(`${at}: ${panel} values read ${smallest}px, under 14px`);
+          }
+          const {scroll} = await measurePageScroll(page);
+          if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 5 (the 0.6.2 #617 handback's minor note): in the Wolf Commander's brief on a phone at 200% text, the form's
+// "Condition // …" line and the offer's "Captain response // …" line are not direct children of the panel, so the
+// panel's 7vw caps missed them and they read larger than the fields and details around them. They are no larger.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on phones at 200% text, the Commander brief's Condition and Captain response lines are no larger than the fields around them (#617)`,
+    async () => {
+      const problems = [];
+      const {target, title, view} = AMNESTY_PANELS[0];
+      const panel = `section[aria-labelledby="${title}"]`;
+      for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [PHONE, '32px'], [NARROW_PHONE, '16px'], [DESKTOP, '16px']]) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(target, viewport, async (page) => {
+          await openBrief(page, target);
+          await page.locator(panel).waitFor({state: 'visible', timeout: 15_000});
+          await applyLiveState(page, {states: amnestyView(title, view)});
+          await page.locator(`${panel} .wolf-amnesty__condition`).waitFor({state: 'visible', timeout: 15_000});
+          await page.locator(`${panel} .wolf-amnesty__offer`).getByText('Captain response //').waitFor({state: 'visible', timeout: 15_000});
+          await settle(page);
+          await page.locator(panel).screenshot({path: shot0603('amnesty-commander-lines', engineName, viewport, rootFontSize)});
+          const sizes = await page.evaluate((panel) => {
+            const size = (element) => element ? parseFloat(getComputedStyle(element).fontSize) : null;
+            const section = document.querySelector(panel);
+            return {condition: size(section.querySelector('.wolf-amnesty__condition')),
+              response: size([...section.querySelectorAll('.wolf-amnesty__offer > p')].find((p) => p.textContent.startsWith('Captain response'))),
+              field: size(section.querySelector('.wolf-amnesty__field')),
+              detail: size(section.querySelector('.wolf-amnesty__details dd'))};
+          }, panel);
+          for (const line of ['condition', 'response']) {
+            if (sizes[line] > Math.max(sizes.field, sizes.detail) + 0.25) {
+              problems.push(`${at}: the ${line} line is ${sizes[line]}px, over its fields (${sizes.field}px) and details (${sizes.detail}px)`);
+            }
+          }
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, panel)).map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 6 (0.6.0 typography review N1): opened with a click on ZOOM, the facilitator's Fleet DRADIS showed no focus ring
+// in WebKit as Tab moved through it, because the dialog's focus trap moves focus by script and WebKit carries
+// :focus-visible through script focus only from an element that already had it. Opened by a pointer, each control Tab
+// reaches in the dialog, the scrolling plot column included, shows its focus ring.
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, Tab through a pointer-opened Fleet DRADIS shows the focus ring on each control and on the plot column (#617)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        await withDevAppPage(appUrl, GM_DRADIS_SCENE, SHORT_LANDSCAPE, async (page) => {
+          await openGmFleetDradis(page);
+          let column = false;
+          for (let press = 0; press < 12; press += 1) {
+            await page.keyboard.press(engineName === 'webkit' ? 'Alt+Tab' : 'Tab');
+            const focus = await page.evaluate(() => {
+              const element = document.activeElement;
+              const style = getComputedStyle(element);
+              return {name: element.getAttribute('aria-label') ?? element.textContent.trim().slice(0, 24),
+                column: element.classList.contains('gm-dradis-modal__plot'), visible: element.matches(':focus-visible'),
+                outline: style.outlineStyle, width: parseFloat(style.outlineWidth)};
+            });
+            column ||= focus.column;
+            if (!focus.visible || focus.outline === 'none' || focus.width < 2) problems.push(`Tab ${press + 1} reaches "${focus.name}" with no focus ring (${JSON.stringify(focus)})`);
+            if (focus.column) {
+              await page.locator('.gm-dradis-modal').screenshot({path: shot0603('gm-dradis-plot-focus-pointer-opened', engineName, SHORT_LANDSCAPE, '32px')});
+              break;
+            }
+          }
+          if (!column) problems.push('Tab never reaches the plot column');
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 7 (0.6.0 typography review N2): in WebKit short landscape the facilitator's compact Fleet DRADIS split contact
+// names (ICEBRE / AKER, HIGHWAL / L, QUELLO / N, HUMMING / BIRD). Every contact and docked craft name the compact plot
+// shows stays whole, at default and 200% text, in both engines. A compact plot too small for whole names may leave
+// them to the zoomed view, as a phone's compact plot does. The check asserts fit, not a width: no name the plot shows
+// ever splits (the 1024x768 laptop's 225 px plot splits SHEPHER / D and HUMMINGBIR / D, so it may not show them), and
+// plots with room for every name whole keep every one of them (the 1180x820 tablet's 260 px plot and the desktop's).
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} in short landscape, on laptop, tablet and desktop, the facilitator's compact Fleet DRADIS keeps every contact name whole, and shows them where they fit (#617)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        const NAMES_FIT = [{width: 1180, height: 820}, DESKTOP];
+        for (const [viewport, rootFontSize] of [[SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px'], [{width: 932, height: 430}, '16px'],
+          [{width: 1024, height: 768}, '16px'], [NAMES_FIT[0], '16px'], [DESKTOP, '16px']]) {
+          const at = atCase(viewport, rootFontSize);
+          await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+            const plot = page.locator('.gm-dradis .ship-plot').first();
+            await plot.waitFor({state: 'visible', timeout: 20_000});
+            await page.waitForFunction(() => document.querySelectorAll('.gm-dradis .contact-plot__contact').length >= 4, null, {timeout: 20_000});
+            await plot.scrollIntoViewIfNeeded();
+            await settle(page);
+            await plot.screenshot({path: shot0603('gm-compact-dradis-names', engineName, viewport, rootFontSize)});
+            const names = await page.locator('.gm-dradis .ship-plot .contact-plot__tag').evaluateAll((tags) =>
+              ({shown: tags.filter((tag) => tag.checkVisibility()).length, all: tags.length}));
+            if (NAMES_FIT.includes(viewport) && rootFontSize === '16px' && (names.all === 0 || names.shown < names.all)) {
+              problems.push(`${at}: the compact plot has room for whole names but shows ${names.shown} of ${names.all}`);
+            }
+            problems.push(...unhyphenatedSplits(await measureWordBreaks(page, GM_DRADIS_NAMES, '.gm-dradis')).map((split) => `${at}: ${shownSplit(split)}`));
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 8 (0.6.0 typography review N3): the Settle boarding form's number fields and reason box were 0.72rem (11.52 px),
+// and at 320 px with 200% text typed words wrapped mid-word in a reason box too narrow for them. The fields read at
+// least the 0.875rem floor at default text, and every typed word fits a line of the reason box at every size.
+const SETTLEMENT_REASON = "Philia's Security Teams held; boarding resolved at the table";
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the Settle boarding fields read at least 0.875rem and each typed reason word fits a line of its box (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(GM_SETTLEMENT, viewport, async (page) => {
+          await applyLiveState(page, GM_SETTLEMENT.live);
+          const reason = page.locator('#wolf-boarding-settlement-reason');
+          await reason.waitFor({state: 'visible', timeout: 15_000});
+          await reason.fill(SETTLEMENT_REASON);
+          await reason.scrollIntoViewIfNeeded();
+          await settle(page);
+          await page.locator('fieldset[aria-label="Settle boarding at the table"]').screenshot({path: shot0603('settle-fields', engineName, viewport, rootFontSize)});
+          const facts = await page.evaluate((words) => {
+            const form = document.querySelector('fieldset[aria-label="Settle boarding at the table"]');
+            const sizes = [...form.querySelectorAll('input[type="number"], textarea')].map((field) =>
+              ({field: field.id, size: parseFloat(getComputedStyle(field).fontSize)}));
+            const box = form.querySelector('textarea');
+            const style = getComputedStyle(box);
+            const room = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            const probe = document.createElement('span');
+            for (const property of ['font-family', 'font-size', 'font-weight', 'letter-spacing', 'font-stretch', 'text-transform']) {
+              probe.style.setProperty(property, style.getPropertyValue(property));
+            }
+            Object.assign(probe.style, {position: 'absolute', whiteSpace: 'pre', left: '0', top: '0'});
+            document.body.append(probe);
+            const wide = words.map((word) => { probe.textContent = word; return {word, width: probe.getBoundingClientRect().width}; })
+              .filter(({width}) => width > room + 0.5);
+            probe.remove();
+            return {sizes, room: Math.round(room), wide: wide.map(({word, width}) => `"${word}" ${Math.round(width)}px`)};
+          }, SETTLEMENT_REASON.split(/\s+/));
+          const floor = 14 * parseInt(rootFontSize, 10) / 16;
+          const phone = viewport.width < 672;
+          for (const {field, size} of facts.sizes) {
+            // At 200% text a phone may stop the fields where the screen allows, never under the default-text floor.
+            if (size < (phone ? 14 : floor) - 0.05) problems.push(`${at}: field ${field} is ${size}px`);
+          }
+          if (facts.wide.length) problems.push(`${at}: typed words wider than the reason box's ${facts.room}px line: ${facts.wide.join(', ')}`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// Item 9 (0.6.0 typography review N5). (a) The confetti dispenser's notice ("COMMAND CODES // CAPTAIN AUTHORITY
+// REQUIRED", "SELECT A COMMAND ROLE …") was 0.48rem (7.68 px) cyan-dim at 2.8:1; it reads at least 0.75rem at 4.5:1.
+// (b) The player's DRADIS hold small line ("Facilitator resume required") was 0.5rem (8 px); it reads at least
+// 0.6rem, the most that keeps FACILITATOR clear of ZOOM on a phone's corner plot in WebKit (the hold-line check above). (d) The Jump Drive power rail was 36 px tall
+// and (e) the Starlight console link about 40 px: each keeps a 44 px target. (f) The Settings email link was 16 px
+// tall: its target is 44 px. (g) The GM access lock icon's span computed to the serif fallback: it uses the console
+// type. (c) The facilitator plot's distant contacts (3.98:1 in 0.6.0) are not measured here: the plot draws under its
+// glow opacity and edge mask, which scripts/render-contrast.mjs refuses to read through, so that finding stays open.
+const SHEPHERD_SHIP = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the confetti dispenser notice reads at least 0.75rem at 4.5:1 (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(SHEPHERD_SHIP, viewport, async (page) => {
+          const notice = page.locator('.confetti-dispenser__notice').first();
+          await notice.waitFor({state: 'visible', timeout: 15_000});
+          await notice.scrollIntoViewIfNeeded();
+          await settle(page);
+          await page.locator('.confetti-dispenser').screenshot({path: shot0603('confetti-notice', engineName, viewport, rootFontSize)});
+          const size = await notice.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+          if (size < 12 - 0.05) problems.push(`${at}: the notice is ${size}px, under 0.75rem at default text (12px)`);
+          const reading = await contrastWithin(page, '.confetti-dispenser__notice');
+          report.push(`${at}: confetti notice ${size}px, ${reading.minContrast}:1`);
+          if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: the notice reads ${reading.minContrast}:1`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'p', '.confetti-dispenser')).map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+  engineTest(engineName, `in ${engineName}, the player's DRADIS hold small line reads at least 0.6rem (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of HOLD_CASES) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(AEGIS_HOLD, viewport, async (page) => {
+          await applyLiveState(page, {session: {turnPhase: phaseClock('hold')}});
+          const small = page.locator('.ship-plot .turn-phase-timer small').first();
+          await small.waitFor({state: 'visible', timeout: 10_000});
+          await page.locator('.ship-plot').first().screenshot({path: shot0603('dradis-hold-small', engineName, viewport, rootFontSize)});
+          const size = await small.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+          if (size < 0.6 * 16 - 0.05) problems.push(`${at}: the hold small line is ${size}px, under 0.6rem at default text (9.6px)`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+  engineTest(engineName, `in ${engineName} at every size, the Jump Drive power rail and the Starlight console link keep 44px targets (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        // The power rail on the Admiral's AEGIS console; the Starlight link on the Wing Commander's Flight group page.
+        for (const [target, name, selector] of [[AEGIS_CONSOLE, 'power rail', '.jump-drive input[type="range"]'],
+          [WING_COMMANDER_PAGE, 'Starlight console link', 'a[aria-label="Open Starlight shuttle console"]']]) {
+          await withConsolePage(target, viewport, async (page) => {
+            const control = page.locator(selector).first();
+            if (!(await control.count())) { problems.push(`${at}: no ${name}`); return; }
+            await control.scrollIntoViewIfNeeded();
+            await settle(page);
+            const box = await control.boundingBox();
+            if (box.height < 44 - 0.05 || box.width < 44 - 0.05) {
+              problems.push(`${at}: the ${name} is ${Math.round(box.width * 10) / 10}x${Math.round(box.height * 10) / 10}px`);
+            }
+            await page.screenshot({path: shot0603(`target-${name.replace(/\s+/g, '-').toLowerCase()}`, engineName, viewport, rootFontSize)});
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+  engineTest(engineName, `in ${engineName} at every size, the Settings email link has a 44px target and the GM access lock uses the console type (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(SETTINGS_PLAYER, viewport, async (page) => {
+          await page.getByRole('button', {name: 'Settings', exact: true}).click();
+          const link = page.locator('.settings-dialog a[href^="mailto:"]');
+          await link.waitFor({state: 'visible', timeout: 10_000});
+          await link.scrollIntoViewIfNeeded();
+          await settle(page);
+          await page.locator('.settings-dialog__gm-access').screenshot({path: shot0603('settings-gm-access', engineName, viewport, rootFontSize)});
+          const facts = await page.evaluate(() => {
+            const link = document.querySelector('.settings-dialog a[href^="mailto:"]');
+            const box = link.getBoundingClientRect();
+            const names = (family) => family.replace(/["'\s]/g, '');
+            const icon = getComputedStyle(document.querySelector('.settings-dialog__gm-access-icon')).fontFamily;
+            const heading = getComputedStyle(document.querySelector('.settings-dialog__gm-access h3')).fontFamily;
+            return {height: box.height, icon: names(icon), heading: names(heading)};
+          });
+          if (facts.height < 44 - 0.05) problems.push(`${at}: the email link is ${facts.height}px tall`);
+          if (facts.icon !== facts.heading) problems.push(`${at}: the lock icon's span uses ${facts.icon}, not the heading's ${facts.heading}`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'p, h3', '.settings-dialog__gm-access')).map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+
+}
+
+// The 0.6.2 release typography review S2: in phone landscape (844x390, 932x430) the facilitator's population alert put
+// its Dismiss button below the screen and its overlay did not scroll, so only the keyboard could dismiss it. A pointer
+// that scrolls the overlay brings the whole button on screen, where it is the element under the pointer, at every
+// landscape and portrait size, in both engines; and the alert's words stay whole.
+const POPULATION_ALERT = DIALOGS.find(({name}) => name === 'population-alert');
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} in phone landscape and portrait, a pointer can scroll the population alert's Dismiss button on screen and reach it (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of [[SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px'], [{width: 932, height: 430}, '16px'],
+        [{width: 667, height: 375}, '16px'], [NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [DESKTOP, '16px']]) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage({...POPULATION_ALERT, ready: POPULATION_ALERT.dialog}, viewport, async (page) => {
+          await settle(page);
+          await page.mouse.move(viewport.width / 2, viewport.height / 2);
+          await page.mouse.wheel(0, 2000);
+          await page.waitForTimeout(400);
+          await page.screenshot({path: shot0603('population-alert-scrolled', engineName, viewport, rootFontSize)});
+          const reach = await page.evaluate(() => {
+            const button = document.querySelector('.unrest-alert__panel button');
+            const box = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            return {top: Math.round(box.top), bottom: Math.round(box.bottom), onScreen: box.top >= -0.5 && box.bottom <= innerHeight + 0.5,
+              hit: hit === button || button.contains(hit)};
+          });
+          if (!reach.onScreen || !reach.hit) problems.push(`${at}: after a pointer scroll the Dismiss button spans y ${reach.top}-${reach.bottom}${reach.hit ? '' : ', not under the pointer'}`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, DIALOG_TEXT, POPULATION_ALERT.dialog)).map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// The 0.6.2 release typography review could not reach the facilitator's uncertain group action wording. A fleet action
+// whose server reply cannot be confirmed leaves "The group action result is uncertain. Retry the exact action." as the
+// fleet group workspace's notice; it reads whole and at the console's floor at every size, in both engines. Its
+// 4.5:1 contrast is a known failure kept under node:test's todo option (it prints `not ok … # TODO`): the workspace
+// has no ground of its own, so on the facilitator's console the fixed DRADIS globe shows behind its text (2.2:1 to
+// 3.8:1 in 0.6.3). The ground belongs to FleetGroupWorkspace.css; drop the todo option in the change that adds it.
+const UNCERTAIN_GROUP_ACTION = 'The group action result is uncertain. Retry the exact action.';
+const GM_FLEET_UNCERTAIN = {...GM_FLEET_GROUP, name: 'gm-fleet-uncertain', live: {...GM_FLEET_GROUP.live,
+  states: GM_FLEET_GROUP.live.states.map((state) => state.name === 'notice' ? {...state, value: UNCERTAIN_GROUP_ACTION} : state)}};
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the facilitator's uncertain group action notice reads whole at the floor (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      for (const [viewport, rootFontSize] of CASES_0603) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(GM_FLEET_UNCERTAIN, viewport, async (page) => {
+          await applyLiveState(page, GM_FLEET_UNCERTAIN.live);
+          const notice = page.locator('.fleet-group-workspace > p[role="status"]', {hasText: UNCERTAIN_GROUP_ACTION});
+          await notice.waitFor({state: 'visible', timeout: 15_000});
+          await notice.scrollIntoViewIfNeeded();
+          await settle(page);
+          await page.locator('.fleet-group-workspace').screenshot({path: shot0603('fleet-uncertain-action', engineName, viewport, rootFontSize)});
+          const size = await notice.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+          if (size < 14 - 0.05) problems.push(`${at}: the notice is ${size}px`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.fleet-group-workspace > p[role="status"]', '.fleet-group-workspace'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+          report.push(`${at}: uncertain group action notice ${size}px`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+const UNCERTAIN_CONTRAST_TODO = 'the fleet group workspace needs a ground behind its text (0.6.3 not-a-weakening review N1)';
+for (const engineName of ['chromium', 'webkit']) {
+  const name = `in ${engineName} at every size, the facilitator's uncertain group action notice reads at least 4.5:1 (#617)`;
+  const check = async () => {
+    const problems = [];
+    for (const [viewport, rootFontSize] of CASES_0603) {
+      const at = atCase(viewport, rootFontSize);
+      await withConsolePage(GM_FLEET_UNCERTAIN, viewport, async (page) => {
+        await applyLiveState(page, GM_FLEET_UNCERTAIN.live);
+        const notice = page.locator('.fleet-group-workspace > p[role="status"]', {hasText: UNCERTAIN_GROUP_ACTION});
+        await notice.waitFor({state: 'visible', timeout: 15_000});
+        await notice.scrollIntoViewIfNeeded();
+        await settle(page);
+        const reading = await contrastWithin(page, '.fleet-group-workspace > p[role="status"]');
+        console.log(`${at}: uncertain group action notice ${reading.minContrast}:1`);
+        if (!(reading.minContrast >= MIN_TEXT_CONTRAST)) problems.push(`${at}: the notice reads ${reading.minContrast}:1`);
+      }, {rootFontSize, engine: engineFor(engineName)});
+    }
+    assert.deepEqual(problems, [], problems.join('\n'));
+  };
+  if (engineName === 'chromium') test(name, {todo: UNCERTAIN_CONTRAST_TODO}, check);
+  else test(name, {todo: UNCERTAIN_CONTRAST_TODO}, (t) => withWebKit(t, check));
 }

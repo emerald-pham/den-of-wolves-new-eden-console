@@ -157,7 +157,9 @@ structure, cyan measured values, bone explanatory copy, square hairline rows,
 and explicit non-color state. Show entered inputs, cited rule/source, ordered
 modifiers, computed result, and before/after mutations in one readable receipt;
 do not hide required arithmetic behind hover, animation, another screen, or an
-uncited total.
+uncited total. A receipt's ids and times break only at their hyphens and spaces:
+in a narrow cell with large text a value stops where its longest unbroken part,
+a time such as `06T20:03:00.000Z`, still fits at the widest monospace advance.
 
 Every automatic facilitator action also appends a server-owned GM-log record
 with the source/rule identity, accepted inputs, ordered modifiers, outcome,
@@ -463,6 +465,17 @@ keeps a third of the viewport. The top-down `--cic-notice-top-clearance` is not
 the bottom-up `--cic-notice-clearance` that `CicNotice` publishes on the root
 for pages that reserve room under a standing notice; keep the two names apart.
 Add a new corner notice through `CicNotice`, not its own fixed position.
+A corner notice reads at the console's 0.875rem floor at default text. At
+enlarged text it stops where the screen allows, at 4.4vw across and 4vh down,
+never under 14px, and the region's insets, the notice's insets and gap and the
+dismiss control's offset stop at their default-text size, so the screen goes to
+words: the #692 resume notice keeps its wait line inside its half-screen region at
+rest on 320 and 375px phones and at 844x390 with 200% text; on a screen under
+32rem tall the region widens to 36rem for the same reason. Where its notices
+still outgrow it, the region is a named Tab stop (`Notices`) with an amber focus
+ring. While it has focus it takes pointer events, which WebKit needs before it
+scrolls a focused scroller from the keyboard; unfocused, the gaps between its
+notices let clicks through. Elsewhere it takes no Tab press.
 
 Fleet broadcasts share the measured top chrome row with the session-code
 instrument. They use the same ruled border, near-black ground, compact height,
@@ -1231,6 +1244,15 @@ The expanded DRADIS moves its orientation label below Close DRADIS under 20rem,
 which also covers a 320px phone at default text.
 In short landscape its orientation compass also stops at its default-text size,
 so it never covers the galactic coordinates above it.
+The facilitator's compact Fleet DRADIS, like a phone's compact plot, leaves its
+returns' names to the zoomed view where it is under 15rem across (short
+landscape at default text, such as 844x390 and 932x430, a 1024x768 laptop, or a
+phone-sized plot with 200% text), since it could only fit them by breaking them;
+a tablet's and desktop's compact plot (1180x820 and wider at default text) keeps
+them whole. A dialog's focus trap asks for the focus
+ring on each Tab move, so a pointer-opened dialog shows where the keyboard is in
+WebKit too.
+
 The facilitator's Fleet DRADIS dialog is an inline-size container. Its return
 names, ranges and centre ship stop at a share of the plot's short side, so the
 centre ship's docked craft stay inside the plot. Where the plot's column is
@@ -1252,7 +1274,9 @@ under 12rem, which on a phone only enlarged text reaches, the craft grid and car
 insets drop to 8px so CONSTRUCTION, their longest word, stays whole. On the Hummingbird and
 Condor consoles the shuttle control, scouting request and harvest text, closed
 notices included, stops at 6vw on phones, where `Coordination.` fits with its
-stop, and the scouting request's insets stop at their default-text size. A
+stop, and the scouting request's insets stop at their default-text size. The
+shuttle control's selects stop there too and wrap their chosen text at spaces,
+so `Choose cargo` stays whole at 200% text on a 320px phone. A
 closed notice is never under the 0.875rem System reference floor at default
 text, and the harvest panel follows the text size. The facilitator's failed-jump
 panel keeps one track no wider than its column: its fields wrap, its selects
@@ -1264,7 +1288,11 @@ stop at their default-text size and its field labels and the panel's buttons at
 for its vessel procedure cards, whose names and lines stop at 6vw (AUTHORITATIVE,
 COORDINATION). In a narrow jump drive the power reading takes its own line when
 it no longer fits beside POWER THE JUMP DRIVE, so the label wraps at its spaces. Every panel button, Jump Drive
-digit steppers and the scaled confetti cover included, keeps a 44px target.
+digit steppers and the scaled confetti cover included, keeps a 44px target, as do the Jump Drive power rail, the
+Wing Commander's Starlight console link (a text-button link inside the AEGIS craft panel, laid out as an inline flex
+box so its 44px min-height applies) and the Settings contact address. Other links styled as text buttons are not
+yet measured. The confetti dispenser's authority caption reads 0.75rem in cyan, and the DRADIS hold line 0.6rem without the
+clock's letter spacing, so FACILITATOR still fits beside ZOOM.
 A console workspace header takes one column wherever its workspace is narrower
 than 35rem, at any screen width, and the ship role list's panel takes one column
 wherever its two columns' minimums, gap and padding no longer fit (the page is

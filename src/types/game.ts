@@ -807,11 +807,11 @@ export interface WolfForceFieldPrivateStatus {
 }
 
 /**
- * #596 (0.6.2): a support role a range reads one current holder for, and a replacement role settles. The
- * Gorgoneion Captain, itself a replacement role, is not named this way.
+ * #596 (0.6.2): a support role a range reads one current holder for. A replacement role settles each one but the
+ * Gorgoneion Captain (0.6.3), which is itself a replacement role.
  */
 export type WolfRangeSupportRoleId = 'icebreaker-miner' | 'capybara-recycler' | 'refinery-124-pdf-colonel' |
-  'dione-engineer';
+  'dione-engineer' | 'gorgoneion-captain';
 
 /** #596 (0.6.2): a support state a range reads before it can resolve. */
 export type WolfRangeHeldStateId = 'maliades' | 'pdf-escort-fighter-wing' | 'aegis-fighter-wings';
@@ -827,6 +827,17 @@ export type WolfRangeHold = Readonly<{ range: WolfAttackRange } & (
   | { reason: 'support-state-unreadable'; sourceId: WolfRangeHeldStateId }
   | { reason: 'support-holder-ambiguous'; roleId: WolfRangeSupportRoleId;
     holders: readonly Readonly<{ uid: string; connected: boolean }>[] }
+  /** 0.6.3 (release security review N1): each player whose escape record does not read. */
+  | { reason: 'escape-record-unreadable'; holders: readonly Readonly<{ uid: string; connected: boolean }>[] }
+  /** 0.6.3 (#596 item 4): a launched craft or wing whose launch choice is missing or does not match. */
+  | { reason: 'support-launch-unrecorded'; sourceId: 'fighter-wing-alpha' | 'fighter-wing-bravo' |
+    'pdf-escort-fighter-wing' | 'maliades' }
+  /** 0.6.3 (#596 item 4): a launched Maliades with no custody entry. */
+  | { reason: 'support-custody-missing'; sourceId: 'maliades' }
+  /** 0.6.3 (#596 item 4): a support choice that no longer matches its holder, host or source. */
+  | { reason: 'support-choice-mismatch'; sourceId: 'highwall' | 'gorgoneion-missile-array' | 'boa' }
+  /** 0.6.3 (#596 item 4): the AEGIS damage or upgrade record the range reads. */
+  | { reason: 'aegis-damage-unreadable' } | { reason: 'aegis-upgrades-unreadable' }
 )>;
 
 /** #596 (0.6.1): a craft or weapon whose holder a Wolf range can wait for. */
@@ -885,7 +896,10 @@ export interface WolfAttackDecisionSummary {
       /** #596 (0.6.1): a support choice record the server cannot read holds the range. */
       'support-record-unreadable' |
       /** #596 (0.6.2): the AEGIS maintenance record, a support state, or a shared support role holds the range. */
-      'aegis-maintenance-unreadable' | 'support-state-unreadable' | 'support-holder-ambiguous';
+      'aegis-maintenance-unreadable' | 'support-state-unreadable' | 'support-holder-ambiguous' |
+      /** #596 (0.6.3): an escape record, a launch choice, craft custody, a support choice or an AEGIS record. */
+      'escape-record-unreadable' | 'support-launch-unrecorded' | 'support-custody-missing' |
+      'support-choice-mismatch' | 'aegis-damage-unreadable' | 'aegis-upgrades-unreadable';
     /** #596 (0.6.1): with 'support-choices-pending', each holder the range waits for and their craft or weapon. */
     supportHolders?: readonly Readonly<{ uid: string; connected: boolean; sourceId: WolfRangeWaitingSourceId }>[];
   }>;

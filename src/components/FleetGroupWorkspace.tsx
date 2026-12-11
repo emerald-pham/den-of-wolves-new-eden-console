@@ -5,6 +5,7 @@ import { fleetGroupPartName, fleetGroupPartPhrase } from '@/lib/fleetPartName';
 import { subscribeConnectedPlayers, subscribeSessionPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetPartitionRetiredArrival,
   type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
+import { isServerAnsweredGroupFailure } from '@/lib/serverAnsweredGroupFailure';
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
 import { hasEndedRole } from '../../functions/src/endedRole';
@@ -76,6 +77,13 @@ const NOTE_REPLY_LOST = 'Note may not have been sent: the fleet link dropped bef
 const NOTE_NOT_CONFIRMED = 'Note may not have been sent: the fleet link could not confirm it. ' +
   'Press Send note again; it will not post twice.';
 /**
+ * The server answered the note with a failure that is never a refusal (#666 0.6.2 review N10, as the relay's R2-c): the
+ * link held, so the line does not blame it, and it promises nothing about posting twice. The attempt is kept by this
+ * panel, so a retry here replays the same request; leaving the console ends it.
+ */
+const NOTE_SERVER_FAILED = 'Note may not have been sent: the server reported a problem. ' +
+  'Your draft is kept; press Send note again to retry it.';
+/**
  * While a note that may not have been sent is kept, the service sends only that exact note again, so it cannot post
  * twice. A different draft is refused; this names the kept note instead of the service's developer line (R2-3). The
  * quote ends the line, so a note with no closing punctuation does not run on into the next sentence (N8).
@@ -121,12 +129,15 @@ export default function FleetGroupWorkspace() {
   const shown = ready || held;
   const key = `${audienceKey}/${shown}`;
   const activeKey = useRef(key); activeKey.current = key;
+  const shownNow = useRef(shown); shownNow.current = shown;
   // A committed note's draft belongs to its audience, whether or not the panel is shown when the reply lands (#666 R2-2).
   // The audience, not the audience key: a role ending or a placement change keeps the draft, so it keeps this too (N1).
   const activeAudience = useRef(audience); activeAudience.current = audience;
   // A command's reply can land while the panel is held (#666 review S1). Its closure predates the hold,
   // so it reads the current held state here.
   const heldNow = useRef(held); heldNow.current = held;
+  // A note that committed while the panel was hidden says so when the panel returns for its audience (#666).
+  const sentWhileHidden = useRef<string | null>(null);
   const { transport } = useCommandClient();
   // The actions belong to the audience, not to whether the panel is shown: an uncertain note keeps its attempt and
   // request id while the panel hides for an offline spell, so a resend after reconnecting replays it (#666 review B1).
@@ -147,6 +158,9 @@ export default function FleetGroupWorkspace() {
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  // Where the notice belongs: after the note controls ('pressed' when it answers the member's own press, which the
+  // panel brings into view), or after the fleet tools whose action it answers (typography N2, #666).
+  const [noticeAt, setNoticeAt] = useState<'notes' | 'pressed' | 'tools'>('notes');
   // #623: the plot belongs to one committed navigation and fleet membership
   // revision. A jump moves the revision, so the pre-jump plot stops being
   // presented as current and a fresh sample is read.
@@ -155,7 +169,9 @@ export default function FleetGroupWorkspace() {
   const [navigationRefresh, setNavigationRefresh] = useState(0);
   const [navigationNotice, setNavigationNotice] = useState('');
   useEffect(() => {
-    let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
+    let current = true; setLoaded(null); setLoadedNavigation(null); setBusy(false); setConnectedPlayers([]);
+    setNotice(shown && sentWhileHidden.current === audience ? 'Note sent.' : ''); setNoticeAt('notes');
+    if (shown) sentWhileHidden.current = null;
     setFacilitatorRoster([]);
     if (!shown) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
@@ -175,7 +191,7 @@ export default function FleetGroupWorkspace() {
       return () => { current = false; unsubscribe(); };
     }
     return () => { current = false; };
-  }, [actions, key, shown]);
+  }, [actions, audience, key, shown]);
   useEffect(() => {
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -217,7 +233,7 @@ export default function FleetGroupWorkspace() {
   const projection = loadedNavigation?.key === navigationKey ? loadedNavigation.projection : null;
   const run = async (kind: 'read' | 'send' | 'partition' | 'share' | 'taxi', value?: unknown) => {
     if (held) return;
-    setBusy(true); setNotice('');
+    setBusy(true); setNotice(''); setNoticeAt(kind === 'share' || kind === 'taxi' ? 'tools' : 'pressed');
     try {
       if (kind === 'send') {
         const sent = draft;
@@ -227,7 +243,10 @@ export default function FleetGroupWorkspace() {
         // the send is the member's new text, and stays.
         if (activeAudience.current !== audience) return;
         setDraft(current => current === sent ? '' : current);
-        if (activeKey.current !== key) return;
+        if (activeKey.current !== key) {
+          if (!shownNow.current) sentWhileHidden.current = audience;
+          return;
+        }
         setNotice('Note sent.');
       }
       if (kind === 'partition') {
@@ -259,6 +278,7 @@ export default function FleetGroupWorkspace() {
       // A server refusal still shows, and the in-place re-read after the resume lists what was committed.
       // A note whose send failed in transport is the exception (#666 RN1): the player is told it was not
       // sent. The draft stays, and pressing Send note again replays the same request, so it never posts twice.
+      if (kind === 'send' && isServerAnsweredGroupFailure(error)) { setNotice(NOTE_SERVER_FAILED); return; }
       if (heldNow.current && error instanceof ClientGuardError) {
         if (kind === 'send' && isUncertainGroupAction(error)) setNotice(NOTE_MAY_NOT_BE_SENT);
         return;
@@ -287,7 +307,8 @@ export default function FleetGroupWorkspace() {
     !projectionNamesVisitedShip(me, session.playerDiscovery);
   const taxiPlayers = connectedPlayers.filter(player => player.uid !== me.uid).map(player => ({ uid: player.uid, label: player.displayName }));
   return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy} held={held}
-    notice={notice || navigationNotice}
+    notice={notice || navigationNotice} noticeAfterNotes={!!notice && noticeAt !== 'tools'}
+    revealNotice={!!notice && noticeAt === 'pressed'}
     navigation={projection} positionsWithheld={endedRole} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={canShare}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null }
