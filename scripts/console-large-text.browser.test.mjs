@@ -6361,7 +6361,7 @@ for (const engineName of ['chromium', 'webkit']) {
 // through it: a white layer slipped under the dialog's backdrop changes none of the dialog's pixels.
 const GM_DRADIS_STAMP = '2026-12-05T12:00:00.000Z';
 const GM_DRADIS_SHIPS = ['aegis', 'icebreaker', 'shepherd', 'quellon', 'refinery-124'];
-const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-console .ship-console__name', fixture: {
+const GM_DRADIS_FIXTURE = {
   header: {id: 'console-text', name: 'Console text review', joinCode: '6172', phase: 'active', ownerUid: UID,
     createdAt: GM_DRADIS_STAMP, updatedAt: GM_DRADIS_STAMP, currentTurn: 2, chartId: 'A', fleetPartitionRevision: 1,
     gmNavigationRevision: 2,
@@ -6382,17 +6382,61 @@ const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-cons
     dockedFighterWings: [['fighter-wing-alpha', 'aegis'], ['fighter-wing-bravo', 'aegis'], ['pdf-escort-fighter-wing', 'refinery-124']]
       .map(([wingId, hostShipId]) => ({wingId, fleetGroupId: 'fleet-1', hostShipId})),
     transits: []},
-}};
+};
+// #530 (0.6.3): each page's session is created a minute before it opens, so the plot's ambient return (two minutes
+// in every 20 to 30 after creation) cannot appear while it is measured; see gmFleetDradisAmbientProblem.
+const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-console .ship-console__name',
+  get fixture() {
+    return {...GM_DRADIS_FIXTURE, header: {...GM_DRADIS_FIXTURE.header, createdAt: new Date(Date.now() - 60_000).toISOString()}};
+  }};
 const GM_DRADIS_READOUTS = '.dradis-label, .ship-plot__galactic-coordinate, .turn-phase-timer, .ship-plot__close, .gm-dradis__ships button';
 const GM_DRADIS_NAMES = '.contact-plot__tag, .contact-plot__origin';
 
+// #530 (0.6.3): the plot adds an ambient return for two minutes in every 20 to 30 after the session's
+// creation, on the real clock (src/components/ambientDradisContact.ts). With a creation time fixed in the past,
+// about one opening in ten met that fifth return, and the wait for exactly four contacts below ran out (CI run
+// 48842974301, draft #689 on 2026-12-10). The fixture's session is created moments before each page, so no ambient
+// return can appear while the plot is measured.
+async function gmFleetDradisAmbientProblem(page) {
+  return page.evaluate(async () => {
+    const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+    const {ambientDradisOccurrence, nextAmbientDradisChange, AMBIENT_CONTACT_MIN_INTERVAL_MS} =
+      await import('/src/components/ambientDradisContact.ts');
+    const session = useSessionStore.getState().session;
+    const now = Date.now();
+    const age = now - Date.parse(session?.createdAt ?? '');
+    const next = (nextAmbientDradisChange(session, now) ?? Infinity) - now;
+    if (!(age >= 0 && age < AMBIENT_CONTACT_MIN_INTERVAL_MS - 10 * 60_000)) {
+      return `the facilitator's session was created ${Math.round(age / 60_000)} min before DRADIS opened, so the ` +
+        'plot\'s ambient return can appear while it is measured';
+    }
+    if (ambientDradisOccurrence(session, now) || next < 10 * 60_000) {
+      return `the plot's ambient return is up or due within ${Math.round(next / 1000)} s`;
+    }
+    return null;
+  });
+}
+
 async function openGmFleetDradis(page) {
+  const ambient = await gmFleetDradisAmbientProblem(page);
+  assert.equal(ambient, null, ambient);
   await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).first().click();
   await page.getByRole('dialog', {name: 'Fleet DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
   // Every ship and the docked craft under AEGIS are on the plot before anything is measured.
   await page.waitForFunction(() => document.querySelectorAll('.gm-dradis-modal .contact-plot__contact').length === 4
     && document.querySelectorAll('.gm-dradis-modal .contact-plot__origin .contact-plot__docked-craft').length === 4
-    && document.querySelector('.gm-dradis-modal .turn-phase-timer'), null, {timeout: 20_000});
+    && document.querySelector('.gm-dradis-modal .turn-phase-timer'), null, {timeout: 20_000}).catch(async (error) => {
+    // A timeout names what the plot showed instead, so a stall can be told from a lost chart.
+    const shown = await page.evaluate(() => {
+      const modal = document.querySelector('.gm-dradis-modal');
+      const contacts = [...modal?.querySelectorAll('.contact-plot__contact') ?? []];
+      return `${contacts.length} contacts (${contacts.filter((contact) => contact.dataset.ambient === 'true').length} ambient), ` +
+        `${modal?.querySelectorAll('.contact-plot__origin .contact-plot__docked-craft').length ?? 0} docked craft, ` +
+        `airspace clock ${modal?.querySelector('.turn-phase-timer') ? 'shown' : 'missing'}`;
+    }).catch(() => 'nothing readable');
+    throw new Error(`Fleet DRADIS did not show 4 contacts, 4 docked craft and the airspace clock: it showed ${shown}`,
+      {cause: error});
+  });
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
