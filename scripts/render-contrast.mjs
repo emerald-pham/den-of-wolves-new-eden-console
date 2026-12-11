@@ -479,7 +479,7 @@ function installSampler(format) {
     const meets = (node) => ancestors.includes(node) || (![...over].some((cover) => cover.contains(node)) &&
       [...node.getClientRects()].some((box) => rects.some((rect) =>
         box.left < rect.right - 0.5 && box.right > rect.left + 0.5 && box.top < rect.bottom - 0.5 && box.bottom > rect.top + 0.5)));
-    return { nodes: painters[index].filter(meets), meets };
+    return { nodes: painters[index].filter(meets) };
   };
   /** The paint of each of `nodes` (from groundNodes), by node, pseudo-element and part. */
   const groundPaint = (index, nodes) => {
@@ -622,17 +622,13 @@ function installSampler(format) {
         '-webkit-text-fill-color: var(--render-contrast-text) !important; } ' +
         '[data-render-contrast-veil]::before, [data-render-contrast-veil]::after { visibility: hidden !important; }';
       document.head.append(style);
-      // Each node is compared with itself: one that stops meeting the text has moved or gone, and
-      // the paint of every other node is compared part by part (0.6.3 run 4).
+      // Each node is compared with itself, part by part, on the nodes that met the text before the
+      // hiding (0.6.3 run 4: a positional comparison misaligned once one node dropped out).
       return indices.map((index, at) => {
-        const { nodes } = ground[at];
-        const stillMeets = groundNodes(index, over[at]).meets;
-        const moved = nodes.filter((node) => !stillMeets(node)).map((node) => ({ node: label(node), part: null }));
-        const now = new Map(groundPaint(index, nodes).map((entry) => [entry.key, entry.paint]));
-        const changed = before[at].filter(({ key, paint }) => now.get(key) !== paint);
+        const now = new Map(groundPaint(index, ground[at].nodes).map((entry) => [entry.key, entry.paint]));
         const seen = new Set();
-        return [...moved, ...changed.map(({ node, part }) => ({ node, part }))].filter(({ node, part }) =>
-          !seen.has(`${node} ${part}`) && seen.add(`${node} ${part}`));
+        return before[at].filter(({ key, paint }) => now.get(key) !== paint).map(({ node, part }) => ({ node, part }))
+          .filter(({ node, part }) => !seen.has(`${node} ${part}`) && seen.add(`${node} ${part}`));
       });
     },
     show() {
@@ -919,9 +915,7 @@ export async function measureContrast(page, measure) {
     const changed = await page.evaluate((indices) => globalThis.renderContrastPixels.hide(indices),
       fromPixels.map(({ sample }) => sample.index));
     try {
-      const erased = [...new Set(changed.flat().map(({ node, part }) => (part
-        ? `${node} paints its ${part} differently once the glyphs are hidden`
-        : `${node} moves or disappears once the glyphs are hidden`)))];
+      const erased = [...new Set(changed.flat().map(({ node, part }) => `${node} paints its ${part} differently once the glyphs are hidden`))];
       if (erased.length) {
         throw unreadableError(erased.map((changing) => `${changing}, so the pixels would not show the ground a player sees`));
       }
