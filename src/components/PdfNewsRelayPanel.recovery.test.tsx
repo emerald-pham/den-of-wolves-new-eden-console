@@ -293,3 +293,43 @@ it('restores a stored attempt only for its own member: another member on the tab
   await pressRelay(2);
   expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
 });
+
+// Pin (lane mutant 666-REHOLD-ANY-PRESS): only an exact retry, the same text with the same Press choice, goes back to
+// the page-long hold. Another Press choice is refused as pending and leaves the attempt with the panel, so after a
+// remount new news goes out.
+it('leaves a panel-held relay with the panel when it is relayed again with another Press choice', async () => {
+  const view = await relay(NEWS);
+  await serverFails(0);
+  const user = userEvent.setup();
+  await user.click(pressBox());
+  await user.click(button());
+  expect(await screen.findByRole('alert')).toHaveTextContent(/^Your last news may not have been relayed\./);
+  expect(replies).toHaveLength(1);
+  view.unmount();
+  render(panel());
+  await user.clear(box());
+  await user.type(box(), 'New news.');
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+});
+
+// Pin (lane mutant 666-FOLLOW-NO-PANELHOLD): a panel mounted during a flight that the server then answers with a failure
+// keeps that attempt, as the panel that sent it would: a retry here replays the same id.
+it('keeps a relay with the remounted panel when the server answers its flight with a failure', async () => {
+  const view = await relay(NEWS);
+  view.unmount();
+  render(panel());
+  await serverFails(0);
+  expect(await screen.findByRole('alert')).toHaveTextContent(/^News may not have been relayed: the server reported a problem/);
+  await pressRelay(2);
+  expect(replies[1]!.requestId).toBe(replies[0]!.requestId);
+});
+
+// Pin (lane mutant 666-KP8-FIXED-ALWAYS): the Press choice is fixed only while the Press is closed. With the Press open,
+// a kept Press relay's tick comes back and stays the member's to change.
+it('leaves the restored Press tick changeable while the Press is open', async () => {
+  await relay(NEWS, true);
+  await lose(0);
+  expect(pressBox()).toBeChecked();
+  expect(pressBox()).toBeEnabled();
+});

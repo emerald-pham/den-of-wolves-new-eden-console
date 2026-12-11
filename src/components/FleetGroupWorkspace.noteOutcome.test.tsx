@@ -287,3 +287,19 @@ it('says the server reported a problem when a note fails on the server, and a re
   expect(sendIds()[1]).toBe(sendIds()[0]);
   expect(await screen.findByText('Note sent.')).toBeVisible();
 });
+
+// Pin (lane mutant 666-NOTE-SENT-ANY-AUDIENCE): "Note sent." on return belongs to the audience the note went to. A
+// member moved to another part of the fleet while the panel was hidden does not read it there.
+it('does not say "Note sent." on return in another part of the fleet', async () => {
+  await typeAndSend();
+  offline();
+  await commit(0);
+  act(() => {
+    const { me } = useSessionStore.getState();
+    useSessionStore.setState({ me: { ...me!, fleetGroupId: 'fleet-3' } as never });
+  });
+  live();
+
+  expect(await field()).toBeVisible();
+  expect(screen.queryByText('Note sent.')).toBeNull();
+});

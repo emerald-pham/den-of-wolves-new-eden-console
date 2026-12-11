@@ -633,3 +633,18 @@ it('shows a note\'s notice right after the note controls, ahead of the fleet too
   const shareNotice = await screen.findByText(/^System 1413 shared with/);
   expect(follows(screen.getByRole('region', { name: 'Scout taxi transfer' }), shareNotice)).toBe(true);
 });
+
+// Pin (lane mutant 666-N10-NOTE-ANY-KIND): the server-answered line is a note's. A share the server answered with a
+// failure keeps the service's own line, never "Note may not have been sent".
+it('does not give a share the server answered with a failure the note\'s line', async () => {
+  mocks.share.mockRejectedValue(new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE,
+    { cause: Object.assign(new Error('INTERNAL [500]'), { code: 'functions/internal' }) }));
+  seed(); render(<FleetGroupWorkspace />);
+  await screen.findByText('Hold here.');
+  fireEvent.change(await screen.findByLabelText('Scanned system to share'), { target: { value: '1413' } });
+  fireEvent.click(screen.getByLabelText(/quellon/i));
+  fireEvent.click(screen.getByRole('button', { name: 'Share scanned system' }));
+
+  expect(await screen.findByText(UNCERTAIN_GROUP_ACTION_MESSAGE)).toBeVisible();
+  expect(screen.queryByText(/^Note may not have been sent/)).toBeNull();
+});
