@@ -129,7 +129,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     // Ordinary reloads, each waiting for its resume's answer, until the server refuses one.
     const resumeReplies = () => member.callableResponses.filter((reply) => reply.name === 'resumeSession');
     let refusal;
-    for (let reload = 1; reload <= 14 && !refusal; reload += 1) {
+    for (let reload = 1; reload <= 20 && !refusal; reload += 1) {
       const before = resumeReplies().length;
       await page.reload();
       record.reloads = reload;
@@ -138,6 +138,18 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       const reply = resumeReplies().at(-1);
       if (reply && resumeReplies().length > before && reply.error?.status === 'RESOURCE_EXHAUSTED') refusal = reply;
       else await member.until(`${who}: live after reload ${reload}`, live);
+      if (!refusal) continue;
+      // A resume an earlier reload left in flight can still be accepted after the refusal; the page is then rightly
+      // live with no wait. That burst ended in an accepted resume, not a wait: count it and reload on.
+      const settle = Date.now() + 15_000;
+      const requested = () => member.callableRequests.filter((request) => request.name === 'resumeSession').length;
+      while (resumeReplies().length < requested() && Date.now() < settle) await delay(100);
+      await delay(1_000);
+      if (resumeReplies().some((later) => later.at > refusal.at && !later.error)) {
+        record.supersededRefusals = (record.supersededRefusals ?? 0) + 1;
+        refusal = undefined;
+        await member.until(`${who}: live after a superseded refusal`, live);
+      }
     }
     assert.ok(refusal, `${who}: a reload burst reaches the resume limit.`);
     const refusedAt = refusal.at;
