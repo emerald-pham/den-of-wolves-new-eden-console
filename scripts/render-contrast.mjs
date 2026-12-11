@@ -170,10 +170,10 @@ function ancestorPseudoPaint(sample) {
 
 /**
  * What stops one sample's ground being read from its background colours, as two lists: `refused`
- * (opacity, a filter or a blend mode on the text or an ancestor change the text as well as its
- * ground, so nothing measures it) and `pixels` (a background image, a painted pseudo-element or a
- * painted non-ancestor at or above the opaque ground, or text not hit-tested on screen, which a
- * pixel reading can measure). Both empty: the ground is the composited background colours (review N10).
+ * (opacity, a filter, a blend mode or a mask on the text or an ancestor change the text as well as
+ * its ground, so nothing measures it) and `pixels` (a background image, an inset box-shadow, a
+ * backdrop-filter or clip-path, a painted pseudo-element or a painted non-ancestor at or above the
+ * opaque ground, or text not hit-tested on screen, which a pixel reading can measure). Both empty: the ground is the composited background colours (review N10).
  */
 export function groundUnreadable(sample) {
   if (!sample || sample.format !== CONTRAST_SAMPLE_FORMAT || !Array.isArray(sample.layers)) {
@@ -186,6 +186,7 @@ export function groundUnreadable(sample) {
     if (layer.opacity !== 1) refused.push(`${layer.node} has opacity ${layer.opacity}`);
     if (layer.filter) refused.push(`${layer.node} has a filter`);
     if (layer.blend) refused.push(`${layer.node} has a blend mode`);
+    if (layer.mask) refused.push(`${layer.node} has a mask`);
   }
   const base = sample.layers.findIndex((layer) => colour(layer.color).alpha === 1);
   if (base === -1) pixels.push('no opaque background colour behind the text');
@@ -194,6 +195,10 @@ export function groundUnreadable(sample) {
     .map((part) => `${node}${part.pseudo} paints a background`);
   for (const layer of ground) {
     if (layer.image) pixels.push(`${layer.node} has a background image`);
+    // Review N2: paint or a cut the background colours do not give.
+    if (layer.inset) pixels.push(`${layer.node} has an inset box-shadow`);
+    if (layer.backdrop) pixels.push(`${layer.node} has a backdrop-filter`);
+    if (layer.clip) pixels.push(`${layer.node} has a clip-path`);
     pixels.push(...paintedPseudo(layer.node, layer.pseudo ?? []));
   }
   const top = base === -1 ? sample.layers.length : base;
@@ -363,8 +368,11 @@ function installSampler(format) {
     const ancestors = ancestry(element);
     const layers = ancestors.map((node) => {
       const style = getComputedStyle(node);
+      const mask = [style.maskImage, style.webkitMaskImage].some((value) => value && value !== 'none');
       return { ...paint(node), opacity: Number(style.opacity), filter: style.filter !== 'none',
-        blend: style.mixBlendMode !== 'normal' };
+        blend: style.mixBlendMode !== 'normal', mask, inset: /\binset\b/.test(style.boxShadow),
+        backdrop: [style.backdropFilter, style.webkitBackdropFilter].some((value) => value && value !== 'none'),
+        clip: style.clipPath !== 'none' };
     });
     const lines = textRects(element).map(linePoints);
     let hitTested = lines.length > 0 && lines.every(Boolean);
