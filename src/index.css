@@ -3194,10 +3194,10 @@ body {
 
 .cic-notice-region:empty { display: none; }
 
-/* Ticket 617 (#692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
+/* Ticket 617 (ticket 692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
    0.875rem floor at default text (it was 0.72rem, 11.52px). At 200% text it stops where the screen allows, never
    under 14px: at 4.4vw across (a 320px phone) and 4vh down (844x390 short landscape), with its insets at their
-   default-text size, so the #692 resume notice keeps its "no reload is needed ... the wait ends" line inside its
+   default-text size, so the ticket 692 resume notice keeps its "no reload is needed ... the wait ends" line inside its
    half-screen region at rest on 320 and 375px phones and at 844x390. */
 .cic-notice {
   flex: none;
@@ -8500,7 +8500,7 @@ body {
   color: var(--cic-ink);
 }
 
-/* Ticket 617 (0.6.1 typography review N3, #681): ids and times break only at their hyphens and spaces. A value's size
+/* Ticket 617 (0.6.1 typography review N3, ticket 681): ids and times break only at their hyphens and spaces. A value's size
    stops where its longest unbroken part, the time after its date (06T20:03:00.000Z, 16 characters), fits its cell at
    the widest monospace advance (0.64em), so "2026-12-06T20:03:00.000Z" breaks after "12-", never inside the time, and
    a request id breaks only at its hyphens. Only a narrow cell with large text reaches the cap. The history's lines do
