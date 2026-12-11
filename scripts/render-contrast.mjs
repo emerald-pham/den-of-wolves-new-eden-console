@@ -400,11 +400,38 @@ function installSampler(format) {
   };
 
   /** The paint each node behind or inside the sample's text gives its ground, as computed strings. */
-  const groundPaint = (index) => painters[index].flatMap((node) => ['', '::before', '::after'].flatMap((pseudo) => {
-    const style = getComputedStyle(node, pseudo || null);
-    if (pseudo && (style.content === 'none' || style.content === 'normal')) return [];
-    return [{ node: label(node) + pseudo, paint: [style.backgroundColor, style.backgroundImage, style.boxShadow].join(' | ') }];
-  }));
+  /**
+   * The paint each node behind, inside or over the sample's text gives it, as computed strings by
+   * part (#686 item 3, round 3 B1-a and B1-b): background, inset shadow, border, outline, and an
+   * SVG fill or stroke, for each node and its ::before and ::after, and the ::first-line and
+   * ::first-letter of the text and its ancestors. Only nodes whose box meets the text count (a
+   * select's own arrow lies beside it); an ancestor's outer shadow lies outside its box, so only
+   * inset shadows count there; an SVG inside the text is foreground, like the glyphs.
+   */
+  const groundPaint = (index) => {
+    const element = elements[index];
+    const ancestors = ancestry(element);
+    const rects = textRects(element);
+    // Boxes that only touch (WebKit puts a select 0.01 px into the text before it) do not meet.
+    const meets = (node) => ancestors.includes(node) || [...node.getClientRects()].some((box) => rects.some((rect) =>
+      box.left < rect.right - 0.5 && box.right > rect.left + 0.5 && box.top < rect.bottom - 0.5 && box.bottom > rect.top + 0.5));
+    const parts = (node, pseudo) => {
+      const style = getComputedStyle(node, pseudo || null);
+      if ((pseudo === '::before' || pseudo === '::after') && (style.content === 'none' || style.content === 'normal')) return [];
+      const shadow = ancestors.includes(node) ? style.boxShadow.split(/,(?![^(]*\))/).filter((part) => /\binset\b/.test(part)).join(',')
+        : style.boxShadow;
+      const found = [['background', `${style.backgroundColor} | ${style.backgroundImage} | ${shadow}`]];
+      const borders = SIDES.filter((side) => !/none|hidden/.test(style[`border${side}Style`]) && parseFloat(style[`border${side}Width`]) > 0);
+      if (borders.length) found.push(['border', borders.map((side) => style[`border${side}Color`]).join(' ')]);
+      if (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) found.push(['outline', style.outlineColor]);
+      if (node instanceof SVGElement && !element.contains(node)) found.push(['fill', style.fill], ['stroke', style.stroke]);
+      return found.map(([part, paint]) => ({ node: label(node) + pseudo, part, paint }));
+    };
+    return painters[index].filter(meets).flatMap((node) => [
+      ...['', '::before', '::after'].flatMap((pseudo) => parts(node, pseudo)),
+      ...(ancestors.includes(node) ? ['::first-line', '::first-letter'].flatMap((pseudo) => parts(node, pseudo)) : []),
+    ]);
+  };
 
   const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   const intersect = (one, two) => ({ left: Math.max(one.left, two.left), top: Math.max(one.top, two.top),
@@ -468,6 +495,8 @@ function installSampler(format) {
      * for each sample index in `indices`, the nodes whose ground paint changed (review B1).
      */
     hide(indices = []) {
+      // A transition caught mid-way would read as changed paint once transitions are turned off.
+      for (const animation of document.getAnimations()) if (animation instanceof globalThis.CSSTransition) animation.finish();
       const before = indices.map(groundPaint);
       const style = document.createElement('style');
       style.dataset.renderContrast = '';
@@ -489,7 +518,11 @@ function installSampler(format) {
       for (const animation of paused) animation.pause();
       return indices.map((index, at) => {
         const now = groundPaint(index);
-        return [...new Set(before[at].flatMap(({ node, paint }, part) => (now[part]?.paint === paint ? [] : [node])))];
+        const changed = before[at].flatMap(({ node, part, paint }, entry) => (now[entry]?.paint === paint ? [] : [`${node}\u0000${part}`]));
+        return [...new Set(changed)].map((key) => {
+          const [node, part] = key.split('\u0000');
+          return { node, part };
+        });
       });
     },
     show() {
@@ -755,14 +788,19 @@ export async function measureContrast(page, measure) {
     const changed = await page.evaluate((indices) => globalThis.renderContrastPixels.hide(indices),
       fromPixels.map(({ sample }) => sample.index));
     try {
-      const erased = [...new Set(changed.flat())];
+      const erased = [...new Set(changed.flat().map(({ node, part }) => `${node} paints its ${part}`))];
       if (erased.length) {
-        throw unreadableError(erased.map((node) => `${node} paints its background from the text colour, which hiding ` +
+        throw unreadableError(erased.map((painted) => `${painted} from the text colour, which hiding ` +
           'the glyphs to read the ground from pixels would erase'));
       }
+      // Playwright's headless WebKit (build 2336) leaves backdrop-filter out of its screenshots, so
+      // there a backdrop-filter ground is read as it is before the filter; the reading says so.
+      const webkit = page.context().browser()?.browserType().name() === 'webkit';
       for (const { sample, unreadable } of fromPixels) {
         const { through, ...reading } = await pixelReading(page, sample);
-        readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? [])] });
+        const unfiltered = webkit && unreadable.some((reason) => reason.endsWith('has a backdrop-filter'))
+          ? ['WebKit screenshots leave the backdrop-filter out, so the ground was read unfiltered'] : [];
+        readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? []), ...unfiltered] });
       }
     } finally {
       await page.evaluate(() => globalThis.renderContrastPixels.show());
