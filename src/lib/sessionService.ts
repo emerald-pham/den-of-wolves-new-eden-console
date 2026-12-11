@@ -885,16 +885,23 @@ function forgetDroppedGmClaim(): void {
   droppedGmClaim?.stop();
   droppedGmClaim = null;
 }
+/**
+ * When a dropped claim can be confirmed: the member reads GM on a live link. The watch and the confirm share this one
+ * check (#694 risk review R23-c). A watch made inside a store notification is called in that same notification, so a
+ * watch that fired where the confirm would not go ahead would subscribe again forever; with one shared check, the
+ * state that fires the watch is always one the confirm goes ahead on.
+ */
+function canConfirmDroppedGmClaim(state: ReturnType<typeof useSessionStore.getState>): boolean {
+  return state.me?.role === 'gm' && state.connection === 'live';
+}
 function confirmDroppedGmClaim(instanceId: string): void {
   if (droppedGmClaim?.instanceId === instanceId) forgetDroppedGmClaim();
   const store = useSessionStore.getState();
   if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null) return;
-  if (store.me?.role !== 'gm' || store.connection !== 'live') {
+  if (!canConfirmDroppedGmClaim(store)) {
     forgetDroppedGmClaim();
     const stop = useSessionStore.subscribe((state) => {
-      if (droppedGmClaim?.instanceId === instanceId && state.me?.role === 'gm' && state.connection === 'live') {
-        confirmDroppedGmClaim(instanceId);
-      }
+      if (droppedGmClaim?.instanceId === instanceId && canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
     });
     droppedGmClaim = { instanceId, stop };
     return;
