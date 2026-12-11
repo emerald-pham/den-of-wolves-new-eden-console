@@ -436,7 +436,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { readShuttleFuelled } from './shuttleFuel';
+import { readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -4440,6 +4440,16 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
     throw new HttpsError('failed-precondition', 'This session connection identity is invalid. Refresh before reconnecting.');
   }
   return (current as number) + 1;
+}
+
+/**
+ * A shuttle resolver's refusal as a callable refusal. 0.6.3 (#691): a typed shuttle-rule refusal
+ * keeps its reason (missing fuel or a used allowance), so the client shows that fixed line rather
+ * than the generic conflict line.
+ */
+function shuttleRuleRejected(cause: unknown, fallback: string): HttpsError {
+  return commandError('failed-precondition', cause instanceof Error ? cause.message : fallback, 'conflict',
+    cause instanceof ShuttleUseRefusal ? cause.reason : undefined);
 }
 
 /** Where the facilitator repairs an unreadable escape record (#620). */
@@ -9512,11 +9522,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const rechargeRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
-      'conflict',
-    );
+    const rechargeRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Service-shuttle recharge was rejected.');
     // Everything a new recharge checks before its compare-and-set over the
     // control and maintenance revisions, in the order it always ran.
     const read = readOnce(() => {
@@ -9870,11 +9876,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const repairRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
-      'conflict',
-    );
+    const repairRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Blacksmith repair was rejected.');
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       requireCandidateCraftNotConsumed(session, ['blacksmith']);
@@ -10166,11 +10168,7 @@ export const repairConsolesFromPhilia = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const repairRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Philia repair was rejected.',
-      'conflict',
-    );
+    const repairRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Philia repair was rejected.');
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       requireCandidateCraftNotConsumed(session, ['philia']);
@@ -10483,11 +10481,7 @@ export const repairConsolesFromMacaw = onCall<{
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
         });
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Macaw repair was rejected.',
-          'conflict',
-        );
+        throw shuttleRuleRejected(cause, 'Macaw repair was rejected.');
       }
       if (result.status === 'stale') {
         return { current: ledger.revision, stale: {
@@ -10601,11 +10595,7 @@ export const recycleWithBoa = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const recyclingRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
-      'conflict',
-    );
+    const recyclingRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Boa recycling was rejected.');
     // Everything a new recycling checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
@@ -10961,7 +10951,7 @@ export const repairConsolesFromChacau = onCall(async request => {
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger: current.ledger,
         });
       } catch (cause) {
-        throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Chacau repair was rejected.', 'conflict');
+        throw shuttleRuleRejected(cause, 'Chacau repair was rejected.');
       }
     };
     // The unstored stale reply, once the module finds the repair, cycle or control moved on.
@@ -11327,11 +11317,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
           currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
-          'conflict',
-        );
+        throw shuttleRuleRejected(cause, 'Endeavour field upgrades were rejected.');
       }
     });
     const outcome = await runCommandReceipt<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply>(tx, db, {
@@ -47771,8 +47757,7 @@ export const runHighwallMining = onCall<{
           cargo: highwallCargo(authority!.session),
         });
       } catch (cause) {
-        throw commandError('failed-precondition',
-          cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
+        throw shuttleRuleRejected(cause, 'Highwall mining was rejected.');
       }
     };
     return runCommandReceipt<HighwallMiningResult>(tx, db, {
@@ -48435,7 +48420,9 @@ async function requireHummingbirdExplorerAuthority(
   }
   const fuelled = session.get('shuttleFuelled');
   if (!isRecord(fuelled) || fuelled.hummingbird !== true) {
-    throw commandError('failed-precondition', 'Hummingbird must be fuelled during the Team Phase first.', 'conflict');
+    // 0.6.3 (#691): a missing or readable record without fuel names the missing fuel; a malformed one does not.
+    throw commandError('failed-precondition', 'Hummingbird must be fuelled during the Team Phase first.', 'conflict',
+      fuelled === undefined || isRecord(fuelled) ? 'shuttle-not-fuelled' : undefined);
   }
   requireActiveGameplayPhase(session);
   requireTurnOneForGameplay(session);
