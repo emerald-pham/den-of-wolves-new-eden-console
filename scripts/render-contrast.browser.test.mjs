@@ -88,14 +88,18 @@ test('scrolls text into view to read its pixels, then puts the page back as it w
   assert.deepEqual(after, { scrollY: 0, color: 'rgb(0, 0, 0)', hidden: 0 });
 });
 
-test('refuses a ground painted from the text colour, which hiding the glyphs would erase from the pixels (B1)', async () => {
+// 0.6.3: the glyphs are hidden through their fill colour alone, so a ground painted from the text
+// colour stays in the pixels and is read; the B1 and S2 to S8 pages that the round-3 snapshot had to
+// refuse are now read at the ratio their worked figures give. The paint snapshot still refuses any
+// ground paint that changes when the glyphs are hidden.
+test('reads a ground painted from the text colour from pixels, since hiding the glyphs keeps it (B1)', async () => {
   // The tint is 40% of the text colour, 140 over 20: the ground paints 68,68,68 and the text reads
-  // 2.9:1. Hiding the glyphs with color: transparent also clears the tint, so the pixels would show
-  // 20,20,20 and pass at 5.48:1. The image on the outer layer sends the sample to pixels.
-  await assert.rejects(measure('<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)">' +
+  // 2.9:1. Hiding the glyphs with color: transparent cleared the tint, so the pixels showed 20,20,20
+  // and passed at 5.48:1. The image on the outer layer sends the sample to pixels.
+  const result = await measure('<div style="background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)">' +
     '<div class="tint" style="color: rgb(140, 140, 140); background-color: color-mix(in srgb, currentColor 40%, transparent)">' +
-    '<p data-text>Tinted with its own colour</p></div></div>'),
-  /ground unreadable: div\.tint paints its background from the text colour/i);
+    '<p data-text>Tinted with its own colour</p></div></div>');
+  assert.ok(result.minContrast >= 2.8 && result.minContrast <= 3, `read ${result.minContrast}`);
 });
 
 // Round 5 (P-rect): the text's own line boxes are its rectangles, never the boxes of other
@@ -274,47 +278,50 @@ test('refuses a mask on an ancestor, which fades the text as well as its ground'
 });
 
 // 0.6.3 (#686 item 3, round 3 B1-a and B1-b): the paint snapshot that guards the pixel reading
-// covers borders, outlines, SVG fills and strokes, and ::first-line and ::first-letter, so a ground
-// drawn from the text colour is refused whatever draws it; and it no longer refuses a select's own
+// covers borders, outlines, SVG fills and strokes, and ::first-line and ::first-letter (since the
+// glyphs are hidden through their fill colour alone, a ground drawn from the text colour is read,
+// whatever draws it); and it no longer refuses a select's own
 // arrow, a transition caught mid-way, or an ancestor's colourless outer glow, none of which is
 // ground under the text. Each page goes to pixels through a 1% image on its outer panel.
 const OUTER = 'background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)';
 const TINT = 'color-mix(in srgb, currentColor 40%, transparent)';
 
-test('refuses an ancestor ::before drawn as a border from the text colour under the text (S2)', async () => {
-  await assert.rejects(measure('<style>.tri { position: relative; color: rgb(140, 140, 140); } .tri::before { content: ""; ' +
+test('reads an ancestor ::before drawn as a border from the text colour under the text (S2)', async () => {
+  // The 40 px border is the text colour itself, 140 on 140, wherever it lies under the text: 1:1.
+  const result = await measure('<style>.tri { position: relative; color: rgb(140, 140, 140); } .tri::before { content: ""; ' +
     'position: absolute; inset: 0; z-index: 0; border: 40px solid; border-color: currentColor; box-sizing: border-box; } ' +
-    `.tri p { position: relative; z-index: 1; }</style><div style="${OUTER}"><div class="tri"><p data-text>Over a border</p></div></div>`),
-  /ground unreadable: div\.tri::before paints its border from the text colour/i);
+    `.tri p { position: relative; z-index: 1; }</style><div style="${OUTER}"><div class="tri"><p data-text>Over a border</p></div></div>`);
+  assert.ok(result.minContrast < 1.1, `read ${result.minContrast}`);
 });
 
-test('refuses a pass-through sibling tinted from its own text colour under the text (S3)', async () => {
-  await assert.rejects(measure(`<div style="${OUTER}; position: relative"><div class="ghost" style="position: absolute; inset: 0; ` +
+test('reads a pass-through sibling tinted from its own text colour under the text (S3)', async () => {
+  const result = await measure(`<div style="${OUTER}; position: relative"><div class="ghost" style="position: absolute; inset: 0; ` +
     `pointer-events: none; color: rgb(140, 140, 140); background-color: ${TINT}"></div>` +
-    '<p data-text style="position: relative; color: rgb(140, 140, 140)">Over a ghost tint</p></div>'),
-  /ground unreadable: div\.ghost paints its background from the text colour/i);
+    '<p data-text style="position: relative; color: rgb(140, 140, 140)">Over a ghost tint</p></div>');
+  assert.ok(result.minContrast >= 2.8 && result.minContrast <= 3, `read ${result.minContrast}`);
 });
 
-test('refuses a sibling svg filled from the text colour under the text (S4)', async () => {
-  await assert.rejects(measure(`<div style="${OUTER}; position: relative"><svg style="position: absolute; inset: 0; width: 100%; ` +
+test('reads a sibling svg filled from the text colour under the text (S4)', async () => {
+  const result = await measure(`<div style="${OUTER}; position: relative"><svg style="position: absolute; inset: 0; width: 100%; ` +
     'height: 100%; color: rgb(140, 140, 140)"><rect class="wash" width="100%" height="100%" fill="currentColor" fill-opacity="0.4"/></svg>' +
-    '<p data-text style="position: relative; color: rgb(140, 140, 140)">Over a drawn tint</p></div>'),
-  /ground unreadable: rect\.wash paints its fill from the text colour/i);
+    '<p data-text style="position: relative; color: rgb(140, 140, 140)">Over a drawn tint</p></div>');
+  assert.ok(result.minContrast >= 2.8 && result.minContrast <= 3, `read ${result.minContrast}`);
 });
 
-test('refuses a ::first-line or ::first-letter ground drawn from the text colour (S5, S6)', async () => {
-  await assert.rejects(measure(`<style>.first::first-line { background-color: ${TINT}; }</style><div style="${OUTER}">` +
-    '<p data-text class="first" style="color: rgb(140, 140, 140)">First line tinted</p></div>'),
-  /ground unreadable: p\.first::first-line paints its background from the text colour/i);
-  await assert.rejects(measure(`<style>.initial::first-letter { background-color: ${TINT}; padding: 0 12px; }</style>` +
-    `<div style="${OUTER}"><p data-text class="initial" style="color: rgb(140, 140, 140)">First letter tinted</p></div>`),
-  /ground unreadable: p\.initial::first-letter paints its background from the text colour/i);
+test('reads a ::first-line or ::first-letter ground drawn from the text colour (S5, S6)', async () => {
+  const line = await measure(`<style>.first::first-line { background-color: ${TINT}; }</style><div style="${OUTER}">` +
+    '<p data-text class="first" style="color: rgb(140, 140, 140)">First line tinted</p></div>');
+  assert.ok(line.minContrast >= 2.8 && line.minContrast <= 3, `first line read ${line.minContrast}`);
+  const letter = await measure(`<style>.initial::first-letter { background-color: ${TINT}; padding: 0 12px; }</style>` +
+    `<div style="${OUTER}"><p data-text class="initial" style="color: rgb(140, 140, 140)">First letter tinted</p></div>`);
+  assert.ok(letter.minContrast >= 2.8 && letter.minContrast <= 3, `first letter read ${letter.minContrast}`);
 });
 
-test('refuses an ancestor outline drawn inward from the text colour under the text (S8)', async () => {
-  await assert.rejects(measure(`<div style="${OUTER}"><div class="ring" style="color: rgb(140, 140, 140); outline: 30px solid ${TINT}; ` +
-    'outline-offset: -30px"><p data-text>Inside an outline</p></div></div>'),
-  /ground unreadable: div\.ring paints its outline from the text colour/i);
+test('reads an ancestor outline drawn inward from the text colour under the text (S8)', async () => {
+  // The 30 px band from each edge covers the whole 46 px box, so the ground is the tint, 2.9:1.
+  const result = await measure(`<div style="${OUTER}"><div class="ring" style="color: rgb(140, 140, 140); outline: 30px solid ${TINT}; ` +
+    'outline-offset: -30px"><p data-text>Inside an outline</p></div></div>');
+  assert.ok(result.minContrast >= 2.8 && result.minContrast <= 3, `read ${result.minContrast}`);
 });
 
 test('reads an li holding a select whose arrow is drawn from its colour, without refusing it (F2)', async () => {
@@ -456,4 +463,17 @@ test('does not count a pinned bar that paints from its own text colour as the gr
     '<aside class="ticker" style="position: fixed; left: 0; right: 0; bottom: 0; height: 120px; color: #fc0; ' +
     'background: #000; border-top: 2px solid currentColor"><p class="ticker__message">PRESS // FLEET</p></aside>');
   assert.equal(result.minContrast, 21);
+});
+
+// The #596 attack-stalls render in WebKit: the range-wait notice sits over the DRADIS contact plot,
+// whose svg and frames draw from their own text colour. Hiding the glyphs keeps that paint, so the
+// notice is read over it, not refused.
+test('reads text over a plot that draws from its own text colour, since hiding the glyphs keeps the plot', async () => {
+  const result = await measure(`<div style="${OUTER}; position: relative"><div class="contact-plot" style="position: absolute; inset: 0; ` +
+    'color: rgb(40, 120, 130); background: radial-gradient(circle, transparent 60%, currentColor 61%, transparent 63%)">' +
+    '<svg class="leaders" style="position: absolute; inset: 0; width: 100%; height: 100%"><line x1="0" y1="0" x2="100%" y2="100%" ' +
+    'stroke="currentColor"/></svg></div><p data-text style="position: relative; color: rgb(232, 137, 43)">Range waiting</p></div>');
+  // Amber over the plain 20,20,20 ground reads 6.35:1; over the plot's line (40,120,130) 1.76:1. A
+  // reading under 6 shows the plot's own paint was kept and read.
+  assert.ok(result.minContrast >= 1.7 && result.minContrast < 6, `read ${result.minContrast}`);
 });
