@@ -144,11 +144,13 @@ describe('GM claim recovery after a reload', () => {
     expect(state().gmInstance).toBeNull();
   });
 
-  it('needs the member to be GM on the server: a player member forgets the pointer without listing', async () => {
+  // 0.6.3 pin change: the pointer is kept for the member's GM read (a claim that had not committed when the resume
+  // read the member), not forgotten; nothing is adopted or listed while the member is a player.
+  it('needs the member to be GM on the server: a player member adopts and lists nothing, and keeps the pointer', async () => {
     seed({ role: 'player' }); serve({ resumed: { player } });
     await connect();
     expect(state().gmInstance).toBeNull();
-    expect(state().gmClaimInFlight).toBeNull();
+    expect(state().gmClaimInFlight).toEqual(pointer);
     expect(listCalls).toBe(0);
   });
 
