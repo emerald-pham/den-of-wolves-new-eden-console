@@ -425,3 +425,22 @@ test('tells a render which text is on screen and which painted elements lie over
   assert.deepEqual(paintedAbove(found.clear), []);
   assert.deepEqual(paintedAbove(found.under), ['div.scrim']);
 });
+
+// 0.6.3 (#686 item 1, found rerunning the #596 attack-stalls render): a pinned bar (the fleet
+// ticker) covers some lines of a tall element wherever the element is centred, at 200% text in a
+// short landscape view. A player scrolls each line clear of it, so the module reads each covered
+// line once it is centred clear of the bar, and refuses only a line still covered when centred.
+test('reads each line a pinned bar covers once that line is scrolled clear of it', async () => {
+  const lines = Array.from({ length: 10 }, (_, at) => `Line ${at + 1} of the long notice`).join('<br>');
+  const result = await measure('<div style="height: 400px"></div>' +
+    `<p data-text style="color: #000; background: #fff">${lines}</p><div style="height: 400px"></div>` +
+    '<aside class="ticker" style="position: fixed; left: 0; right: 0; bottom: 0; height: 120px; background: #000"></aside>');
+  assert.equal(result.minContrast, 21);
+});
+
+test('refuses a line that a pinned bar still covers when the line is centred, naming the bar', async () => {
+  await assert.rejects(measure('<div style="height: 400px"></div>' +
+    '<p data-text style="color: #000; background: #fff">Under the bar</p><div style="height: 400px"></div>' +
+    '<aside class="ticker" style="position: fixed; left: 0; right: 0; top: 120px; height: 120px; background: #000"></aside>'),
+  /ground unreadable: .*aside\.ticker covers the text/i);
+});
