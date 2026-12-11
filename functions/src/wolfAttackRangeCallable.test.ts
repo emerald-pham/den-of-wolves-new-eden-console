@@ -5592,6 +5592,9 @@ it('#596 keeps the Long Range decision summary when an escape record does not re
 
 it('#596 names an escape record that does not read as what holds Long Range', async () => {
   putUnreadableEscapeRecord();
+  // Lane risk review N2: with the operator at the console and dice to aim, their own commands resolve the range, so
+  // the record holds it only once nobody at the console still has a choice to make.
+  put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, activeConsoleRoleId: null });
   await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range',
     decisionSummaryRangeReason: { range: 'long-range', reason: 'escape-record-unreadable',
