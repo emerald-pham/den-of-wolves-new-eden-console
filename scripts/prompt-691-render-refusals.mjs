@@ -207,7 +207,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
           void selector;
         }, TARGET);
         let result;
-        for (let pass = 0; pass < 60; pass += 1) {
+        for (let pass = 0; pass < 120; pass += 1) {
+          // A live snapshot can remount the view, dropping its tag: tag it again (its lines are then read again).
+          if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor)) {
+            throw new Error(`${view}: the view left the page while it was read`);
+          }
           const next = await page.evaluate((selector) => {
             const target = document.querySelector(selector);
             const elements = target.matches('p, li') ? [target]
@@ -295,7 +299,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
             if (!String(error?.message).startsWith('No text measured')) throw error;
             await page.evaluate(() => document.querySelector('[data-render-691-next]')?.setAttribute('data-render-691-sampled', ''));
             evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
-              problems: ['a text line could not be sampled where it was brought on screen'] });
+              problems: [`a text line could not be sampled where it was brought on screen: ${await page.evaluate(() =>
+                document.querySelector('[data-render-691-next]')?.textContent.trim().slice(0, 60) ?? '(remounted)')}`] });
             continue;
           }
           if (onScreen === 'partial') await hideFixed(false);
