@@ -173,7 +173,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       await page.evaluate(CONTRAST_SAMPLER_SOURCE);
       const measured = await inspect(page);
       const resumes = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
-      const shownSeconds = measured.missing ? null : Number(measured.text.match(/in about (\d+) seconds/)?.[1] ?? NaN);
+      const shownSeconds = measured.missing ? null : Number(measured.text.match(/in about (\d+) seconds?/)?.[1] ?? NaN);
       // The page's own clock and the notice's retry time, beside this script's, so a lagging countdown can be told
       // apart from a late sample.
       const clock = await page.evaluate(async () => {
@@ -198,7 +198,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       // Until the server's retry time the wait notice is up (a second's margin for the rounding).
       if (resumes === 0 && (windowSeconds === null || !(second >= windowSeconds - 1))) {
         if (measured.missing) problem({ second }, 'the wait notice is missing during the wait');
-        else if (!/in about \d+ seconds/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
+        else if (!/in about \d+ seconds?/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
         else if (/then retry/i.test(measured.text)) problem({ second }, 'the wait notice asks the player to retry');
         // Review N1: beside a live, in-session header it says the console stays in session.
         else if (live(state) && !/stays in session.*no reload is needed/i.test(measured.text)) {
