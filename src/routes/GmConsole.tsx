@@ -1631,8 +1631,16 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         setReplacementDecisionAttribution({ actorUid: result.actorUid, recordedAt: result.recordedAt });
         setReplacementMessage(`REPLACEMENT COMMITTED // ${replacementRoleId} // revision ${result.revision}`);
       }
-    } catch {
-      setReplacementMessage('ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
+    } catch (error) {
+      // #596 (0.6.3): the server names the one refusal no eligibility or role choice settles, a connected player
+      // whose station record names a seat they no longer hold, which their next resume repairs.
+      const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
+      const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
+      const target = allPlayers.find((player) => player.uid === replacementTargetUid);
+      setReplacementMessage(reason === 'station-pointer-stale'
+        ? `ASSIGNMENT REJECTED // ${normalizeDisplayName(target?.displayName) || 'This player'} is connected, but ` +
+          'their station record names a seat they no longer hold. Reloading the app repairs it; then assign the role again.'
+        : 'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
     } finally {
       setReplacementBusy(false);
     }
@@ -3452,18 +3460,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {hold.holders.map((holder, index) => <p key={holder.uid}>
                     {names[index]} // {holder.connected ? 'Connected at last server update' : 'Reconnect pending'}
                   </p>)}
-                  {/* Round 3 (risk review R2-B1): Facilitator replacement roles refuses only a holder whose station
-                      pointer is stale, not an offline one, so the facilitator tries the offline holder first. The
-                      panel shows one refusal line for every cause, and a refusal for eligibility or role availability
-                      is settled without a rejoin, so the wait is for a holder whose eligibility and replacement role
-                      are in order (round 3 re-check, R3-N1). */}
+                  {/* 0.6.3 (596-A14): Facilitator replacement roles ends the claim of a holder whose reconnect is
+                      pending even when their station pointer is stale, so the facilitator re-roles the offline holders
+                      first; re-roling the connected holder first would leave the range waiting for an offline one. */}
                   {hold.holders.some((holder) => !holder.connected) ? <>
-                    <p>Facilitator replacement roles can end the claim of a holder whose reconnect is pending, unless
-                      it refuses them because their station record is out of date. Try them first: record all but one
-                      holder removed there, starting with those whose reconnect is pending, then assign each a
-                      replacement role.</p>
-                    <p>If it still refuses a holder whose eligibility and replacement role are in order, no control in
-                      the app ends that holder's claim until they rejoin; try again once they have.</p>
+                    <p>Facilitator replacement roles ends the claim of a holder whose reconnect is pending, even when
+                      their station record is out of date. Record all but one holder removed there, starting with those
+                      whose reconnect is pending, then assign each a replacement role. The range then reads one
+                      holder.</p>
                     {hold.holders.some((holder) => holder.connected) && <p>Do not give the connected holder a
                       replacement role first: the range would still wait for a holder whose reconnect is pending.</p>}
                   </> : <p>Record all but one of them removed in Facilitator replacement roles, then assign each a
