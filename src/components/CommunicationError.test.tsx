@@ -151,9 +151,10 @@ it('says "1 second" in the singular on each wait line', () => {
   unmount();
 
   // The resume wait counts down to its retry time; in its last second the line reads the singular.
-  const waitNotice = () => ({
-    ...resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), retryAt: Date.now() + 3_000,
-  });
+  // As the session service builds it: the registered notice itself, with its retry time added.
+  const waitNotice = () => Object.assign(
+    resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), { retryAt: Date.now() + 3_000 },
+  );
   act(() => useSessionStore.getState().setCommunicationError(waitNotice()));
   const cold = render(<CommunicationError />);
   expect(screen.getByRole('alert')).toHaveTextContent('Reconnecting in about 3 seconds.');
