@@ -158,6 +158,8 @@ export default function FleetGroupWorkspace() {
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  // Where the notice belongs: after the note controls, or after the fleet tools whose action it answers (typography N2).
+  const [noticeAt, setNoticeAt] = useState<'notes' | 'tools'>('notes');
   // #623: the plot belongs to one committed navigation and fleet membership
   // revision. A jump moves the revision, so the pre-jump plot stops being
   // presented as current and a fresh sample is read.
@@ -167,7 +169,7 @@ export default function FleetGroupWorkspace() {
   const [navigationNotice, setNavigationNotice] = useState('');
   useEffect(() => {
     let current = true; setLoaded(null); setLoadedNavigation(null); setBusy(false); setConnectedPlayers([]);
-    setNotice(shown && sentWhileHidden.current === audience ? 'Note sent.' : '');
+    setNotice(shown && sentWhileHidden.current === audience ? 'Note sent.' : ''); setNoticeAt('notes');
     if (shown) sentWhileHidden.current = null;
     setFacilitatorRoster([]);
     if (!shown) return () => { current = false; };
@@ -230,7 +232,7 @@ export default function FleetGroupWorkspace() {
   const projection = loadedNavigation?.key === navigationKey ? loadedNavigation.projection : null;
   const run = async (kind: 'read' | 'send' | 'partition' | 'share' | 'taxi', value?: unknown) => {
     if (held) return;
-    setBusy(true); setNotice('');
+    setBusy(true); setNotice(''); setNoticeAt(kind === 'share' || kind === 'taxi' ? 'tools' : 'notes');
     try {
       if (kind === 'send') {
         const sent = draft;
@@ -304,7 +306,7 @@ export default function FleetGroupWorkspace() {
     !projectionNamesVisitedShip(me, session.playerDiscovery);
   const taxiPlayers = connectedPlayers.filter(player => player.uid !== me.uid).map(player => ({ uid: player.uid, label: player.displayName }));
   return <FleetGroupPanel groupId={me.fleetGroupId!} actorUid={me.uid} notes={notes} draft={draft} busy={busy} held={held}
-    notice={notice || navigationNotice}
+    notice={notice || navigationNotice} noticeAfterNotes={!!notice && noticeAt === 'notes'}
     navigation={projection} positionsWithheld={endedRole} scannedCoordinates={scannedCoordinates} taxiDestinations={taxiDestinations}
     taxiShuttles={taxiShuttles} taxiPlayers={taxiPlayers} canShare={canShare}
     {...(me.role === 'player' ? { partShipIds: readerFleetPartShipIds(session) ?? null }

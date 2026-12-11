@@ -17,6 +17,11 @@ interface Props {
    * They stay focusable (aria-disabled), so a focused control keeps focus.
    */
   readonly held?: boolean;
+  /**
+   * The notice answers the note controls (a note, a refresh or the partition confirm), so it follows them rather than
+   * the fleet tools below, where a narrow screen with large text would leave it out of view (#666, typography N2).
+   */
+  readonly noticeAfterNotes?: boolean;
   readonly navigation?: FleetGroupNavigationProjection | null;
   /** #645 S3: the member's role has ended, so the server withholds the part's positions. */
   readonly positionsWithheld?: boolean;
@@ -51,7 +56,7 @@ function shipLabel(shipId: string): string {
   return label.toUpperCase();
 }
 
-export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = false, notice, navigation = null,
+export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = false, noticeAfterNotes = false, notice, navigation = null,
   positionsWithheld = false,
   scannedCoordinates = EMPTY_OPTIONS, taxiDestinations = EMPTY_OPTIONS, taxiShuttles = EMPTY_OPTIONS,
   taxiPlayers = EMPTY_OPTIONS, canShare = false, partShipIds, groupName = 'Part of the fleet', players, seats, onDraft, onSend, onRefresh,
@@ -118,6 +123,7 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
       <button type="button" disabled={busy} {...hold} onClick={command(onRefresh)}>Refresh notes</button>
       {onConfirm && <button type="button" disabled={busy} {...hold} onClick={command(onConfirm)}>Confirm separated fleet groups</button>}
     </div>
+    {notice && noticeAfterNotes && <p role="status">{notice}</p>}
     {canShare && onShare && <section className="fleet-group-workspace__tool" aria-label="Share scanned system">
       <h3>Share a scanned system</h3>
       <p>Choose a coordinate known to your ship and one or more ships travelling with you. Ships elsewhere in the fleet, and their locations, stay hidden.</p>
@@ -167,6 +173,6 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
         Send scout taxi
       </button>
     </section>}
-    {notice && <p role="status">{notice}</p>}
+    {notice && !noticeAfterNotes && <p role="status">{notice}</p>}
   </section>;
 }
