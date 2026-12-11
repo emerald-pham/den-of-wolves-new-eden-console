@@ -645,8 +645,8 @@ function installSampler(format) {
         '-webkit-text-fill-color: rgb(255, 0, 255) !important; } ' +
         '[data-render-contrast-glyphs="b"], [data-render-contrast-glyphs="b"] * { ' +
         '-webkit-text-fill-color: rgb(0, 255, 0) !important; } ' +
-        '[data-render-contrast-glyphs="text"], [data-render-contrast-glyphs="text"] * { ' +
-        '-webkit-text-fill-color: var(--render-contrast-text) !important; } ' +
+        // The text's own colour is written into a rule of the module's own (glyphs), not onto the
+        // element's style, which a page may rewrite while the glyphs are read (0.6.3 run 18).
         '[data-render-contrast-veil]::before, [data-render-contrast-veil]::after { visibility: hidden !important; }';
       document.head.append(style);
       // Each node is compared with itself, part by part, on the nodes that met the text before the
@@ -718,18 +718,36 @@ function installSampler(format) {
      * `off`, hidden again like every other glyph.
      */
     async glyphs(index, mode, color) {
-      for (const node of marked('data-render-contrast-glyphs')) {
-        node.removeAttribute('data-render-contrast-glyphs');
-        node.style.removeProperty('--render-contrast-text');
-      }
+      for (const node of marked('data-render-contrast-glyphs')) node.removeAttribute('data-render-contrast-glyphs');
       for (const node of marked('data-render-contrast-veil')) node.removeAttribute('data-render-contrast-veil');
+      for (const rule of document.querySelectorAll('style[data-render-contrast-text]')) rule.remove();
       if (mode !== 'off') {
         const element = elements[index];
         element.setAttribute('data-render-contrast-glyphs', mode);
-        if (mode === 'text') element.style.setProperty('--render-contrast-text', color);
-        else for (const node of ancestry(element)) node.setAttribute('data-render-contrast-veil', '');
+        if (mode === 'text') {
+          const rule = document.createElement('style');
+          rule.dataset.renderContrast = '';
+          rule.dataset.renderContrastText = '';
+          rule.textContent = '[data-render-contrast-glyphs="text"], [data-render-contrast-glyphs="text"] * { ' +
+            `-webkit-text-fill-color: ${color} !important; }`;
+          document.head.append(rule);
+        } else for (const node of ancestry(element)) node.setAttribute('data-render-contrast-veil', '');
       }
       await frames();
+    },
+    /**
+     * Whether the element's glyphs are drawn in the colour `mode` gives them (the sentinel, or `color`
+     * for `text`), checked after each glyph screenshot: a page that re-renders the element meanwhile can
+     * drop what the module set, and the screenshot would then show glyphs that are not the ones meant.
+     */
+    glyphsShown(index, mode, color) {
+      const probe = document.createElement('i');
+      probe.style.color = mode === 'a' ? 'rgb(255, 0, 255)' : mode === 'b' ? 'rgb(0, 255, 0)' : color;
+      document.body.append(probe);
+      const want = getComputedStyle(probe).color;
+      probe.remove();
+      const element = elements[index];
+      return element.getAttribute('data-render-contrast-glyphs') === mode && getComputedStyle(element).webkitTextFillColor === want;
     },
     /** The parts of the element's text where they lie now, to check that the page has not moved them. */
     where(index) {
@@ -875,12 +893,17 @@ async function pixelReading(page, sample, stall) {
     const image = await shot(clip);
     const glyphs = {};
     if (through.length) {
+      let drawn = true;
       for (const mode of ['a', 'b', 'text']) {
         await page.evaluate(({ index, mode, color }) => globalThis.renderContrastPixels.glyphs(index, mode, color),
           { index: sample.index, mode, color: sample.color });
         glyphs[mode] = await shot(clip);
+        // The glyphs must still be drawn as set when the screenshot is taken, or it shows other glyphs.
+        drawn &&= await page.evaluate(({ index, mode, color }) => globalThis.renderContrastPixels.glyphsShown(index, mode, color),
+          { index: sample.index, mode, color: sample.color });
       }
       await page.evaluate((index) => globalThis.renderContrastPixels.glyphs(index, 'off'), sample.index);
+      if (!drawn) return false;
       if ((await content()) !== said) return false;
     }
     const plain = [];
