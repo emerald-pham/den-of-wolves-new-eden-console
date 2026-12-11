@@ -337,8 +337,8 @@ test('reads a ground whose tint is mid-transition once it settles, without refus
   const result = await measureContrast(page, () => page.evaluate(() => ({
     contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => globalThis.renderContrastSample(element)),
   })));
-  // Settled: 30% white over 20,20,20 paints 90,90,90; 230 on 90 is 4.7:1.
-  assert.ok(result.minContrast > 4.5 && result.minContrast < 5, `read ${result.minContrast}`);
+  // Settled: 30% white over 20,20,20 paints 90 or 91 grey; 230 on that is 5.5:1 (mid-way it reads higher).
+  assert.ok(result.minContrast > 5.4 && result.minContrast < 5.6, `read ${result.minContrast}`);
 });
 
 test('reads text beside an ancestor\'s colourless outer glow, which lies outside the text, without refusing it (F4)', async () => {
