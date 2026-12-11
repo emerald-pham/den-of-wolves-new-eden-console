@@ -6118,6 +6118,17 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
       // A facilitator's dialog closes the moment the connection drops, and the blocked network
       // drops it, so a facilitator fixture holds the live, server-fresh connection it describes.
       if (fixture.gmInstance) useSessionStore.setState({setConnection: () => {}, setSessionSnapshotFreshness: () => {}});
+      // #530: about 10 s after load the blocked network takes Firestore offline, its GM discovery
+      // listener gives the app the cached chart, and the app withdraws the session's GM navigation
+      // revision until the server reauthorizes the facilitator, which it never can here. Every plot
+      // sample is then refused and DRADIS shows no contacts. A facilitator fixture holds the server
+      // chart revision it describes, as it holds the connection.
+      if (fixture.gmInstance && Number.isSafeInteger(fixture.header.gmNavigationRevision)) {
+        const {setSession} = useSessionStore.getState();
+        useSessionStore.setState({setSession: (session) => setSession(session?.id === fixture.header.id &&
+          !Number.isSafeInteger(session.gmNavigationRevision)
+          ? {...session, gmNavigationRevision: fixture.header.gmNavigationRevision} : session)});
+      }
       window.__largeTextKeeper = setInterval(apply, 200);
     }, scene.fixture);
     await page.evaluate((route) => { window.location.hash = route; }, scene.route);
