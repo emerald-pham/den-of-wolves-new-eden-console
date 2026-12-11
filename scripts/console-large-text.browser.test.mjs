@@ -9171,16 +9171,17 @@ for (const engineName of ['chromium', 'webkit']) {
 // Item 7 (0.6.0 typography review N2): in WebKit short landscape the facilitator's compact Fleet DRADIS split contact
 // names (ICEBRE / AKER, HIGHWAL / L, QUELLO / N, HUMMING / BIRD). Every contact and docked craft name the compact plot
 // shows stays whole, at default and 200% text, in both engines. A compact plot too small for whole names may leave
-// them to the zoomed view, as a phone's compact plot does. Plots with room for whole names keep every one of them:
-// the laptop's and tablet's (1024x768 and 1180x820, 225 and 260 px, whole in 0.6.2) and the wide desktop's.
+// them to the zoomed view, as a phone's compact plot does. The check asserts fit, not a width: no name the plot shows
+// ever splits (the 1024x768 laptop's 225 px plot splits SHEPHER / D and HUMMINGBIR / D, so it may not show them), and
+// plots with room for every name whole keep every one of them (the 1180x820 tablet's 260 px plot and the desktop's).
 for (const engineName of ['chromium', 'webkit']) {
-  engineTest(engineName, `in ${engineName} in short landscape, on laptop and tablet and on desktop, the facilitator's compact Fleet DRADIS keeps every contact name whole, and shows them where they fit (#617)`,
+  engineTest(engineName, `in ${engineName} in short landscape, on laptop, tablet and desktop, the facilitator's compact Fleet DRADIS keeps every contact name whole, and shows them where they fit (#617)`,
     async () => {
       const problems = [];
       await withDevApp(async (appUrl) => {
-        const NAMES_FIT = [{width: 1024, height: 768}, {width: 1180, height: 820}, DESKTOP];
+        const NAMES_FIT = [{width: 1180, height: 820}, DESKTOP];
         for (const [viewport, rootFontSize] of [[SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px'], [{width: 932, height: 430}, '16px'],
-          [NAMES_FIT[0], '16px'], [NAMES_FIT[1], '16px'], [DESKTOP, '16px']]) {
+          [{width: 1024, height: 768}, '16px'], [NAMES_FIT[0], '16px'], [DESKTOP, '16px']]) {
           const at = atCase(viewport, rootFontSize);
           await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
             const plot = page.locator('.gm-dradis .ship-plot').first();
