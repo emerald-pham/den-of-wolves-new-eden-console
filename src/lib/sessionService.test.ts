@@ -115,8 +115,14 @@ const {
   getWolfAmnestyView,
   respondToWolfAmnesty,
   recordWolfAmnestyConsequence,
+  forgetConnectRateLimitHoldsForTests,
 } = await import('./sessionService');
 const { httpsCallable } = await import('firebase/functions');
+
+// #692 review N6: the rate-limit hold is module state. A case that fails mid-wait would leave it set, and the next
+// case for the same session and uid would wait it out instead of resuming; forgetting it after each case keeps a
+// failure in its own case.
+afterEach(() => forgetConnectRateLimitHoldsForTests());
 const { acceptCallableSessionAuthority, sessionSnapshotAuthorityFor } = await import('./firestore');
 const { acceptServerSessionAuthority } = await import('./sessionSnapshotAuthority');
 
