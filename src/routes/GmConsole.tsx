@@ -3470,8 +3470,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     : hold.reason === 'support-custody-missing'
                       ? ['Range held on craft custody', `The ${source} is launched, but no player has custody of it ` +
                         'on record']
+                      // Lane risk review N6: a choice stops matching when its holder or dock changed, when the
+                      // craft can no longer act as chosen, or (the Boa) when the Wolf ship it targeted is gone.
                       : ['Range held on a support choice', `The ${source} choice recorded for this range no longer ` +
-                        'matches who holds the craft or where it is docked'];
+                        'matches its craft: who holds it or where it is docked changed, or ' +
+                        (hold.sourceId === 'boa' ? 'the Wolf ship it targeted is no longer a contact'
+                          : 'it can no longer fire as chosen')];
                   return <section className="gm-event-alert gm-event-alert--critical" aria-label={label}>
                     {heading}
                     <p>{cause}, so the server cannot resolve the range and the attack stays here.</p>
