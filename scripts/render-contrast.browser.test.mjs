@@ -473,7 +473,7 @@ test('reads text over a plot that draws from its own text colour, since hiding t
     'color: rgb(40, 120, 130); background: radial-gradient(circle, transparent 60%, currentColor 61%, transparent 63%)">' +
     '<svg class="leaders" style="position: absolute; inset: 0; width: 100%; height: 100%"><line x1="0" y1="0" x2="100%" y2="100%" ' +
     'stroke="currentColor"/></svg></div><p data-text style="position: relative; color: rgb(232, 137, 43)">Range waiting</p></div>');
-  // Amber over the plain 20,20,20 ground reads 6.35:1; over the plot's line (40,120,130) 1.76:1. A
+  // The amber text over the plain dark ground reads 6.35:1, and over the plot's teal line 1.76:1. A
   // reading under 6 shows the plot's own paint was kept and read.
   assert.ok(result.minContrast >= 1.7 && result.minContrast < 6, `read ${result.minContrast}`);
 });
