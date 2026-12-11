@@ -25,6 +25,7 @@ import {
 } from './maliadesState';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 import { withVesselStateRevisions } from './vesselStateRevisions';
+import { readShuttleFuelled } from './shuttleFuel';
 
 type RecordValue = Record<string, unknown>;
 
@@ -249,7 +250,7 @@ export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => 
       }
       requireMaliadesControl(session, uid);
       const control = parseShuttleControl(session.get('shuttleControl'))?.maliades;
-      const fuelled = isRecord(session.get('shuttleFuelled')) && session.get('shuttleFuelled')!.maliades === true;
+      const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
       const dockings = session.get('shuttleDockings');
       const activeVessels = session.get('activeVesselIds');
       const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
@@ -257,6 +258,10 @@ export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => 
           !Array.isArray(dockings) || !shuttleDockingsAreParked(dockings, activeVessels as string[]) ||
           !group || group.id !== groupId || !group.memberUids.includes(uid)) {
         throw commandError('failed-precondition', 'The authoritative Maliades repair state is unavailable.', 'conflict');
+      }
+      // #691: before any maintenance stored a fuel record the Maliades is simply unfuelled.
+      if (fuelled.maliades !== true) {
+        throw commandError('failed-precondition', 'Fuel the Maliades in a Shuttle Bay before repairing it.', 'conflict');
       }
       const expectedHostShipId = command.expectedHostShipId;
       const damageToRepair = command.damageToRepair;

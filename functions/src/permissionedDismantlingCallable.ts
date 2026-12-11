@@ -33,6 +33,7 @@ import {
   type PermissionedDismantlingProposal,
 } from './permissionedDismantling';
 import { withVesselStateRevisions } from './vesselStateRevisions';
+import { readShuttleFuelled } from './shuttleFuel';
 
 type Data = Record<string, unknown>;
 
@@ -1564,8 +1565,8 @@ export function createPermissionedDismantlingCallables(
         capybaraScrap = currentCapybaraScrap(session);
         const cycle = macawCycle;
         const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
-        const fuelled = session.get('shuttleFuelled');
-        if (!ledger || !isRecord(fuelled)) {
+        const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+        if (!ledger || !fuelled) {
           precondition('The authoritative Macaw repair allowance is unavailable.');
         }
         try {

@@ -44,6 +44,19 @@ describe('Starlight fuelled second scan', () => {
         ...(completedAt === undefined ? {} : { completedAt }) } } })).toThrow();
   });
 
+  // #691: in cycle 1 no maintenance step has run yet, so the session holds no shuttle fuel record.
+  // The second scan needs fuel, so it is refused; the first scan reads no fuel.
+  it('refuses a second scan in cycle 1 before any maintenance stored a fuel record (#691)', () => {
+    const cycleOne = { ...base, cycle: 1 };
+    const cycleOneFirst = resolveStarlightFirstScan({ ...cycleOne, targetCoordinate: '5143' });
+    expect(cycleOneFirst).toMatchObject({ attempt: 1, cycle: 1 });
+    expect(() => resolveStarlightSecondScan({
+      ...cycleOne, priorScans: [cycleOneFirst], targetCoordinate: '9997',
+      maintenanceCycles: { aegis: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } },
+      shuttleFuelled: undefined,
+    })).toThrow();
+  });
+
   it('measures the additional target from the current AEGIS position', () => {
     expect(resolveStarlightSecondScan({
       ...base, ...fuel, priorScans,

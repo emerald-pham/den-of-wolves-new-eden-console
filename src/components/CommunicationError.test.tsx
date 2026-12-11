@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import CommunicationError from './CommunicationError';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { normalizeCommandError, resumeRateLimitedNotice } from '@/lib/commandErrors';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -70,6 +70,37 @@ it('shows a bounded retry wait without rendering the server message', () => {
   );
   expect(screen.getByRole('alert')).toHaveTextContent('Try again in about 60 seconds.');
   expect(screen.getByRole('alert')).not.toHaveTextContent('private limiter details');
+});
+
+// #692: the resume wait outlasts the usual 6 s notice. Its line is kept current by the paced
+// retries and says the console reconnects by itself, so it stays up until the server's retry
+// time passes (or recovery clears it). Review R2: only that notice; the case first asserted a
+// generic rate-limit line, which would sit frozen for the whole wait.
+it('keeps the resume wait line up until its retry time passes', () => {
+  useSessionStore.getState().setCommunicationError(resumeRateLimitedNotice({ details: { retryAfterSeconds: 40 } }));
+  render(<CommunicationError />);
+
+  act(() => vi.advanceTimersByTime(39_000));
+  expect(screen.getByRole('alert')).toHaveTextContent('Reconnecting in about 40 seconds.');
+
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+// Review R2: a command's rate-limit notice is set once, so its "Try again in about N seconds."
+// is not kept current; it keeps the usual 6 s life.
+it('clears a command rate-limit notice after the usual 6 s', () => {
+  useSessionStore.getState().setCommunicationError(normalizeCommandError({
+    code: 'functions/resource-exhausted',
+    details: { commandError: 'rate-limited', retryAfterSeconds: 40 },
+  }));
+  render(<CommunicationError />);
+
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(screen.getByRole('alert')).toHaveTextContent('Try again in about 40 seconds.');
+
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
 // #659 (typography review 4, mn-3): the session service stores a refusal already
