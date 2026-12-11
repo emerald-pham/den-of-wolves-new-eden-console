@@ -6,9 +6,12 @@
 //      demo, and the server stores the fuel record (every docked shuttle unfuelled) and the shuttle control.
 //   2. The riot refusal's escape-record line: a crew member aboard the Icebreaker has an unreadable escape
 //      record, so "Run riot check" is refused with escape-record-blocks-loss.
-//   3. A fuel refusal line: the Blacksmith already repaired the AEGIS this cycle, so an unfuelled repair on
-//      a second ship is refused with shuttle-not-fuelled.
+//   3. A fuel refusal line: the Blacksmith already repaired the AEGIS this cycle, so a repair on a second
+//      ship needs fuel. The console offers it while the Blacksmith reads fuelled; the fuel record is cleared
+//      while the request is in flight (a stale console), and the server refuses with shuttle-not-fuelled.
 //   4. The facilitator's replacement panel names an unreadable escape record (escape-record-unreadable).
+//   5. The Macaw dismantling panel closes a request its allowance would refuse: Macaw already worked on
+//      another ship this cycle and is unfuelled, so the request names the missing fuel beside the control.
 // The game start's fuel seed is checked in the stored session as each game starts.
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and short landscape (844x390), each
@@ -20,8 +23,9 @@
 // (scripts/pc07-authenticated-session.mjs). Disclosed shortcuts:
 //   1. the demo's casting, seat claim and GM disconnect are HTTP calls (as scripts/test-pc06-demo.emulator.mjs
 //      makes them), and the browser member starts the demo through its own page's Functions SDK;
-//   2. the Icebreaker's unrest, its damaged consoles, its materials, the Blacksmith's earlier AEGIS repair and
-//      each unreadable escape record are written with the Admin SDK, in the shapes the server stores;
+//   2. the Icebreaker's damaged consoles, its materials, the Blacksmith's earlier AEGIS repair, its fuel flag
+//      and each unreadable escape record, and the Macaw's earlier repair on another ship, are written with the Admin SDK, in the shapes the server stores; the
+//      fuel flag is cleared from a Playwright route that holds the page's repair request until it commits;
 //   3. the Team Phase clock is ended with one Admin SDK write so Coordination opens through the ordinary
 //      `beginOpenAirspacePhase` (scripts/dev-clock-fixture.mjs);
 //   4. the local GM access grant (dev-only), through the app's own control;
@@ -101,7 +105,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   }, { text, ancestor });
 
   /** Words split across lines, overflow, page horizontal scroll, the smallest font and text contrast. */
-  const inspect = (page) => page.evaluate((selector) => {
+  const inspect = (page, pass = { from: -Infinity, to: Infinity }) => page.evaluate(({ selector, pass }) => {
     const target = document.querySelector(selector);
     if (!target) return { missing: true, problems: ['target missing'], splitWords: [], contrastSamples: [] };
     const contrastSamples = [];
@@ -111,10 +115,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     }
     const box = target.getBoundingClientRect();
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`target spans ${Math.round(box.left)}-${Math.round(box.right)}`);
+    // A word is a run between spaces or hyphens: a line may break after a hyphen, as the typography rules allow.
     const splitWords = [];
     const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      for (const match of node.data.matchAll(/\S+/g)) {
+      for (const match of node.data.matchAll(/[^\s\-\u2010\u2011]+/g)) {
         const range = document.createRange();
         range.setStart(node, match.index);
         range.setEnd(node, match.index + match[0].length);
@@ -123,22 +128,26 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       }
     }
     if (splitWords.length) problems.push(`words split across lines: ${splitWords.join(' ')}`);
-    let minFontPx = Infinity;
-    const elements = target.matches('p, li') ? [target] : [...target.querySelectorAll('p, li, h2, h3, label, button')];
+    let minFontPx = Infinity, minFontText = '';
+    // Text elements only: a select paints its ground from its text colour, which the shared sampler cannot read.
+    const elements = target.matches('p, li') ? [target] : [...target.querySelectorAll('p, li, h2, h3, h4, legend, button')];
     for (const element of elements) {
       const rect = element.getBoundingClientRect();
-      if (rect.width < 2 || !element.textContent.trim()) continue;
+      if (rect.width < 2 || !element.textContent.trim() || element.querySelector('select, input, textarea')) continue;
       if (rect.right > box.right + 1 || element.scrollWidth > element.clientWidth + 1) {
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       // A disabled control is faded with opacity; its label is exempt from the contrast minimum (WCAG 1.4.3).
-      if (!element.closest('button:disabled')) contrastSamples.push(globalThis.renderContrastSample(element));
-      minFontPx = Math.min(minFontPx, parseFloat(getComputedStyle(element).fontSize));
+      // Each pass samples only the text wholly on screen, so its ground is read where it is painted.
+      const onScreen = rect.top >= 0 && rect.bottom <= innerHeight;
+      const inPass = rect.top + scrollY >= pass.from && rect.top + scrollY < pass.to;
+      if (!element.closest('button:disabled') && onScreen && inPass) contrastSamples.push(globalThis.renderContrastSample(element));
+      const fontPx = parseFloat(getComputedStyle(element).fontSize);
+      if (fontPx < minFontPx) { minFontPx = fontPx; minFontText = element.textContent.trim().slice(0, 40); }
     }
-    if (minFontPx < 14) problems.push(`smallest font ${minFontPx}px`);
-    return { problems, splitWords, contrastSamples, minFontPx,
+    return { problems, splitWords, contrastSamples, minFontPx, minFontText,
       fontFamily: getComputedStyle(target).fontFamily, text: target.innerText.replace(/\s+/g, ' ').trim() };
-  }, TARGET);
+  }, { selector: TARGET, pass });
 
   /** Every viewport and text size: screenshot the view and its context; check words, layout and contrast. */
   const sweep = async (page, { engine, view, text: lineText, ancestor }) => {
@@ -146,6 +155,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       for (const text of TEXT) {
         await page.setViewportSize({ width: viewport.width, height: viewport.height });
         await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, text.root);
+        // The cycle-initialization transmission covers the page while it plays; read only once it has gone.
+        await page.waitForFunction(() => !document.querySelector('.intrusion--fleet, .turn-start-announcement__console'),
+          null, { timeout: 60_000 });
         await delay(300);
         const dismiss = page.getByRole('button', { name: 'Dismiss error' });
         if (await dismiss.count()) {
@@ -161,7 +173,26 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         const target = page.locator(TARGET).first();
         await target.scrollIntoViewIfNeeded();
         await delay(300);
-        const result = await measureContrast(page, () => inspect(page));
+        // A view taller than the screen is read in passes: each scrolls a band of the view on screen and
+        // samples the text inside it; the layout checks come from the first pass.
+        const bands = await page.evaluate((selector) => {
+          const box = document.querySelector(selector).getBoundingClientRect();
+          const top = box.top + scrollY, step = Math.max(80, Math.floor(innerHeight * 0.5));
+          const list = [];
+          for (let from = top; from < top + box.height; from += step) list.push({ from, to: from + step });
+          return list.length ? list : [{ from: top, to: top + 1 }];
+        }, TARGET);
+        let result;
+        for (const band of bands) {
+          await page.evaluate((y) => window.scrollTo(0, Math.max(0, y - innerHeight * 0.25)), band.from);
+          await delay(150);
+          const reading = await measureContrast(page, () => inspect(page, band));
+          if (!result) result = reading;
+          else if (reading.minContrast < result.minContrast) {
+            result = { ...result, minContrast: reading.minContrast, minContrastSample: reading.minContrastSample };
+          }
+        }
+        await target.scrollIntoViewIfNeeded();
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
@@ -200,8 +231,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     const env = Object.fromEntries((await readFile('.env.emulators.local', 'utf8')).trim().split('\n').map((line) => line.split('=')));
     const project = process.env.VITE_FIREBASE_PROJECT_ID;
     const authPort = env.VITE_FIREBASE_AUTH_EMULATOR_PORT, functionsPort = env.VITE_FIREBASE_FUNCTIONS_EMULATOR_PORT;
-    const { getFirestore } = require('firebase-admin/firestore');
-    const { initializeApp, getApps } = require('firebase-admin/app');
+    const functionsRequire = createRequire(new URL('../functions/package.json', import.meta.url));
+    const { getFirestore } = functionsRequire('firebase-admin/firestore');
+    const { initializeApp, getApps } = functionsRequire('firebase-admin/app');
     process.env.FIRESTORE_EMULATOR_HOST ??= `127.0.0.1:${env.VITE_FIREBASE_FIRESTORE_EMULATOR_PORT}`;
     if (!getApps().length) initializeApp({ projectId: project });
     const db = getFirestore();
@@ -224,13 +256,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     sessions.push({ cleanup: () => db.recursiveDelete(db.doc(`sessions/${sessionId}`)) });
     const { grantLocalGmAccess, localGmAccessConfiguration } = await import('./local-gm-access.mjs');
     const config = localGmAccessConfiguration('serve', { ...env, VITE_LOCAL_GM_ACCESS: '1', VITE_FIREBASE_PROJECT_ID: project });
-    await grantLocalGmAccess(config, { method: 'POST', host: '127.0.0.1:5175', origin: 'http://127.0.0.1:5175',
+    const appOrigin = process.env.PC07_LOCAL_GM_ORIGIN ?? 'http://127.0.0.1:5174';
+    await grantLocalGmAccess(config, { method: 'POST', host: new URL(appOrigin).host, origin: appOrigin,
       remoteAddress: '127.0.0.1', token: gm.idToken });
     const instanceId = `prompt-691-demo-${engine}`;
     await call(gm, 'claimGmInstance', { sessionId, instanceId, name: 'Demo facilitator', deviceLabel: 'Render' });
     await call(gm, 'confirmSetup', { sessionId, instanceId, requestId: randomUUID(),
       expectedSetupRevision: created.session.setupRevision ?? 0, playerCount: 9, chartId: 'A', lockChart: true,
-      expansion: 'base', turnLimit: 6, dioneEnabled: true, capybaraEnabled: false, universalArbourEnabled: false,
+      expansion: 'base', turnLimit: 6, dioneEnabled: false, capybaraEnabled: false, universalArbourEnabled: false,
       wolfCultEnabled: false, activeRoleIds: recommendedRoleIds(9) });
     const member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label: `demo-engineer-${engine}` });
     members.push(member);
@@ -245,6 +278,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     const started = await member.callable('startSinglePlayerDemo', { sessionId });
     check(`demoStarted-${engine}`, started.ok && started.result?.currentTurn === 1, started);
     const stored = (await db.doc(`sessions/${sessionId}`).get()).data();
+    // The demo's lone player clears the cycle-1 briefing hold, as the table's first player does.
+    const hold = stored.turnPhase?.timerPause;
+    if (hold?.pausedAt) {
+      const cleared = await member.callable('clearTurnAdvanceInterstitial', { sessionId, expectedCycle: 1,
+        expectedPausedAt: hold.pausedAt, requestId: randomUUID() });
+      evidence.notices.push({ view: 'demo', engine, briefingClear: cleared.ok ? 'cleared' : cleared });
+    }
     const docked = (stored.shuttleDockings ?? []).map(({ shuttleId }) => shuttleId);
     check(`demoFuelSeed-${engine}`, docked.length > 0 && docked.every((id) => stored.shuttleFuelled?.[id] === false) &&
       Object.values(stored.shuttleFuelled ?? {}).every((value) => value === false), stored.shuttleFuelled);
@@ -292,7 +332,6 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     };
     for (const action of ['begin', 'storage', 'rations', 'unrest']) await step(action);
     const miner = f.byRole('icebreaker-miner');
-    await f.session.update({ 'shipUnrest.icebreaker': 7 });
     await players(miner.localId).update({ escapeState: { status: 'pending' } });
     await member.page.goto(`${app.url}/#/ships/icebreaker/roles/icebreaker-engineer`);
     const riot = member.page.getByRole('button', { name: 'Run riot check' });
@@ -302,7 +341,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       (await member.page.getByRole('alert').filter({ hasText: 'can’t be lost with them aboard' }).count()) > 0))) {
       check(`riotEscapeLineText-${engine}`, (await member.page.getByRole('alert')
         .filter({ hasText: 'can’t be lost with them aboard' }).first().innerText()).includes(LINES.riot));
-      await sweep(member.page, { engine, view: 'riot-escape-line', text: 'can’t be lost with them aboard', ancestor: 'section' });
+      await sweep(member.page, { engine, view: 'riot-escape-line', text: 'can’t be lost with them aboard', ancestor: 'p' });
     } else {
       await member.page.screenshot({ path: join(directory, `missed-riot-escape-line-${engine}.png`) });
     }
@@ -311,12 +350,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
 
     // 3. Coordination: an unfuelled Blacksmith repair on a second ship names the missing fuel.
     await f.session.update(endedTeamPhaseClock((await f.session.get()).data(), { openAirspaceMs: 1_800_000 }));
-    f.ok(await f.call(miner, 'beginOpenAirspacePhase', { sessionId: f.sessionId, expectedTurn: 1 }), 'open Coordination');
+    // The browser member opens Coordination through its own page's Functions SDK.
+    const opened = await member.callable('beginOpenAirspacePhase', { sessionId: f.sessionId, expectedTurn: 1 });
+    assert.ok(opened.ok, `open Coordination: ${JSON.stringify(opened)}`);
     await f.session.update({ 'shipDamage.icebreaker': { damagedSystemIds: ['reactor', 'storage'], destroyed: false },
       'shipResources.icebreaker.materials': 12,
-      blacksmithRepairs: { cycle: 1, revision: 1, hosts: [{ shipId: 'aegis', systemIds: ['reactor'] }] } });
-    const ready = (await f.session.get()).data();
-    check(`blacksmithUnfuelled-${engine}`, ready.shuttleFuelled?.blacksmith === false, ready.shuttleFuelled);
+      blacksmithRepairs: { cycle: 1, revision: 1, hosts: [{ shipId: 'aegis', systemIds: ['reactor'] }] },
+      'shuttleFuelled.blacksmith': true });
+    let cleared = false;
+    await member.page.route('**/repairConsolesFromBlacksmith', async (route) => {
+      if (route.request().method() === 'POST' && !cleared) {
+        await f.session.update({ 'shuttleFuelled.blacksmith': false });
+        cleared = true;
+      }
+      await route.continue();
+    });
     await member.page.goto(`${app.url}/#/shuttles/blacksmith`);
     const panel = member.page.locator('section[aria-label="Blacksmith console repair"]');
     await panel.waitFor({ state: 'visible', timeout: 30_000 });
@@ -332,6 +380,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     } else {
       await member.page.screenshot({ path: join(directory, `missed-fuel-refusal-${engine}.png`) });
     }
+    await member.page.unroute('**/repairConsolesFromBlacksmith');
+    const refused = (await f.session.get()).data();
+    check(`fuelRefusalWroteNothing-${engine}`, cleared && refused.blacksmithRepairs?.revision === 1 &&
+      refused.shipDamage?.icebreaker?.damagedSystemIds?.includes('reactor'), refused.blacksmithRepairs);
 
     // 4. The replacement panel names an unreadable escape record.
     const joinCode = (await f.session.get()).get('joinCode');
@@ -362,14 +414,51 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     evidence.browserErrors = { ...(evidence.browserErrors ?? {}), [engine]: [...member.errors, ...gmMember.errors] };
   };
 
+  // ---- 5. The Macaw dismantling gate names the missing fuel. ----
+  const macawLeg = async (engine) => {
+    let member;
+    const join = async (code) => {
+      member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label: `capybara-captain-${engine}` });
+      members.push(member);
+      return member.join(code);
+    };
+    const f = await createPc07AuthenticatedSession(`#691 Macaw gate render ${engine}`, 20, { keepAlive: true,
+      serializeFixtureCalls: true, expansion: 'capybara', joinBrowserPlayers: { 'capybara-captain': join } });
+    sessions.push(f);
+    const stored = (await f.session.get()).data();
+    const host = (stored.shuttleDockings ?? []).find(({ shuttleId }) => shuttleId === 'macaw')?.shipId;
+    const other = ['aegis', 'icebreaker', 'shepherd', 'capybara'].find((id) => id !== host);
+    check(`macawStartUnfuelled-${engine}`, Boolean(host) && stored.shuttleFuelled?.macaw === false, stored.shuttleFuelled);
+    await f.session.update({ macawRepairs: { cycle: 1, revision: 1, hosts: [{ shipId: other, systemIds: ['reactor'] }] } });
+    await member.page.goto(`${app.url}/#/shuttles/macaw`);
+    const PANEL = 'section[aria-label="Permissioned dismantling proposal"]';
+    const reason = 'Dismantling on a second ship needs fuel from Team Phase maintenance.';
+    const page = member.page;
+    if (check(`macawGateShown-${engine}`, await soonOnPage(async () =>
+      (await page.locator(PANEL).getByRole('status').filter({ hasText: reason }).count()) > 0))) {
+      const firstConsole = await page.locator(`${PANEL} select option:not([value=""]):not([disabled])`).first()
+        .getAttribute('value').catch(() => null);
+      if (firstConsole) await page.locator(`${PANEL} select`).selectOption(firstConsole).catch(() => {});
+      check(`macawRequestClosed-${engine}`, await page.locator(PANEL)
+        .getByRole('button', { name: 'Request target-player permission' }).isDisabled());
+      await sweep(page, { engine, view: 'macaw-gate', text: 'EXACT TARGET CONSENT', ancestor: PANEL });
+    } else {
+      await page.screenshot({ path: join(directory, `missed-macaw-gate-${engine}.png`) });
+    }
+    evidence.browserErrors = { ...(evidence.browserErrors ?? {}), [`macaw-${engine}`]: [...member.errors] };
+  };
+
+  const LEGS = (process.env.PROMPT_691_LEGS ?? 'demo,game,macaw').split(',');
+  evidence.legs = LEGS;
   try {
     app = await startEmulatorApp();
     browsers.chromium = await chromium.launch({ headless: true });
     browsers.webkit = await webkit.launch({ headless: true, ...(webkitExecutable ? { executablePath: webkitExecutable } : {}) });
     evidence.webkitExecutable = webkitExecutable ?? 'playwright default';
     for (const engine of ['chromium', 'webkit']) {
-      await demoLeg(engine);
-      await gameLeg(engine);
+      if (LEGS.includes('demo')) await demoLeg(engine);
+      if (LEGS.includes('game')) await gameLeg(engine);
+      if (LEGS.includes('macaw')) await macawLeg(engine);
     }
     check('noSplitWords', evidence.views.every((view) => view.splitWords.length === 0),
       evidence.views.filter((view) => view.splitWords.length).map(({ view, engine, viewport, text, splitWords }) =>
