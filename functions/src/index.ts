@@ -30755,6 +30755,16 @@ function wolfAttackDecisionSummary(
     // #596 (596-A2, 596-A3): the range, and dice locked in it, never wait on an
     // operator whose seat the server opened after their lease lapsed.
     const rangeOperators = executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
+    // 0.6.3 (lane risk review N2): the escape records that the range's operator lookup reads and refuses, as the
+    // range step reads every player. Each unreadable record is read alone beside the readable ones, so a record the
+    // lookup skips (a player awaiting a re-role, or holding another replacement role) is never named.
+    const escapeBlockers = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+      ? unreadableEscapePlayers.filter((player) => {
+        try {
+          currentWolfRoleOwners([...ownerPlayers, player], fleetGroupSnapshots, battleSheetOperator, 'aegis', state);
+          return false;
+        } catch { return true; }
+      }) : [];
     const entitledOperators = locked && rangeOperators.length === 0
       ? currentWolfRoleOwners(ownerPlayers, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
         .filter((player) => !lapsedOperatorUids.has(player.id)) : [];
@@ -30812,11 +30822,14 @@ function wolfAttackDecisionSummary(
           bundles.actions.some(({ actionId }) => !bundles!.actionTargets[actionId]);
       }
       // 0.6.3 (N1): once its support is settled, the range step reads the operator role's owners, so an escape
-      // record that does not read holds it there too.
+      // record that the lookup reads and refuses holds it there too. Lane risk review N2: not while an operator at
+      // the console still has dice or support weapons to aim, since their own commands resolve the range.
+      const operatorAssigns = bundles !== undefined &&
+        rangeOperators.some((player) => !unreadableEscapePlayers.includes(player)) &&
+        ((actionCount ?? 0) > 0 || bundles.actions.some(({ actionId }) => !bundles!.actionTargets[actionId]));
       if (!supportNote && bundles && bundles.status !== 'unsupported' && bundles.status !== 'waiting' &&
-          unreadableEscapePlayers.length > 0 && executiveOfficerRoleConfigured &&
-          wolfAttackActiveVesselIds(session).includes('aegis') && wolfAttackDefends(state, 'aegis')) {
-        supportNote = { reason: 'escape-record-unreadable', holders: unreadableEscapePlayers.map(actor) };
+          escapeBlockers.length > 0 && !operatorAssigns) {
+        supportNote = { reason: 'escape-record-unreadable', holders: escapeBlockers.map(actor) };
       }
     }
     range = {
