@@ -238,3 +238,45 @@ export function memberReadHold({ capMs, setTimer = setTimeout, clearTimer = clea
   const cap = setTimer(() => { capFired = true; markReleased(); }, capMs);
   return hold;
 }
+
+/**
+ * PC10.3 reconnect teardown (#530, the 0.6.1 proof gap): null when every bounded teardown step
+ * (`boundedTeardown` in proof-teardown.mjs) finished, or the failure naming each step that timed out
+ * or threw, with how long it ran.
+ */
+export function teardownProblem(report) {
+  if (!Array.isArray(report) || report.length === 0) return 'no teardown steps ran';
+  const stalled = report.filter(step => step.outcome !== 'ok').map(step => step.outcome === 'timeout'
+    ? `${step.name} timed out after ${step.ms} ms`
+    : `${step.name} failed after ${step.ms} ms${step.error ? `: ${step.error}` : ''}`);
+  return stalled.length ? `Teardown did not finish: ${stalled.join('; ')}.` : null;
+}
+
+/**
+ * PC10.3 reconnect teardown: wait until every callable request each member's browser sent has its
+ * reply (`callableResponses`, matched by `sentAt`) or its failure (`callableFailures`) recorded, so no
+ * browser read is still running on the server when the session is deleted. Fails naming the open
+ * requests after `timeoutMs`.
+ */
+export async function awaitBrowsersQuiet(members, { timeoutMs = 60_000, pollMs = 250 } = {}) {
+  const read = () => members.map(member => {
+    const open = member.callableRequests.map(request => ({ name: request.name, at: request.at }));
+    for (const closed of [...member.callableResponses, ...(member.callableFailures ?? [])]) {
+      const index = open.findIndex(request => request.name === closed.name && request.at === closed.sentAt);
+      if (index !== -1) open.splice(index, 1);
+    }
+    return { member: member.label, requests: member.callableRequests.length, open };
+  });
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const state = read();
+    if (state.every(entry => entry.open.length === 0)) {
+      return { requests: state.reduce((sum, entry) => sum + entry.requests, 0) };
+    }
+    if (Date.now() >= deadline) {
+      throw new AssertionError({ message: `Browser callable requests were still open after ${timeoutMs} ms: ` +
+        `${JSON.stringify(state.filter(entry => entry.open.length > 0).map(({ member, open }) => ({ member, open })))}` });
+    }
+    await delay(pollMs);
+  }
+}
