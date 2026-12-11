@@ -74,17 +74,9 @@ export async function recordRunnerFailure({ error, readState, writeJson, paths, 
   return state;
 }
 
-/**
- * PC09 (review N10): P.D.F. Short Range destroys a fighter only on a die of 1 or 2. True only when
- * the wing recorded no loss and the range receipt holds at least one P.D.F. Short die, every one of
- * which spared its fighter: the server's own dice explain the zero. Anything else is a failure.
- */
-export function pdfShortDiceSparedEveryFighter({ losses, shortReceipt }) {
-  const dice = (shortReceipt?.dice ?? []).filter(die => typeof die?.actionId === 'string' &&
-    die.actionId.startsWith('pdf-escort-wing-short-'));
-  return losses === 0 && dice.length > 0 && dice.every(die => Array.isArray(die.rolls) && die.rolls.length === 1 &&
-    Number.isSafeInteger(die.rolls[0]) && die.rolls[0] >= 3 && die.rolls[0] <= 6);
-}
+// PC09 (review N10): the dice-miss predicate moved to runner-dice-preconditions.mjs with the other
+// "the server's dice explain it" rules (0.6.3, review N-9); this name stays for the PC09 runner.
+export { pdfShortDiceSparedEveryFighter } from './runner-dice-preconditions.mjs';
 
 /**
  * PC10.3 (review N3): wait until every `name` request each member's browser sent at or after `since`
