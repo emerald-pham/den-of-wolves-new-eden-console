@@ -7020,6 +7020,9 @@ body {
   .console-workspace { overflow-wrap: anywhere; }
   .jump-drive__mode,
   .jump-drive__power-label strong { flex-shrink: 0; }
+  /* Ticket 617 (0.6.1 typography review S1): on its own header row the mode badge shrinks to the row
+     and wraps at its space (DESTINATION / LOCKED) instead of running past the drive's clipping edge. */
+  .jump-drive__header > .jump-drive__mode { flex-shrink: 1; }
   .aegis-maintenance > ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .aegis-maintenance__checks { grid-template-columns: 1fr; }
 }
