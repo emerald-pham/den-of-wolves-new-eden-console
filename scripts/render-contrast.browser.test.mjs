@@ -631,3 +631,22 @@ test('reads text whose glyph boxes run past its line box within the line box, no
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.equal(result.minContrast, 6.34);
 });
+
+// 0.6.3 run 17 (#692, #596 boarding-lapse, boarding-settlement and range-wait renders, 1:1 in
+// Chromium): a countdown or clock in the text ticked between the sentinel screenshots and the one in
+// the text's own colour, so pixels where the old digits had ink showed only the ground, and the
+// reading through the frame's paint took that as the text's colour. Text whose content changes while
+// its glyphs are read is read again once it holds still.
+test('reads text again whose countdown ticked while its glyphs were read, not the old digits\' pixels', async () => {
+  const result = await measure(`<script>window.ticks = 0; { ${ONE_PAGE}` +
+    "if (window.ticks === 0 && document.querySelector('[data-render-contrast-glyphs=\"text\"]')) { window.ticks = 1; " +
+    "const clock = document.querySelector('[data-text]').firstChild; clock.data = clock.data.replace('20', '19'); } }); " +
+    "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>" +
+    '<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+    'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
+    'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
+    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">The wait ends in about 20 seconds</p></section>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+});
