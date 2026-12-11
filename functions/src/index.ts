@@ -4465,6 +4465,8 @@ function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeS
       'failed-precondition',
       `This crew member's escape record cannot be read. ${ESCAPE_RECORD_REPAIR_REMEDY}`,
       'malformed-input',
+      // 0.6.3 (#681): the client shows its own escape-record line, never this text.
+      'escape-record-unreadable',
     );
   }
   return parsed;
@@ -8120,6 +8122,8 @@ function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], 
       `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
         `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
+      // 0.6.3 (#681): the client shows its own line for a loss an escape record holds back.
+      'escape-record-blocks-loss',
     );
   }
 }
