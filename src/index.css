@@ -1551,6 +1551,9 @@ body {
 .aegis-cnc-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
 .aegis-cnc-panel__actions .cic-action-button,
 .aegis-cnc-panel__actions .cic-text-button { min-height: 44px; max-width: 100%; font-size: 1rem; white-space: normal; }
+/* A link text button is inline, where its 44px min-height does not apply: the Starlight console link was about
+   40px tall (ticket 617, 0.6.0 review N5). */
+.aegis-craft .cic-text-button { display: inline-flex; align-items: center; }
 
 @media (max-width: 36rem) {
   /* On a phone at 200% text the revision line wraps, the gutters stop at their
@@ -3090,7 +3093,8 @@ body {
 .settings-dialog__gm-access-icon {
   display: inline-block;
   margin-right: 0.2rem;
-  font-family: initial;
+  /* The heading's console type, not the browser's serif default (ticket 617, 0.6.0 review N5). */
+  font-family: inherit;
   letter-spacing: normal;
 }
 
@@ -3137,7 +3141,11 @@ body {
 
 
 
+/* The address link keeps a 44px target in its line (ticket 617, 0.6.0 review N5: it was 16px tall). */
 .settings-dialog__gm-access a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: var(--cic-cyan);
   text-decoration: underline;
   text-decoration-color: var(--cic-amber-dim);
@@ -4183,7 +4191,8 @@ body {
 
 .jump-drive__power-rail {
   width: 100%;
-  min-height: 2.25rem;
+  /* A 44px target at every text size (ticket 617, 0.6.0 review N5: it was 36px). */
+  min-height: max(44px, 2.25rem);
   accent-color: var(--ship-accent);
   cursor: ew-resize;
 }
