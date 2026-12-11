@@ -110,6 +110,9 @@
      details stop at the same 7vw, so FACILITATOR and the response date stay whole. */
   .role-brief .wolf-amnesty :is(.wolf-amnesty__field, .wolf-amnesty__details dd) { font-size: min(1em, 7vw); }
   .role-brief .wolf-amnesty .wolf-amnesty__details dt { font-size: min(0.85rem, 7vw); }
+  /* Ticket 617 (0.6.2 handback): the form's Condition line and the offer's Captain response line sit inside
+     the form and the offer, not directly in the panel, so they stop at the same 7vw as the fields beside them. */
+  .role-brief .wolf-amnesty :is(.wolf-amnesty__condition, .wolf-amnesty__offer > p) { font-size: min(1rem, 7vw); }
   /* Ticket 617 (N1): the facilitator's ruling label and detail labels stop at the console's 6vw,
      so CONSEQUENCE stays whole and no label is larger than its value. */
   .gm-console .wolf-amnesty .wolf-amnesty__field { font-size: min(1em, 6vw); }
