@@ -8405,3 +8405,139 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// #617 (0.6.1 typography review S1): with a destination locked on a 320 px phone at 200% text, the
+// DESTINATION LOCKED badge takes its own row under the title but kept its one-line width (194 px in
+// Chromium, 199 px in WebKit) in a 174 px header, so the Jump Drive's clipping frame cut it off. At
+// every size, in both engines, the badge stays inside its header, shows its whole text and breaks only
+// between its words; everywhere but that phone it still reads on one line.
+const JUMP_BADGE_CASES = [[NARROW_PHONE, '16px'], [NARROW_PHONE, '32px'], [PHONE, '16px'], [PHONE, '32px'],
+  [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px']];
+const jumpBadgeFit = (page) => page.evaluate(() => {
+  const badge = document.querySelector('.console-workspace .jump-drive__header > .jump-drive__mode');
+  const header = badge.closest('.jump-drive__header').getBoundingClientRect();
+  const drive = badge.closest('.jump-drive').getBoundingClientRect();
+  const box = badge.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(badge);
+  const lines = new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => Math.round(rect.top))).size;
+  return {text: badge.textContent.trim(), left: box.left, right: box.right, width: box.width, lines,
+    scrollWidth: badge.scrollWidth, clientWidth: badge.clientWidth,
+    headerLeft: header.left, headerRight: header.right, driveLeft: drive.left, driveRight: drive.right};
+});
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, the DESTINATION LOCKED badge stays whole inside the Jump Drive header, wrapping only between its words (#617)`,
+    async () => {
+      const problems = [];
+      for (const [viewport, rootFontSize] of JUMP_BADGE_CASES) {
+        const at = atCase(viewport, rootFontSize);
+        await withConsolePage(AEGIS_JUMP_RETRY, viewport, async (page) => {
+          await openLockedDestination(page);
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const header = page.locator('.jump-drive__header').first();
+          await header.scrollIntoViewIfNeeded();
+          await page.locator('.jump-drive').first().screenshot({
+            path: `${EVIDENCE}/jump-drive-badge-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+          const fit = await jumpBadgeFit(page);
+          const shown = `"${fit.text}" spans ${Math.round(fit.left)}-${Math.round(fit.right)}`;
+          if (fit.left < fit.headerLeft - 0.5 || fit.right > fit.headerRight + 0.5) {
+            problems.push(`${at}: ${shown}, outside its header ${Math.round(fit.headerLeft)}-${Math.round(fit.headerRight)}`);
+          }
+          if (fit.right > fit.driveRight + 0.5) {
+            problems.push(`${at}: ${shown}, cut off by the Jump Drive at ${Math.round(fit.driveRight)}`);
+          }
+          if (fit.scrollWidth > fit.clientWidth + 1) {
+            problems.push(`${at}: "${fit.text}" is ${fit.scrollWidth}px of text in a ${fit.clientWidth}px box`);
+          }
+          const wraps = viewport === NARROW_PHONE && rootFontSize === '32px';
+          if (!wraps && fit.lines !== 1) problems.push(`${at}: "${fit.text}" takes ${fit.lines} lines, not one`);
+          problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.jump-drive__mode', '.jump-drive__header'))
+            .map((split) => `${at}: ${shownSplit(split)}`));
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #617 (0.6.1 typography review S2 and N1): the private amnesty panels had no rendered check. On a
+// 320 px phone at 200% text the Wolf Commander's Target ship and Response deadline selects showed
+// "Select a" and "10 minut", WebKit scrolled the Commander's brief 172 px sideways (the unwrapped
+// select text) and split the offer's "facilitato / r" and its response date, and the facilitator's
+// ruling label split "Facilitat / or" and "consequen / ce" under detail labels larger than their values.
+// Offline, each panel's private read fails; the offer is then put into the panel's own view, loading
+// and error state (usePrivateAmnestyView's first hooks, checked against their layout).
+const amnestyOffer = (status, extra = {}) => ({type: 'wolf-amnesty-offer', offerId: 'offer-1', cycle: 3, revision: 4,
+  targetShipId: 'refinery-124', condition: 'surrender-by-medium-jump-to-0101',
+  responseDeadline: new Date(Date.now() + 3_600_000).toISOString(), status, ...extra});
+const AMNESTY_HOOKS = [['view', 'null|object'], ['loading', 'boolean'], ['error', 'null|string'], ['refreshToken', 'number']];
+const amnestyView = (title, view) => [['view', view], ['loading', false], ['error', null]]
+  .map(([name, value]) => ({match: [title], layout: AMNESTY_HOOKS, name, value}));
+const ACCEPTED_OFFER = {type: 'wolf-amnesty-view', sessionId: 'console-text',
+  offer: amnestyOffer('accepted-pending-facilitator', {response: 'accept'})};
+const AMNESTY_CAPTAIN = (() => {
+  const state = preparedSession('refinery-124-captain');
+  Object.assign(state.session, {activeRoleIds: ['admiral', 'refinery-124-captain'], activeVesselIds: ['aegis', 'refinery-124']});
+  return {name: 'amnesty-captain', route: '/console', ready: '.app-header', state,
+    live: {roleBrief: {assignmentUid: UID, roleId: 'refinery-124-captain', roleName: 'Refinery 124 Captain', vesselName: 'Refinery 124',
+      text: 'Command the Refinery 124.', commonRules: 'Keep this brief private.', ownedCraftIds: [], setupRevision: 1}}};
+})();
+const AMNESTY_COMMANDER = (() => {
+  const state = preparedSession(null);
+  Object.assign(state.session, {activeRoleIds: ['admiral', 'refinery-124-captain', 'dione-captain'],
+    activeVesselIds: ['aegis', 'refinery-124', 'dione']});
+  Object.assign(state.me, {seatId: null, assignedRoleId: null, activeConsoleRoleId: null, replacementRoleId: 'wolf-commander',
+    replacementStatus: null, fleetGroupId: 'fleet-1'});
+  return {name: 'amnesty-commander', route: '/console', ready: '.app-header', state,
+    live: {roleBrief: {assignmentUid: UID, roleId: 'wolf-commander', roleName: 'Wolf Commander', vesselName: 'Wolf fleet',
+      text: 'Command the Wolf fleet.', commonRules: 'Keep this brief private.', ownedCraftIds: [], setupRevision: 1}}};
+})();
+const AMNESTY_GM = {name: 'amnesty-gm', route: '/gm', state: gmLiveSession(), ready: '.gm-console .ship-console__name',
+  live: {feed: {wolfAttackState: null, allPlayers: GM_FEED_PLAYERS}, states: [SABOTAGE_ALERTS_READY]}};
+const AMNESTY_PANELS = [
+  {target: AMNESTY_COMMANDER, brief: true, title: 'wolf-amnesty-commander-title', who: 'the Wolf Commander\'s',
+    view: {...ACCEPTED_OFFER, commanderAddressPublished: true}, shown: 'Target ship'},
+  {target: AMNESTY_CAPTAIN, brief: true, title: 'wolf-amnesty-captain-title', who: 'a captain\'s',
+    view: ACCEPTED_OFFER, shown: 'Offer status'},
+  {target: AMNESTY_GM, brief: false, title: 'wolf-amnesty-gm-title', who: 'the facilitator\'s',
+    view: ACCEPTED_OFFER, shown: 'Facilitator consequence'},
+];
+const AMNESTY_CASES = [[NARROW_PHONE, '32px'], [NARROW_PHONE, '16px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '32px']];
+// Each detail label's size against its value's, and each label wider than its value.
+const amnestyLabelSizes = (page, panel) => page.evaluate((panel) => [...document.querySelectorAll(`${panel} .wolf-amnesty__details > div`)]
+  .flatMap((row) => {
+    const [label, value] = [row.querySelector('dt'), row.querySelector('dd')].map((element) => parseFloat(getComputedStyle(element).fontSize));
+    return label > value + 0.25 ? [`"${row.querySelector('dt').textContent.trim()}" is ${label}px over a ${value}px value`] : [];
+  }), panel);
+
+for (const engineName of ['chromium', 'webkit']) {
+  for (const {target, brief, title, who, view, shown} of AMNESTY_PANELS) {
+    engineTest(engineName, `in ${engineName} on phones, desktops and short landscape at default and 200% text, ${who} amnesty panel shows each select's whole choice, keeps whole words and never scrolls the page sideways (#617)`,
+      async () => {
+        const problems = [];
+        const panel = `section[aria-labelledby="${title}"]`;
+        for (const [viewport, rootFontSize] of AMNESTY_CASES) {
+          const at = atCase(viewport, rootFontSize);
+          await withConsolePage(target, viewport, async (page) => {
+            if (brief) await openBrief(page, target);
+            else await applyLiveState(page, target.live);
+            const section = page.locator(panel);
+            await section.waitFor({state: 'visible', timeout: 15_000});
+            await applyLiveState(page, {states: amnestyView(title, view)});
+            await section.getByText(shown, {exact: false}).first().waitFor({state: 'visible', timeout: 15_000});
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+            await section.scrollIntoViewIfNeeded();
+            await section.screenshot({path: `${EVIDENCE}/amnesty-${target.name}-${engineName}-${viewport.width}x${viewport.height}-root${parseInt(rootFontSize, 10)}.png`});
+            problems.push(...[
+              ...await measureChosenText(page, panel),
+              ...unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, panel)).map(shownSplit),
+              ...await amnestyLabelSizes(page, panel),
+            ].map((problem) => `${at}: ${problem}`));
+            const {scroll, reaching} = await measurePageScroll(page);
+            if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways (${reaching.slice(0, 3).join('; ')})`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+        assert.deepEqual(problems, [], problems.join('\n'));
+      });
+  }
+}
