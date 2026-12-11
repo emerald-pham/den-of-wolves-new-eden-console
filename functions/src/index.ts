@@ -39295,7 +39295,9 @@ export const commitWolfBoardingSpecialChoice = onCall<{
           const dockings = rawDockings as WolfBoardingCraftAuthorityInput['dockings'];
           const visits = (session.get('shuttleVisitLog') ?? initialShuttleVisitsForDockings(dockings)) as WolfBoardingCraftAuthorityInput['visits'];
           const control = session.get('shuttleControl');
-          if (!control || !isRecord(session.get('shuttleFuelled'))) {
+          // 0.6.3 (#691 item 5): the shared fuel reader, so a malformed record is refused as every shuttle refuses it.
+          const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+          if (!control || !fuelled) {
             throw commandError('failed-precondition', 'Current shuttle control and fuel state are required for relocation.', 'conflict');
           }
           let moved: ReturnType<typeof relocateWolfBoardingSupportCraft>;
@@ -39308,7 +39310,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             moved = relocateWolfBoardingSupportCraft({ authority,
               targetShipId,
               requestId, now: committedAt, activeRoleIds, activeVesselIds, dockings, visits,
-              control, fuelled: session.get('shuttleFuelled') });
+              control, fuelled });
           } catch (error) {
             throw commandError('failed-precondition', error instanceof Error ? error.message : 'The shuttle did not relocate.', 'conflict');
           }
