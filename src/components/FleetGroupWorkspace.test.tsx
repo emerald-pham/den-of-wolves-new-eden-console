@@ -648,3 +648,31 @@ it('does not give a share the server answered with a failure the note\'s line', 
   expect(await screen.findByText(UNCERTAIN_GROUP_ACTION_MESSAGE)).toBeVisible();
   expect(screen.queryByText(/^Note may not have been sent/)).toBeNull();
 });
+
+// #666 (0.6.3), found by the lane's WebKit render: at 320 px with 200% text, a note's notice right after the note
+// controls was still below the fold when Send note sat at the foot of the view. The notice is brought into view, by
+// the least scroll that shows it, when it appears.
+it('brings a note\'s notice into view, by the least scroll, when it appears', async () => {
+  const scrolled: Array<{ element: Element; options: unknown }> = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element, options?: unknown) {
+    scrolled.push({ element: this, options });
+  } as typeof Element.prototype.scrollIntoView;
+  try {
+    let settle: (error: unknown) => void = () => undefined;
+    mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+    seed(); render(<FleetGroupWorkspace />);
+    await screen.findByText('Hold here.');
+    fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+    holdForResume();
+    await act(async () => { settle(new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE)); });
+
+    const noteNotice = screen.getByText(/^Note may not have been sent:/);
+    expect(scrolled.filter(({ element }) => element === noteNotice).map(({ options }) => options))
+      .toEqual([{ block: 'nearest' }]);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
