@@ -976,9 +976,9 @@ function area(box) {
 export async function measureContrast(page, measure) {
   // When the page began its current run of moving or replacing the text; each run is bounded on its own.
   const stall = { since: null };
-  for (;;) {
+  for (let again = false; ; again = true) {
     try {
-      return await measureOnce(page, measure, stall);
+      return await measureOnce(page, measure, stall, again);
     } catch (error) {
       if (!error?.moved) throw error;
       stall.since ??= Date.now();
@@ -988,11 +988,19 @@ export async function measureContrast(page, measure) {
   }
 }
 
-/** One measurement of the page as it is now; throws a moved error when the page replaces the text meanwhile. */
-async function measureOnce(page, measure, stall) {
+/**
+ * One measurement of the page as it is now; throws a moved error when the page replaces the text
+ * meanwhile. `again` marks a measurement run after the page replaced the text: a render checks its
+ * view before it first measures, so one that now finds nothing to sample is refused rather than
+ * handed back as a reading (0.6.3 run 17: the app reloaded mid-reading and the render crashed).
+ */
+async function measureOnce(page, measure, stall, again) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
   const measured = await measure();
-  if (!measured || !Array.isArray(measured.contrastSamples)) return measured;
+  if (!measured || !Array.isArray(measured.contrastSamples)) {
+    if (again) throw unreadableError(['the page replaced the text while its ground was read, and sampling it again found none']);
+    return measured;
+  }
   const { rest, samples } = textSamples(measured);
   if (!samples) return { ...rest, minContrast: Infinity };
   const readings = [];
