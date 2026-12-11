@@ -143,7 +143,7 @@ test('reads text taller than its scrolling panel by scrolling the panel to each 
   assert.deepEqual(after, { scrollY: 0, panel: 0, hidden: 0 });
 });
 
-test('still refuses text an overflow: hidden box cuts off where no scroll can reach it', async () => {
+test('still refuses text an overflow: clip box cuts off where no scroll can reach it', async () => {
   // Text below a clip that does not scroll is not painted: it is skipped, and with nothing else to
   // read the view refuses rather than passes.
   await assert.rejects(measure('<div style="height: 0; overflow: clip; background: linear-gradient(#777, #777)">' +
