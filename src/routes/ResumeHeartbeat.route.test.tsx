@@ -656,6 +656,8 @@ async function rateLimitedResume(
   // Every alert's text, each second of the whole minute.
   const alerts: string[][] = [];
   const sessions: (string | null)[] = [];
+  // How many resumes had been sent by each second.
+  const resumes: number[] = [];
   for (let second = 1; second <= 60; second += 1) {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     // The live listener hears from the server at t = 1 s and every 5 s after.
@@ -664,6 +666,7 @@ async function rateLimitedResume(
     if (event) act(() => event(handlers));
     alerts.push(screen.queryAllByRole('alert').map((alert) => alert.textContent ?? ''));
     sessions.push(useSessionStore.getState().session?.id ?? null);
+    resumes.push(stationLossServer.callsTo('resumeSession').length);
     if (second < 41) {
       const notice = screen.queryAllByRole('alert')
         .find((alert) => /reconnects automatically/i.test(alert.textContent ?? ''));
@@ -672,7 +675,7 @@ async function rateLimitedResume(
       states.push({ connection: state.connection, freshness: state.sessionSnapshotFreshness });
     }
   }
-  return { waitLines, states, alerts, sessions };
+  return { waitLines, states, alerts, sessions, resumes };
 }
 
 it('keeps a live view live and the wait line visible while a rate-limited resume waits out its window', async () => {
@@ -709,6 +712,20 @@ it('keeps the wait line visible through the whole window after a cold reload, th
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(2);
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
   expect(screen.queryByText(/reconnects automatically/i)).not.toBeInTheDocument();
+}, 30_000);
+
+// #692 follow-up (handback item 1): the wait line reads from the server's retry time and counts down each
+// second, instead of keeping the count it had at the last paced retry ("about 8 seconds" with 2 s left).
+it.each(['live', 'cold'] as const)('counts the wait line down to the server\'s retry time on a %s view', async (listener) => {
+  const { waitLines } = await rateLimitedResume(`rate-limit-countdown-${listener}`, listener);
+
+  // The window ends 40 s after the page opened, so at second s about 40 - s seconds remain.
+  waitLines.slice(0, 39).forEach((line, index) => {
+    const second = index + 1;
+    const count = Number(/in about (\d+) seconds?/.exec(line ?? '')?.[1] ?? Number.NaN);
+    expect({ second, countInRange: count >= 40 - second && count <= 41 - second, line })
+      .toEqual({ second, countInRange: true, line });
+  });
 }, 30_000);
 
 // Review R3: once the session ends during the wait (here the facilitator removes the member), no
