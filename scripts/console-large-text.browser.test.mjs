@@ -9591,3 +9591,78 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// Round 5, R4-N1: below 390 px tall, in phone landscape (667x375, 740x360, 800x360), the facilitator's notice region
+// fell to its quarter-screen floor: the wait line lay below it at rest, and at 740x360 (WebKit) and 667x375 the notice
+// still covered the Failure state value. There too, in both engines, live and not live, at default and 200% text, no
+// status readout lies under the notice and its wait line is in view at rest inside the region (scrolled there if the
+// region scrolls); a scrolling region is a named Tab stop the keyboard scrolls and lets pointer events through.
+const FACILITATOR_NOTICE_PHONE_LANDSCAPES = [{width: 667, height: 375}, {width: 740, height: 360}, {width: 800, height: 360}];
+async function facilitatorNoticeProblems(page, engineName, at, waitLine) {
+  const problems = [];
+  const facts = await noticeFacts(page, waitLine);
+  if (!facts.line) return {problems: [`${at}: the notice shows no wait line matching /${waitLine}/`], facts, covered: null};
+  if (!facts.shown) {
+    problems.push(`${at}: "${facts.line.slice(0, 40)}…" lies at y ${facts.lineTop}-${facts.lineBottom}, outside its region `
+      + `(y ${facts.regionTop}-${facts.regionBottom}, scrolled ${facts.scrollTop}px) at rest`);
+  }
+  const covered = await page.evaluate(() => {
+    const notice = document.querySelector('.cic-notice-region aside.cic-notice').getBoundingClientRect();
+    const region = document.querySelector('.cic-notice-region').getBoundingClientRect();
+    const top = Math.max(notice.top, region.top);
+    const bottom = Math.min(notice.bottom, region.bottom);
+    const status = document.querySelector('.primary-status').getBoundingClientRect();
+    const under = [];
+    for (const part of document.querySelectorAll('.primary-status__field dt, .primary-status__field dd')) {
+      const range = document.createRange();
+      range.selectNodeContents(part);
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0 && rect.left < notice.right && rect.right > notice.left && rect.top < bottom && rect.bottom > top) {
+          under.push(`${part.tagName.toLowerCase()} "${part.textContent.trim().slice(0, 32)}" at `
+            + `${Math.round(rect.left)}-${Math.round(rect.right)}x${Math.round(rect.top)}-${Math.round(rect.bottom)}`);
+          break;
+        }
+      }
+    }
+    return {under, shownTop: Math.round(top), shownBottom: Math.round(bottom), statusBottom: Math.round(status.bottom)};
+  });
+  problems.push(...covered.under.map((part) => `${at}: the notice (shown y ${covered.shownTop}-${covered.shownBottom}) covers ${part}`));
+  if (facts.scrolls) {
+    if (facts.tabIndex !== 0 || facts.role !== 'region' || !facts.label) {
+      problems.push(`${at}: the scrolling notice region is not a named Tab stop (tabIndex ${facts.tabIndex}, role ${facts.role}, label ${facts.label})`);
+    }
+    if (!facts.focused && facts.pointer !== 'none') problems.push(`${at}: the unfocused scrolling notice region takes pointer events (${facts.pointer})`);
+  }
+  return {problems, facts, covered};
+}
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} in phone landscape at default and 200% text, the facilitator's #692 resume wait notice keeps its wait line in view and covers no facilitator status readout (#617, #692)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      await withDevApp(async (appUrl) => {
+        for (const [live, waitLine] of [[true, 'no reload is needed'], [false, '^Reconnecting in about']]) {
+          for (const viewport of FACILITATOR_NOTICE_PHONE_LANDSCAPES) {
+            for (const rootFontSize of ['16px', '32px']) {
+              const at = `${live ? 'live' : 'not live'} ${atCase(viewport, rootFontSize)}`;
+              await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+                await page.locator('.primary-status').waitFor({state: 'visible', timeout: 20_000});
+                await showResumeWaitNotice(page, live);
+                await page.screenshot({path: shot0603(`facilitator-wait-notice-phone-${live ? 'live' : 'not-live'}`, engineName, viewport, rootFontSize)});
+                const found = await facilitatorNoticeProblems(page, engineName, at, waitLine);
+                problems.push(...found.problems);
+                if (found.covered) {
+                  report.push(`${at}: status to ${found.covered.statusBottom}px, region ${found.facts.regionTop}-${found.facts.regionBottom} `
+                    + `${found.facts.clientHeight}/${found.facts.scrollHeight}px scrolled ${found.facts.scrollTop}, wait line `
+                    + `${found.facts.lineTop}-${found.facts.lineBottom}`);
+                }
+                if (found.facts.scrolls) problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
+              }, {rootFontSize, engine: engineFor(engineName)});
+            }
+          }
+        }
+      });
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
