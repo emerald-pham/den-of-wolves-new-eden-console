@@ -9162,13 +9162,16 @@ for (const engineName of ['chromium', 'webkit']) {
 // Item 7 (0.6.0 typography review N2): in WebKit short landscape the facilitator's compact Fleet DRADIS split contact
 // names (ICEBRE / AKER, HIGHWAL / L, QUELLO / N, HUMMING / BIRD). Every contact and docked craft name the compact plot
 // shows stays whole, at default and 200% text, in both engines. A compact plot too small for whole names may leave
-// them to the zoomed view, as a phone's compact plot does; the wide desktop's compact plot shows them.
+// them to the zoomed view, as a phone's compact plot does. Plots with room for whole names keep every one of them:
+// the laptop's and tablet's (1024x768 and 1180x820, 225 and 260 px, whole in 0.6.2) and the wide desktop's.
 for (const engineName of ['chromium', 'webkit']) {
-  engineTest(engineName, `in ${engineName} in short landscape and on desktop, the facilitator's compact Fleet DRADIS keeps every contact name whole (#617)`,
+  engineTest(engineName, `in ${engineName} in short landscape, on laptop and tablet and on desktop, the facilitator's compact Fleet DRADIS keeps every contact name whole, and shows them where they fit (#617)`,
     async () => {
       const problems = [];
       await withDevApp(async (appUrl) => {
-        for (const [viewport, rootFontSize] of [[SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px'], [{width: 932, height: 430}, '16px'], [DESKTOP, '16px']]) {
+        const NAMES_FIT = [{width: 1024, height: 768}, {width: 1180, height: 820}, DESKTOP];
+        for (const [viewport, rootFontSize] of [[SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px'], [{width: 932, height: 430}, '16px'],
+          [NAMES_FIT[0], '16px'], [NAMES_FIT[1], '16px'], [DESKTOP, '16px']]) {
           const at = atCase(viewport, rootFontSize);
           await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
             const plot = page.locator('.gm-dradis .ship-plot').first();
@@ -9178,8 +9181,10 @@ for (const engineName of ['chromium', 'webkit']) {
             await settle(page);
             await plot.screenshot({path: shot0603('gm-compact-dradis-names', engineName, viewport, rootFontSize)});
             const names = await page.locator('.gm-dradis .ship-plot .contact-plot__tag').evaluateAll((tags) =>
-              tags.filter((tag) => tag.checkVisibility()).length);
-            if (names === 0 && viewport === DESKTOP) problems.push(`${at}: the desktop compact plot shows no contact names`);
+              ({shown: tags.filter((tag) => tag.checkVisibility()).length, all: tags.length}));
+            if (NAMES_FIT.includes(viewport) && rootFontSize === '16px' && (names.all === 0 || names.shown < names.all)) {
+              problems.push(`${at}: the compact plot has room for whole names but shows ${names.shown} of ${names.all}`);
+            }
             problems.push(...unhyphenatedSplits(await measureWordBreaks(page, GM_DRADIS_NAMES, '.gm-dradis')).map((split) => `${at}: ${shownSplit(split)}`));
           }, {rootFontSize, engine: engineFor(engineName)});
         }
