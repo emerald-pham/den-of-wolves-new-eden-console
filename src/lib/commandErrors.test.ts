@@ -254,3 +254,41 @@ describe('normalizeCommandError gives unforeseen console refusals their own line
     }).message).toBe('Another command won this update. Refresh the live state and retry.');
   });
 });
+
+// 0.6.3 (#691, #681): shuttle fuel, shuttle allowance and escape-record refusals each get their own
+// fixed line, so a race or a corrupt record never reads as a lost race, bad input or a generic failure.
+describe('normalizeCommandError names fuel, allowance and escape-record refusals (#691, #681)', () => {
+  const GENERIC = [
+    'Another command won this update. Refresh the live state and retry.',
+    'The command could not be understood. Check the entered values and try again.',
+    'The command could not be completed. Refresh the live state and try again.',
+  ];
+
+  it.each([
+    ['shuttle-not-fuelled', 'conflict',
+      'This shuttle isn’t fuelled this cycle. This action needs the fuel it gets in Team Phase maintenance.'],
+    ['shuttle-allowance-used', 'conflict',
+      'This shuttle has already used its allowance for that console, that ship or this cycle. It resets next cycle.'],
+    ['escape-record-unreadable', 'malformed-input',
+      'A crew escape record can’t be read, so this action is held. The facilitator can fix it with Repair ' +
+      'escape record in the Assign replacement role panel.'],
+    ['escape-record-blocks-loss', 'conflict',
+      'A crew member’s escape record can’t be read, so this ship can’t be lost with them aboard. Nothing was ' +
+      'rolled. The facilitator can fix it with Repair escape record in the Assign replacement role panel.'],
+  ])('gives %s its own line', (reason, kind, line) => {
+    const normalized = normalizeCommandError({
+      code: 'functions/failed-precondition',
+      message: 'private server text',
+      details: { commandError: kind, reason },
+    });
+    expect(normalized).toMatchObject({ kind, message: line });
+    expect(GENERIC).not.toContain(normalized.message);
+  });
+
+  it('keeps these reasons generic on another code', () => {
+    expect(normalizeCommandError({
+      code: 'functions/permission-denied',
+      details: { commandError: 'conflict', reason: 'shuttle-not-fuelled' },
+    }).message).toBe('Another command won this update. Refresh the live state and retry.');
+  });
+});
