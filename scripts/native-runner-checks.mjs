@@ -253,35 +253,6 @@ export function teardownProblem(report) {
 }
 
 /**
- * PC10.3 reconnect teardown: wait until every callable request each member's browser sent has its
- * reply (`callableResponses`, matched by `sentAt`) or its failure (`callableFailures`) recorded, so no
- * browser read is still running on the server when the session is deleted. Fails naming the open
- * requests after `timeoutMs`.
- */
-export async function awaitBrowsersQuiet(members, { timeoutMs = 60_000, pollMs = 250 } = {}) {
-  const read = () => members.map(member => {
-    const open = member.callableRequests.map(request => ({ name: request.name, at: request.at }));
-    for (const closed of [...member.callableResponses, ...(member.callableFailures ?? [])]) {
-      const index = open.findIndex(request => request.name === closed.name && request.at === closed.sentAt);
-      if (index !== -1) open.splice(index, 1);
-    }
-    return { member: member.label, requests: member.callableRequests.length, open };
-  });
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const state = read();
-    if (state.every(entry => entry.open.length === 0)) {
-      return { requests: state.reduce((sum, entry) => sum + entry.requests, 0) };
-    }
-    if (Date.now() >= deadline) {
-      throw new AssertionError({ message: `Browser callable requests were still open after ${timeoutMs} ms: ` +
-        `${JSON.stringify(state.filter(entry => entry.open.length > 0).map(({ member, open }) => ({ member, open })))}` });
-    }
-    await delay(pollMs);
-  }
-}
-
-/**
  * PC10.3 reconnect teardown (#530): delete `ref` and everything under it in up to `passes` passes of
  * `recursiveDelete`, each through its own BulkWriter that refuses to retry a failed write. With
  * firebase-admin's own retries, a delete the emulator aborted (lock timeout) in a full batch was
