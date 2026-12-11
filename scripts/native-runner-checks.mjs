@@ -280,3 +280,30 @@ export async function awaitBrowsersQuiet(members, { timeoutMs = 60_000, pollMs =
     await delay(pollMs);
   }
 }
+
+/**
+ * PC10.3 reconnect teardown (#530): delete `ref` and everything under it in up to `passes` passes of
+ * `recursiveDelete`, each through its own BulkWriter that refuses to retry a failed write. With
+ * firebase-admin's own retries, a delete the emulator aborted (lock timeout) in a full batch was
+ * re-queued after flush() had run and never sent, so recursiveDelete never settled. Here a failed
+ * delete fails its pass; after `pauseMs` the next pass finds and deletes whatever is left. Fails naming
+ * every pass's error when the last pass fails.
+ */
+export async function deleteTreeInPasses(db, ref, { passes = 5, pauseMs = 2_000 } = {}) {
+  const failures = [];
+  for (let pass = 1; pass <= passes; pass += 1) {
+    const writer = db.bulkWriter();
+    writer.onWriteError(() => false);
+    try {
+      await db.recursiveDelete(ref, writer);
+      return { passes: pass, failures };
+    } catch (error) {
+      failures.push(`pass ${pass}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      await writer.close().catch(() => {});
+    }
+    if (pass < passes) await delay(pauseMs);
+  }
+  const path = typeof ref === 'string' ? ref : ref.path;
+  throw new AssertionError({ message: `${path} was not deleted after ${passes} passes: ${failures.join('; ')}` });
+}
