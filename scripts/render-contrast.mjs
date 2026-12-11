@@ -735,6 +735,10 @@ function installSampler(format) {
     where(index) {
       return parts(elements[index]);
     },
+    /** The element's text now, to check that a clock or countdown in it has not changed between screenshots. */
+    content(index) {
+      return elements[index].textContent;
+    },
     /** Whether the element is still in the page, which a re-render may have replaced it in. */
     connected(index) {
       return elements[index].isConnected;
@@ -863,6 +867,11 @@ async function pixelReading(page, sample, stall) {
     const right = Math.ceil(Math.max(...shown.map((box) => box.right)));
     const bottom = Math.ceil(Math.max(...shown.map((box) => box.bottom)));
     const clip = { x: left, y: top, width: right - left, height: bottom - top };
+    // A clock or countdown in the text that ticks between the glyph screenshots leaves pixels where the
+    // old digits had ink showing only the ground, read through paint as the text's colour (0.6.3 run 17,
+    // 1:1): the text is read again once its content holds still.
+    const content = () => page.evaluate((index) => globalThis.renderContrastPixels.content(index), sample.index);
+    const said = through.length ? await content() : null;
     const image = await shot(clip);
     const glyphs = {};
     if (through.length) {
@@ -872,6 +881,7 @@ async function pixelReading(page, sample, stall) {
         glyphs[mode] = await shot(clip);
       }
       await page.evaluate((index) => globalThis.renderContrastPixels.glyphs(index, 'off'), sample.index);
+      if ((await content()) !== said) return false;
     }
     const plain = [];
     const throughPaint = [];
