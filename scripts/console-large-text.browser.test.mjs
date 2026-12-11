@@ -8246,6 +8246,47 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// #530 (0.6.1 proof gap, reproduced in 0.6.2): the facilitator's Fleet DRADIS sometimes opened with no
+// contacts ("DRADIS // LOCAL FIX UNAVAILABLE"). The fixture blocks the network, so about 10 s after the
+// page loads Firestore reports itself offline and its GM discovery listener gives the app its cached
+// chart, which the app rightly withdraws until the server reauthorizes the facilitator: the session loses
+// its GM navigation revision, every plot sample is refused, and the plot is cleared. A case that opened
+// DRADIS after that point (a slow first page in a full run) timed out. The facilitator fixture describes
+// a live, server-fresh facilitator, so its chart revision holds after Firestore's offline report, and
+// DRADIS opened after it shows every contact.
+async function firestoreOfflineReport(page) {
+  const offline = (message) => message.text().includes('Could not reach Cloud Firestore backend');
+  if ((await page.consoleMessages()).some(offline)) return;
+  await page.waitForEvent('console', {predicate: offline, timeout: 30_000});
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS fixture keeps its chart after the blocked network takes Firestore offline, and DRADIS opened then shows every contact (#530)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        await withDevAppPage(appUrl, GM_DRADIS_SCENE, SHORT_LANDSCAPE, async (page) => {
+          await firestoreOfflineReport(page);
+          // Longer than one plot sample (5 s), so the plot has been sampled since the offline report.
+          const withdrawn = await page.evaluate(async () => {
+            const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+            const seen = new Set();
+            const started = performance.now();
+            while (performance.now() - started < 6_000) {
+              const revision = useSessionStore.getState().session?.gmNavigationRevision;
+              if (revision !== 2) seen.add(String(revision));
+              await new Promise((done) => setTimeout(done, 50));
+            }
+            return [...seen];
+          });
+          if (withdrawn.length) problems.push(`the facilitator's GM navigation revision was withdrawn (seen ${withdrawn.join(', ')}) after Firestore's offline report`);
+          await openGmFleetDradis(page);
+        }, {rootFontSize: '16px', engine: engineFor(engineName)});
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // #617 (0.6.0 follow-ups): words still split mid-word at 320 px with 200% text on screens outside the
 // 0.5.99 review's listed items. Each is opened as a player reaches it, in the real app shell.
 // - The away-mission card's per-card label ("Opportunity for A♥") split "Opportun / ity" on the Warrior
