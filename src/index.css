@@ -4647,7 +4647,11 @@ body {
   inset: 0;
   z-index: 50;
   display: grid;
-  place-items: center;
+  /* Ticket 617 (0.6.2 typography review S2): in phone landscape the panel is taller than the screen, so the overlay
+     scrolls and the panel's auto margins centre it only where it fits; a pointer reaches Dismiss. */
+  place-items: start center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
     max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--cic-hostile) 72%, var(--cic-void));
@@ -4655,6 +4659,7 @@ body {
 
 .unrest-alert__panel {
   width: min(46rem, 100%);
+  margin-block: auto;
   padding: clamp(min(1.5rem, 24px), 5vw, 4rem);
   border: 2px solid var(--cic-scream);
   background: var(--cic-void);
