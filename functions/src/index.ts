@@ -4460,6 +4460,15 @@ function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeS
   return parsed;
 }
 
+/**
+ * #596 (0.6.3, the 0.6.2 release security review's N1): whether a player record carries an escape record that does
+ * not read, which `playerEscapeState` refuses. A summary-only reader uses it to name the record, never to admit.
+ */
+function hasUnreadableEscapeRecord(player: Pick<DocumentSnapshot, 'get'>): boolean {
+  const raw = player.get('escapeState');
+  return raw !== undefined && raw !== null && !parsePlayerEscapeState(raw);
+}
+
 /** A player waiting for a replacement role takes no ship action. */
 function requirePlayerReplacementSettled(player: DocumentSnapshot): void {
   if (player.get('role') !== 'player') return;
@@ -30467,7 +30476,9 @@ type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-p
   /** #596 (0.6.2, B4): a support role two current players hold (`roleId`, `holders`). */
   'support-holder-ambiguous' |
   /** #596 (0.6.2, B4): a Maliades, P.D.F. or AEGIS fighter-wing state that does not read (`sourceId`). */
-  'support-state-unreadable';
+  'support-state-unreadable' |
+  /** #596 (0.6.3, release security review N1): a player escape record that does not read (`holders`). */
+  'escape-record-unreadable';
 
 /** #596: the note stored beside the summary; a GM tab ignores a reason or field it does not know. */
 type WolfRangeSummaryNote = Readonly<{
@@ -30506,6 +30517,13 @@ function wolfAttackDecisionSummary(
   const actor = (player: DocumentSnapshot): WolfAttackDecisionActorProjection => ({
     uid: player.id, connected: isActiveSessionMember(player),
   });
+  // #596 (0.6.3, release security review N1): an escape record that does not read refuses every owner lookup that
+  // reaches it, which stopped this summary at each range. The summary's own owner lookups skip that record; the
+  // range note names it instead, since the range itself still holds on it.
+  const unreadableEscapePlayers = players.filter((player) => player.get('role') === 'player' &&
+    !isKickedRecord(player) && hasUnreadableEscapeRecord(player));
+  const ownerPlayers = unreadableEscapePlayers.length === 0 ? players
+    : players.filter((player) => !unreadableEscapePlayers.includes(player));
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
   // The Battle Sheet operator: the seated Executive Officer, or the Admiral with that seat vacant (#628).
@@ -30661,7 +30679,7 @@ function wolfAttackDecisionSummary(
     // operator whose seat the server opened after their lease lapsed.
     const rangeOperators = executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
     const entitledOperators = locked && rangeOperators.length === 0
-      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+      ? currentWolfRoleOwners(ownerPlayers, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
         .filter((player) => !lapsedOperatorUids.has(player.id)) : [];
     const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0;
     // R3-S1: a seated operator who is offline or away from the console holds the
@@ -30694,8 +30712,11 @@ function wolfAttackDecisionSummary(
         // Risk review B4: only a support choice record that does not read is named so. Other support state the
         // range cannot settle is named by its own cause (0.6.2, N3): a role two players hold, or a state by source.
         supportNote = wolfRangeSupportChoicesUnreadable(state, currentStep) ? { reason: 'support-record-unreadable' }
-          : wolfRangeSupportHoldNote({ session, attack: state, pdfWing, players, fleetGroups: fleetGroupSnapshots,
-            range: currentStep, turn: rangeInputs.turn });
+          : wolfRangeSupportHoldNote({ session, attack: state, pdfWing, players: ownerPlayers,
+            fleetGroups: fleetGroupSnapshots, range: currentStep, turn: rangeInputs.turn }) ??
+            // 0.6.3 (N1): with no other cause named, an escape record that does not read holds the range.
+            (unreadableEscapePlayers.length > 0
+              ? { reason: 'escape-record-unreadable', holders: unreadableEscapePlayers.map(actor) } : undefined);
       } else if (actionCount === 0 && bundles.status === 'waiting' && bundles.waitingFor.length > 0) {
         supportNote = { reason: 'support-choices-pending', holders: bundles.waitingFor.map(({ sourceId, uid }) => {
           const holder = players.find((player) => player.id === uid);
@@ -30757,7 +30778,7 @@ function wolfAttackDecisionSummary(
       : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
-  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+  const warheadOwners = currentWolfRoleOwners(ownerPlayers, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
     .filter((player) => !lapsedOperatorUids.has(player.id));
   let warheadStatus: 'pending' | 'enriched' | 'passed' | 'unavailable' = 'unavailable';
   try { warheadStatus = currentAegisEnrichedWarheads(state) ??
@@ -32408,8 +32429,13 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // does. An entitled operator holds the range only with the console open:
     // Release role is their own step away from the sheet, while a dropped
     // connection or a hidden tab keeps the console, and with it the choice.
-    const allEntitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
-      ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    // #596 (0.6.3, release security review N1): an escape record that does not read holds the range, as it always
+    // has, but by returning here, so the summary update above still commits and names the record.
+    let allEntitledOperators: readonly DocumentSnapshot[];
+    try {
+      allEntitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+        ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    } catch { return; }
     // #596 (596-A2): an operator whose seat the server opened after their lease lapsed is absent.
     const entitledOperators = allEntitledOperators.filter((player) => !lapsedOperatorUids.has(player.id));
     const hasCurrentExecutiveOfficer = entitledOperators
