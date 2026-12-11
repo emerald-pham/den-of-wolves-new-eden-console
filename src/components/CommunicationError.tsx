@@ -9,6 +9,9 @@ import {
 
 const NOTICE_MS = 6_000;
 
+/** "1 second", "2 seconds" (review N6). */
+const seconds = (count: number): string => `${count} ${count === 1 ? 'second' : 'seconds'}`;
+
 function reference(code: string): string {
   if (code === 'Wolf Intercepted Request Timeout') return 'WCI-TIMEOUT-15000';
   return `WCI-${code.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toUpperCase()}`;
@@ -69,11 +72,11 @@ export default function CommunicationError() {
         <span>{error.queuedAfterChange ? QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED : QUEUED_COMMAND_NOT_COMPLETED}</span>
       )}
       {waitSeconds !== undefined && (!display.reconnectsAutomatically
-        ? <span>Try again in about {waitSeconds} seconds.</span>
+        ? <span>Try again in about {seconds(waitSeconds)}.</span>
         // A live view is still in session; only the background resume waits (review N1).
         : liveView
-          ? <span>It stays in session, so no reload is needed. The wait ends in about {waitSeconds} seconds.</span>
-          : <span>Reconnecting in about {waitSeconds} seconds.</span>
+          ? <span>It stays in session, so no reload is needed. The wait ends in about {seconds(waitSeconds)}.</span>
+          : <span>Reconnecting in about {seconds(waitSeconds)}.</span>
       )}
       <span className="cic-notice__reference">Reference: {reference(display.code)}</span>
     </CicNotice>

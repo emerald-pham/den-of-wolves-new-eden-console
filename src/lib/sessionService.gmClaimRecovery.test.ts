@@ -234,6 +234,58 @@ describe('GM claim recovery after a reload', () => {
     expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
   });
 
+  // 0.6.3 review N3: the sign-out names a remembered claim only when it is well formed. A pointer that edited or
+  // corrupted storage left malformed used to be sent as is; the server's request guard refused it (invalid-argument)
+  // before it cleared GM access, so the first sign-out failed. It now signs out without naming a claim and discards
+  // the bad record. The callable below refuses what the server's `requireGmAccessLogoutRequest` refuses.
+  it.each([
+    ['an empty id', { sessionId: 's1', uid: 'u1', instanceId: '' }],
+    ['an id with a space', { sessionId: 's1', uid: 'u1', instanceId: 'claim x' }],
+    ['an over-long id', { sessionId: 's1', uid: 'u1', instanceId: 'c'.repeat(129) }],
+    ['a non-string id', { sessionId: 's1', uid: 'u1', instanceId: 7 }],
+    ['a malformed session id', { sessionId: 's/1', uid: 'u1', instanceId: 'claim-x' }],
+    ['a missing session id', { uid: 'u1', instanceId: 'claim-x' }],
+  ])('a malformed remembered claim (%s) does not stop the first sign-out, and is discarded', async (_, claim) => {
+    seed({ claim, role: 'player' });
+    const canonical = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+    const sent: unknown[] = [];
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+        sent.push(data);
+        const given = (value: unknown) => value !== null && value !== undefined;
+        if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
+          || given(data.sessionId) !== given(data.instanceId)) {
+          throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
+        }
+        return { data: { authenticated: false } };
+      }), { stream: vi.fn() })
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect(sent).toEqual([{ sessionId: null, instanceId: null }]);
+    expect(state().gmAccessAuthenticatedAt).toBeNull();
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
+  });
+
+  // 0.6.3 review N3: a malformed remembered claim does not hide a well-formed queued claim, which the sign-out still
+  // names so the server releases it.
+  it('a malformed remembered claim does not stop the sign-out naming a well-formed queued claim', async () => {
+    seed({ claim: { sessionId: 's1', uid: 'u1', instanceId: '' }, role: 'player' });
+    state().enqueueCommand({ id: 'cmd-claim', kind: 'claimGmInstance',
+      payload: { sessionId: 's1', instanceId: 'queued-claim', name: 'Bridge laptop' },
+      createdAt: '2026-01-01T00:00:00.000Z' } as never);
+    const sent: unknown[] = [];
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: unknown) => { sent.push(data); return { data: { authenticated: false } }; }), { stream: vi.fn() })
+      : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: 'queued-claim' }]);
+    expect(state().gmClaimInFlight).toBeNull();
+    expect(state().pendingCommands).toEqual([]);
+  });
+
   it('a refused claim clears its pointer, and storage holds only the three pointer fields', async () => {
     seed({ claim: null as never, role: 'player' });
     let release!: (value: unknown) => void;

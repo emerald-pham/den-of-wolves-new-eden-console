@@ -686,7 +686,7 @@ it('keeps a live view live and the wait line visible while a rate-limited resume
   states.forEach((state, index) => expect({ second: index + 1, ...state })
     .toEqual({ second: index + 1, connection: 'live', freshness: 'server' }));
   waitLines.forEach((line, index) => {
-    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/in about \d+ seconds/) });
+    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/in about \d+ seconds?/) });
     expect(line).not.toMatch(/then retry|private limiter detail/);
     // Review N1: beside a live, in-session header the wait line says the console stays in
     // session and needs no reload, rather than "Reconnecting".
@@ -708,7 +708,7 @@ it('keeps the wait line visible through the whole window after a cold reload, th
   states.forEach((state, index) => expect({ second: index + 1, ...state })
     .toEqual({ second: index + 1, connection: 'offline', freshness: 'cache' }));
   waitLines.forEach((line, index) => {
-    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/Reconnecting in about \d+ seconds/) });
+    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/Reconnecting in about \d+ seconds?/) });
     expect(line).not.toMatch(/stays in session/i);
   });
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(2);
