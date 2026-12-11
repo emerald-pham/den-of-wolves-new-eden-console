@@ -23,14 +23,18 @@
 // (scripts/pc07-authenticated-session.mjs). Disclosed shortcuts:
 //   1. the demo's casting, seat claim and GM disconnect are HTTP calls (as scripts/test-pc06-demo.emulator.mjs
 //      makes them), and the browser member starts the demo through its own page's Functions SDK;
-//   2. the Icebreaker's damaged consoles, its materials, the Blacksmith's earlier AEGIS repair, its fuel flag
-//      and each unreadable escape record, and the Macaw's earlier repair on another ship, are written with the Admin SDK, in the shapes the server stores; the
-//      fuel flag is cleared from a Playwright route that holds the page's repair request until it commits;
+//   2. the Icebreaker's damaged consoles, its materials, the Blacksmith's earlier AEGIS repair, its fuel flag,
+//      each unreadable escape record and the Macaw's earlier repair on another ship are written with the Admin
+//      SDK, in the shapes the server stores; the fuel flag is cleared from a Playwright route that holds the
+//      page's repair request until it commits;
 //   3. the Team Phase clock is ended with one Admin SDK write so Coordination opens through the ordinary
 //      `beginOpenAirspacePhase` (scripts/dev-clock-fixture.mjs);
 //   4. the local GM access grant (dev-only), through the app's own control;
-//   5. viewport and text size change on a live page, and the view's container is tagged with a data attribute
-//      so it can be measured; nothing the app reads is written in the page.
+//   5. viewport and text size change on a live page, and the view and its lines are tagged with data
+//      attributes so they can be measured; nothing the app reads is written in the page;
+//   6. a line taller than the uncovered screen (at 320 px or short landscape with 200% text) is read in part,
+//      with the page's fixed header and ticker hidden while it is read; every other line is read whole and
+//      uncovered. Each such line is listed in the evidence's notices.
 // Every refusal is the production callable's, sent by the page's own control.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6 on this machine), then
@@ -150,9 +154,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         return Boolean(hit && (element.contains(hit) || hit.contains(element)));
       };
       const whole = (part) => part.top >= 0 && part.bottom <= innerHeight && part.left >= 0 && part.right <= innerWidth;
-      // A text read in part (see the sweep) has no line above the screen, and its lines on screen are uncovered.
+      // A text read in part (see the sweep, which hides the fixed layers while it is read) has no line above
+      // the screen and at least one whole line on it.
       const onScreen = boxes.length > 0 && (element.hasAttribute('data-render-691-partial')
-        ? boxes.every((part) => part.top >= 0) && boxes.filter(whole).length > 0 && boxes.filter(whole).every(uncovered)
+        ? boxes.every((part) => part.top >= 0) && boxes.filter(whole).length > 0
         : boxes.every((part) => whole(part) && uncovered(part)));
       element.removeAttribute('data-render-691-partial');
       if (!element.closest('button:disabled') && !element.hasAttribute('data-render-691-sampled') && onScreen) {
@@ -263,16 +268,37 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
             continue;
           }
           await delay(150);
+          // A line read in part runs under the fixed header or ticker at its ends: while it is read, the fixed
+          // layers outside the view are hidden so the sampler reads the view's own ground (a disclosed shortcut).
+          const hideFixed = (hide) => page.evaluate(({ selector, hide }) => {
+            if (!hide) {
+              for (const layer of document.querySelectorAll('[data-render-691-hidden]')) {
+                layer.style.visibility = layer.getAttribute('data-render-691-hidden');
+                layer.removeAttribute('data-render-691-hidden');
+              }
+              return;
+            }
+            const target = document.querySelector(selector);
+            for (const layer of document.querySelectorAll('body *')) {
+              const position = getComputedStyle(layer).position;
+              if ((position !== 'fixed' && position !== 'sticky') || layer.contains(target) || target.contains(layer)) continue;
+              layer.setAttribute('data-render-691-hidden', layer.style.visibility);
+              layer.style.visibility = 'hidden';
+            }
+          }, { selector: TARGET, hide });
+          if (onScreen === 'partial') await hideFixed(true);
           let reading;
           try {
             reading = await measureContrast(page, () => inspect(page));
           } catch (error) {
+            if (onScreen === 'partial') await hideFixed(false);
             if (!String(error?.message).startsWith('No text measured')) throw error;
             await page.evaluate(() => document.querySelector('[data-render-691-next]')?.setAttribute('data-render-691-sampled', ''));
             evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
               problems: ['a text line could not be sampled where it was brought on screen'] });
             continue;
           }
+          if (onScreen === 'partial') await hideFixed(false);
           if (!result) result = reading;
           else if (reading.minContrast < result.minContrast) {
             result = { ...result, minContrast: reading.minContrast, minContrastSample: reading.minContrastSample };
