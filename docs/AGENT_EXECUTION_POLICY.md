@@ -382,7 +382,8 @@ how to read it:
 - **Refused** ("ground unreadable") when neither can read it: opacity, a filter
   or a blend mode on the text or an ancestor changes the text as well as its
   ground, and a mask hides an unknown part of both. So does any ground paint
-  that hiding the glyphs changes (#686 review B1). Since 0.6.3 the glyphs are
+  that hiding the glyphs changes, compared node by node, with the frame held
+  first (#686 review B1). Since 0.6.3 the glyphs are
   hidden through their fill colour alone, so paint drawn from the text colour
   (`currentColor`), whether background, border, outline, SVG fill or stroke,
   or a `::first-line` or `::first-letter` ground, stays and is read: before,
