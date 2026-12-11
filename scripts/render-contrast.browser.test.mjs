@@ -149,3 +149,66 @@ test('still refuses text an overflow: clip box cuts off where no scroll can reac
   await assert.rejects(measure('<div style="height: 0; overflow: clip; background: linear-gradient(#777, #777)">' +
     '<p data-text style="color: #000">Never painted</p></div>'), /ground unreadable: none of the text is painted on screen/i);
 });
+
+// 0.6.3 (#686 item 1, review N1, 530-flake N6, 0.6.2 release F1): text a player cannot see is not
+// read. After the text is placed for its pixel reading it is hit-tested again, at points along each
+// line, with every element's pointer-events turned on for the test, so a pass-through overlay counts.
+// A painted element that is not an ancestor and sits above the text is refused and named; paint an
+// ancestor's ::before or ::after lays over the glyphs is read through, from the glyphs' own pixels.
+test('refuses text under a dark scrim that is not an ancestor, naming the scrim (P1)', async () => {
+  // Rendered truth: glyphs 100,100,100 on 45,45,45, 2.33:1. The old reading took the scrim as ground: 8.23.
+  await assert.rejects(measure('<div style="position: relative; background: rgb(90, 90, 90)">' +
+    '<p data-text style="color: rgb(200, 200, 200)">Under a dark scrim</p>' +
+    '<div class="scrim" style="position: absolute; inset: 0; background: rgba(0, 0, 0, 0.5)"></div></div>'),
+  /ground unreadable: .*div\.scrim covers the text/i);
+});
+
+test('refuses text under a light scrim that is not an ancestor, naming it (P13)', async () => {
+  await assert.rejects(measure('<div style="position: relative; background: rgb(20, 20, 20)">' +
+    '<p data-text style="color: rgb(200, 200, 200)">Under a light scrim</p>' +
+    '<div class="haze" style="position: absolute; inset: 0; background: rgba(255, 255, 255, 0.5)"></div></div>'),
+  /ground unreadable: .*div\.haze covers the text/i);
+});
+
+test('refuses text under a full-screen interstitial with pointer-events: none, naming it (F1)', async () => {
+  // The 0.6.2 Blacksmith render read amber text through the cycle transmission (.intrusion, which
+  // has pointer-events: none), so the hit test saw through it and read 4.15:1 off the overlay.
+  await assert.rejects(measure('<p data-text style="color: #000; background: #fff">Behind a transmission</p>' +
+    '<div class="intrusion" style="position: fixed; inset: 0; background: rgba(4, 7, 10, 0.92); pointer-events: none"></div>'),
+  /ground unreadable: .*div\.intrusion covers the text/i);
+});
+
+test('reads text a fixed header covers at rest once it is centred clear of the header', async () => {
+  await page.setContent(`${BASE}<header style="position: fixed; top: 0; left: 0; right: 0; height: 60px; background: #000"></header>` +
+    '<div style="height: 400px"></div><div style="background: linear-gradient(#777, #777), #fff">' +
+    '<p data-text style="color: #000">Under the header at rest</p></div><div style="height: 1200px"></div>');
+  await page.evaluate(() => window.scrollTo(0, 400));
+  const result = await measureContrast(page, () => page.evaluate(() => ({
+    contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => globalThis.renderContrastSample(element)),
+  })));
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.equal(result.minContrast, 4.69);
+});
+
+test('reads light text under an ancestor\'s dark ::after through the paint, from its glyphs (P2)', async () => {
+  // Rendered truth: glyphs 100,100,100 on 45,45,45, 2.33:1. The old reading took only the darkened
+  // ground and passed 8.23:1, as if the veil left the text as bright as before.
+  const result = await measure('<style>.veil { position: relative; background: rgb(90, 90, 90); } .veil::after { content: ""; ' +
+    'position: absolute; inset: 0; background: rgba(0, 0, 0, 0.5); pointer-events: none; }</style>' +
+    '<div class="veil"><p data-text style="color: rgb(200, 200, 200)">Under a dark veil</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 2.5 && result.minContrast > 2.2, `read ${result.minContrast}`);
+  assert.match(result.minContrastSample.unreadable.join('; '), /paint above the text: div\.veil::after/);
+});
+
+test('reads text inside a frame whose ::before brackets sit at its corners, away from the glyphs', async () => {
+  // A .cic-frame replica: the amber brackets paint above the text, but only at the corners.
+  const result = await measure('<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+    'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
+    'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
+    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">Muted line in the frame</p></section>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  assert.doesNotMatch(result.minContrastSample.unreadable.join('; '), /paint above the text/);
+});
