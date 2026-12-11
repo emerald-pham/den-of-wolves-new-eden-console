@@ -575,9 +575,10 @@ function installSampler(format) {
 
   globalThis.renderContrastPixels = {
     /**
-     * Hides every glyph without moving anything, so a screenshot shows only the ground. Hiding sets
-     * color: transparent, which also clears any paint drawn from currentColor, so it gives back,
-     * for each sample index in `indices`, the nodes whose ground paint changed (review B1).
+     * Hides every glyph without moving anything, so a screenshot shows only the ground. Until 0.6.3
+     * hiding set color: transparent, which also cleared any paint drawn from currentColor (review
+     * B1); it now changes only the fill colour, so that paint stays. It still gives back, for each
+     * sample index in `indices`, the nodes whose ground paint changed, which the reading refuses.
      */
     hide(indices = []) {
       // A transition caught mid-way would read as changed paint once transitions are turned off.
@@ -586,18 +587,26 @@ function installSampler(format) {
       const before = indices.map((index, at) => groundPaint(index, over[at]));
       const style = document.createElement('style');
       style.dataset.renderContrast = '';
-      // A select or textarea keeps its colour, so paint drawn from it (the select arrow) stays as a
-      // player sees it; its text is hidden through the fill colour alone.
-      style.textContent = '*:not(select):not(textarea), *::before, *::after, *::marker { color: transparent !important; } ' +
-        '*, *::before, *::after, *::marker { -webkit-text-fill-color: transparent !important; text-shadow: none !important; ' +
+      // The glyphs are hidden through their fill colour alone (0.6.3): every colour stays, so paint
+      // drawn from currentColor (a select's arrow, a tint, a border, a plot's frames and svg) stays
+      // as a player sees it. A marker takes only `color`, which paints nothing else; SVG text is
+      // hidden through its fill and stroke opacity, which the paint snapshot does not compare.
+      style.textContent = '*::marker { color: transparent !important; } ' +
+        'text, tspan, textPath { fill-opacity: 0 !important; stroke-opacity: 0 !important; } ' +
+        // ::first-line and ::first-letter inherit the fill colour; naming them here would override the
+        // sentinel colours below in WebKit.
+        '*, *::before, *::after, *::marker, *::placeholder { ' +
+        '-webkit-text-fill-color: transparent !important; -webkit-text-stroke-color: transparent !important; ' +
+        'text-shadow: none !important; text-emphasis-color: transparent !important; ' +
         'text-decoration-color: transparent !important; caret-color: transparent !important; transition: none !important; } ' +
         // Reading through paint above the text (#686 item 1): one sample's glyphs in two sentinel
         // colours with its ancestors' ::before and ::after hidden, then in its own colour.
-        '[data-render-contrast-glyphs="a"], [data-render-contrast-glyphs="a"] * { color: rgb(255, 0, 255) !important; ' +
+        // Only the fill colour changes, so paint the sample draws from its own colour stays put.
+        '[data-render-contrast-glyphs="a"], [data-render-contrast-glyphs="a"] * { ' +
         '-webkit-text-fill-color: rgb(255, 0, 255) !important; } ' +
-        '[data-render-contrast-glyphs="b"], [data-render-contrast-glyphs="b"] * { color: rgb(0, 255, 0) !important; ' +
+        '[data-render-contrast-glyphs="b"], [data-render-contrast-glyphs="b"] * { ' +
         '-webkit-text-fill-color: rgb(0, 255, 0) !important; } ' +
-        '[data-render-contrast-glyphs="text"], [data-render-contrast-glyphs="text"] * { color: var(--render-contrast-text) !important; ' +
+        '[data-render-contrast-glyphs="text"], [data-render-contrast-glyphs="text"] * { ' +
         '-webkit-text-fill-color: var(--render-contrast-text) !important; } ' +
         '[data-render-contrast-veil]::before, [data-render-contrast-veil]::after { visibility: hidden !important; }';
       document.head.append(style);
@@ -875,8 +884,9 @@ function area(box) {
  * cannot give (an image, a painted pseudo-element or overlay, text not hit-tested on screen) is
  * read from screenshot pixels instead of refused (review N10). Opacity, a filter or a blend mode on
  * the text or an ancestor is still refused: those change the text too, which pixels of the ground
- * cannot show. So is a ground painted from the text colour (currentColor), which hiding the glyphs
- * for the screenshot would erase (review B1).
+ * cannot show. So is any ground paint that hiding the glyphs for the screenshot would change (review
+ * B1); since 0.6.3 the glyphs are hidden through their fill colour alone, so paint drawn from
+ * currentColor stays and is read.
  */
 export async function measureContrast(page, measure) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
