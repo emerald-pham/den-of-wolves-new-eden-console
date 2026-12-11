@@ -358,24 +358,43 @@ how to read it:
 
 - **From the background colours** when they are the whole ground.
 - **From screenshot pixels**, with every glyph hidden, when they are not: a
-  background image or a painted `::before` or `::after` at or above the opaque
-  ground, a painted element that is not an ancestor at the text or its ground,
-  or text it could not hit-test on screen. The module scrolls the text into
+  background image, an inset shadow, a backdrop filter or a clip on the ground,
+  an outer ancestor's positioned `::before` or `::after`, an SVG, or a painted
+  element that is not an ancestor at the text or its ground (a border, an
+  outline, a ghost slab, a part-line patch), or text it could not hit-test on
+  screen. Hit testing forces `pointer-events` on, so a pass-through overlay
+  such as the cycle transmission counts. The module scrolls the text into
   view, in the window and in any panel that scrolls it, and puts the page
   back afterwards. It reads only within the line boxes of the element's own
   text, never the boxes of a checkbox, field or bordered heading inside it
-  (#686 round 5). The pixels are read as ground
-  whether that paint lies beneath the text or above it. Paint above the text
-  also changes the text, which this reading cannot see, so a translucent layer
-  over the text can pass where the page fails. Check such a view by eye until
-  that is detected (#686 review N1).
+  (#686 round 5). A nested enabled button, select or text area is sampled as
+  its own text, and a native select is read inside its rounded corners.
+  Paint that lies over the text is read through: the glyphs are drawn in two
+  sentinel colours to find where they are fully covered, and the text's own
+  colour is recovered there; an ancestor's own `::before` or `::after` drawn
+  over the text is read through the same way. Any other painted element over
+  the text is refused, naming it: a player cannot read the text there either
+  (0.6.3). An overlay faded to opacity 0 paints nothing and covers nothing.
+  WebKit screenshots leave a backdrop filter out, so in WebKit that ground is
+  read unfiltered and the reading notes it.
 - **Refused** ("ground unreadable") when neither can read it: opacity, a filter
   or a blend mode on the text or an ancestor changes the text as well as its
-  ground. So does a ground painted from the text colour (`currentColor`):
-  hiding the glyphs would erase it from the pixels (#686 review B1).
+  ground, and a mask hides an unknown part of both. So does any part painted
+  from the text colour (`currentColor`), whether background, border, outline,
+  SVG fill or stroke, or a `::first-line` or `::first-letter` ground: hiding
+  the glyphs would erase it from the pixels (#686 review B1). Text covered by
+  another painted element is refused as above, and so is a sample with no text
+  of its own and no nested control to read.
+
+Each reading returns `contrastMethods`: how many samples were read from the
+layers and how many from pixels, with the reasons for each pixel reading. A
+render that waits for an overlay to go, or reads text alone where it rests,
+asks the page with `renderContrastAbove(element)` and `paintedAbove` in the
+same evaluate that samples the text.
 
 A view that measured no text fails, unless it declares `textless: true` on
-purpose. Before review N10 it scored Infinity and passed.
+purpose with a `textlessReason`, which the module requires. Before review N10
+it scored Infinity and passed.
 
 A check never parses a colour or computes luminance itself.
 `src/renderContrastGuard.test.ts` fails on any of these in `scripts/` or
@@ -384,10 +403,16 @@ A check never parses a colour or computes luminance itself.
 - an inline colour regex or `RegExp` string;
 - a slice-and-split or digit-scraping parser;
 - a luminance function under any name;
-- the WCAG constants or offset.
+- the WCAG constants or offset, the sRGB gamma or luma weights, including an
+  offset split across lines;
+- a comma-separated channel capture, or `textContrast` or `groundBehind`
+  called directly instead of through `measureContrast`;
+- a sample object forged without the page sampler, or a textless view
+  without its reason.
 
-It also fails a script that reads a computed `color` or `backgroundColor`, or
-reads pixels, without importing the module. A script that only records a
+It also fails a script that reads a computed `color`, `backgroundColor`, a
+border or outline colour, or another colour property (through the page or the
+DevTools protocol), or reads pixels, without importing the module. A script that only records a
 colour as a fact goes on the guard's record-only list with its reason. In 0.6.0
 a digit-scraping parser read a `color(srgb …)` ground as near-black and passed
 6.34:1 for a real 4.39:1.
@@ -728,6 +753,14 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
   passes, fails or cannot start (exit 127), or when it is interrupted (SIGINT,
   SIGTERM or SIGHUP). It exits with the command's own code, or 128 plus the
   signal number. Don't poll `uptime` or `sleep` by hand.
+- **Missing files.** Before it takes a slot, it checks that the command
+  exists (a path, or a program on the `PATH`), every argument that names a
+  script file (a word with a `/` ending `.sh`, `.mjs`, `.cjs`, `.js`, `.ts` or
+  `.mts`, including words inside a quoted shell string), and every
+  `--requires <file>` (repeatable). A missing one prints "exit 127, not a
+  test result" with the paths and exits 127 without taking a slot. In 0.6.2
+  two release-wrapper runs exited 127 on a script path that did not exist in
+  that checkout, which read like test failures.
 - **Waiting in turn.** Waiters are served first in, first out: each waiter
   leaves a `waiting-…` ticket, named after its process, beside the slots and
   takes a slot only when no earlier live waiter is ahead of it. A waiter whose
@@ -741,7 +774,8 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
   a grace period) before the slot is released. A child that starts its own
   group, such as `firebase emulators:exec`, Vite or a Playwright browser, is
   outside it: heavy-run cannot see it, so the runner's own handlers must stop
-  it.
+  it. The slot's `owner` line names the group, and a waiter reports whether
+  that group still has processes.
 - **Where the slots live.** By default in `heavy-slots` inside the
   repository's common Git folder, which every worktree shares. A release that
   keeps its slots elsewhere sets `DOW_HEAVY_SLOTS_DIR` (or `--slots-dir`) for
