@@ -1029,3 +1029,14 @@ authority and receipt replay remain. See [owner feedback](PRODUCT_MILESTONE_FEED
 | Chosen reading | Only the list is held, until the server's retry time (60 s when it gives none). The accepted resume keeps its outcome and the live view stays live; the facilitator console keeps its existing "Recovering the original GM connection…" state while the list is held. No wait notice is raised: the member-facing resume is not waiting. |
 | Effect and limits | `reconcileGmAuthority` and the connect's reconcile catch in `src/lib/sessionService.ts`. Pre-existing and not changed: `recoverGmClaimInFlight` treats a rate-limited list as final and forgets the claim pointer (follow-up). Tests: the N3 case in `src/lib/sessionService.test.ts`. |
 | Review state | **Provisional: chosen by the implementer, pending the owner.** |
+
+### 672-A1 — A GM claim remembered across a reload waits for the member to read GM
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | 672-A1; candidate #672 ("a GM page reloaded right after claiming GM loses the claim id"), release 0.6.3 lane `694-692-666-recovery-0603`, 2026-12-11. Found by the lane's Chromium render. |
+| Source | No rule text. The server owns the claim; the device only remembers the id it made up for it, so that a reload can find what the server committed. |
+| Ambiguity and alternatives | A reload right after Join as GM can reach the server before the claim commits there, so the reloaded page's resume reads the member as a player. The remembered claim could be forgotten (the 0.6.1 and 0.6.2 behaviour: the claim then commits, the member reads GM, and the page has no GM instance and no id to find it by), kept and listed again on a timer, or kept until the member reads GM. |
+| Chosen reading | Kept until the member reads GM on a live link, then confirmed once by the same list-and-adopt step as a claim whose reply was dropped (#694). Nothing is listed while the member is a player. The wait needs current GM access, the same member, session and sign-in; a leave, a GM access sign-out, a newer claim or a closed session forgets it. A claim that never committed stays remembered and harmless: the next Join as GM replaces it, and a GM access sign-out names it so the server can release it. |
+| Effect and limits | `recoverGmClaimInFlight` and the dropped-claim watch in `src/lib/sessionService.ts`; it grants nothing, since only an instance the server lists under that id, member and session is adopted. Tests: the reload-before-commit case and the player-member pins in `src/lib/sessionService.gmClaimRecovery.test.ts`. |
+| Review state | **Provisional: chosen by the implementer, pending the owner.** Independent risk review (Opus max) follows the lane's handback. |
