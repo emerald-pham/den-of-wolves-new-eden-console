@@ -98,15 +98,16 @@ describe('typography browser Vite server optimizer wait', () => {
         'process.exit(0);',
       ].join('\n');
       const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }>((done, fail) => {
+        // A caller still waiting after 30 s is killed, which the assertions below report as a hang.
         const child = spawn(process.execPath, ['--input-type=module', '-e', caller], {
           cwd: process.cwd(), env: { ...process.env, TMPDIR: privateTmp }, stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 30_000, killSignal: 'SIGKILL',
         });
-        const bound = setTimeout(() => child.kill('SIGKILL'), 30_000);
         let output = '';
         child.stdout.on('data', (chunk) => { output += chunk; });
         child.stderr.on('data', (chunk) => { output += chunk; });
         child.once('error', fail);
-        child.once('close', (code, signal) => { clearTimeout(bound); done({ code, signal, output }); });
+        child.once('close', (code, signal) => done({ code, signal, output }));
       });
       expect(exit.signal, `the caller hung past 30 s: ${exit.output}`).toBeNull();
       expect(exit.code, exit.output).toBe(0);
