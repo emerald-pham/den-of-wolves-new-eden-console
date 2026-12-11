@@ -35,6 +35,13 @@ import { boundedTeardown } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
+// WebKit reports two kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
+// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise) and a lazy module import the
+// reload cut. Both are kept in the evidence as reload noise; any other page error is a problem.
+const reloadNoise = (engine, message) => engine === 'webkit' &&
+  (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message) ||
+    message === 'Importing a module script failed.');
+
 const script = 'node scripts/prompt-666-render-note-relay.mjs';
 
 if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
@@ -225,7 +232,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-666-render-note-relay' })) {
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
     evidence.browserErrors = member.errors;
-    if (member.errors.length) problem({}, `browser errors: ${member.errors.join(' | ')}`);
+    evidence.reloadNoise = member.errors.filter((message) => reloadNoise(engine, message)).length;
+    const pageErrors = member.errors.filter((message) => !reloadNoise(engine, message));
+    if (pageErrors.length) problem({}, `browser errors: ${pageErrors.join(' | ')}`);
     evidence.result = evidence.problems.length ? 'rendered-problems' : 'pass';
   } catch (error) {
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;

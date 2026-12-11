@@ -47,6 +47,13 @@ import { boundedTeardown } from './proof-teardown.mjs';
 import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
+// WebKit reports two kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
+// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise) and a lazy module import the
+// reload cut. Both are kept in the evidence as reload noise; any other page error is a problem.
+const reloadNoise = (engine, message) => engine === 'webkit' &&
+  (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message) ||
+    message === 'Importing a module script failed.');
+
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
 
 if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' })) {
@@ -235,7 +242,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
     record.browserErrors = member.errors;
-    if (member.errors.length) problem({}, `browser errors: ${member.errors.join(' | ')}`);
+    record.reloadNoise = member.errors.filter((message) => reloadNoise(engine, message)).length;
+    const pageErrors = member.errors.filter((message) => !reloadNoise(engine, message));
+    if (pageErrors.length) problem({}, `browser errors: ${pageErrors.join(' | ')}`);
   };
 
   /**
@@ -263,19 +272,40 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     await member.page.reload();
     const reloadClaim = { beforeReload, claimRepliedBeforeReload: claimRepliesBefore > 0 };
     evidence.reloadRightAfterClaim = reloadClaim;
-    await member.until('browser facilitator joined after the reload', (s) => s.role === 'gm' && s.connection === 'live', 90_000);
-    await member.page.evaluate(() => { window.location.hash = '#/gm'; });
-    await member.page.waitForFunction(() => window.location.hash === '#/gm', null, { timeout: 15_000 });
-    const deadline = Date.now() + 30_000;
+    await member.until('browser facilitator live after the reload', (s) => s.connection === 'live', 90_000);
+    // The reload can cut the claim's request before the server takes it. The page must end in the state the server
+    // holds: the claimed instance if the server committed it, else no GM instance (and the member joins again).
+    const committedOnServer = async () => Boolean(beforeReload.claimInstanceId) &&
+      (await f.db.doc(`sessions/${f.sessionId}/gmInstances/${beforeReload.claimInstanceId}`).get()).exists;
+    // Up to 30 s for a committed claim to be adopted; a claim the server has not taken within 10 s was cut.
+    const started = Date.now();
     let after = await stored();
-    while (!after.gmInstanceId && Date.now() < deadline) { await delay(250); after = await stored(); }
+    let committed = await committedOnServer();
+    while (committed ? after.gmInstanceId !== beforeReload.claimInstanceId && Date.now() - started < 30_000
+      : Date.now() - started < 10_000) {
+      await delay(500);
+      after = await stored();
+      committed = await committedOnServer();
+    }
     reloadClaim.afterReload = after;
+    reloadClaim.committedOnServer = committed;
     reloadClaim.claimRequests = member.callableRequests.filter((request) => request.name === 'claimGmInstance').length;
     reloadClaim.keptClaimedInstance = Boolean(beforeReload.claimInstanceId) && after.gmInstanceId === beforeReload.claimInstanceId;
-    if (!after.gmInstanceId) evidence.problems.push({ who: 'facilitator', problem: 'the reloaded GM page has no GM instance' });
-    else if (beforeReload.claimInstanceId && !reloadClaim.keptClaimedInstance) {
-      evidence.problems.push({ who: 'facilitator', problem: 'the reloaded GM page ended with another GM instance than it claimed' });
+    if (committed && !reloadClaim.keptClaimedInstance) {
+      evidence.problems.push({ who: 'facilitator', problem: 'the server holds the claim but the reloaded page has not its GM instance' });
+    } else if (!committed && after.gmInstanceId) {
+      evidence.problems.push({ who: 'facilitator', problem: 'the reloaded page shows a GM instance the server does not hold' });
     }
+    if (!committed) {
+      // Nothing was committed: the facilitator joins again, as at the table.
+      await member.page.goto(`${app.url}/#/console`);
+      await member.page.getByRole('link', { name: 'GM join' }).click();
+      await member.page.locator('#gm-instance-name').fill(`${engine} facilitator`);
+      await member.page.getByRole('button', { name: 'Join as GM' }).click();
+    }
+    await member.until('browser facilitator is GM', (s) => s.role === 'gm' && s.connection === 'live', 90_000);
+    await member.page.evaluate(() => { window.location.hash = '#/gm'; });
+    await member.page.waitForFunction(() => window.location.hash === '#/gm', null, { timeout: 15_000 });
     return member;
   };
 
