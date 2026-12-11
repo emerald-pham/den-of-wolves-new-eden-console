@@ -272,3 +272,84 @@ test('refuses a mask on an ancestor, which fades the text as well as its ground'
   await assert.rejects(measure('<div style="background: #fff; mask-image: linear-gradient(90deg, #000, transparent)">' +
     '<p data-text style="color: #000">Fading out</p></div>'), /ground unreadable: div has a mask/i);
 });
+
+// 0.6.3 (#686 item 3, round 3 B1-a and B1-b): the paint snapshot that guards the pixel reading
+// covers borders, outlines, SVG fills and strokes, and ::first-line and ::first-letter, so a ground
+// drawn from the text colour is refused whatever draws it; and it no longer refuses a select's own
+// arrow, a transition caught mid-way, or an ancestor's colourless outer glow, none of which is
+// ground under the text. Each page goes to pixels through a 1% image on its outer panel.
+const OUTER = 'background: linear-gradient(rgba(0, 0, 0, 0.01), rgba(0, 0, 0, 0.01)), rgb(20, 20, 20)';
+const TINT = 'color-mix(in srgb, currentColor 40%, transparent)';
+
+test('refuses an ancestor ::before drawn as a border from the text colour under the text (S2)', async () => {
+  await assert.rejects(measure('<style>.tri { position: relative; color: rgb(140, 140, 140); } .tri::before { content: ""; ' +
+    'position: absolute; inset: 0; z-index: 0; border: 40px solid; border-color: currentColor; box-sizing: border-box; } ' +
+    `.tri p { position: relative; z-index: 1; }</style><div style="${OUTER}"><div class="tri"><p data-text>Over a border</p></div></div>`),
+  /ground unreadable: div\.tri::before paints its border from the text colour/i);
+});
+
+test('refuses a pass-through sibling tinted from its own text colour under the text (S3)', async () => {
+  await assert.rejects(measure(`<div style="${OUTER}; position: relative"><div class="ghost" style="position: absolute; inset: 0; ` +
+    `pointer-events: none; color: rgb(140, 140, 140); background-color: ${TINT}"></div>` +
+    '<p data-text style="position: relative; color: rgb(140, 140, 140)">Over a ghost tint</p></div>'),
+  /ground unreadable: div\.ghost paints its background from the text colour/i);
+});
+
+test('refuses a sibling svg filled from the text colour under the text (S4)', async () => {
+  await assert.rejects(measure(`<div style="${OUTER}; position: relative"><svg style="position: absolute; inset: 0; width: 100%; ` +
+    'height: 100%; color: rgb(140, 140, 140)"><rect class="wash" width="100%" height="100%" fill="currentColor" fill-opacity="0.4"/></svg>' +
+    '<p data-text style="position: relative; color: rgb(140, 140, 140)">Over a drawn tint</p></div>'),
+  /ground unreadable: rect\.wash paints its fill from the text colour/i);
+});
+
+test('refuses a ::first-line or ::first-letter ground drawn from the text colour (S5, S6)', async () => {
+  await assert.rejects(measure(`<style>.first::first-line { background-color: ${TINT}; }</style><div style="${OUTER}">` +
+    '<p data-text class="first" style="color: rgb(140, 140, 140)">First line tinted</p></div>'),
+  /ground unreadable: p\.first::first-line paints its background from the text colour/i);
+  await assert.rejects(measure(`<style>.initial::first-letter { background-color: ${TINT}; padding: 0 12px; }</style>` +
+    `<div style="${OUTER}"><p data-text class="initial" style="color: rgb(140, 140, 140)">First letter tinted</p></div>`),
+  /ground unreadable: p\.initial::first-letter paints its background from the text colour/i);
+});
+
+test('refuses an ancestor outline drawn inward from the text colour under the text (S8)', async () => {
+  await assert.rejects(measure(`<div style="${OUTER}"><div class="ring" style="color: rgb(140, 140, 140); outline: 30px solid ${TINT}; ` +
+    'outline-offset: -30px"><p data-text>Inside an outline</p></div></div>'),
+  /ground unreadable: div\.ring paints its outline from the text colour/i);
+});
+
+test('reads an li holding a select whose arrow is drawn from its colour, without refusing it (F2)', async () => {
+  // The app's select arrow (src/styles/cic.css) is a currentColor gradient on the select itself,
+  // which lies beside the li's own text, not under it.
+  const result = await measure('<style>select { appearance: none; padding-right: 1.1em; background-image: linear-gradient(45deg, ' +
+    'transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: right 0.65em center, ' +
+    'right 0.35em center; background-size: 0.3em 0.3em; background-repeat: no-repeat; background-color: rgb(20, 20, 20); ' +
+    `color: rgb(220, 220, 220); }</style><ul style="${OUTER}; margin: 0; list-style: none"><li data-text style="color: rgb(220, 220, 220)">` +
+    'Range <select><option>Long</option></select></li></ul>');
+  assert.ok(result.minContrast > 13, `read ${result.minContrast}`);
+});
+
+test('reads a ground whose tint is mid-transition once it settles, without refusing it (F3)', async () => {
+  await page.setContent(`${BASE}<style>.fade { transition: background-color 4s linear; background-color: rgba(255, 255, 255, 0); } ` +
+    `.fade.on { background-color: rgba(255, 255, 255, 0.3); }</style><div style="${OUTER}"><div class="fade">` +
+    '<p data-text style="color: rgb(230, 230, 230)">Fading in</p></div></div>');
+  await page.evaluate(() => document.querySelector('.fade').classList.add('on'));
+  await page.waitForTimeout(500);
+  const result = await measureContrast(page, () => page.evaluate(() => ({
+    contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => globalThis.renderContrastSample(element)),
+  })));
+  // Settled: 30% white over 20,20,20 paints 90,90,90; 230 on 90 is 4.7:1.
+  assert.ok(result.minContrast > 4.5 && result.minContrast < 5, `read ${result.minContrast}`);
+});
+
+test('reads text beside an ancestor\'s colourless outer glow, which lies outside the text, without refusing it (F4)', async () => {
+  const result = await measure('<div style="margin: 20px; color: rgb(230, 230, 230); box-shadow: 0 0 12px; ' +
+    `${OUTER}"><p data-text>Beside a glow</p></div>`);
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast > 14, `read ${result.minContrast}`);
+});
+
+test('reads text holding an svg icon stroked from its colour, which is foreground, without refusing it (F5)', async () => {
+  const result = await measure(`<div style="${OUTER}"><p data-text style="color: rgb(230, 230, 230)">Fuel <svg width="20" height="20" ` +
+    'viewBox="0 0 20 20"><path d="M2 2 L18 18" stroke="currentColor" stroke-width="3"/></svg></p></div>');
+  assert.ok(result.minContrast > 14, `read ${result.minContrast}`);
+});
