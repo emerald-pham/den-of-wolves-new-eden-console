@@ -9040,7 +9040,8 @@ for (const engineName of ['chromium', 'webkit']) {
 // Item 3 (#681; 0.6.1 typography review N3): the facilitator's Wolf action receipt and private suspicion history
 // broke the ISO time inside its numbers ("2026-12- / 06T20:03:0 / 0.000Z") at 320 px with 200% text. Every receipt
 // value and history line breaks only at a space or after a written hyphen, never inside a number or an id's part,
-// in both engines at every size. The ids are UUID-shaped, as the app's request ids are.
+// in both engines at every size. The ids are UUID-shaped, as the app's request ids are. The values stop where their
+// longest part fits, so they also keep the console's 14px floor on a 320 px phone with 200% text.
 const RECEIPT_REQUEST = '3f6b1c2e-8a4d-4e1f-9b2a-7c5d0e9f1a23';
 const RECEIPT_TIME = '2026-12-06T20:03:00.000Z';
 const WOLF_RECEIPT = {type: 'wolf-action-receipt', status: 'committed', action: 'sabotage-supplies', projectionRevision: 5,
@@ -9076,6 +9077,10 @@ for (const engineName of ['chromium', 'webkit']) {
             const text = await section.textContent();
             if (!text.includes(RECEIPT_TIME) || !text.includes(RECEIPT_REQUEST)) problems.push(`${at}: ${panel} does not show the request id and time`);
             problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'dd, p', panel)).map((split) => `${at}: ${shownSplit(split)}`));
+            const sizes = await section.locator(index ? 'li p' : 'dd').evaluateAll((values) => values.map((value) => parseFloat(getComputedStyle(value).fontSize)));
+            const smallest = Math.min(...sizes);
+            console.log(`${at}: ${panel} values at least ${smallest}px`);
+            if (viewport === NARROW_PHONE && rootFontSize === '32px' && !(smallest >= 14 - 0.05)) problems.push(`${at}: ${panel} values read ${smallest}px, under 14px`);
           }
           const {scroll} = await measurePageScroll(page);
           if (scroll > 0) problems.push(`${at}: the page scrolls ${scroll}px sideways`);
@@ -9383,9 +9388,9 @@ for (const engineName of ['chromium', 'webkit']) {
 // The 0.6.2 release typography review could not reach the facilitator's uncertain group action wording. A fleet action
 // whose server reply cannot be confirmed leaves "The group action result is uncertain. Retry the exact action." as the
 // fleet group workspace's notice; it reads whole and at the console's floor at every size, in both engines. Its
-// contrast is recorded, not asserted: the workspace has no ground of its own, so on the facilitator's console the
-// fixed DRADIS globe shows behind its text (2.2:1 to 3.8:1 in 0.6.3). That panel belongs to FleetGroupWorkspace.css,
-// outside this lane, and the finding is handed to the coordinator.
+// 4.5:1 contrast is a known failure kept under node:test's todo option (it prints `not ok … # TODO`): the workspace
+// has no ground of its own, so on the facilitator's console the fixed DRADIS globe shows behind its text (2.2:1 to
+// 3.8:1 in 0.6.3). The ground belongs to FleetGroupWorkspace.css; drop the todo option in the change that adds it.
 const UNCERTAIN_GROUP_ACTION = 'The group action result is uncertain. Retry the exact action.';
 const GM_FLEET_UNCERTAIN = {...GM_FLEET_GROUP, name: 'gm-fleet-uncertain', live: {...GM_FLEET_GROUP.live,
   states: GM_FLEET_GROUP.live.states.map((state) => state.name === 'notice' ? {...state, value: UNCERTAIN_GROUP_ACTION} : state)}};
@@ -9407,11 +9412,33 @@ for (const engineName of ['chromium', 'webkit']) {
           if (size < 14 - 0.05) problems.push(`${at}: the notice is ${size}px`);
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, '.fleet-group-workspace > p[role="status"]', '.fleet-group-workspace'))
             .map((split) => `${at}: ${shownSplit(split)}`));
-          const reading = await contrastWithin(page, '.fleet-group-workspace > p[role="status"]');
-          report.push(`${at}: uncertain group action notice ${size}px, ${reading.minContrast}:1 (recorded, not asserted)`);
+          report.push(`${at}: uncertain group action notice ${size}px`);
         }, {rootFontSize, engine: engineFor(engineName)});
       }
       console.log(report.join('\n'));
       assert.deepEqual(problems, [], problems.join('\n'));
     });
+}
+const UNCERTAIN_CONTRAST_TODO = 'the fleet group workspace needs a ground behind its text (0.6.3 not-a-weakening review N1)';
+for (const engineName of ['chromium', 'webkit']) {
+  const name = `in ${engineName} at every size, the facilitator's uncertain group action notice reads at least 4.5:1 (#617)`;
+  const check = async () => {
+    const problems = [];
+    for (const [viewport, rootFontSize] of CASES_0603) {
+      const at = atCase(viewport, rootFontSize);
+      await withConsolePage(GM_FLEET_UNCERTAIN, viewport, async (page) => {
+        await applyLiveState(page, GM_FLEET_UNCERTAIN.live);
+        const notice = page.locator('.fleet-group-workspace > p[role="status"]', {hasText: UNCERTAIN_GROUP_ACTION});
+        await notice.waitFor({state: 'visible', timeout: 15_000});
+        await notice.scrollIntoViewIfNeeded();
+        await settle(page);
+        const reading = await contrastWithin(page, '.fleet-group-workspace > p[role="status"]');
+        console.log(`${at}: uncertain group action notice ${reading.minContrast}:1`);
+        if (!(reading.minContrast >= MIN_TEXT_CONTRAST)) problems.push(`${at}: the notice reads ${reading.minContrast}:1`);
+      }, {rootFontSize, engine: engineFor(engineName)});
+    }
+    assert.deepEqual(problems, [], problems.join('\n'));
+  };
+  if (engineName === 'chromium') test(name, {todo: UNCERTAIN_CONTRAST_TODO}, check);
+  else test(name, {todo: UNCERTAIN_CONTRAST_TODO}, (t) => withWebKit(t, check));
 }
