@@ -5768,3 +5768,34 @@ it('#596 names no Maliades state at Long Range, beside an escape record that doe
   expect(state.currentStep).toBe('long-range');
   expect(state.decisionSummaryRangeReason).toMatchObject({ reason: 'escape-record-unreadable' });
 });
+
+// 0.6.3 lane risk review N4 (mutant RH2): two Gorgoneion Captains are named only where the attack defends their host. In a
+// split fleet whose attacked part does not hold the Gorgoneion's host, the escape record that does not read is named.
+it('#596 names no Gorgoneion Captains whose host is in the other part of a split fleet', async () => {
+  admitEscortRange();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  const splitTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, ['dione', 'refinery-124'], () => 0);
+  const splitRoster = wolfCombatRoster(splitTargeting);
+  put('sessions/s1/wolfAttackState/current', { ...attack, targetGroupId: 'fleet-1',
+    targetGroupVesselIds: ['dione', 'refinery-124'],
+    calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      targeting: splitTargeting }, combatRoster: splitRoster,
+    rangeReceipts: [{ range: 'long-range', targetSnapshot: splitRoster.map(({ instanceId, target }) => ({ instanceId, target })),
+      targetShifts: [], dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
+      destructionDamageByTarget: { dione: 0, 'refinery-124': 0 } }] });
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeVesselIds: [...(session.activeVesselIds as string[]), 'capybara'],
+    expansion: 'capybara', capybaraEnabled: true, playerCount: 19,
+    smallShipStates: { gorgoneion: { id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 1,
+      population: 1000, unrest: 0, cycle: { step: 5, revision: 4, results: { '4': 'Reactor charged.' },
+        charges: ['missile-array'], turn: 1 } } } });
+  for (const uid of ['gorg-captain-1', 'gorg-captain-2']) {
+    put(`sessions/s1/players/${uid}`, { uid, role: 'player', connected: true,
+      assignedRoleId: 'gorgoneion-captain', replacementRoleId: 'gorgoneion-captain', fleetGroupId: 'fleet-1' });
+  }
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.decisionSummaryRangeReason).toMatchObject({ reason: 'escape-record-unreadable' });
+  expect((state.decisionSummaryRangeReason as Fields).roleId).toBeUndefined();
+});
