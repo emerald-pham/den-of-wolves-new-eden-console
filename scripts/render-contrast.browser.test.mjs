@@ -603,6 +603,8 @@ test('reads lines a notice came up over while their glyphs were read once centre
 // its view before the first sampling only, and crashed on it. A sampling run again after the page
 // replaced the text that finds nothing to sample is refused, saying so.
 test('refuses text the page replaced while its ground was read when sampling it again finds none', async () => {
+  // setContent keeps the last page's scroll, which would let the page replace the text before it is first sampled.
+  await page.evaluate(() => scrollTo(0, 0));
   await page.setContent(`${BASE}<script>window.replaced = 0; { ${ONE_PAGE}if (scrollY > 0 && window.replaced < 1) ` +
     "{ window.replaced += 1; const text = document.querySelector('[data-text]'); const copy = text.cloneNode(true); " +
     "copy.removeAttribute('data-text'); text.replaceWith(copy); } }); " +
