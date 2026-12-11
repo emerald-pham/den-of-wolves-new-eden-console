@@ -885,16 +885,26 @@ function forgetDroppedGmClaim(): void {
   droppedGmClaim?.stop();
   droppedGmClaim = null;
 }
+/**
+ * When a dropped claim can be confirmed: the member reads GM on a live link. The watch and the confirm share this one
+ * check (#694 risk review R23-c). A watch made inside a store notification is called in that same notification, so a
+ * watch that fired where the confirm would not go ahead would subscribe again forever; with one shared check, the
+ * state that fires the watch is always one the confirm goes ahead on.
+ */
+function canConfirmDroppedGmClaim(state: ReturnType<typeof useSessionStore.getState>): boolean {
+  return state.me?.role === 'gm' && state.connection === 'live';
+}
 function confirmDroppedGmClaim(instanceId: string): void {
   if (droppedGmClaim?.instanceId === instanceId) forgetDroppedGmClaim();
   const store = useSessionStore.getState();
   if (store.gmClaimInFlight?.instanceId !== instanceId || store.gmInstance !== null) return;
-  if (store.me?.role !== 'gm' || store.connection !== 'live') {
+  if (!canConfirmDroppedGmClaim(store)) {
     forgetDroppedGmClaim();
     const stop = useSessionStore.subscribe((state) => {
-      if (droppedGmClaim?.instanceId === instanceId && state.me?.role === 'gm' && state.connection === 'live') {
-        confirmDroppedGmClaim(instanceId);
-      }
+      if (droppedGmClaim?.instanceId !== instanceId) return;
+      // The device forgot this claim (a leave, kick, sign-out or newer claim): close the watch (#694 R23-b).
+      if (state.gmClaimInFlight?.instanceId !== instanceId) forgetDroppedGmClaim();
+      else if (canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
     });
     droppedGmClaim = { instanceId, stop };
     return;
@@ -3429,8 +3439,11 @@ async function recoverGmClaimInFlight(): Promise<void> {
   if (!claim) return;
   // A claim this page is still waiting on is not a claim lost to a reload: a reconnect whose resume lands while the
   // reply is out (the member not yet GM) would otherwise forget it, and the reply, dropped by the hydration fence,
-  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it.
-  if (gmClaimPointersAwaitingReply.has(claim)) return;
+  // would find nothing to confirm (#694 round 3). Its own reply installs or confirms it. Likewise a claim whose
+  // reply was already dropped and is being watched: the server committed it, and a reconnect whose resume read the
+  // member before that commit would otherwise forget it; the watch confirms it once the member reads GM (#694 R23-a).
+  // The watch's own confirm stops the watch before it calls this recovery, so this never holds that confirm back.
+  if (gmClaimPointersAwaitingReply.has(claim) || droppedGmClaim?.instanceId === claim.instanceId) return;
   const connectGeneration = latestConnectAttemptGeneration;
   const stillCurrent = (): boolean => {
     const store = useSessionStore.getState();
