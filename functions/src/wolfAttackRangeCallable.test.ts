@@ -5753,3 +5753,18 @@ it('#596 reads a holder whose presence lease lapsed as reconnect pending (R2-N4)
   })).resolves.toMatchObject({ roleId: 'capybara-recycler',
     holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
 });
+
+// 0.6.3 lane risk review N3 (mutant M-LR): the Gorgoneion Captains row above now returns before the Long Range gate, so
+// this row pins the gate again. With no Captains, a Maliades state the range does not read at Long Range is never named;
+// the escape record that does not read is.
+it('#596 names no Maliades state at Long Range, beside an escape record that does not read (regression pin)', async () => {
+  admitRangeSupportChoices();
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'long-range', rangeReceipts: [] });
+  put('sessions/s1', { ...testState.documents.get('sessions/s1')!, maliadesState: 'corrupt' });
+  putUnreadableEscapeRecord();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect(state.currentStep).toBe('long-range');
+  expect(state.decisionSummaryRangeReason).toMatchObject({ reason: 'escape-record-unreadable' });
+});
