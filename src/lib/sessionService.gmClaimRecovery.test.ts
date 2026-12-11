@@ -714,10 +714,13 @@ describe('GM claim answered after the page hydrated its member identity', () => 
       }
       return rejecting(new Error(`Unexpected callable ${name}`)) as never;
     });
+    // Only the watch's own subscription is counted (R4-b): the store listener that reads the dropped claim. Any other
+    // subscription made in this window (a listener, a deferred flush) is left out, so it cannot hold the count up.
     const subscribe = useSessionStore.subscribe;
     let open = 0;
     vi.spyOn(useSessionStore, 'subscribe').mockImplementation(((listener: never) => {
       const stop = subscribe(listener);
+      if (!String(listener).includes('droppedGmClaim')) return stop;
       open += 1;
       let stopped = false;
       return () => { if (!stopped) { stopped = true; open -= 1; } stop(); };
