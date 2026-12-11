@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertMaliadesMemberRead, awaitRecordedSuccess, awaitRequestsAnswered, liftReplyLag, maliadesMemberReadProblem,
-  pdfShortDiceSparedEveryFighter, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
+  deleteTreeInPasses, memberReadHold, pdfShortDiceSparedEveryFighter, teardownProblem, recordRunnerFailure, singleOpenCommitProblem, singleWriteProblem, startPausableProxy }
   from './native-runner-checks.mjs';
 
 // PC09 authenticated recovery, line 562: `JSON.stringify(undefined).includes` threw a TypeError when the
@@ -266,4 +266,101 @@ test('an open event overwritten at any time after it was created is a named fail
     /overwritten.*00:00:00.123456Z.*00:00:00.170000Z/);
   assert.match(singleWriteProblem({ createTime: undefined, updateTime: undefined }), /write times/);
   assert.match(singleWriteProblem(undefined), /write times/);
+});
+
+// #530 review R2-1: the Blacksmith render's hold on current-member reads is capped at 12 s, so a held
+// read is never timed out by the app. If the cap, not the runner, released the hold, the checks that
+// ran "while held" may have run after the read was delivered, so they prove nothing.
+const manualTimer = () => {
+  const timers = [];
+  return { timers, setTimer: (run, ms) => { const timer = { run, ms, cleared: false }; timers.push(timer); return timer; },
+    clearTimer: timer => { if (timer) timer.cleared = true; } };
+};
+
+test('a member-read hold that its cap released is a named problem; one the runner released is not', async () => {
+  const capped = manualTimer();
+  const hold = memberReadHold({ capMs: 12_000, setTimer: capped.setTimer, clearTimer: capped.clearTimer });
+  assert.equal(capped.timers[0].ms, 12_000);
+  assert.equal(hold.capProblem(), null, 'Nothing has released the hold yet.');
+  capped.timers[0].run();
+  await hold.released;
+  assert.match(hold.capProblem(), /12 s cap released/);
+
+  const runner = manualTimer();
+  const released = memberReadHold({ capMs: 12_000, setTimer: runner.setTimer, clearTimer: runner.clearTimer });
+  released.release();
+  await released.released;
+  assert.equal(runner.timers[0].cleared, true, 'Releasing the hold clears its cap.');
+  assert.equal(released.capProblem(), null);
+});
+
+// #530 review R2-2: the wait for a held read carrying the newer revision names what every held read
+// carried, null for a reply that could not be parsed.
+test('the held-read timeout names the revision each held read carried, null for one that could not be parsed', () => {
+  const quiet = manualTimer();
+  const hold = memberReadHold({ capMs: 12_000, setTimer: quiet.setTimer, clearTimer: quiet.clearTimer });
+  hold.serverRevision = 4;
+  hold.seen(3);
+  hold.seen(null);
+  hold.seen(0);
+  const message = hold.waitMessage(11_000);
+  assert.match(message, /repair revision 4/);
+  assert.match(message, /within 11 s/);
+  assert.match(message, /3 reads seen, carrying revisions \[3,null,0\]/);
+});
+
+// #530 (0.6.1 proof gap): the PC10.3 reconnect runner passed all three subtests, then its teardown hung
+// for 30 minutes and 3.5 hours, with member navigation reads still running in the Functions emulator
+// while the session was deleted. A teardown step that does not finish is a named failure, not a hang.
+test('a teardown whose steps all finished is clean; a step that timed out or threw is named with its bound', () => {
+  assert.equal(teardownProblem([{ name: 'browser.close', outcome: 'ok', ms: 400 }, { name: 'session cleanup', outcome: 'ok', ms: 1100 }]), null);
+  const problem = teardownProblem([
+    { name: 'browser.close', outcome: 'ok', ms: 400 },
+    { name: 'session cleanup', outcome: 'timeout', ms: 120_004 },
+    { name: 'firestore terminate', outcome: 'error', ms: 3, error: 'The client has already been terminated' },
+  ]);
+  assert.match(problem, /session cleanup timed out after 120004 ms/);
+  assert.match(problem, /firestore terminate failed after 3 ms: The client has already been terminated/);
+  assert.doesNotMatch(problem, /browser\.close/);
+  assert.match(teardownProblem([]), /no teardown steps ran/);
+});
+
+// #530 (PC10.3 teardown, reproduced on demand in 0.6.2): with member navigation reads in flight, the
+// emulator aborted one of recursiveDelete's deletes ("10 ABORTED: Transaction lock timeout") in a full
+// 20-write batch. BulkWriter queued the retry, but flush() had already run, so the retry was never
+// sent: no operation pending, 0% CPU, and recursiveDelete never settled. The cleanup must not depend on
+// BulkWriter's own retries: each pass refuses them, so a failed delete fails the pass, and a later pass
+// deletes what is left.
+const fakeFirestore = (outcomes) => {
+  const writers = [];
+  return { writers, passes: () => writers.length,
+    bulkWriter() {
+      const writer = { closed: false, retries: undefined,
+        onWriteError(handler) { writer.retries = handler({ code: 10, failedAttempts: 1 }); },
+        close: async () => { writer.closed = true; } };
+      writers.push(writer);
+      return writer;
+    },
+    recursiveDelete: async (ref, writer) => {
+      assert.equal(ref, 'sessions/s1');
+      assert.equal(writer, writers.at(-1), 'Each pass deletes through its own writer.');
+      const outcome = outcomes.shift();
+      if (outcome) throw new Error(outcome);
+    } };
+};
+
+test('a session tree is deleted in passes that refuse BulkWriter retries, and a failed pass is followed by another', async () => {
+  const db = fakeFirestore(['1 delete failed. The last delete failed with: 10 ABORTED: Transaction lock timeout.', undefined]);
+  const result = await deleteTreeInPasses(db, 'sessions/s1', { passes: 3, pauseMs: 1 });
+  assert.equal(db.passes(), 2);
+  assert.deepEqual(db.writers.map(writer => writer.retries), [false, false], 'No pass lets BulkWriter retry a failed delete.');
+  assert.ok(db.writers.every(writer => writer.closed), 'Every pass closes its writer.');
+  assert.equal(result.passes, 2);
+  assert.match(result.failures[0], /pass 1: .*Transaction lock timeout/);
+});
+
+test('a session tree still not deleted after the last pass is a named failure', async () => {
+  const db = fakeFirestore(['10 ABORTED', '10 ABORTED']);
+  await assert.rejects(deleteTreeInPasses(db, 'sessions/s1', { passes: 2, pauseMs: 1 }),
+    /sessions\/s1 was not deleted after 2 passes: pass 1: 10 ABORTED; pass 2: 10 ABORTED/);
 });

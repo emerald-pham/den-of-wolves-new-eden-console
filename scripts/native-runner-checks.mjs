@@ -208,3 +208,73 @@ export async function startPausableProxy({ upstreamPort, host = '127.0.0.1' }) {
     }),
   };
 }
+
+/**
+ * Blacksmith render (review R2-1 and R2-2): the hold on a member's current-member reads. `committed`
+ * settles once the runner knows the server's newer repair revision (`serverRevision`); `released`
+ * settles when the runner releases the hold, or when its cap does, so a held read never reaches the
+ * app's own read timeout. `seen` records the repair revision each held read carried (null when its
+ * reply could not be parsed). `capProblem` names a release by the cap, after which checks made "while
+ * held" prove nothing; `waitMessage` names what every held read carried.
+ */
+export function memberReadHold({ capMs, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let markCommitted, markReleased, capFired = false;
+  const revisions = [];
+  const hold = {
+    serverRevision: Infinity,
+    newer: [],
+    revisions,
+    committed: new Promise(resolvePromise => { markCommitted = resolvePromise; }),
+    released: new Promise(resolvePromise => { markReleased = resolvePromise; }),
+    commit: () => markCommitted(),
+    release: () => { clearTimer(cap); markReleased(); },
+    seen: revision => { revisions.push(revision); },
+    capProblem: () => capFired
+      ? `the ${capMs / 1000} s cap released the held member reads before the checks made while they were held had finished`
+      : null,
+    waitMessage: withinMs => `No current-member read carrying repair revision ${hold.serverRevision} was held within `
+      + `${withinMs / 1000} s of the hold starting (${revisions.length} reads seen, carrying revisions ${JSON.stringify(revisions)}).`,
+  };
+  const cap = setTimer(() => { capFired = true; markReleased(); }, capMs);
+  return hold;
+}
+
+/**
+ * PC10.3 reconnect teardown (#530, the 0.6.1 proof gap): null when every bounded teardown step
+ * (`boundedTeardown` in proof-teardown.mjs) finished, or the failure naming each step that timed out
+ * or threw, with how long it ran.
+ */
+export function teardownProblem(report) {
+  if (!Array.isArray(report) || report.length === 0) return 'no teardown steps ran';
+  const stalled = report.filter(step => step.outcome !== 'ok').map(step => step.outcome === 'timeout'
+    ? `${step.name} timed out after ${step.ms} ms`
+    : `${step.name} failed after ${step.ms} ms${step.error ? `: ${step.error}` : ''}`);
+  return stalled.length ? `Teardown did not finish: ${stalled.join('; ')}.` : null;
+}
+
+/**
+ * PC10.3 reconnect teardown (#530): delete `ref` and everything under it in up to `passes` passes of
+ * `recursiveDelete`, each through its own BulkWriter that refuses to retry a failed write. With
+ * firebase-admin's own retries, a delete the emulator aborted (lock timeout) in a full batch was
+ * re-queued after flush() had run and never sent, so recursiveDelete never settled. Here a failed
+ * delete fails its pass; after `pauseMs` the next pass finds and deletes whatever is left. Fails naming
+ * every pass's error when the last pass fails.
+ */
+export async function deleteTreeInPasses(db, ref, { passes = 5, pauseMs = 2_000 } = {}) {
+  const failures = [];
+  for (let pass = 1; pass <= passes; pass += 1) {
+    const writer = db.bulkWriter();
+    writer.onWriteError(() => false);
+    try {
+      await db.recursiveDelete(ref, writer);
+      return { passes: pass, failures };
+    } catch (error) {
+      failures.push(`pass ${pass}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      await writer.close().catch(() => {});
+    }
+    if (pass < passes) await delay(pauseMs);
+  }
+  const path = typeof ref === 'string' ? ref : ref.path;
+  throw new AssertionError({ message: `${path} was not deleted after ${passes} passes: ${failures.join('; ')}` });
+}

@@ -6204,6 +6204,17 @@ async function withDevAppPage(appUrl, scene, viewport, check, {rootFontSize, eng
       // A facilitator's dialog closes the moment the connection drops, and the blocked network
       // drops it, so a facilitator fixture holds the live, server-fresh connection it describes.
       if (fixture.gmInstance) useSessionStore.setState({setConnection: () => {}, setSessionSnapshotFreshness: () => {}});
+      // #530: about 10 s after load the blocked network takes Firestore offline, its GM discovery
+      // listener gives the app the cached chart, and the app withdraws the session's GM navigation
+      // revision until the server reauthorizes the facilitator, which it never can here. Every plot
+      // sample is then refused and DRADIS shows no contacts. A facilitator fixture holds the server
+      // chart revision it describes, as it holds the connection.
+      if (fixture.gmInstance && Number.isSafeInteger(fixture.header.gmNavigationRevision)) {
+        const {setSession} = useSessionStore.getState();
+        useSessionStore.setState({setSession: (session) => setSession(session?.id === fixture.header.id &&
+          !Number.isSafeInteger(session.gmNavigationRevision)
+          ? {...session, gmNavigationRevision: fixture.header.gmNavigationRevision} : session)});
+      }
       window.__largeTextKeeper = setInterval(apply, 200);
     }, scene.fixture);
     await page.evaluate((route) => { window.location.hash = route; }, scene.route);
@@ -8327,6 +8338,47 @@ for (const engineName of ['chromium', 'webkit']) {
           await openGmFleetDradis(page);
           problems.push(...await gmPlotColumnKeyboardProblems(page, engineName));
         }, {rootFontSize: '32px', engine: engineFor(engineName)});
+      });
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// #530 (0.6.1 proof gap, reproduced in 0.6.2): the facilitator's Fleet DRADIS sometimes opened with no
+// contacts ("DRADIS // LOCAL FIX UNAVAILABLE"). The fixture blocks the network, so about 10 s after the
+// page loads Firestore reports itself offline and its GM discovery listener gives the app its cached
+// chart, which the app rightly withdraws until the server reauthorizes the facilitator: the session loses
+// its GM navigation revision, every plot sample is refused, and the plot is cleared. A case that opened
+// DRADIS after that point (a slow first page in a full run) timed out. The facilitator fixture describes
+// a live, server-fresh facilitator, so its chart revision holds after Firestore's offline report, and
+// DRADIS opened after it shows every contact.
+async function firestoreOfflineReport(page) {
+  const offline = (message) => message.text().includes('Could not reach Cloud Firestore backend');
+  if ((await page.consoleMessages()).some(offline)) return;
+  await page.waitForEvent('console', {predicate: offline, timeout: 30_000});
+}
+
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the facilitator's Fleet DRADIS fixture keeps its chart after the blocked network takes Firestore offline, and DRADIS opened then shows every contact (#530)`,
+    async () => {
+      const problems = [];
+      await withDevApp(async (appUrl) => {
+        await withDevAppPage(appUrl, GM_DRADIS_SCENE, SHORT_LANDSCAPE, async (page) => {
+          await firestoreOfflineReport(page);
+          // Longer than one plot sample (5 s), so the plot has been sampled since the offline report.
+          const withdrawn = await page.evaluate(async () => {
+            const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+            const seen = new Set();
+            const started = performance.now();
+            while (performance.now() - started < 6_000) {
+              const revision = useSessionStore.getState().session?.gmNavigationRevision;
+              if (revision !== 2) seen.add(String(revision));
+              await new Promise((done) => setTimeout(done, 50));
+            }
+            return [...seen];
+          });
+          if (withdrawn.length) problems.push(`the facilitator's GM navigation revision was withdrawn (seen ${withdrawn.join(', ')}) after Firestore's offline report`);
+          await openGmFleetDradis(page);
+        }, {rootFontSize: '16px', engine: engineFor(engineName)});
       });
       assert.deepEqual(problems, [], problems.join('\n'));
     });

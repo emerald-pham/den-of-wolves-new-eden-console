@@ -34,10 +34,7 @@ const RECORD_ONLY_COLOUR_READERS: Readonly<Record<string, string>> = {
  * migration. Each throws at its first measured view until it samples with renderContrastSample and
  * measures with measureContrast. An entry that has migrated is reported so the list cannot go stale.
  */
-const HAND_SAMPLE_MIGRATIONS_OWED: Readonly<Record<string, string>> = {
-  'scripts/prompt-620-render-blacksmith.mjs':
-    'lane 530 (#530) owns this render; its migration to measureContrast is owed before the 0.6.2 render run',
-};
+const HAND_SAMPLE_MIGRATIONS_OWED: Readonly<Record<string, string>> = {};
 
 /** What the guard refuses, each with the reason it prints. */
 const INLINE_COLOUR_CODE: ReadonlyArray<readonly [RegExp, string]> = [

@@ -26,6 +26,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { boundedTeardown } from './proof-teardown.mjs';
+import { deleteTreeInPasses, teardownProblem } from './native-runner-checks.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const script = 'node scripts/test-pc10-3-reconnect.emulator.mjs';
@@ -91,9 +93,37 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-reconnect' })) {
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-reconnect.json'), `${JSON.stringify(evidence, null, 2)}\n`);
       } finally {
-        await browser?.close();
-        if (f) { await f.cleanup(); await f.db.terminate(); }
-        await app?.stop();
+        // #530 (0.6.1 proof gap, reproduced in 0.6.2): with member navigation reads still running on the
+        // server, the emulator aborted one of recursiveDelete's deletes on a lock timeout, BulkWriter
+        // queued its retry after flush() and never sent it, and the hook waited forever. So the browsers
+        // send nothing more and close before the session is deleted, and it is deleted in passes that
+        // refuse BulkWriter's own retries (the fixture's cleanup is the same heartbeat stop and recursive
+        // delete). Every step is bounded and named, the dev server is always stopped, and a step that
+        // does not finish fails the run instead of hanging it.
+        const members = [explorer, miner].filter(Boolean);
+        evidence.teardown = await boundedTeardown([
+          { name: 'stop browser requests', timeoutMs: 15_000, run: async () => {
+            for (const member of members) await member.quiet();
+          } },
+          { name: 'browser.close', timeoutMs: 30_000, run: () => browser?.close() },
+          { name: 'session cleanup', timeoutMs: 120_000, run: async () => {
+            if (!f) return;
+            await f.stopHeartbeats();
+            evidence.teardownDelete = await deleteTreeInPasses(f.db, f.session);
+          } },
+          { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
+          { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
+        ], { log: console.log });
+        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify({ steps: evidence.teardown,
+          sessionDelete: evidence.teardownDelete ?? null }, null, 2)}\n`).catch(() => {});
+      }
+      const problem = teardownProblem(evidence.teardown);
+      if (problem) {
+        // node:test (Node 22) reports a failed describe-level after hook as "not ok" but still exits 0, so
+        // the exit code is set here. A stalled step can leave a handle open; the run must still end, failed.
+        process.exitCode = 1;
+        setTimeout(() => process.exit(1), 10_000).unref();
+        assert.fail(problem);
       }
     });
 

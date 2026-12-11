@@ -271,6 +271,15 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
 
   async function reload() { await page.reload({ waitUntil: 'domcontentloaded' }); }
 
-  return { label, page, context, errors, callableRequests, callableResponses, observe, persisted, until, join, token, callable,
-    partition, heal, reload, close: () => context.close() };
+  /**
+   * Teardown (#530): no new backend request leaves this browser, so nothing it sends lands while its
+   * session is deleted. Unlike `partition`, the page is not taken offline.
+   */
+  async function quiet() {
+    if (!partitioned) await context.route(backendRoute, blockBackend);
+    partitioned = true;
+  }
+
+  return { label, page, context, errors, callableRequests, callableResponses, observe, persisted, until, join,
+    token, callable, partition, heal, reload, quiet, close: () => context.close() };
 }
