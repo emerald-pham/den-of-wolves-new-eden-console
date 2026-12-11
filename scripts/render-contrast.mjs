@@ -533,9 +533,10 @@ function installSampler(format) {
    * The elements above the text, not ancestors or its own content, at points along each part of its
    * lines now on screen, each with its paint and whether its own text is at a point (#686 item 1).
    */
-  const above = (element) => {
+  const above = (element, rects = null) => {
     const ancestors = ancestry(element);
-    const points = textRects(element).map(linePoints).filter(Boolean).flat();
+    const points = textRects(element).flatMap((rect, at) => (rects && !rects.includes(at) ? [] : [linePoints(rect)]))
+      .filter(Boolean).flat();
     const found = new Map();
     stacksAt(points).forEach((stack, at) => {
       const self = stack.findIndex((node) => element.contains(node));
@@ -647,9 +648,9 @@ function installSampler(format) {
       await frames();
       return parts(element);
     },
-    /** The elements that paint above the text where it is now read. */
-    covering(index) {
-      return above(elements[index]);
+    /** For each listed text rectangle, the elements that paint above it where it is now read. */
+    covering(index, rects) {
+      return rects.map((rect) => above(elements[index], [rect]));
     },
     /**
      * Shows one sample's glyphs as `mode`: `a` or `b`, a sentinel colour with its ancestors'
@@ -801,29 +802,41 @@ async function pixelReading(page, sample) {
     if (through.length && plain.length && !throughPaint.length) unchecked = true;
     for (const reading of readings) if (!lowest || reading.ratio < lowest.ratio) lowest = reading;
   };
-  /** Refuses the text if a painted element other than an ancestor lies over it where it is read. */
-  const uncovered = async () => {
-    const covering = (await page.evaluate((index) => globalThis.renderContrastPixels.covering(index), sample.index))
-      .filter(overlayPaints).map((overlay) => overlay.node);
-    if (covering.length) {
-      throw unreadableError([`${[...new Set(covering)].join(', ')} covers the text where it is read, so a player cannot read it there`]);
-    }
+  /**
+   * The listed lines that no painted element other than an ancestor lies over where they are read.
+   * A line something covers waits for its own scroll, as a player would scroll it clear of a pinned
+   * bar; one still covered once it has been centred is refused, naming what covers it.
+   */
+  const uncovered = async (rects, centred) => {
+    const covers = await page.evaluate(({ index, rects }) => globalThis.renderContrastPixels.covering(index, rects),
+      { index: sample.index, rects });
+    const clear = [];
+    rects.forEach((rect, at) => {
+      const covering = covers[at].filter(overlayPaints).map((overlay) => overlay.node);
+      if (!covering.length) clear.push(rect);
+      else if (centred.has(rect)) {
+        throw unreadableError([`${[...new Set(covering)].join(', ')} covers the text where it is read, so a player cannot read it there`]);
+      }
+    });
+    return clear;
   };
   let found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
   try {
     const done = new Set(found.flatMap((part, rect) => (part.hidden ? [rect] : [])));
+    const centred = new Set();
     for (let attempt = 0; done.size < found.length; attempt += 1) {
       const ready = found.flatMap((part, rect) => (!done.has(rect) && !part.hidden && !part.partial && area(part.shown) ? [rect] : []));
-      if (ready.length) {
-        await uncovered();
-        await read(ready.map((rect) => found[rect].shown));
-        for (const rect of ready) done.add(rect);
+      const clear = ready.length ? await uncovered(ready, centred) : [];
+      if (clear.length) {
+        await read(clear.map((rect) => found[rect].shown));
+        for (const rect of clear) done.add(rect);
       }
       const next = found.findIndex((part, rect) => !done.has(rect) && !part.hidden);
       if (next === -1) break;
-      if (attempt > found.length) {
+      if (attempt > found.length || centred.has(next)) {
         throw unreadableError(['some of the text could not be brought on screen to read its ground from pixels']);
       }
+      centred.add(next);
       found = await page.evaluate(({ index, rect }) => globalThis.renderContrastPixels.centre(index, rect),
         { index: sample.index, rect: next });
     }
