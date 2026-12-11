@@ -704,6 +704,10 @@ function installSampler(format) {
       }
       await frames();
     },
+    /** The parts of the element's text where they lie now, to check that the page has not moved them. */
+    where(index) {
+      return parts(elements[index]);
+    },
     async restore() {
       if (!saved) return;
       for (const [node, left, top] of saved.nodes) node.scrollTo({ left, top, behavior: 'instant' });
@@ -769,6 +773,14 @@ const STRONG_GLYPH = 0.98;
  * glyphs that moves them less than this changes the ratio by a few percent at most.
  */
 const THROUGH_TOLERANCE = 16;
+/**
+ * How long a page may keep moving the text while its ground is read before the text is refused, and
+ * the pause before each new try. The console's landmark follow brings its heading back on screen
+ * for up to 15 s after a route mounts, which scrolled the text away between the sampler's scroll and
+ * its screenshot (0.6.3 run 10, WebKit): a reading waits that out rather than read the old place.
+ */
+const MOVE_LIMIT_MS = 16_000;
+const MOVE_PAUSE_MS = 250;
 
 /**
  * The lowest ratio of the sample's text colour against every ground pixel behind its text, with
@@ -791,7 +803,14 @@ async function pixelReading(page, sample) {
   const above = new Set();
   let unchecked = false;
   const shot = async (clip) => decodePng(await page.screenshot({ clip, scale: 'css', caret: 'hide' }));
-  const read = async (shown) => {
+  const where = () => page.evaluate((index) => globalThis.renderContrastPixels.where(index), sample.index);
+  const same = (one, two) => Boolean(one && two) && ['left', 'top', 'right', 'bottom'].every((side) => Math.abs(one[side] - two[side]) < 0.5);
+  /**
+   * Reads the listed rects' ground and gives true, or gives false without keeping any reading when
+   * the page has moved the text since the rects were found: then the pixels show its old place.
+   */
+  const read = async (rects) => {
+    const shown = rects.map((rect) => found[rect].shown);
     const left = Math.max(0, Math.floor(Math.min(...shown.map((box) => box.left))));
     const top = Math.max(0, Math.floor(Math.min(...shown.map((box) => box.top))));
     const right = Math.ceil(Math.max(...shown.map((box) => box.right)));
@@ -830,10 +849,13 @@ async function pixelReading(page, sample) {
         }
       }
     }
+    const now = await where();
+    if (rects.some((rect) => !same(now[rect]?.shown, found[rect].shown))) return false;
     const readings = throughPaint.some((entry) => entry.strays) ? throughPaint : plain;
     if (readings === throughPaint) for (const name of through) above.add(name);
     if (through.length && plain.length && !throughPaint.length) unchecked = true;
     for (const reading of readings) if (!lowest || reading.ratio < lowest.ratio) lowest = reading;
+    return true;
   };
   /**
    * The listed lines that no painted element other than an ancestor lies over where they are read.
@@ -853,15 +875,27 @@ async function pixelReading(page, sample) {
     });
     return clear;
   };
-  let found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
+  const place = () => page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
+  let found = await place();
   try {
     const done = new Set(found.flatMap((part, rect) => (part.hidden ? [rect] : [])));
-    const centred = new Set();
+    let centred = new Set();
+    let movedSince = null;
     for (let attempt = 0; done.size < found.length; attempt += 1) {
       const ready = found.flatMap((part, rect) => (!done.has(rect) && !part.hidden && !part.partial && area(part.shown) ? [rect] : []));
       const clear = ready.length ? await uncovered(ready, centred) : [];
       if (clear.length) {
-        await read(clear.map((rect) => found[rect].shown));
+        if (!(await read(clear))) {
+          movedSince ??= Date.now();
+          if (Date.now() - movedSince > MOVE_LIMIT_MS) {
+            throw unreadableError(['the page moved the text while its ground was read, so the pixels did not show its ground']);
+          }
+          await page.waitForTimeout(MOVE_PAUSE_MS);
+          found = await place();
+          centred = new Set();
+          attempt = -1;
+          continue;
+        }
         for (const rect of clear) done.add(rect);
       }
       const next = found.findIndex((part, rect) => !done.has(rect) && !part.hidden);
