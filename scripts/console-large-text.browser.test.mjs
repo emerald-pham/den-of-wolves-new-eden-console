@@ -6386,7 +6386,34 @@ const GM_DRADIS_SCENE = {name: 'gm-fleet-dradis', route: '/gm', ready: '.gm-cons
 const GM_DRADIS_READOUTS = '.dradis-label, .ship-plot__galactic-coordinate, .turn-phase-timer, .ship-plot__close, .gm-dradis__ships button';
 const GM_DRADIS_NAMES = '.contact-plot__tag, .contact-plot__origin';
 
+// #530 (0.6.3): the plot adds an ambient return for two minutes in every 20 to 30 after the session's
+// creation, on the real clock (src/components/ambientDradisContact.ts). With a creation time fixed in the past,
+// about one opening in ten met that fifth return, and the wait for exactly four contacts below ran out (CI run
+// 48842974301, draft #689 on 2026-12-10). The fixture's session is created moments before each page, so no ambient
+// return can appear while the plot is measured.
+async function gmFleetDradisAmbientProblem(page) {
+  return page.evaluate(async () => {
+    const {useSessionStore} = await import('/src/store/useSessionStore.ts');
+    const {ambientDradisOccurrence, nextAmbientDradisChange, AMBIENT_CONTACT_MIN_INTERVAL_MS} =
+      await import('/src/components/ambientDradisContact.ts');
+    const session = useSessionStore.getState().session;
+    const now = Date.now();
+    const age = now - Date.parse(session?.createdAt ?? '');
+    const next = (nextAmbientDradisChange(session, now) ?? Infinity) - now;
+    if (!(age >= 0 && age < AMBIENT_CONTACT_MIN_INTERVAL_MS - 10 * 60_000)) {
+      return `the facilitator's session was created ${Math.round(age / 60_000)} min before DRADIS opened, so the ` +
+        'plot\'s ambient return can appear while it is measured';
+    }
+    if (ambientDradisOccurrence(session, now) || next < 10 * 60_000) {
+      return `the plot's ambient return is up or due within ${Math.round(next / 1000)} s`;
+    }
+    return null;
+  });
+}
+
 async function openGmFleetDradis(page) {
+  const ambient = await gmFleetDradisAmbientProblem(page);
+  assert.equal(ambient, null, ambient);
   await page.getByRole('button', {name: 'Zoom into DRADIS panel'}).first().click();
   await page.getByRole('dialog', {name: 'Fleet DRADIS'}).waitFor({state: 'visible', timeout: 10_000});
   // Every ship and the docked craft under AEGIS are on the plot before anything is measured.
