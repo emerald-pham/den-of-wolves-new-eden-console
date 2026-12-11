@@ -559,6 +559,19 @@ last one runs to the end. The coordinator handles this as follows:
   its verdict, its own or the cumulative one.
 
 
+## CI verify time limit
+
+The CI `verify` job has an 80-minute limit (`timeout-minutes` in
+`.github/workflows/ci.yml`; `src/releasePipeline.test.ts` keeps it at 80 or
+more). It was 60 until 0.6.3 (#530). On the public runners 0.6.2's passing run
+took 3,091 s of steps, and the 0.6.3 integration branch's took 3,613 s and was
+cancelled at 60 minutes, mainly from growth in the console large-text rendered
+check, unit tests, rules and Functions. The 80-minute limit gives headroom for
+the lanes still merging while `verify` keeps every step it ran before, because it is
+the required check in the `main` ruleset and Deploy reuses its tested-tree record.
+Shortening its wall time by splitting it is separate work that must keep that
+check name and record. A cancelled `verify` is never a pass: rerun it or fix the cause.
+
 ## Closeout after turning on auto-merge
 
 PR monitoring wakes a session only for failures, conflicts and review comments,
@@ -567,9 +580,8 @@ fallback `automerge` label is on it, or turning on auto-merge merged it at
 once, schedule one wake-up of this session for the expected CI plus deploy
 time, about 75 minutes:
 
-- Pull request `verify` ran past 30 minutes on the smaller private runners and
-  stops at 60; it has not yet been timed on the larger public runners
-  ([Actions minutes](../README.md#when-actions-minutes-run-out)).
+- Pull request `verify` takes about 52 to 61 minutes on the public runners and
+  stops at 80 ([CI verify time limit](#ci-verify-time-limit)).
 - Deploy then reuses that verification for an identical tree or runs it again,
   and its Firebase step took about 12 minutes for 129 Functions
   ([PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline)).
