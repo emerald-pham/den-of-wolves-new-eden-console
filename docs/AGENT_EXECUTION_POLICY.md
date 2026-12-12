@@ -398,7 +398,10 @@ how to read it:
   notice that came up while it was read, is centred clear of it or refused,
   like any covered line. Text read through paint is read again if its content
   changes between the glyph screenshots, as a ticking countdown does, or if its
-  glyphs were not drawn as set when a screenshot was taken. If the
+  glyphs were not drawn as set when a screenshot was taken. A reading through
+  paint that comes out lower than the ground's own reading is read once more
+  from fresh screenshots and the second reading is kept, so something over the
+  glyphs for one screenshot alone is not read as the text. If the
   page replaces the text and sampling it again finds none, the text is refused.
   Text the page moves (the
   console's landmark follow scrolls its heading back for up to 15 s after a
