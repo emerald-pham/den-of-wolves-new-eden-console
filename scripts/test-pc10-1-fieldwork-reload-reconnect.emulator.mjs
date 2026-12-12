@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = 'node scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs';
@@ -127,7 +128,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual(await cargo(), credited);
       assert.deepEqual(without(await stored(harvestPath), 'updatedAt'), without(reloaded, 'updatedAt'));
       assert.equal(await receipts('hummingbirdHarvestRequests'), 2);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('Scientist results retried after a dropped connection are identical, charge nothing more, and read the same after a reload', async () => {
@@ -235,7 +236,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.equal((await db.collection(`sessions/${id}/scoutRequests`).get()).size, 1);
       assert.equal((await db.collection(`sessions/${id}/endeavourScienceDeviceAudits`).get()).size, 1);
       assert.equal((await doc('serverState/endeavourResearchCadence').get()).get('choices').length, 1);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('A scout result and its candidate reveal read the same after a replay and after every member reconnects', async () => {
@@ -307,6 +308,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         assert.deepEqual(await reads(), first, `after ${uid} resumed`);
       }
       assert.equal((await navigation.get()).get('revision'), revision);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }

@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = 'node scripts/test-pc10-3-mission-privacy.emulator.mjs';
@@ -182,7 +183,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const events = await assertSucceeds(getDocs(clientCollection(client('gm'), `sessions/${id}/events`)));
       assert.ok(events.size > 0);
       for (const event of events.docs) assert.doesNotMatch(JSON.stringify(event.data()), /A♥|4♥|10♦|cardId/);
-    } finally { await db.recursiveDelete(mission.session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(mission.session) }]); }
   });
 
   test('Q3.2: the secret K d6 commits once and reaches no member read, reply, replay, event or error', async () => {
@@ -231,7 +232,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         assert.doesNotMatch(denied.text, new RegExp(`secretD6|\\b(${outcome.difficulty}|${outcome.criticalThreshold})\\b`));
       }
       assert.equal((await missionRef.get()).get('revision'), committed.revision);
-    } finally { await db.recursiveDelete(mission.session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(mission.session) }]); }
   });
 
   test('Q3.2: only the current GM reads the committed K roll, and that read redacts a pre-0.5.77 pointer once', async () => {
@@ -289,7 +290,12 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.doesNotMatch(JSON.stringify([replay, delivered]),
         new RegExp(`secretD6|"difficulty":${outcome.difficulty}\\b|"criticalThreshold":${outcome.criticalThreshold}\\b`));
       assert.equal((await read('gm')).status, 'complete');
-    } finally { await db.recursiveDelete(mission.session); await db.recursiveDelete(other); }
+    } finally {
+      await settleCleanup([
+        { name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(mission.session) },
+        { name: 'other session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(other) },
+      ]);
+    }
   });
 
   test('Q3.3: a hidden craft bonus changes the committed total but only its aggregate reaches members', async () => {
@@ -324,6 +330,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const denied = await denial(commitAwayMissionLifecycleCommand.run({ ...finalChoice, auth: call('bob', {}).auth }));
       assert.equal(denied.code, 'permission-denied');
       assert.doesNotMatch(denied.text, hidden);
-    } finally { await db.recursiveDelete(mission.session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(mission.session) }]); }
   });
 }

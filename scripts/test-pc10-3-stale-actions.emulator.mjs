@@ -17,6 +17,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const self = 'node scripts/test-pc10-3-stale-actions.emulator.mjs';
@@ -64,7 +65,9 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     evidence.result = 'failed';
     evidence.failure = String(error?.message ?? error);
   } finally {
-    await fixture.cleanup().catch(error => { failure ??= error; });
+    // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+    const { problem } = await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => fixture.cleanup() }]);
+    if (problem) failure ??= new Error(problem);
   }
   console.log(JSON.stringify(evidence, null, 2));
   if (process.env.PC10_3_STALE_EVIDENCE_PATH) {

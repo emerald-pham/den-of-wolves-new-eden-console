@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const self = 'node scripts/test-pc10-2-wing-mission.emulator.mjs';
@@ -147,6 +148,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       for (const value of [bobHand, (await pointerRef('bob').get()).data(), (await pointerRef('alice').get()).data()]) {
         assert.doesNotMatch(JSON.stringify(value), /10♦|bonusBreakdown|starlight/);
       }
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }

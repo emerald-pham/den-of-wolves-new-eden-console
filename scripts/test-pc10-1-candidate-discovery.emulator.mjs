@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = 'node scripts/test-pc10-1-candidate-discovery.emulator.mjs';
@@ -107,6 +108,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         .commit();
       assert.equal((await resolve(gm, 'scan-2')).status, 'resolved');
       assert.deepEqual((await navigation.get()).data(), after);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }
