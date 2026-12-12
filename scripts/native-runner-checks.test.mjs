@@ -425,3 +425,25 @@ test('every PC10.3 browser runner and the casting session delete the session thr
   if (/db\.recursiveDelete\(session\)/.test(casting)) problems.push('the casting session deletes with BulkWriter retries');
   assert.deepEqual(problems, []);
 });
+
+// 0.6.4 (#530, 0.6.3 release F4): PC10.8 Capybara sparse exceeded its 2 s resumed-window allowance
+// while resumeSession took 2 to 3 s, and recorded nothing before asserting, so the overshoot was never
+// known. The resume figures are recorded first; the allowance itself is unchanged.
+test('the resumed window record names the shift and the overshoot past the held remainder and its allowance', async () => {
+  const { resumedWindowRecord } = await import('./native-runner-checks.mjs');
+  const record = resumedWindowRecord({ teamPhaseEndsAt: '2026-12-12T10:00:00.000Z', resumedTeamPhaseEndsAt: '2026-12-12T10:01:42.500Z',
+    healedAt: Date.parse('2026-12-12T10:00:10.000Z'), remainingMs: 90_000, allowanceMs: 2_000 });
+  assert.deepEqual(record, { shiftMs: 102_500, resumedWindowMs: 92_500, remainingMs: 90_000, allowanceMs: 2_000,
+    overshootMs: 500, withinAllowance: false, resumedTeamPhaseEndsAt: '2026-12-12T10:01:42.500Z' });
+  assert.equal(resumedWindowRecord({ teamPhaseEndsAt: '2026-12-12T10:00:00.000Z', resumedTeamPhaseEndsAt: '2026-12-12T10:01:41.000Z',
+    healedAt: Date.parse('2026-12-12T10:00:10.000Z'), remainingMs: 90_000, allowanceMs: 2_000 }).overshootMs, 0);
+});
+
+test('the Capybara sparse runner records the resume figures before it asserts the allowance', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('./test-pc10-8-capybara-sparse.emulator.mjs', import.meta.url), 'utf8');
+  const recorded = source.indexOf('evidence.resume = resumedWindowRecord(');
+  const asserted = source.indexOf("'The resumed window is the held remainder, not a restart.'");
+  assert.ok(recorded > 0, 'The runner records the resume with resumedWindowRecord.');
+  assert.ok(asserted > recorded, 'The record is written before the allowance is asserted.');
+});
