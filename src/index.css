@@ -9151,3 +9151,15 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     white-space: normal;
   }
 }
+
+/* Ticket 617 (0.6.3 lane 691-681 follow-up 5): three labels under the console's 0.75rem label floor (docs/AESTHETICS.md,
+   System reference readability). A shuttle console's section eyebrows (BLACKSMITH // ENGINEER, CUSTODY // SERVER
+   AUTHORISED) read 0.56rem (8.96px), the Macaw's dismantling request and every other action button 0.72rem (11.52px)
+   inside the dismantling panel, and the facilitator replacement panel's eyebrow 0.68rem (10.88px). Each reads at least
+   0.75rem at default text; on a phone the replacement eyebrow keeps the facilitator console's 4.6vw cap above 12px. */
+.shuttle-console__workspace .console-workspace__eyebrow { font-size: 0.75rem; }
+.permissioned-dismantling .cic-action-button { font-size: 0.75rem; }
+.gm-console .gm-casting-board--replacement .eyebrow { font-size: 0.75rem; }
+@media (max-width: 42rem) {
+  .gm-console .gm-casting-board--replacement .eyebrow { font-size: min(0.75rem, max(12px, 4.6vw)); }
+}
