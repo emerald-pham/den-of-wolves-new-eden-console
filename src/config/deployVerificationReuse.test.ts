@@ -3,6 +3,8 @@ import {
   evaluateVerificationReuse,
   exactCommitRequirements,
   formatReuseOutputs,
+  VERIFICATION_JOBS,
+  verificationJobFor,
   type ReuseGates,
   type ReuseGitHub,
 } from '../../scripts/verification-reuse.mjs';
@@ -20,16 +22,22 @@ const OTHER_TREE = 'b'.repeat(40);
 const CI_RUN = 101;
 const PR_BODY_RUN = 201;
 
-// The verify job steps of a real pull request run (#499's CI run), with the
-// conclusions it reported: no Firestore, Functions or render work, and the
-// roadmap and documentation checks skipped because the pull request changed
-// no roadmap or documentation file.
-const PR_VERIFY_STEPS: Array<[string, string]> = [
+// The steps of a real pull request run (#499's CI run), with the conclusions it
+// reported: no Firestore, Functions or render work, and the roadmap and
+// documentation checks skipped because the pull request changed no roadmap or
+// documentation file. Since #530 (0.6.4) the run reports them from three
+// parallel jobs, and verify records the tested tree once all three passed.
+type StepList = Array<[string, string]>;
+const PROLOGUE: StepList = [
   ['Set up job', 'success'],
   ['Run actions/checkout@v7', 'success'],
   ['Attach exact-SHA verification branch', 'success'],
+  ['Name the checked-out tree', 'success'],
   ['Run actions/setup-node@v7', 'success'],
   ['Identify changed paths', 'success'],
+];
+const PR_CORE_STEPS: StepList = [
+  ...PROLOGUE,
   ['Install locked root dependencies for release contracts', 'success'],
   ['Typography release-gate contract', 'success'],
   ['Bounded proof-tool contract preflight', 'success'],
@@ -61,15 +69,11 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Computed-style typography gate', 'success'],
   ['Production-built cycle briefing typography', 'success'],
   ['Site access browser gate', 'success'],
-  // #547 added this gate after #499's run; a run of the current workflow reports it.
-  ['Console large-text rendered check', 'success'],
   ['Console notices rendered check', 'success'],
   ['Upload rendered typography evidence', 'skipped'],
-  ['Install ticker smoke browser', 'skipped'],
-  ['Browser ticker smoke', 'success'],
+  ['Install render baseline browser', 'skipped'],
   ['Render-performance baselines', 'skipped'],
   ['Upload render-performance evidence', 'skipped'],
-  ['Upload ticker smoke failure screenshots', 'skipped'],
   ['Check web bundle size', 'success'],
   ['Build functions', 'skipped'],
   // #625 added this Functions gate after #499's run; a run of the current workflow reports it.
@@ -77,9 +81,42 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Upload web build artifact', 'success'],
   ['Verify Functions runtime artifact', 'skipped'],
   ['Upload Functions build artifact', 'skipped'],
+  ['Complete job', 'success'],
+];
+const PR_LARGE_TEXT_STEPS: StepList = [
+  ...PROLOGUE,
+  ['Install locked root dependencies', 'success'],
+  ['Install Functions dependencies for the web build', 'success'],
+  ['Build web', 'success'],
+  ['Install rendered typography browser', 'success'],
+  // #547 added this gate after #499's run; a run of the current workflow reports it.
+  ['Console large-text rendered check', 'success'],
+  ['Upload console large-text evidence', 'skipped'],
+  ['Complete job', 'success'],
+];
+const PR_TICKER_STEPS: StepList = [
+  ...PROLOGUE,
+  ['Install locked root dependencies', 'success'],
+  ['Install ticker smoke browser', 'success'],
+  ['Browser ticker smoke', 'success'],
+  ['Upload ticker smoke failure screenshots', 'skipped'],
+  ['Complete job', 'success'],
+];
+const PR_VERIFY_STEPS: StepList = [
+  ['Set up job', 'success'],
+  ['Run actions/checkout@v7', 'success'],
+  ['Record the tested tree for Deploy', 'success'],
+  ['Require every verification job to pass on this tree', 'success'],
   ['Upload tested tree record for Deploy', 'success'],
   ['Complete job', 'success'],
 ];
+type RunSteps = Record<'verify' | 'verify-core' | 'verify-large-text' | 'verify-ticker', StepList>;
+const PR_RUN_STEPS: RunSteps = {
+  verify: PR_VERIFY_STEPS,
+  'verify-core': PR_CORE_STEPS,
+  'verify-large-text': PR_LARGE_TEXT_STEPS,
+  'verify-ticker': PR_TICKER_STEPS,
+};
 
 // That pull request's release: Hosting, with the unit, ticker, font, web build
 // and bundle gates the release range selected, and no render gate.
@@ -115,16 +152,25 @@ function run(id: number, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function verifyJob(steps: Array<[string, string]> = PR_VERIFY_STEPS, overrides: Record<string, unknown> = {}) {
+function ciJob(id: number, name: string, steps: StepList, overrides: Record<string, unknown> = {}) {
   return {
-    id: 9001,
-    name: 'verify',
+    id,
+    name,
     head_sha: PR_HEAD,
     status: 'completed',
     conclusion: 'success',
-    steps: steps.map(([name, conclusion], index) => ({ name, number: index + 1, status: 'completed', conclusion })),
+    steps: steps.map(([step, conclusion], index) => ({ name: step, number: index + 1, status: 'completed', conclusion })),
     ...overrides,
   };
+}
+
+/** The CI run's jobs, with each job's steps and any per-job overrides. */
+function prJobs(steps: RunSteps = PR_RUN_STEPS, overrides: Partial<Record<keyof RunSteps, Record<string, unknown>>> = {}) {
+  return [
+    ...(Object.keys(steps) as Array<keyof RunSteps>).map((name, index) => ciJob(9001 + index, name, steps[name], overrides[name])),
+    { id: 9008, name: 'exact-sha-browser-gates', status: 'completed', conclusion: 'skipped', steps: [] },
+    { id: 9009, name: 'exact-sha-render-gate', status: 'completed', conclusion: 'skipped', steps: [] },
+  ];
 }
 
 // The decision's clock, and an expiry a full day of retention away from it.
@@ -150,11 +196,7 @@ function passingScenario(): Scenario {
       [`pr-body.yml ${PR_HEAD}`]: [run(PR_BODY_RUN)],
     },
     jobs: {
-      [CI_RUN]: [
-        verifyJob(),
-        { id: 9002, name: 'exact-sha-browser-gates', status: 'completed', conclusion: 'skipped', steps: [] },
-        { id: 9003, name: 'exact-sha-render-gate', status: 'completed', conclusion: 'skipped', steps: [] },
-      ],
+      [CI_RUN]: prJobs(),
       [PR_BODY_RUN]: [
         { id: 9101, name: 'closing-keywords', status: 'completed', conclusion: 'success', steps: [] },
         { id: 9102, name: 'deploy-targets', status: 'completed', conclusion: 'success', steps: [] },
@@ -201,8 +243,15 @@ function decide(edit: (scenario: Scenario) => void = () => {}, {
   return evaluateVerificationReuse({ github: fakeGitHub(scenario), mergeSha: MERGE, manual, gates, now: NOW });
 }
 
-function replaceStep(name: string, conclusion: string): Array<[string, string]> {
-  return PR_VERIFY_STEPS.map(([step, current]) => [step, step === name ? conclusion : current]);
+/** Every job's steps, with each step of this name given this conclusion. */
+function replaceStep(name: string, conclusion: string, steps: RunSteps = PR_RUN_STEPS): RunSteps {
+  return Object.fromEntries(Object.entries(steps).map(([job, list]) =>
+    [job, list.map(([step, current]) => [step, step === name ? conclusion : current])])) as RunSteps;
+}
+
+function withoutStep(name: string): RunSteps {
+  return Object.fromEntries(Object.entries(PR_RUN_STEPS).map(([job, list]) =>
+    [job, list.filter(([step]) => step !== name)])) as RunSteps;
 }
 
 describe('Deploy reuse of a passed pull request verification', () => {
@@ -257,10 +306,50 @@ describe('Deploy reuse of a passed pull request verification', () => {
 
   it('does not reuse when the verify job did not pass', () => {
     const decision = decide((scenario) => {
-      scenario.jobs[CI_RUN] = [verifyJob(PR_VERIFY_STEPS, { conclusion: 'failure' })];
+      scenario.jobs[CI_RUN] = prJobs(PR_RUN_STEPS, { verify: { conclusion: 'failure' } });
     });
     expect(decision.reuse).toBe(false);
     expect(decision.reason).toMatch(/verify/);
+  });
+
+  it('does not reuse unless each verification job passed exactly once (#530)', () => {
+    expect([...VERIFICATION_JOBS].sort()).toEqual(['verify-core', 'verify-large-text', 'verify-ticker']);
+    for (const job of VERIFICATION_JOBS) {
+      const cases: Array<[string, (scenario: Scenario) => void]> = [
+        ['failed', (scenario) => { scenario.jobs[CI_RUN] = prJobs(PR_RUN_STEPS, { [job]: { conclusion: 'failure' } }); }],
+        ['cancelled', (scenario) => { scenario.jobs[CI_RUN] = prJobs(PR_RUN_STEPS, { [job]: { conclusion: 'cancelled' } }); }],
+        ['skipped', (scenario) => { scenario.jobs[CI_RUN] = prJobs(PR_RUN_STEPS, { [job]: { conclusion: 'skipped' } }); }],
+        ['still running', (scenario) => { scenario.jobs[CI_RUN] = prJobs(PR_RUN_STEPS, { [job]: { status: 'in_progress', conclusion: null } }); }],
+        ['missing', (scenario) => { scenario.jobs[CI_RUN] = prJobs().filter((candidate) => candidate.name !== job); }],
+        ['reported twice', (scenario) => { scenario.jobs[CI_RUN] = [...prJobs(), ciJob(9010, job, PR_RUN_STEPS[job as keyof RunSteps])]; }],
+      ];
+      for (const [label, edit] of cases) {
+        const decision = decide(edit);
+        expect(decision.reuse, `${job} ${label}`).toBe(false);
+        expect(decision.reason, `${job} ${label}`).toContain(job);
+      }
+    }
+  });
+
+  it('reads each gate from the job that runs it, so a run of the single-job workflow is not reused (#530)', () => {
+    expect(verificationJobFor('Console large-text rendered check')).toBe('verify-large-text');
+    expect(verificationJobFor('Browser ticker smoke')).toBe('verify-ticker');
+    expect(verificationJobFor('Unit tests')).toBe('verify-core');
+    // A gate reported only by another job does not count.
+    const moved = decide((scenario) => {
+      const steps = replaceStep('Console large-text rendered check', 'skipped');
+      steps['verify-core'] = [...steps['verify-core'], ['Console large-text rendered check', 'success']];
+      scenario.jobs[CI_RUN] = prJobs(steps);
+    });
+    expect(moved.reuse).toBe(false);
+    expect(moved.reason).toContain('Console large-text rendered check');
+    // 0.6.3's single verify job, with every step it ran and the record it uploaded.
+    const single = decide((scenario) => {
+      scenario.jobs[CI_RUN] = [ciJob(9001, 'verify', [...PR_CORE_STEPS, ...PR_LARGE_TEXT_STEPS.slice(-3, -2),
+        ...PR_TICKER_STEPS.slice(-3, -2), ['Upload tested tree record for Deploy', 'success']])];
+    });
+    expect(single.reuse).toBe(false);
+    expect(single.reason).toContain('verify-core');
   });
 
   it('does not reuse when a gate the exact-commit run needs was skipped in the pull request run', () => {
@@ -279,7 +368,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
       ['Firestore security-rule tests', { ...HOSTING_GATES, targets: 'hosting,firestore' }],
     ] as Array<[string, ReuseGates]>) {
       const decision = decide((scenario) => {
-        scenario.jobs[CI_RUN] = [verifyJob(replaceStep(step, 'skipped'))];
+        scenario.jobs[CI_RUN] = prJobs(replaceStep(step, 'skipped'));
         scenario.artifacts[CI_RUN]!.push(artifact('functions-lib'));
       }, { gates });
       expect(decision.reuse, step).toBe(false);
@@ -290,7 +379,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
   it('does not reuse a run of the workflow from before the Lint scripts gate, which never reported it', () => {
     for (const gates of [HOSTING_GATES, { ...HOSTING_GATES, targets: '' }]) {
       const decision = decide((scenario) => {
-        scenario.jobs[CI_RUN] = [verifyJob(PR_VERIFY_STEPS.filter(([step]) => step !== 'Lint scripts'))];
+        scenario.jobs[CI_RUN] = prJobs(withoutStep('Lint scripts'));
       }, { gates });
       expect(decision.reuse).toBe(false);
       expect(decision.reason).toContain('Lint scripts');
@@ -299,7 +388,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
 
   it('still reuses when a skipped gate is one the release does not need', () => {
     const decision = decide((scenario) => {
-      scenario.jobs[CI_RUN] = [verifyJob(replaceStep('Browser ticker smoke', 'skipped'))];
+      scenario.jobs[CI_RUN] = prJobs(replaceStep('Browser ticker smoke', 'skipped'));
     }, { gates: { ...HOSTING_GATES, ticker: false } });
     expect(decision.reuse).toBe(true);
   });
@@ -318,6 +407,14 @@ describe('Deploy reuse of a passed pull request verification', () => {
     });
     expect(decision.reuse).toBe(false);
     expect(decision.reason).toMatch(/tested-tree record/i);
+  });
+
+  it('does not reuse a run whose only tested-tree record names another tree', () => {
+    const decision = decide((scenario) => {
+      scenario.artifacts[CI_RUN] = [artifact(`verified-tree-${TEST_MERGE}-${OTHER_TREE}`), artifact('web-dist')];
+    });
+    expect(decision.reuse).toBe(false);
+    expect(decision.reason).toContain(OTHER_TREE);
   });
 
   it('does not reuse when main moved after the pull request run, so the merged tree differs', () => {
@@ -351,10 +448,10 @@ describe('Deploy reuse of a passed pull request verification', () => {
     expect(hosting.reason).toContain('web-dist');
 
     const functions = decide((scenario) => {
-      scenario.jobs[CI_RUN] = [verifyJob([...PR_VERIFY_STEPS.filter(([name]) => !['Functions tests', 'Build functions',
-        'PC10.1 native emulator proofs', 'Verify Functions runtime artifact', 'Upload Functions build artifact'].includes(name)),
-      ['Functions tests', 'success'], ['Build functions', 'success'], ['PC10.1 native emulator proofs', 'success'],
-      ['Verify Functions runtime artifact', 'success'], ['Upload Functions build artifact', 'success']])];
+      let steps = PR_RUN_STEPS;
+      for (const name of ['Functions tests', 'Build functions', 'PC10.1 native emulator proofs',
+        'Verify Functions runtime artifact', 'Upload Functions build artifact']) steps = replaceStep(name, 'success', steps);
+      scenario.jobs[CI_RUN] = prJobs(steps);
     }, { gates: { ...HOSTING_GATES, targets: 'hosting,functions' } });
     expect(functions.reuse).toBe(false);
     expect(functions.reason).toContain('functions-lib');
