@@ -91,7 +91,8 @@ jobs:
   verify-core:
     runs-on: ubuntu-latest
     # verify's limit before the split: 0.6.3's steps took 3,613 s and hit 60
-    # minutes. Without the two moved checks they took about 900 s (#530).
+    # minutes. Without the two moved checks, logged runs took 909 to at least
+    # 1,239 s, about 15 to 22 minutes (#530).
     timeout-minutes: 80
     outputs:
       tree: ${{ steps.checked_out_tree.outputs.tree }}
@@ -626,6 +627,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
+          # It runs only git and jq, so it keeps no token in .git/config.
+          persist-credentials: false
 
       # Deploy may reuse this run for a merge commit with the same tree
       # (scripts/verification-reuse.mjs). Record GitHub's test merge; this job
