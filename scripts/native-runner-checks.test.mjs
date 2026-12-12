@@ -447,3 +447,23 @@ test('the Capybara sparse runner records the resume figures before it asserts th
   assert.ok(recorded > 0, 'The runner records the resume with resumedWindowRecord.');
   assert.ok(asserted > recorded, 'The record is written before the allowance is asserted.');
 });
+
+// 0.6.4 (#530, NAW N6): node:test (Node 22) reports a throwing describe-level after hook as "not ok"
+// and still exits 0. In each PC10.3 browser runner the main evidence write sits in the after hook's
+// try; if it threw while the teardown was clean, the run exited 0 with no evidence file. Each hook
+// sets the exit code before rethrowing.
+test('every PC10.3 browser runner fails the run when its after hook cannot write its evidence', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const runners = ['reconnect', 'station-loss', 'attack-reconnect', 'all-player-disconnect', 'mission-reconnect', 'role-reassignment'];
+  const problems = [];
+  for (const runner of runners) {
+    const source = await readFile(new URL(`./test-pc10-3-${runner}.emulator.mjs`, import.meta.url), 'utf8');
+    const hook = source.slice(source.indexOf('after(async'));
+    const body = hook.slice(0, hook.indexOf('} finally {'));
+    if (!/writeFile\(/.test(body)) problems.push(`${runner}: no evidence write before the finally`);
+    if (!/\} catch \(error\) \{\s*process\.exitCode = 1;\s*throw error;\s*$/.test(body)) {
+      problems.push(`${runner}: the evidence write does not set the exit code before rethrowing`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
