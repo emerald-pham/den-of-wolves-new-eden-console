@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { createPc09BrowserProof } from './pc09-browser-proof.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const directory = process.env.PC09_EXECUTIVE_EVIDENCE_DIR;
 const baseUrl = process.env.PC09_UI_URL;
@@ -100,7 +101,10 @@ try {
   }, null, 2)}\n`);
   throw error;
 } finally {
-  const cleanupKeepalive = setInterval(() => {}, 1000);
-  try { await b.browser.close(); await f?.cleanup(); await f?.db.terminate(); }
-  finally { clearInterval(cleanupKeepalive); }
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browser close', timeoutMs: 30_000, run: () => b.browser.close() },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => f?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
+  ]);
 }

@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidenceDirectory = process.env.PC09_EVIDENCE_DIR;
 const baseUrl = process.env.PC09_UI_URL;
@@ -812,12 +813,10 @@ try {
   }
   throw error;
 } finally {
-  const cleanupGuard = setInterval(() => {}, 1000);
-  try {
-    await browser.close();
-    await fixture?.cleanup();
-    await fixture?.db.terminate();
-  } finally {
-    clearInterval(cleanupGuard);
-  }
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browser close', timeoutMs: 30_000, run: () => browser.close() },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => fixture?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => fixture?.db.terminate() },
+  ]);
 }

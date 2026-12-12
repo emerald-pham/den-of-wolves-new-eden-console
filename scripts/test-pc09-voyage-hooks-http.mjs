@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidenceDirectory = process.env.PC09_VOYAGE_EVIDENCE_DIR;
 assert.ok(evidenceDirectory, 'An external sanitized-evidence directory is required.');
@@ -173,7 +174,7 @@ try {
   console.error(`Voyage hook proof failed during ${activeStage}.`);
   process.exitCode = 1;
 } finally {
-  if (fixture) {
-    try { await fixture.cleanup(); } catch { /* emulator teardown owns final cleanup */ }
-  }
+  // 0.6.4 (#530): the delete is bounded, and a stalled or lost one is CLEANUP_INCOMPLETE, exit 1, rather
+  // than swallowed.
+  if (fixture) await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => fixture.cleanup() }]);
 }

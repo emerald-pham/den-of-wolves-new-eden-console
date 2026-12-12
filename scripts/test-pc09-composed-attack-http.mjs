@@ -16,6 +16,7 @@ import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, 
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
 import { fighterCountDrift, fullRationsLostToStorageDamage, hostDestroyedByAttack,
   hostDestroyedByAttackReceipt } from './runner-dice-preconditions.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidencePath = process.env.PC09_ATTACK_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_UI_URL;
@@ -955,8 +956,13 @@ try {
   throw error;
   }
 } finally {
-  const keepCleanupAlive = setInterval(() => {}, 1000);
-  try { await browser.close(); await wingBrowser.browser.close(); await aceBrowser.browser.close();
-    await pressBrowser.browser.close(); if (f) { await f.cleanup(); await f.db.terminate(); } }
-  finally { clearInterval(keepCleanupAlive); }
+  // 0.6.4 (#530, 0.6.3 release F1): attempt 2 hung here for 39 minutes on a stalled emulator delete.
+  // Every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browsers close', timeoutMs: 60_000, run: async () => {
+      await browser.close(); await wingBrowser.browser.close(); await aceBrowser.browser.close(); await pressBrowser.browser.close();
+    } },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => f?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
+  ]);
 }

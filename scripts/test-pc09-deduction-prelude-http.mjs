@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { runPc09DeductionPrelude } from './pc09-deduction-prelude.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const directory = process.env.PC09_DEDUCTION_EVIDENCE_DIRECTORY;
 assert.ok(directory, 'Set an external evidence directory.');
@@ -26,5 +27,6 @@ try {
     investigation: result.investigation, arrestCalculation: result.arrestCalculation,
     arrestCase: result.arrestCase, evidencePath: result.evidencePath }, null, 2));
 } finally {
-  await f.cleanup();
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
 }
