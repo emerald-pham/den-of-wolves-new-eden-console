@@ -420,14 +420,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   // ---- 2 to 4. A started game: the seed, the riot's escape-record line, a fuel refusal and the GM panel. ----
   const gameLeg = async (engine) => {
     let member;
-    const join = async (code) => {
+    const joinBrowserMember = async (code) => {
       member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label: `icebreaker-engineer-${engine}` });
       members.push(member);
       return member.join(code);
     };
     // Nine is the smallest printed roster with its own Icebreaker Engineer.
     const f = await createPc07AuthenticatedSession(`#691 refusals render ${engine}`, 9, { keepAlive: true,
-      serializeFixtureCalls: true, joinBrowserPlayers: { 'icebreaker-engineer': join } });
+      serializeFixtureCalls: true, joinBrowserPlayers: { 'icebreaker-engineer': joinBrowserMember } });
     sessions.push(f);
     const holder = f.byRole('icebreaker-engineer');
     const players = (id) => f.db.doc(`sessions/${f.sessionId}/players/${id}`);
@@ -543,13 +543,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   // ---- 5. The Macaw dismantling gate names the missing fuel. ----
   const macawLeg = async (engine) => {
     let member;
-    const join = async (code) => {
+    const joinBrowserMember = async (code) => {
       member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label: `capybara-captain-${engine}` });
       members.push(member);
       return member.join(code);
     };
     const f = await createPc07AuthenticatedSession(`#691 Macaw gate render ${engine}`, 20, { keepAlive: true,
-      serializeFixtureCalls: true, expansion: 'capybara', joinBrowserPlayers: { 'capybara-captain': join } });
+      serializeFixtureCalls: true, expansion: 'capybara', joinBrowserPlayers: { 'capybara-captain': joinBrowserMember } });
     sessions.push(f);
     const stored = (await f.session.get()).data();
     const host = (stored.shuttleDockings ?? []).find(({ shuttleId }) => shuttleId === 'macaw')?.shipId;
