@@ -46,6 +46,9 @@ const TOOLING_ONLY_FILES = new Set([
   'config/render-performance-baseline.json',
   // Read only by CI's threat-model validator; no deployed surface loads it.
   'security/threat-model.json',
+  // Read only by the copy guard (scripts/player-copy-contract.mjs) and its
+  // tests; no deployed surface loads it (#530, 0.6.3 security review N11).
+  'config/player-copy-contract.json',
 ]);
 
 const TRACKER_PACKAGE_SCRIPT_ADDITIONS = Object.freeze({
