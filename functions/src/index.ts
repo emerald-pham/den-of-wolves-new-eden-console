@@ -8123,8 +8123,10 @@ function requireShipDestructionReady(
 
 /**
  * #630: a malformed escape record would refuse a loss; refuse before any roll. 0.6.4 (security review N6): the
- * raw text names no crew member and no ship; the reason code carries the refusal, and the facilitator's roster
- * flags the unreadable record.
+ * raw text names no crew member and no ship; the reason code carries the refusal. The players read here include
+ * kicked records (`playerHoldsDestroyedShip` has no kick filter), so Facilitator replacement roles flags every
+ * unreadable record, a kicked one included and marked as kicked, beside its Repair escape record control
+ * (0.6.4 lane risk review M1).
  */
 function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], shipId: string): void {
   for (const player of players) {

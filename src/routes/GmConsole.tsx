@@ -1013,9 +1013,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     .filter((player) => player.role === 'player')
     .sort((left, right) =>
     normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
-  // 0.6.4 (#596 X2, 596-A16): a kicked record never takes a replacement role, so it is never offered.
+  // 0.6.4 (#596 X2, 596-A16): a kicked record never takes a replacement role, so it is offered only while it has
+  // an escape record to repair (lane risk review M1): the server still counts it as crew of its ship, and this panel
+  // holds the only repair. The server refuses it eligibility and every role.
   const replacementCandidates = allPlayers
-    .filter((player) => player.role === 'player' && player.kicked !== true &&
+    .filter((player) => player.role === 'player' &&
+      (player.kicked !== true || escapeRecordRepairReason(player) !== undefined) &&
       (!player.replacementRoleId || player.escapeState !== undefined || player.escapeStateMalformed === true))
     .sort((left, right) => normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementEligibilityByUid = new Map(
@@ -5145,7 +5148,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                         {normalizeDisplayName(player.displayName)}
                         {player.escapeState ? ` // ESCAPE ${player.escapeState.status.toUpperCase()}` : ''}
                         {player.escapeStateMalformed ? ' // ESCAPE RECORD UNREADABLE' : ''}
-                        {player.connected === false ? ' // offline' : ''}
+                        {player.kicked === true ? ' // kicked' : player.connected === false ? ' // offline' : ''}
                       </option>
                     ))}
                   </select>
