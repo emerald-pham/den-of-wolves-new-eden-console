@@ -96,12 +96,38 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   /** What a page shows when a check misses or a view goes: its route, its alerts and statuses, its headings. */
   const pageState = (page) => page.evaluate(() => {
     const texts = (selector) => [...document.querySelectorAll(selector)]
-      .map((element) => element.textContent.replace(/\s+/g, ' ').trim().slice(0, 160)).filter(Boolean).slice(0, 8);
+      .map((element) => element.textContent.replace(/\s+/g, ' ').trim().slice(0, 160)).filter(Boolean).slice(0, 24);
     return { hash: window.location.hash, alerts: texts('[role="alert"]'), statuses: texts('[role="status"]'),
       headings: texts('h1, h2'), buttons: [...document.querySelectorAll('button')].filter((button) =>
         /riot|replacement|join/i.test(button.textContent)).map((button) =>
         `${button.textContent.trim().slice(0, 60)}${button.disabled ? ' (disabled)' : ''}`).slice(0, 8) };
   }).catch((error) => ({ unreadable: String(error?.message ?? error).slice(0, 200) }));
+  /**
+   * Round 3: a page just opened with `goto` can still be laying out while Playwright clicks, so a click lands
+   * where the control was (seen in WebKit: the riot click reached the step's list item 120 px above the moved
+   * button, and no request was sent). Wait until the control holds still, click, and confirm the control itself
+   * received the click; a click that reached another element is recorded and made once more.
+   */
+  const clickSettled = async (page, control, { view, engine }) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await control.scrollIntoViewIfNeeded();
+      let previous = null;
+      for (let poll = 0; poll < 40; poll += 1) {
+        const box = await control.boundingBox();
+        if (box && previous && box.x === previous.x && box.y === previous.y) break;
+        previous = box;
+        await delay(250);
+      }
+      await control.evaluate((element) => {
+        element.render691Clicked = false;
+        element.addEventListener('click', () => { element.render691Clicked = true; }, { once: true });
+      });
+      await control.click();
+      if (await control.evaluate((element) => element.render691Clicked).catch(() => true)) return;
+      evidence.notices.push({ view, engine, clickMissedControl: attempt + 1,
+        clicks: await page.evaluate(() => window.render691Clicks ?? null).catch(() => null) });
+    }
+  };
   const soonOnPage = async (ready, timeout = 60_000) => {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) { if (await ready().catch(() => false)) return true; await delay(500); }
@@ -466,10 +492,24 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     await member.page.goto(`${app.url}/#/ships/icebreaker/roles/icebreaker-engineer`);
     const riot = member.page.getByRole('button', { name: 'Run riot check' });
     await soonOnPage(async () => riot.isEnabled());
-    await riot.click();
+    // Diagnosis (round 3): which element each click reaches, and whether the page sends the riot request.
+    const riotRequests = [];
+    const onRequest = (request) => { if (request.url().includes('runMaintenance')) riotRequests.push(request.method()); };
+    member.page.on('request', onRequest);
+    await member.page.evaluate(() => {
+      window.render691Clicks = [];
+      document.addEventListener('click', (event) => window.render691Clicks.push({
+        target: `${event.target.tagName} ${String(event.target.textContent).trim().slice(0, 40)}`,
+        x: Math.round(event.clientX), y: Math.round(event.clientY) }), { capture: true });
+    });
+    const riotBoxBefore = await riot.boundingBox();
+    await clickSettled(member.page, riot, { view: 'riot-escape-line', engine });
     const riotShown = await soonOnPage(async () =>
       (await member.page.getByRole('alert').filter({ hasText: 'can’t be lost with them aboard' }).count()) > 0);
-    if (check(`riotEscapeLineShown-${engine}`, riotShown, riotShown ? undefined : await pageState(member.page))) {
+    member.page.off('request', onRequest);
+    if (check(`riotEscapeLineShown-${engine}`, riotShown, riotShown ? undefined : { ...await pageState(member.page),
+      riotRequests, riotBoxBefore, riotBoxAfter: await riot.boundingBox().catch(() => null),
+      clicks: await member.page.evaluate(() => window.render691Clicks).catch(() => null) })) {
       check(`riotEscapeLineText-${engine}`, (await member.page.getByRole('alert')
         .filter({ hasText: 'can’t be lost with them aboard' }).first().innerText()).includes(LINES.riot));
       await sweep(member.page, { engine, view: 'riot-escape-line', text: 'can’t be lost with them aboard', ancestor: 'p' });
@@ -544,8 +584,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     const gmShown = await soonOnPage(async () =>
       (await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).count()) > 0);
     if (check(`gmEscapeLineShown-${engine}`, gmShown, gmShown ? undefined : await pageState(gmMember.page))) {
-      check(`gmEscapeLineText-${engine}`, (await gmPanel.getByRole('status')
-        .filter({ hasText: 'escape record cannot be read' }).first().innerText()).includes(expected), expected);
+      const gmLine = await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).first().innerText();
+      check(`gmEscapeLineText-${engine}`, gmLine.includes(expected), gmLine.includes(expected) ? expected : {
+        expected, actual: gmLine, targetUid: admiral.localId, ...await gmPanel.evaluate((panel, uid) => {
+          const select = panel.querySelector('#replacement-target');
+          return { selected: select?.value, targetOption: [...(select?.options ?? [])].find((option) => option.value === uid)
+            ?.textContent ?? null, options: [...(select?.options ?? [])].map((option) => option.textContent).slice(0, 14) };
+        }, admiral.localId).catch((error) => ({ unreadable: String(error?.message ?? error) })),
+        page: await pageState(gmMember.page) });
       await sweep(gmMember.page, { engine, view: 'gm-replacement-escape', text: 'ASSIGNMENT REJECTED', ancestor: PANEL });
     } else {
       await gmMember.page.screenshot({ path: join(directory, `missed-gm-replacement-escape-${engine}.png`) });
