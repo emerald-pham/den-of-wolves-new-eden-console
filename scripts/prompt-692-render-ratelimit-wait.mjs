@@ -46,6 +46,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { unmeasuredStandardPairs } from './prompt-692-render-coverage.mjs';
 
 // WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
 // the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
@@ -253,10 +254,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       if (accepted && live(state) && measured.missing) { recoveredAt = second; break; }
     }
     record.recoveredAtSecond = recoveredAt;
-    // A short wait may end before every view is laid out; the views it did not reach are listed, not passed.
+    // A short wait may end before every view is laid out; the views it did not reach are listed, and a standard pair
+    // among them fails the run below (N-a).
     for (let index = viewIndex; index < VIEWS.length * 2; index += 1) {
       (record.layoutNotReached ??= []).push({ view: VIEWS[Math.floor(index / 2)].name,
         motion: index % 2 === 0 ? 'full' : 'reduce', reason: 'the wait ended first' });
+    }
+    // 0.6.4 (N-a): every standard view and motion pair must be measured; a pair the wait did not reach fails the run.
+    for (const missed of unmeasuredStandardPairs(VIEWS, record.layout)) {
+      problem(missed, 'this view and motion pair was not measured while the wait notice was up');
     }
     if (recoveredAt === null) problem({}, 'the console did not recover live with the notice cleared within 75 s');
     // 0.6.3: the reclaiming resume goes out at the retry time, so the notice ends with the wait, not seconds before.
