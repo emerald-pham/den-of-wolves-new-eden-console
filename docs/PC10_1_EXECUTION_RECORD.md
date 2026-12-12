@@ -252,7 +252,7 @@ No ticket or broader implementation was authored.
 **Native/rendered resource — pending explicit foreign handback.** The earlier
 saved-view owner released its resource. Decision-sync owner
 `1792207318461-42174-da3ac539`, worktree
-`/Users/emeraldpham/.codex/worktrees/decision-sync-integration/funsidething`,
+`<home>/.codex/worktrees/decision-sync-integration/funsidething`,
 reclaimed `browser-runtime` at 04:58:41 UTC and also holds port 8821. The parent
 has been notified; do not launch a browser or infer release from age. PC10.1
 currently owns no browser, emulator process reservation or configured row.
@@ -385,7 +385,7 @@ historical snapshot.
 
 Native preparation remains source-only and is not gameplay proof. The latest
 registry observation shows saved-view owner `1792204591015-91703-17f7bee9`,
-worktree `/Users/emeraldpham/.codex/worktrees/saved-view-integration/funsidething`,
+worktree `<home>/.codex/worktrees/saved-view-integration/funsidething`,
 holding `browser-runtime` and ports 8790, 8797, 8798 and 8799, plus Firestore
 port 8796. Root reported this state to the parent; explicit foreign handback is
 pending. This worker allocated no browser or emulator resources. Normal
