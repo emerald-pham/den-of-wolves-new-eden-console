@@ -23,6 +23,13 @@ export function alertsCovering(page, selector) {
   }, selector);
 }
 
+/** An alertdialog's words without its controls' labels, which change while a dismissal is in flight. */
+function alertWords(dialog) {
+  const copy = dialog.cloneNode(true);
+  copy.querySelectorAll('button').forEach((button) => button.remove());
+  return copy.textContent.replace(/\s+/g, ' ').trim();
+}
+
 /**
  * Dismiss every open alertdialog through its own button whose name starts with "Dismiss", waiting for
  * each to close. Returns what was dismissed ({ title, control }); refuses an alertdialog that has no
@@ -41,10 +48,22 @@ export async function dismissOpenAlerts(page, { timeoutMs = 15_000 } = {}) {
     const control = dialog.getByRole('button', { name: /^Dismiss\b/ }).first();
     if (await control.count() === 0) throw new Error(`The alertdialog "${title}" is open with no Dismiss control.`);
     const name = (await control.innerText()).trim();
-    // This dialog itself, so a second alert still open behind it is not taken for this one.
+    // This dialog itself, so a second alert still open behind it is not taken for this one. React keeps
+    // one element and swaps the next alert into it, so the alert has gone once the element is hidden or
+    // it shows different words with its controls ready again; the same words again are a refusal.
     const element = await dialog.elementHandle();
+    const words = await element.evaluate(alertWords);
     await control.click({ timeout: timeoutMs });
-    await element.waitForElementState('hidden', { timeout: timeoutMs }).catch(() => {
+    await page.waitForFunction(([dialogElement, before]) => {
+      const rect = dialogElement.getBoundingClientRect();
+      if (!dialogElement.isConnected || rect.width === 0 || rect.height === 0) return true;
+      const style = getComputedStyle(dialogElement);
+      if (style.visibility === 'hidden' || style.display === 'none') return true;
+      if ([...dialogElement.querySelectorAll('button')].some((button) => button.disabled)) return false;
+      const copy = dialogElement.cloneNode(true); // alertWords, which cannot be passed into the page
+      copy.querySelectorAll('button').forEach((button) => button.remove());
+      return copy.textContent.replace(/\s+/g, ' ').trim() !== before;
+    }, [element, words], { timeout: timeoutMs, polling: 100 }).catch(() => {
       throw new Error(`The alertdialog "${title}" did not close after "${name}".`);
     });
     dismissed.push({ title, control: name });
