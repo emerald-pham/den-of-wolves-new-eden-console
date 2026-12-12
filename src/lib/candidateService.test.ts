@@ -238,3 +238,28 @@ describe('a player reads the facilitator, never "GM", in candidate refusals (#68
     expect(transport.call).not.toHaveBeenCalled();
   });
 });
+
+// Risk review 589-669 N6: the server sends the facilitator every candidate calculation
+// audit of the group, whatever its code. Only Ring (N) audits are shown; a stored Deep
+// Nebula (O) or Station (P) audit, which only a build before 0.5.89 could have written,
+// is left out instead of failing the whole facilitator workspace closed.
+describe('the facilitator workspace and a stored Deep Nebula or Station calculation audit (#589)', () => {
+  const audit = (requestId: string, code: string) => ({ type: 'candidate-calculation-audit', sessionId: 's1',
+    groupId: 'fleet-1', requestId, code, coordinate: '6798', result: 'contribution-committed',
+    calculation: { source: `home-v1.1-candidate-${code}`, cycle: 6 } });
+  const gmRead = (audits: unknown[]) => {
+    useSessionStore.setState({ me: { uid: 'u1', role: 'gm', sessionId: 's1', fleetGroupId: 'fleet-1' } as never,
+      gmInstance: { id: 'slot-a', uid: 'u1', sessionId: 's1', claimedAt: '2026-10-05T11:00:00.000Z' } as never });
+    transport.call.mockResolvedValueOnce({ data: { ...structuredClone(RING_WORKSPACE_GM_WIRE), privateCalculations: audits } });
+    return readCandidateWorkspace('fleet-1');
+  };
+  it('shows the Ring audits and leaves out a stored O or P audit', async () => {
+    const workspace = await gmRead([audit('ring-1', 'N'), audit('nebula-1', 'O'), audit('station-1', 'P'), audit('ring-2', 'N')]);
+    expect(workspace.paths.map(path => path.code)).toEqual(['N']);
+    expect(workspace.privateCalculations?.map(entry => entry.requestId)).toEqual(['ring-1', 'ring-2']);
+  });
+  it('still refuses an audit of an unknown code or a malformed Ring audit', async () => {
+    await expect(gmRead([audit('ring-1', 'N'), audit('odd-1', 'X')])).rejects.toThrow(/candidate operation report/i);
+    await expect(gmRead([{ ...audit('ring-1', 'N'), calculation: 'hidden' }])).rejects.toThrow(/candidate operation report/i);
+  });
+});
