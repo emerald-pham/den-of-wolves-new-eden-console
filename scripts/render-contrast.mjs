@@ -441,6 +441,15 @@ function installSampler(format) {
     }
     return rects;
   };
+  /**
+   * Scrolls a box back to `left`, `top`. WebKit can ignore an instant scrollTo on a box at that point
+   * (0.6.3, WebKit 2336), so the positions are also set directly where it left them elsewhere.
+   */
+  const scrollBack = (node, left, top) => {
+    node.scrollTo({ left, top, behavior: 'instant' });
+    if (node.scrollLeft !== left) node.scrollLeft = left;
+    if (node.scrollTop !== top) node.scrollTop = top;
+  };
   const ancestry = (element) => {
     const nodes = [];
     for (let node = element; node; node = node.parentElement) nodes.push(node);
@@ -676,7 +685,7 @@ function installSampler(format) {
       for (const [node, left, top] of saved.nodes) {
         const style = getComputedStyle(node);
         if (node !== document.documentElement && node !== document.body && !/auto|scroll/.test(style.overflowX + style.overflowY)) {
-          node.scrollTo({ left, top, behavior: 'instant' });
+          scrollBack(node, left, top);
         }
       }
       await frames();
@@ -765,7 +774,7 @@ function installSampler(format) {
     },
     async restore() {
       if (!saved) return;
-      for (const [node, left, top] of saved.nodes) node.scrollTo({ left, top, behavior: 'instant' });
+      for (const [node, left, top] of saved.nodes) scrollBack(node, left, top);
       window.scrollTo({ left: saved.x, top: saved.y, behavior: 'instant' });
       saved = null;
       await frames();
