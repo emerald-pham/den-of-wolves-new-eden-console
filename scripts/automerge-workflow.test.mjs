@@ -702,7 +702,9 @@ test('Deploy runs at the exact commit the checks a reused pull request run may h
 // verify records the tested tree only once all three passed on that tree.
 const VERIFICATION_JOB_NAMES = ['verify-core', 'verify-large-text', 'verify-ticker'];
 const ciJobsOf = () => readWorkflow('ci.yml').jobs;
-const gateStep = () => ciJobsOf().verify.steps.find((step) => step.name === 'Require every verification job to pass on this tree');
+const gateStep = (steps = ciJobsOf().verify.steps) => steps.find((step) => step.name === 'Require every verification job to pass on this tree');
+/** A job `if:` may wrap its expression in `${{ }}`. */
+const bareExpression = (condition) => String(condition).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
 
 test('pull request CI records the tree it tested, and uploads the record only after every verification job passed', () => {
   const steps = ciJobsOf().verify.steps;
@@ -717,7 +719,7 @@ test('pull request CI records the tree it tested, and uploads the record only af
   assert.match(output, new RegExp(`^commit=${head}$`, 'm'));
   assert.match(output, new RegExp(`^tree=${tree}$`, 'm'));
 
-  assert.ok(steps.indexOf(gateStep()) > steps.indexOf(record), 'verify checks its jobs after recording the tree');
+  assert.ok(steps.indexOf(gateStep(steps)) > steps.indexOf(record), 'verify checks its jobs after recording the tree');
   const upload = steps.at(-1);
   assert.match(String(upload.uses), /^actions\/upload-artifact@v7$/);
   assert.equal(upload.if, "github.event_name == 'pull_request'", 'Deploy exact-commit runs upload no record');
@@ -731,7 +733,7 @@ test('pull request CI records the tree it tested, and uploads the record only af
 test('verify runs whatever its jobs concluded, and passes only when all three passed on its own tree', async (t) => {
   const jobs = ciJobsOf();
   // A job skipped by its condition reports success to the main ruleset.
-  assert.equal(jobRuns(jobs.verify.if, { event_name: 'pull_request' }, { neededJobsSucceeded: false }), true,
+  assert.equal(jobRuns(bareExpression(jobs.verify.if), { event_name: 'pull_request' }, { neededJobsSucceeded: false }), true,
     'verify still runs, and fails, when a job it needs failed or was cancelled');
   for (const name of VERIFICATION_JOB_NAMES) {
     const named = jobs[name].steps.find((step) => step.id === 'checked_out_tree');
@@ -862,7 +864,7 @@ test('the first push Deploy after the split reuses the pull request run of the s
   const github = { event_name: 'pull_request' };
   const prJobs = (edit = () => {}) => {
     const jobs = Object.entries(ci.jobs).map(([name, job], index) => {
-      const runs = job.if === undefined || (name === 'verify' ? jobRuns(job.if, github) : Boolean(expressionValue(job.if, { inputs: {} })));
+      const runs = job.if === undefined || (name === 'verify' ? jobRuns(bareExpression(job.if), github) : Boolean(expressionValue(job.if, { inputs: {} })));
       return { id: 9000 + index, name, status: 'completed', conclusion: runs ? 'success' : 'skipped',
         steps: runs ? job.steps.filter((step) => step.name).map((step, number) => ({ name: step.name, number: number + 1, status: 'completed',
           conclusion: step.if === undefined || jobRuns(step.if, github, { steps: { change_scope: { outputs: scope } } }) ? 'success' : 'skipped' })) : [] };
