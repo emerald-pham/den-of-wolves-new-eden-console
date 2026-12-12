@@ -1,11 +1,16 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import {
+  findAccountPaths,
   validateAgentModelEscalation,
   validateBlockedMergeAgentHandoff,
   validateCampaignPlaybook,
   validatePromptDependencyGuidance,
   validateRiskBasedGuidance,
+  validateDocumentation,
   validateSessionGoalGuidance,
 } from '../scripts/validate-repository-guidance.mjs';
 
@@ -469,5 +474,58 @@ describe('repository guidance', () => {
     expect(release).toMatch(/completed\/total prompt percentage from the\s+catalog snapshot/i);
     expect(release).toMatch(/Only the product owner authorizes `0\.9\.x` and `1\.0\.0`/);
     expect(release).toMatch(/complete 20-player set[\s\S]{0,180}end-to-end gameplay loop/i);
+  });
+
+  // 0.6.4 (#698): the repository is public, and 31 tracked files named the owner's local account path
+  // (her home folder, checkouts and evidence folders). Tracked text names repository-relative paths,
+  // `<home>/…` or `<private-reference>/…` placeholders, or plain descriptions; the documentation check
+  // fails on a tracked text file that names a `/Users/<name>/` or `/home/<name>/` path.
+  describe('local account paths in tracked files', () => {
+    // Built from parts, so this file names no account path itself.
+    const account = (root: string, name: string) => ['', root, name, ''].join('/');
+    const inRepo = (repo: string) => (...args: string[]) => promisify(execFile)('git', args, { cwd: repo });
+
+    it('names each tracked text file and line that holds a local account path, and nothing else', async () => {
+      const repo = mkdtempSync(join(tmpdir(), 'account-paths-'));
+      try {
+        const git = inRepo(repo);
+        await git('init', '-q');
+        writeFileSync(join(repo, 'notes.md'), `# Notes\n\nEvidence lives in ${account('Users', 'someone')}Documents/evidence.\n`);
+        writeFileSync(join(repo, 'run.json'), `{\n  "worktree": "${account('home', 'runner')}work/app"\n}\n`);
+        writeFileSync(join(repo, 'clean.md'), 'Evidence lives in `<home>/Documents/evidence`, the routing in ' +
+          '`~/.codex/private-reference/`, and the check names `/Users/<name>/`.\n');
+        writeFileSync(join(repo, 'image.png'), Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(account('Users', 'someone'))]));
+        await git('add', '.');
+        writeFileSync(join(repo, 'untracked.md'), `${account('Users', 'someone')}scratch\n`);
+        expect(findAccountPaths({ cwd: repo })).toEqual([
+          'notes.md:3: names a local account path; use a repository-relative path, a <home>/… or ' +
+            '<private-reference>/… placeholder, or a plain description',
+          'run.json:2: names a local account path; use a repository-relative path, a <home>/… or ' +
+            '<private-reference>/… placeholder, or a plain description',
+        ]);
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
+
+    it('finds no local account path in this repository\'s tracked files', () => {
+      expect(findAccountPaths({ cwd: root })).toEqual([]);
+    });
+
+    it('fails the documentation check on a tracked local account path', async () => {
+      expect(validateDocumentation({ cwd: root, files: [] })).toEqual([]);
+      const repo = mkdtempSync(join(tmpdir(), 'account-paths-docs-'));
+      try {
+        const git = inRepo(repo);
+        await git('init', '-q');
+        writeFileSync(join(repo, 'package.json'), '{"scripts": {}}\n');
+        writeFileSync(join(repo, 'notes.md'), `${account('Users', 'someone')}evidence\n`);
+        await git('add', '.');
+        expect(validateDocumentation({ cwd: repo, files: [] })).toContain('notes.md:1: names a local account path; use a ' +
+          'repository-relative path, a <home>/… or <private-reference>/… placeholder, or a plain description');
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
   });
 });
