@@ -94,17 +94,20 @@ export async function startEmulatorApp() {
  */
 /**
  * The callable replies a member page receives from the backend: each with its callable name, when it
- * was recorded (`at`), its HTTP status, its error, and when its own request was sent (`sentAt`).
+ * arrived (`at`), its HTTP status, its error, and when its own request was sent (`sentAt`).
  */
 export function callableResponseRecorder({ backendPorts, requestSentAt, now = Date.now }) {
   const responses = [];
   const onResponse = async response => {
+    // 0.6.4 (#530, 0.6.3 lane 2 F10): stamped on receipt, before the body is read, so a slow body (an
+    // older resume a reload left in flight) is not recorded as newer than it is.
+    const at = now();
     const url = new URL(response.url());
     if (!backendPorts.has(url.port) || !url.pathname.includes('/us-central1/')) return;
     let error = null;
     try { const body = await response.json(); error = body?.error ? { status: body.error.status, message: body.error.message } : null; }
     catch { /* body unavailable */ }
-    responses.push({ name: url.pathname.split('/').at(-1), at: now(), httpStatus: response.status(), error,
+    responses.push({ name: url.pathname.split('/').at(-1), at, httpStatus: response.status(), error,
       sentAt: requestSentAt.get(response.request()) ?? null });
   };
   return { responses, onResponse };
