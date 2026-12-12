@@ -80,3 +80,19 @@ export async function settleCleanup(steps, {
   }
   return { report, problem };
 }
+
+/**
+ * A render's teardown (0.6.4, #530, NAW N7): `settleCleanup` over `steps`, with the step report kept in
+ * `evidence.teardown`. A lost step is recorded as `evidence.cleanupProblem` and turns a passing
+ * `evidence.result` into `CLEANUP_INCOMPLETE: …`, so a render that calls `process.exit(0)` after a
+ * pass cannot end clean; a failing result keeps its own reason. Returns the problem, or null.
+ */
+export async function settleRenderCleanup(evidence, steps, options = {}) {
+  const { report, problem } = await settleCleanup(steps, options);
+  evidence.teardown = report;
+  if (problem) {
+    evidence.cleanupProblem = problem;
+    if (evidence.result === 'pass') evidence.result = `CLEANUP_INCOMPLETE: ${problem}`;
+  }
+  return problem;
+}

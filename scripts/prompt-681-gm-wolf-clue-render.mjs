@@ -39,7 +39,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { boundedTeardown } from './proof-teardown.mjs';
+import { settleRenderCleanup } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
@@ -396,13 +396,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-681-gm-wolf-clue-render' }))
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;
   } finally {
     evidence.completedAt = new Date().toISOString();
-    await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
-    evidence.teardown = await boundedTeardown([
+    // A failed write here must not skip the teardown; the write after it is the one that must succeed.
+    await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`).catch(error => console.error(error));
+    // 0.6.4 (#530, NAW N7): a lost teardown step turns a pass into CLEANUP_INCOMPLETE, and the evidence is
+    // written again after the teardown so it records it.
+    await settleRenderCleanup(evidence, [
       { name: 'chromium.close', timeoutMs: 30_000, run: () => browsers.chromium?.close() },
       { name: 'webkit.close', timeoutMs: 30_000, run: () => browsers.webkit?.close() },
       ...sessions.map((s, i) => ({ name: `session ${i} cleanup`, timeoutMs: 60_000, run: () => s.cleanup() })),
       { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
     ], { log: console.log });
+    await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     console.log(JSON.stringify({ result: evidence.result, problems: evidence.problems, missedChecks: evidence.missedChecks,
       checks: evidence.checks }, null, 2));
     console.log(`Evidence: ${directory}`);
