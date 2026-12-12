@@ -2123,7 +2123,8 @@ describe('#596 the replacement panel says why it refused', () => {
 type RosterChange = 'empty' | 'without-target';
 const refuseAfterRosterChange = async (
   details: Record<string, unknown>,
-  { displayName = 'Ari', change, when }: { displayName?: string; change: RosterChange; when: 'before-assign' | 'during-call' },
+  { displayName = 'Ari', change, when, returnsRenamed }: { displayName?: string; change: RosterChange;
+    when: 'before-assign' | 'during-call'; returnsRenamed?: string },
 ) => {
   const user = userEvent.setup();
   useSessionStore.getState().setSession({
@@ -2148,6 +2149,7 @@ const refuseAfterRosterChange = async (
   });
   vi.mocked(assignReplacementRole).mockImplementation(async () => {
     if (when === 'during-call') act(changeRoster);
+    if (returnsRenamed) act(() => deliverPlayers([{ ...target, displayName: returnsRenamed }, other] as never[]));
     throw Object.assign(new Error('refused'), { code: 'functions/failed-precondition', details });
   });
   renderConsole();
@@ -2170,6 +2172,16 @@ describe('the escape-record refusal names the player chosen, whatever the roster
     expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
       'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
     expect(panel).not.toHaveTextContent("Player's escape record");
+  });
+
+  // 0.6.4 (0.6.3 lane risk review R4-N2, pin): a rename made while the roster is blank reaches this console only
+  // when the roster returns. The line keeps the name the facilitator chose by, as designed.
+  it('names them by the name the facilitator chose by when they were renamed while the roster was blank', async () => {
+    const panel = await refuseAfterRosterChange(unreadable, { change: 'empty', when: 'before-assign',
+      returnsRenamed: 'Ariadne' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
+      'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+    expect(panel).not.toHaveTextContent("Ariadne's escape record");
   });
 
   it('reads "This player" when the player has no name on record', async () => {
