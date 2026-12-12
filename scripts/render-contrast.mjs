@@ -418,8 +418,10 @@ function installSampler(format) {
   /**
    * A run of text is laid out in a line box as tall as its line height, centred on the glyph box a
    * range reports. Where the line height is below the font's own height the glyph box runs past the
-   * line box, over whatever lies beside the line: a record's divider was read as the text's ground
-   * (0.6.3 runs 16 and 17, 3.56:1), and in WebKit the next record was named as covering the text. The
+   * line box, over whatever lies beside the line: a probe of a record's divider read it as the text's
+   * ground, and in WebKit named the next record as covering the text. (That probe was a candidate cause
+   * of the 0.6.3 3.56:1 readings, not their cause: the #681 history lines have line height 1.5, so the
+   * trim does not apply to them, and run 16's GM range reading went with the line-edge fix 0bb62cc57.) The
    * rectangle is trimmed to the line box; a line height of `normal`, or one at least the glyph box's
    * height, leaves it as it is. The box read is never less than 0.8 of the font size (0.6.4, #530 review
    * N2): below that a centred box cuts into the glyphs' x-height band, and the ground under their strokes
