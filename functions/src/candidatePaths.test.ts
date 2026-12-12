@@ -48,12 +48,17 @@ describe('candidate source calculations and explicit choices', () => {
     ]));
     expect(JSON.stringify(view)).not.toMatch(/hiddenScoutCount|wolfRoster|chartId/);
   });
-  it('defaults legacy candidate state to Home and locks edition globally after another group starts N or O', () => {
+  // #589 F2: the cross-group lock is shown with another group's Ring work. A Deep Nebula long jump locks the
+  // edition on its own path (serverState/nebulaJumps): candidatePathsCallable.test.ts "refuses a new edition
+  // once a Nebula long jump is committed and shows the selector locked" keeps that intent.
+  it('defaults legacy candidate state to Home and locks edition globally after another group starts Ring work', () => {
     expect(parseCandidateState({ revision: 0, sites: {} })).toMatchObject({ edition: 'home' });
-    const otherGroupStarted = parseCandidateState({ revision: 1, sites: { 'fleet-2:0408': {
-      code: 'O', coordinate: '0408', groupId: 'fleet-2', materials: 0, researchIds: [], ships: {}, reactors: {},
+    const otherGroupStarted = parseCandidateState({ revision: 1, sites: { 'fleet-2:6798': {
+      code: 'N', coordinate: '6798', groupId: 'fleet-2', materials: 1, researchIds: [], ships: {}, reactors: {},
     } } });
-    expect(candidateWorkspace(authority('O'), otherGroupStarted)).toMatchObject({ edition: 'home', editionLocked: true });
+    expect(candidateWorkspace(authority(), otherGroupStarted)).toMatchObject({ edition: 'home', editionLocked: true });
+    expect(candidateWorkspace(authority(), parseCandidateState({ revision: 1, sites: {} })))
+      .toMatchObject({ edition: 'home', editionLocked: false });
   });
   it('projects source-valid unmarked Ring preparation as Home without rewriting its progress', () => {
     const coordinate = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'N')![0];
