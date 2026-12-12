@@ -5008,6 +5008,50 @@ for (const engineName of ['chromium', 'webkit']) {
   });
 }
 
+// #686 handback follow-up 1 (0.6.3, R1): the ring check above refuses a ring a clipping ancestor cuts, so that it never
+// reads a panel it cannot see. It knew `overflow` only. An ancestor also cuts the ring with `clip-path`, a mask or paint
+// containment. Each is planted on a wrapper exactly the size of the Settings password field, which cuts the whole ring
+// off, and the check must refuse each one and name the wrapper; `overflow: hidden` is the case it already caught.
+const PLANTED_RING_CUTS = [['overflow: hidden', 'overflow: hidden'], ['clip-path', 'clip-path: inset(0)'],
+  ['mask', 'mask-image: linear-gradient(#000, #000); -webkit-mask-image: linear-gradient(#000, #000)'],
+  ['contain', 'contain: paint']];
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName}, the focus-ring check refuses a ring that an ancestor cuts with overflow, clip-path, a mask or containment (#686)`, async () => {
+    const engine = engineName === 'chromium' ? browser : webkitBrowser;
+    const problems = [];
+    await withConsolePage(SETTINGS_PLAYER, DESKTOP, async (page) => {
+      await page.getByRole('button', {name: 'Settings', exact: true}).click();
+      const password = page.locator('#settings-gm-access-password');
+      await password.waitFor({state: 'visible'});
+      for (const [name, declarations] of PLANTED_RING_CUTS) {
+        await page.evaluate((declarations) => {
+          const field = document.querySelector('#settings-gm-access-password');
+          const wrapper = document.createElement('div');
+          wrapper.className = 'planted-ring-cut';
+          wrapper.style.cssText = `display: block; margin: 0; padding: 0; border: 0; width: ${field.offsetWidth}px; ${declarations}`;
+          field.replaceWith(wrapper);
+          wrapper.append(field);
+        }, declarations);
+        await password.focus();
+        const border = parseColour(await password.evaluate((input) => getComputedStyle(input).borderTopColor));
+        let refusal = null;
+        try {
+          const ring = await panelBesideField(page, '#settings-gm-access-password', border);
+          problems.push(`${name}: the check read a ring the wrapper cuts off (${ringPixel({ring})})`);
+        } catch (error) {
+          refusal = String(error.message);
+        }
+        if (refusal !== null && !/cut off by .*div\.planted-ring-cut/.test(refusal)) problems.push(`${name}: the check failed otherwise: ${refusal}`);
+        await page.evaluate(() => {
+          const wrapper = document.querySelector('.planted-ring-cut');
+          wrapper.replaceWith(...wrapper.childNodes);
+        });
+      }
+    }, {engine});
+    assert.deepEqual(problems, [], problems.join('\n'));
+  });
+}
+
 // #666 N12 (risk review 10, typography review): with the GM access sign-in open, or refused, the
 // held transmission keeps a visible row on short and large-text screens, and the hold panel's corner
 // brackets stay on the panel's corners when its content scrolls.
@@ -8997,6 +9041,33 @@ const noticeFacts = (page, waitLine) => page.evaluate((waitLine) => {
     sideways: notice.getBoundingClientRect().left < -0.5 || notice.getBoundingClientRect().right > innerWidth + 0.5};
 }, waitLine);
 
+// 0.6.3 not-a-weakening review R2-N1: a pointer press on a notice's text focuses the scrolling region (a Tab stop), and
+// while `:focus` gave the focused region pointer events, the gaps between its notices caught clicks meant for the
+// console beneath until focus left it. Only keyboard focus gives the region pointer events, which WebKit needs to
+// scroll it from the keyboard (regionKeyboardProblems); a pointer press leaves it click-through.
+async function regionPointerProblems(page) {
+  const point = await page.evaluate(() => {
+    const region = document.querySelector('.cic-notice-region');
+    const bounds = region.getBoundingClientRect();
+    const range = document.createRange();
+    for (const line of region.querySelectorAll('aside.cic-notice > span')) {
+      range.selectNodeContents(line);
+      const rect = [...range.getClientRects()].find((box) => box.width > 8 && box.top >= bounds.top && box.bottom <= bounds.bottom);
+      if (rect) return {x: rect.left + 4, y: rect.top + rect.height / 2};
+    }
+    return null;
+  });
+  if (!point) return ['no notice line inside the region to press'];
+  await page.mouse.click(point.x, point.y);
+  const after = await page.evaluate(() => {
+    const region = document.querySelector('.cic-notice-region');
+    return {focused: document.activeElement === region, pointer: getComputedStyle(region).pointerEvents};
+  });
+  await page.evaluate(() => document.activeElement?.blur?.());
+  return after.pointer === 'none' ? []
+    : [`after a pointer press on a notice line the region takes pointer events (${after.pointer}, focused ${after.focused})`];
+}
+
 async function regionKeyboardProblems(page, engineName) {
   const tab = engineName === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab';
   await page.locator('aside.cic-notice[role="alert"] > button').first().focus();
@@ -9048,6 +9119,7 @@ for (const engineName of ['chromium', 'webkit']) {
                 // 0.6.3 not-a-weakening review N5: until the keyboard takes it, the scrolling region lets pointer events
                 // through, so the gaps between stacked notices do not catch clicks meant for the console beneath.
                 if (!facts.focused && facts.pointer !== 'none') problems.push(`${at}: the unfocused scrolling notice region takes pointer events (${facts.pointer})`);
+                problems.push(...(await regionPointerProblems(page)).map((problem) => `${at}: ${problem}`));
                 problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
               }
             }, {rootFontSize, engine: engineFor(engineName)});
@@ -9128,6 +9200,8 @@ for (const engineName of ['chromium', 'webkit']) {
             if (!text.includes(RECEIPT_TIME) || !text.includes(RECEIPT_REQUEST)) problems.push(`${at}: ${panel} does not show the request id and time`);
             problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'dd, p', panel)).map((split) => `${at}: ${shownSplit(split)}`));
             const sizes = await section.locator(index ? 'li p' : 'dd').evaluateAll((values) => values.map((value) => parseFloat(getComputedStyle(value).fontSize)));
+            // #617 R2-N2: with no value matched, Math.min() is Infinity and the size bound passed unread.
+            if (sizes.length === 0) problems.push(`${at}: ${panel} shows no ${index ? 'history line' : 'receipt value'} to measure`);
             const smallest = Math.min(...sizes);
             console.log(`${at}: ${panel} values at least ${smallest}px`);
             if (viewport === NARROW_PHONE && rootFontSize === '32px' && !(smallest >= 14 - 0.05)) problems.push(`${at}: ${panel} values read ${smallest}px, under 14px`);
@@ -9555,6 +9629,9 @@ for (const engineName of ['chromium', 'webkit']) {
                   problems.push(`${at}: the scrolling notice region is not a named Tab stop (tabIndex ${facts.tabIndex}, role ${facts.role}, label ${facts.label})`);
                 }
                 if (!facts.focused && facts.pointer !== 'none') problems.push(`${at}: the unfocused scrolling notice region takes pointer events (${facts.pointer})`);
+                // #617 R2-N1 (seen here at 844x390): a pointer press on the notice's text focused the region, and `:focus`
+                // gave it pointer events, so its gaps caught clicks until focus left.
+                problems.push(...(await regionPointerProblems(page)).map((problem) => `${at}: ${problem}`));
                 problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
               }
             }, {rootFontSize: '16px', engine: engineFor(engineName)});
@@ -9569,14 +9646,17 @@ for (const engineName of ['chromium', 'webkit']) {
 
 // Round 4, R3-3: at 200% text in short landscape, with a corner notice up, the compact facilitator status split its
 // values mid-word (ACTIV / E, FA / CILITATOR, REVI / EW, FACILITATO / R). In both engines, live and not live, every
-// status label and value the header shows keeps whole words at 844x390 and 932x430 with 200% text.
+// status label and value the header shows keeps whole words at 844x390, 932x430 and 667x375 and on a 320 px phone with
+// 200% text.
 for (const engineName of ['chromium', 'webkit']) {
-  engineTest(engineName, `in ${engineName} in short landscape at 200% text with the wait notice up, the facilitator status keeps whole words (#617, #692)`,
+  engineTest(engineName, `in ${engineName} in short and phone landscape and on a 320 px phone at 200% text with the wait notice up, the facilitator status keeps whole words (#617, #692)`,
     async () => {
       const problems = [];
       await withDevApp(async (appUrl) => {
         for (const live of [true, false]) {
-          for (const viewport of [{width: 844, height: 390}, {width: 932, height: 430}]) {
+          // 0.6.4 (0.6.3 typography review N6): the Failure state readout, which then carries the wait notice's sentence,
+          // split AUTOMATICALLY at 667x375 and on a 320 px phone with 200% text, in both engines.
+          for (const viewport of [{width: 844, height: 390}, {width: 932, height: 430}, {width: 667, height: 375}, NARROW_PHONE]) {
             const at = `${live ? 'live' : 'not live'} ${atCase(viewport, '32px')}`;
             await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
               await page.locator('.primary-status').waitFor({state: 'visible', timeout: 20_000});
@@ -9657,6 +9737,294 @@ for (const engineName of ['chromium', 'webkit']) {
                     + `${found.facts.lineTop}-${found.facts.lineBottom}`);
                 }
                 if (found.facts.scrolls) problems.push(...(await regionKeyboardProblems(page, engineName)).map((problem) => `${at}: ${problem}`));
+              }, {rootFontSize, engine: engineFor(engineName)});
+            }
+          }
+        }
+      });
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// 0.6.4 P1 (617-A2): players read an unavailable action's label to learn what the rules allow now (table parity), so a
+// disabled `.cic-action-button` label keeps at least 3:1 against its ground. `opacity: 0.4` faded it to about 1.9:1, and
+// the shared module refuses a faded label rather than guess its colour. Every disabled action button on the docked
+// Hummingbird with Coordination closed (LOAD SHUTTLE, UNLOAD SHUTTLE) and on the docked Macaw (its dismantling request,
+// with no console chosen) reads at least 3:1 through scripts/render-contrast.mjs, on its own ground, on a 320 px phone with
+// 200% text, a wide desktop and in short landscape, in both engines, and still reads as unavailable without colour: it
+// keeps the not-allowed cursor and a dashed edge, where an enabled one is solid.
+const DISABLED_LABEL_FLOOR = 3;
+const MACAW_DOCKED = {name: 'macaw-docked', route: '/shuttles/macaw', ready: '.permissioned-dismantling',
+  state: (() => {
+    const state = preparedSession('capybara-captain', {
+      shuttleControl: {macaw: {shuttleId: 'macaw', ownerRoleId: 'capybara-captain', ownerUid: UID, holderUid: UID, revision: 1}},
+      shuttleDockings: [{shuttleId: 'macaw', shipId: 'aegis', dockedAt: STAMP}]});
+    state.session.activeRoleIds = ['capybara-captain', 'admiral'];
+    state.session.activeVesselIds = ['aegis'];
+    return state;
+  })()};
+const DISABLED_LABEL_SCENES = [[HUMMINGBIRD_CLOSED, /^(LOAD|UNLOAD) SHUTTLE$/i], [MACAW_DOCKED, /permission/i]];
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at every size, a disabled action button's label reads at least 3:1 on its ground and is marked unavailable without colour (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      for (const [scene, known] of DISABLED_LABEL_SCENES) {
+        for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '16px']]) {
+          const at = `${scene.name} ${atCase(viewport, rootFontSize)}`;
+          await withConsolePage(scene, viewport, async (page) => {
+            if (scene.live) await applyLiveState(page, scene.live);
+            await settle(page);
+            const count = await page.locator('.cic-action-button:disabled').count();
+            const labels = await page.locator('.cic-action-button:disabled').evaluateAll((buttons) => buttons.map((button) => button.textContent.trim()));
+            if (!labels.some((label) => known.test(label))) problems.push(`${at}: no disabled action button matches ${known} (${labels.join(', ')})`);
+            for (let index = 0; index < count; index += 1) {
+              const button = page.locator('.cic-action-button:disabled').nth(index);
+              if (!(await button.isVisible())) continue;
+              await button.evaluate((element) => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+              await settle(page);
+              const label = (await button.textContent()).trim();
+              const marks = await button.evaluate((element) => {
+                const style = getComputedStyle(element);
+                return {cursor: style.cursor, border: style.borderTopStyle};
+              });
+              if (marks.cursor !== 'not-allowed' || marks.border !== 'dashed') {
+                problems.push(`${at}: disabled "${label}" is marked by cursor ${marks.cursor} and a ${marks.border} edge, not not-allowed and dashed`);
+              }
+              let reading;
+              try {
+                reading = await measureContrast(page, () => button.evaluate((element) => ({contrastSamples: [globalThis.renderContrastSample(element)]})));
+              } catch (error) {
+                problems.push(`${at}: disabled "${label}" cannot be read: ${String(error.message).split('\n')[0]}`);
+                continue;
+              }
+              report.push(`${at}: disabled "${label}" ${reading.minContrast}:1`);
+              if (!(reading.minContrast >= DISABLED_LABEL_FLOOR)) problems.push(`${at}: disabled "${label}" reads ${reading.minContrast}:1, under ${DISABLED_LABEL_FLOOR}:1`);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+      }
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// 0.6.3 typography review N1 and N8. In short landscape the population and unrest alerts focused Dismiss and scrolled
+// their overlay to it, so the title began above the screen (by 16 to 177 px). An alert opens at the top of its overlay
+// with its title on screen and Dismiss focused, a scroll away where the panel is taller than the screen. And when an
+// alert closes that opened while nothing had focus, focus lands on a control on screen where the facilitator was, and
+// the page does not jump: it went to "Back to role selection" and scrolled the page there.
+const ALERT_SIZES = [[SHORT_LANDSCAPE, '16px'], [SHORT_LANDSCAPE, '32px'], [{width: 800, height: 360}, '16px'], [{width: 800, height: 360}, '32px']];
+const ALERT_SCENES = ['population-alert', 'unrest-alert'].map((name) => DIALOGS.find((dialog) => dialog.name === name));
+const POPULATION_ALERT_VALUE = {aegis: {shipId: 'aegis', shipName: 'AEGIS', population: 41250, targetGmInstanceIds: ['bridge']}};
+const GM_WITHOUT_ALERT = {name: 'gm-without-alert', route: '/gm', state: gmPreparedSession(), ready: '.gm-console .ship-console__name'};
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} in short landscape, an alert opens with its title on screen and Dismiss focused, and closing it keeps the facilitator's place (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      for (const [viewport, rootFontSize] of ALERT_SIZES) {
+        for (const scene of ALERT_SCENES) {
+          const at = `${scene.name} ${atCase(viewport, rootFontSize)}`;
+          await withConsolePage({...scene, ready: scene.dialog}, viewport, async (page) => {
+            await settle(page);
+            await page.waitForTimeout(300);
+            const opened = await page.evaluate((dialog) => {
+              const panel = document.querySelector(dialog);
+              const title = panel.querySelector('h2').getBoundingClientRect();
+              const focused = document.activeElement;
+              return {titleTop: Math.round(title.top), titleBottom: Math.round(title.bottom), height: innerHeight,
+                dismissFocused: focused instanceof HTMLButtonElement && panel.contains(focused)};
+            }, scene.dialog);
+            await page.screenshot({path: shot0603(`${scene.name}-opened`, engineName, viewport, rootFontSize)});
+            report.push(`${at}: title ${opened.titleTop}-${opened.titleBottom} of ${opened.height}px`);
+            if (opened.titleTop < 0 || opened.titleBottom > opened.height) problems.push(`${at}: the title spans y ${opened.titleTop}-${opened.titleBottom}, off the ${opened.height}px screen`);
+            if (!opened.dismissFocused) problems.push(`${at}: Dismiss does not have focus when the alert opens`);
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+        const at = `population-alert closing ${atCase(viewport, rootFontSize)}`;
+        await withConsolePage(GM_WITHOUT_ALERT, viewport, async (page) => {
+          await page.evaluate(LIVE_STATE_HELPERS);
+          await page.evaluate(() => {
+            window.scrollTo({top: Math.round((document.documentElement.scrollHeight - innerHeight) * 0.4), behavior: 'instant'});
+            document.activeElement?.blur?.();
+          });
+          await settle(page);
+          const before = await page.evaluate(() => Math.round(scrollY));
+          await page.evaluate((alerts) => {
+            const get = window.__liveState.store();
+            get().setSession({...get().session, populationAlerts: alerts});
+          }, POPULATION_ALERT_VALUE);
+          await page.locator('.unrest-alert__panel').waitFor({state: 'visible', timeout: 10_000});
+          await settle(page);
+          await page.evaluate(() => {
+            const get = window.__liveState.store();
+            const session = {...get().session};
+            delete session.populationAlerts;
+            get().setSession(session);
+          });
+          await page.locator('.unrest-alert__panel').waitFor({state: 'detached', timeout: 10_000});
+          await settle(page);
+          await page.waitForTimeout(300);
+          const after = await page.evaluate(() => {
+            const focused = document.activeElement;
+            const box = focused?.getBoundingClientRect();
+            return {scrollY: Math.round(scrollY), focused: focused && focused !== document.body
+              ? `${focused.tagName.toLowerCase()} "${(focused.textContent ?? '').trim().slice(0, 32)}"` : null,
+            onScreen: Boolean(box && box.bottom > 0 && box.top < innerHeight)};
+          });
+          report.push(`${at}: page at ${before}px before, ${after.scrollY}px after; focus on ${after.focused}`);
+          if (Math.abs(after.scrollY - before) > 1) problems.push(`${at}: closing the alert moved the page from ${before}px to ${after.scrollY}px (focus on ${after.focused})`);
+          if (!after.focused || !after.onScreen) problems.push(`${at}: after closing, focus is on ${after.focused ?? 'nothing'}${after.onScreen ? '' : ', off screen'}`);
+        }, {rootFontSize, engine: engineFor(engineName)});
+      }
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// 0.6.4 S1 (617-A3; 0.6.3 typography review S1): at 200% text on 320 to 390 px phones, 0.6.3 held the corner notice at
+// 14.08 to 17.16 px, the Settle fields at 14.4 to 16.9 px and the Wolf receipt history under its default-text size (14.94
+// against 15.72 px at 320 px), where 0.6.2 read 23.04 px. With 200% text on each phone, in both engines, every corner
+// notice line and the Settle fields read at least 0.6.2's 23.04 px, each Wolf receipt value and history line reads at
+// least S1_RECEIPT_FLOOR_PX (the most that keeps a time whole, below) and no less than with default text on the same
+// phone, and the receipt panels show a value to measure at every size; the other checks keep their words whole and the
+// wait line in view.
+const S1_PHONES = [NARROW_PHONE, {width: 375, height: 812}, PHONE];
+const S1_062_PX = 23.04;
+// A receipt value stops where its 16-character time still fits its cell at 0.64em a character, 19.8px in a 320px phone's
+// 203px cell; 0.6.2's 32px split the time. A history line, inside its entry's inset, can reach 17.5px there.
+const S1_RECEIPT_FLOOR_PX = 17;
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} on 320, 375 and 390 px phones with 200% text, the corner notice, the Settle fields and the Wolf receipts read at least 0.6.2's sizes where words stay whole, never under default text (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      await withDevApp(async (appUrl) => {
+        for (const viewport of S1_PHONES) {
+          const at = atCase(viewport, '32px');
+          await withDevAppPage(appUrl, NOTICE_SCENE, viewport, async (page) => {
+            await showResumeWaitNotice(page, true);
+            const {sizes} = await noticeFacts(page, 'no reload is needed');
+            if (!sizes.length) problems.push(`${at}: the notice shows no line to measure`);
+            const smallest = Math.min(...sizes.map(({size}) => size));
+            report.push(`${at}: notice lines at least ${smallest}px`);
+            for (const {text, size} of sizes) if (size < S1_062_PX - 0.05) problems.push(`${at}: notice "${text}" reads ${size}px, under 0.6.2's ${S1_062_PX}px`);
+          }, {rootFontSize: '32px', engine: engineFor(engineName)});
+        }
+      });
+      for (const viewport of S1_PHONES) {
+        const at = atCase(viewport, '32px');
+        await withConsolePage(GM_SETTLEMENT, viewport, async (page) => {
+          await applyLiveState(page, GM_SETTLEMENT.live);
+          await page.locator('#wolf-boarding-settlement-reason').waitFor({state: 'visible', timeout: 15_000});
+          const sizes = await page.locator('fieldset[aria-label="Settle boarding at the table"]').locator('input[type="number"], textarea')
+            .evaluateAll((fields) => fields.map((field) => ({field: field.id, size: parseFloat(getComputedStyle(field).fontSize)})));
+          if (!sizes.length) problems.push(`${at}: the Settle form shows no field to measure`);
+          report.push(`${at}: Settle fields ${sizes.map(({size}) => size).join(', ')}px`);
+          for (const {field, size} of sizes) if (size < S1_062_PX - 0.05) problems.push(`${at}: Settle field ${field} reads ${size}px, under 0.6.2's ${S1_062_PX}px`);
+        }, {rootFontSize: '32px', engine: engineFor(engineName)});
+        const receipts = {};
+        for (const rootFontSize of ['16px', '32px']) {
+          await withConsolePage(GM_RECEIPT, viewport, async (page) => {
+            await applyLiveState(page, GM_RECEIPT.live);
+            for (const [index, panel] of RECEIPT_PANELS.entries()) {
+              const section = page.locator(panel);
+              await section.waitFor({state: 'visible', timeout: 15_000});
+              const sizes = await section.locator(index ? 'li p' : 'dd').evaluateAll((values) => values.map((value) => parseFloat(getComputedStyle(value).fontSize)));
+              const name = index ? 'history line' : 'receipt value';
+              if (!sizes.length) { problems.push(`${atCase(viewport, rootFontSize)}: ${panel} shows no ${name} to measure`); continue; }
+              (receipts[name] ??= {})[rootFontSize] = Math.min(...sizes);
+            }
+          }, {rootFontSize, engine: engineFor(engineName)});
+        }
+        for (const [name, {'16px': normal, '32px': large}] of Object.entries(receipts)) {
+          report.push(`${atCase(viewport, '16px')} and 32px: ${name} ${normal} and ${large}px`);
+          if (!(large >= normal - 0.05)) problems.push(`${at}: the ${name} reads ${large}px with 200% text, under its ${normal}px with default text`);
+          if (!(large >= S1_RECEIPT_FLOOR_PX - 0.05)) problems.push(`${at}: the ${name} reads ${large}px, under ${S1_RECEIPT_FLOOR_PX}px`);
+        }
+      }
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
+// 0.6.4 S2 (617-A4; #617 R5-N2, R5-N1, 0.6.3 release F3). In landscape only 300 to 320 px tall (740x300, 800x300,
+// 667x320) the facilitator's wait notice was lifted over the header's session rows and covered the session code and
+// Settings, and a keyboard focus on Settings sat under it. On 320 to 390 px phones with 200% text the notice started
+// under the header: a member's at 477 against a header ending at 675. For the facilitator and for a member, live and
+// not live, in both engines, at those landscapes with default text and on those phones with 200% text, the notice's
+// shown part covers neither the session code (its label or value) nor Settings, Settings focused from the keyboard is
+// not under it, and on the phones it starts below the header, or, where the facilitator's header is taller than the
+// screen, below the header's session rows where its status starts. Its wait line stays in view at rest.
+const S2_CASES = [[{width: 740, height: 300}, '16px'], [{width: 800, height: 300}, '16px'], [{width: 667, height: 320}, '16px'],
+  [NARROW_PHONE, '32px'], [{width: 375, height: 812}, '32px'], [PHONE, '32px']];
+const S2_WHO = [['facilitator', GM_DRADIS_SCENE], ['member', NOTICE_SCENE]];
+async function sessionRowProblems(page, phone) {
+  const problems = [];
+  const shown = () => page.evaluate(() => {
+    const notice = document.querySelector('.cic-notice-region aside.cic-notice')?.getBoundingClientRect();
+    const region = document.querySelector('.cic-notice-region')?.getBoundingClientRect();
+    if (!notice || !region) return null;
+    return {left: notice.left, right: notice.right, top: Math.max(notice.top, region.top), bottom: Math.min(notice.bottom, region.bottom)};
+  });
+  const under = (box, part) => part && part.width > 0 && part.left < box.right && part.right > box.left && part.top < box.bottom && part.bottom > box.top;
+  const rect = (selector) => page.evaluate((selector) => {
+    const element = document.querySelector(selector);
+    if (!element || !element.getClientRects().length) return null;
+    const box = element.getBoundingClientRect();
+    return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width};
+  }, selector);
+  const box = await shown();
+  if (!box) return ['the notice is not shown'];
+  for (const [name, selector] of [['the session code label', '.session-badge__label'], ['the session code', '.session-badge__code'], ['Settings', '.settings-button']]) {
+    const part = await rect(selector);
+    // The label is visually hidden on phones (it is the badge's accessible name there); a hidden part cannot be covered.
+    if (part && part.width > 1 && under(box, part)) problems.push(`the notice (y ${Math.round(box.top)}-${Math.round(box.bottom)}) covers ${name} at y ${Math.round(part.top)}-${Math.round(part.bottom)}`);
+  }
+  if (phone) {
+    const place = await page.evaluate(() => {
+      const header = document.querySelector('header.app-header').getBoundingClientRect();
+      const status = document.querySelector('.primary-status')?.getBoundingClientRect();
+      return {header: header.bottom, status: status?.top ?? null, height: innerHeight};
+    });
+    const floor = place.header > place.height && place.status !== null ? place.status : place.header;
+    const what = floor === place.header ? 'the header, which ends' : 'the session rows, which end where the status starts';
+    if (box.top < floor - 1) problems.push(`the notice starts at ${Math.round(box.top)}, under ${what} at ${Math.round(floor)}`);
+  }
+  // WCAG 2.4.11: Settings focused from the keyboard is not under the notice. Focus scrolls it into view, as a Tab press
+  // does, with the keyboard's focus ring (the control a Tab press comes from differs by engine and screen).
+  await page.evaluate(() => document.querySelector('.settings-button').focus({focusVisible: true}));
+  await settle(page);
+  const focused = await page.evaluate(() => document.activeElement?.classList.contains('settings-button'));
+  if (!focused) problems.push('Settings does not take focus');
+  else {
+    const after = await shown();
+    const settings = await rect('.settings-button');
+    if (after && under(after, settings)) problems.push(`Settings, focused from the keyboard at y ${Math.round(settings.top)}-${Math.round(settings.bottom)}, is under the notice (y ${Math.round(after.top)}-${Math.round(after.bottom)})`);
+  }
+  return problems;
+}
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at 300 to 320 px tall landscapes and on phones with 200% text, the wait notice keeps off the session code and Settings, and below the header on phones (#617, #692)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      await withDevApp(async (appUrl) => {
+        for (const [who, scene] of S2_WHO) {
+          for (const [live, waitLine] of [[true, 'no reload is needed'], [false, '^Reconnecting in about']]) {
+            for (const [viewport, rootFontSize] of S2_CASES) {
+              const at = `${who} ${live ? 'live' : 'not live'} ${atCase(viewport, rootFontSize)}`;
+              await withDevAppPage(appUrl, scene, viewport, async (page) => {
+                if (who === 'facilitator') await page.locator('.primary-status').waitFor({state: 'visible', timeout: 20_000});
+                await showResumeWaitNotice(page, live);
+                await page.screenshot({path: shot0603(`s2-wait-notice-${who}-${live ? 'live' : 'not-live'}`, engineName, viewport, rootFontSize)});
+                const facts = await noticeFacts(page, waitLine);
+                if (!facts.line) { problems.push(`${at}: the notice shows no wait line matching /${waitLine}/`); return; }
+                if (!facts.shown) problems.push(`${at}: the wait line lies at y ${facts.lineTop}-${facts.lineBottom}, outside its region (y ${facts.regionTop}-${facts.regionBottom}) at rest`);
+                report.push(`${at}: region ${facts.regionTop}-${facts.regionBottom} ${facts.clientHeight}/${facts.scrollHeight}px`);
+                problems.push(...(await sessionRowProblems(page, viewport.width < 480)).map((problem) => `${at}: ${problem}`));
               }, {rootFontSize, engine: engineFor(engineName)});
             }
           }
