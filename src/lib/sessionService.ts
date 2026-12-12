@@ -3426,10 +3426,14 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   // Only a well-formed claim is named, the remembered one first. A record that edited or corrupted storage left
   // malformed would be refused by the server's request guard before it clears GM access, so the sign-out goes
   // without it; it is discarded below (0.6.3 review N3).
+  // A queued claim restored from hand-edited storage may have no payload at all; it names nothing and is dropped below
+  // with the others (0.6.3 review R2-1, Q8).
+  const queuedPayload: Partial<{ sessionId: unknown; instanceId: unknown }> | undefined =
+    queuedClaim?.kind === 'claimGmInstance' && typeof queuedClaim.payload === 'object' ? queuedClaim.payload ?? undefined
+      : undefined;
   const claimed = [
     remembered && { sessionId: remembered.sessionId, instanceId: remembered.instanceId },
-    queuedClaim?.kind === 'claimGmInstance'
-      && { sessionId: queuedClaim.payload.sessionId, instanceId: queuedClaim.payload.instanceId },
+    queuedPayload && { sessionId: queuedPayload.sessionId, instanceId: queuedPayload.instanceId },
   ].find((named): named is { sessionId: string; instanceId: string } => !!named
     && isCanonicalId(named.sessionId) && isCanonicalId(named.instanceId)) ?? null;
   // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
@@ -3439,12 +3443,22 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   for (const queued of store.pendingCommands) {
     if (queued.kind === 'claimGmInstance') store.removeCommand(queued.id);
   }
-  const instanceId = store.gmInstance?.id ?? null;
+  // The installed instance is named only when the server's request guard would accept it, as for the claim above. One
+  // with a malformed id, which only edited storage can make, is one the server never made: it is dropped here, and the
+  // sign-out goes without it (0.6.3 review R2-1, Q6).
+  const installedSessionId = store.session?.id;
+  const installed = store.gmInstance;
+  if (installed && !(isCanonicalId(installed.id) && isCanonicalId(installedSessionId))) {
+    store.setGmInstance(null);
+    store.setMode(null);
+    store.setLastRoute('/roles');
+  }
+  const instanceId = installed && isCanonicalId(installed.id) && isCanonicalId(installedSessionId) ? installed.id : null;
   const command: PendingCommand = {
     id: commandId(),
     kind: 'logoutGmAccess',
     payload: instanceId
-      ? { sessionId: store.session?.id ?? null, instanceId }
+      ? { sessionId: installedSessionId ?? null, instanceId }
       : { sessionId: claimed?.sessionId ?? null, instanceId: claimed?.instanceId ?? null },
     createdAt: new Date().toISOString(),
   };
