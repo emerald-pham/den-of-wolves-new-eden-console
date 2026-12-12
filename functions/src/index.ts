@@ -14134,20 +14134,48 @@ function replacementVesselIds(session: DocumentSnapshot): readonly string[] {
   return [...persisted] as string[];
 }
 
+/** Another player's replacement role that conflicts with `role`: the same role, or one on the same ship. */
+function holdsConflictingReplacementRole(
+  player: DocumentSnapshot,
+  targetUid: string,
+  role: ReplacementRoleDefinition,
+): boolean {
+  if (player.id === targetUid) return false;
+  const assignedRoleId = player.get('replacementRoleId');
+  if (assignedRoleId === role.id) return true;
+  const assigned = typeof assignedRoleId === 'string'
+    ? replacementRoleFor(assignedRoleId)
+    : undefined;
+  return role.vesselId !== undefined && assigned?.vesselId === role.vesselId;
+}
+
+/**
+ * 0.6.4 (#596 X2, 596-A16): a kicked record has left the game, so a role it still holds does not occupy the role.
+ * The assignment releases it from the kicked record (`kickedReplacementHolders`) in the same transaction.
+ */
 function replacementRoleIsOccupied(
   players: readonly DocumentSnapshot[],
   targetUid: string,
   role: ReplacementRoleDefinition,
 ): boolean {
-  return players.some((player) => {
-    if (player.id === targetUid) return false;
-    const assignedRoleId = player.get('replacementRoleId');
-    if (assignedRoleId === role.id) return true;
-    const assigned = typeof assignedRoleId === 'string'
-      ? replacementRoleFor(assignedRoleId)
-      : undefined;
-    return role.vesselId !== undefined && assigned?.vesselId === role.vesselId;
-  });
+  return players.some((player) => !isKickedRecord(player) && holdsConflictingReplacementRole(player, targetUid, role));
+}
+
+/** 0.6.4 (#596 X2, 596-A16): the kicked records whose conflicting role the assignment releases. */
+function kickedReplacementHolders(
+  players: readonly DocumentSnapshot[],
+  targetUid: string,
+  role: ReplacementRoleDefinition,
+): readonly DocumentSnapshot[] {
+  return players.filter((player) => isKickedRecord(player) && holdsConflictingReplacementRole(player, targetUid, role));
+}
+
+/** 0.6.4 (#596 X2, 596-A16): a kicked record has left the game and is never eligible for a replacement role. */
+function requireReplacementTargetNotKicked(target: DocumentSnapshot): void {
+  if (isKickedRecord(target)) {
+    throw commandError('failed-precondition', 'A kicked player cannot receive a replacement role.', 'conflict',
+      'replacement-target-kicked');
+  }
 }
 
 /** Record the facilitator's explicit live eligibility decision. */
@@ -14196,6 +14224,7 @@ export const setReplacementEligibility = onCall<{
           if (!target.exists || target.get('role') !== 'player') {
             throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
           }
+          requireReplacementTargetNotKicked(target);
         },
         revision: {
           current: currentRevision, stale,
@@ -14264,6 +14293,10 @@ function requireReplacementCandidate(
   if (!target.exists || target.get('role') !== 'player') {
     throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
   }
+  // 0.6.4 (#596 X2, 0.6.3 lane risk review N2): a kick cannot be repaired, so it is refused before the escape record,
+  // whose repair would otherwise be a wasted step. The full order: role, player record, kick, escape record, existing
+  // role, eligibility, fleet part, occupied role, station pointer.
+  requireReplacementTargetNotKicked(target);
   const existingReplacementRoleId = target.get('replacementRoleId');
   const existingEscapeState = playerEscapeState(target);
   const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
@@ -14409,6 +14442,7 @@ export const assignReplacementRole = onCall<{
         if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
           throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
         }
+        const releasedKickedHolders = kickedReplacementHolders(players.docs, assignment.targetUid, role);
         const storedSeatId = target.get('seatId');
         const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
           ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
@@ -14419,12 +14453,9 @@ export const assignReplacementRole = onCall<{
         // another player may then take. A player who is not connected keeps no seat through a stale pointer, so the
         // replacement ends their claim: it clears the pointer and leaves the seat, which is not theirs, untouched.
         // A connected player's stale pointer is still refused, with a reason the facilitator console names.
-        // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, and a kicked record never rejoins, so a role
-        // given to it would stay occupied for good. The replacement never ends a kicked player's claim.
-        if (targetSeatRef && !holdsTargetSeat && isKickedRecord(target)) {
-          throw commandError('failed-precondition', 'A kicked player cannot receive a replacement role.', 'conflict',
-            'replacement-target-kicked');
-        }
+        // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, and a kicked record never rejoins. 0.6.4
+        // (596-A16): `requireReplacementCandidate` refuses every kicked target, with or without a pointer, so the
+        // replacement never ends a kicked player's claim.
         const stalePointerCleared = targetSeatRef !== undefined && !holdsTargetSeat && !isActiveSessionMember(target);
         if (targetSeatRef && !holdsTargetSeat && !stalePointerCleared) {
           throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.',
@@ -14530,6 +14561,8 @@ export const assignReplacementRole = onCall<{
           ...(placement ? { fleetGroupId: placement.to.id } : {}),
         });
         if (targetSeatRef && holdsTargetSeat) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        // 0.6.4 (596-A16): the role, or its ship, passes from a kicked record to a player still at the table.
+        for (const holder of releasedKickedHolders) writes.update(holder.ref, { replacementRoleId: null });
         writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
         writes.set(eligibilityRef, {
           ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
@@ -14542,6 +14575,8 @@ export const assignReplacementRole = onCall<{
           replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
           previousSeatId: storedSeatId ?? null, seatReleased: holdsTargetSeat,
           ...(stalePointerCleared ? { stalePointerCleared: true } : {}),
+          ...(releasedKickedHolders.length > 0
+            ? { kickedHoldersReleased: releasedKickedHolders.map((holder) => holder.id) } : {}),
           loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
           revision: result.revision, setupRevision: result.setupRevision,
           recordedAt: result.recordedAt,
