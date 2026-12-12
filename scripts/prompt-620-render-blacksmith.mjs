@@ -14,7 +14,10 @@
 //      the second button in the actions row, and the retry commits. Both states are checked at 320 px
 //      with 200% root text and in short landscape at default and 200% text: overflow, the notice and
 //      buttons inside the panel, each button's 44 px target, and text contrast through
-//      scripts/render-contrast.mjs.
+//      scripts/render-contrast.mjs. Each of these views has its own session, stale repair and hold,
+//      since a held read must end under the app's 15 s read timeout and one view's reading takes about
+//      4 s (0.6.3 run 18: three views and the transmission's wait in one hold took 16.5 s), and a ship
+//      takes at most two Blacksmith repairs a cycle.
 //
 // Evidence class: the real app shell against a real local emulator session. One member per engine
 // joins through the ordinary UI as the Icebreaker Engineer, who holds the Blacksmith; the rest of the
@@ -394,9 +397,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     await liveHolder(member, f, holder);
   };
 
-  /** Measure one recovery state at every recovery view. */
-  const measureRecovery = async (page, engine, state, expect) => {
-    for (const view of RECOVERY_VIEWS) {
+  /** Measure one recovery state at each of `views`. */
+  const measureRecovery = async (page, engine, state, expect, views) => {
+    for (const view of views) {
       const where = { leg: 'recovery', engine, state, view: view.name };
       await page.setViewportSize({ width: view.width, height: view.height });
       await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
@@ -425,8 +428,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     }
   };
 
-  /** 2. A real stale repair, the waiting notice, the retry in the actions row, and its commit. */
-  const recoveryLeg = async ({ f, member, holder }, engine) => {
+  /** 2. A real stale repair, the waiting notice, the retry in the actions row, and its commit, at `view`. */
+  const recoveryLeg = async ({ f, member, holder }, engine, view) => {
+    const views = [view];
+    const leg = `${engine}-${view.name}`;
     const { page } = member;
     const replies = [];
     page.on('response', async (response) => {
@@ -457,6 +462,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       await route.fulfill({ response });
     });
     await selectConsole(page, 'Reactor');
+    // The view is set, and an interstitial over the panel (the cycle transmission) waited out, before the
+    // hold starts, so the hold covers the stale repair and this view's reading only.
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
+    await page.locator(PANEL).scrollIntoViewIfNeeded();
+    const clearBeforeHold = await awaitClear(page, null, { anyClear: true });
+    evidence[`clearBeforeHold-${leg}`] = clearBeforeHold.filter((entry) => !entry.clear)
+      .map(({ text, onScreen, coveredBy }) => ({ text, onScreen, coveredBy }));
     const before = (await f.session.get()).data();
     // Never past 12 s: a later view would then honestly show the caught-up page, not a timed-out read.
     hold = memberReadHold({ capMs: 12_000 });
@@ -481,7 +494,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         if (!result.notice.includes(WAITING)) problem(where, 'the waiting notice is not shown');
         if (result.retry) problem(where, 'the retry button is offered before the live projection caught up');
         if (!target(result.repair)) problem(where, `the repair button is under 44 px: ${JSON.stringify(result.repair)}`);
-      });
+      }, views);
       // The page was held, not merely slow (review N-3): a current-member read carrying the newer repair
       // revision is held within the hold, and the page still waits. A member's Firestore listeners watch
       // its player document, seats and away hands, not the session, so the proxy's held bytes are
@@ -499,14 +512,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         'The retry is not offered while the newer projection is held.');
       // Review R2-1: had the cap released the held reads before here, "while held" would be unproven.
       assert.equal(hold.capProblem(), null, hold.capProblem() ?? '');
-      evidence[`heldBytes-${engine}`] = proxy.heldBytes();
+      evidence[`heldBytes-${leg}`] = proxy.heldBytes();
     } finally {
       proxy.resume();
       const gate = hold;
       hold = null;
       gate.commit();
       gate.release();
-      evidence[`memberReadHold-${engine}`] = { heldReads, heldRevisions: gate.revisions, heldNewer: gate.newer,
+      evidence[`memberReadHold-${leg}`] = { heldReads, heldRevisions: gate.revisions, heldNewer: gate.newer,
         serverRevision: gate.serverRevision, capReleased: gate.capProblem() !== null, heldMs: Date.now() - holdStartedAt };
     }
     const retry = page.locator(PANEL).getByRole('button', { name: RETRY, exact: true });
@@ -520,7 +533,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
           result.retry?.rowIndex !== 1 || result.repair?.rowIndex !== 0) {
         problem(where, `the retry is not the second button in the actions row: ${JSON.stringify({ repair: result.repair, retry: result.retry })}`);
       }
-    });
+    }, views);
     await retry.click();
     // The console's status line sits outside the repair panel.
     await page.getByText(/^Repaired 1 console \/\/ \d+ materials remain\.$/).waitFor({ timeout: 30_000 });
@@ -532,8 +545,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     assert.equal(replies[1]?.status, 'committed', 'The retry committed.');
     // The holder is still the live, server-fresh Blacksmith holder after the commit (review N-3).
     await liveHolder(member, f, holder);
-    await page.locator(PANEL).screenshot({ path: join(directory, `recovery-committed-${engine}.png`) });
-    evidence[`committed-${engine}`] = { replies, repaired, materials: after.shipResources.icebreaker.materials };
+    await page.locator(PANEL).screenshot({ path: join(directory, `recovery-committed-${leg}.png`) });
+    evidence[`committed-${leg}`] = { replies, repaired, materials: after.shipResources.icebreaker.materials };
   };
 
   try {
@@ -551,14 +564,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     // Each leg has its own session. The layout leg reloads the page sixteen times, and each reload
     // resumes the session, which the server limits to ten a minute for one member; a recovery leg
     // after it on the same session met a refused resume and lost its live authority (0.6.2 run 2).
-    const chromiumHolder = await openHolder('chromium');
-    await recoveryLeg(chromiumHolder, 'chromium');
-    const webkitHolder = await openHolder('webkit');
-    await recoveryLeg(webkitHolder, 'webkit');
+    // Each recovery view has its own session too: the stale repair and the retry take the Icebreaker's
+    // two Blacksmith repairs for the cycle, and one hold covers one view's reading.
+    evidence.browserErrors = {};
+    for (const engine of ['chromium', 'webkit']) {
+      for (const view of RECOVERY_VIEWS) {
+        const recoveryHolder = await openHolder(engine);
+        evidence.browserErrors[`${engine}-${view.name}`] = recoveryHolder.member.errors;
+        await recoveryLeg(recoveryHolder, engine, view);
+        // A finished leg's page would go on polling its session beside the next leg's.
+        await recoveryHolder.member.page.context().close();
+      }
+    }
     const layoutHolder = await openHolder('chromium');
+    evidence.browserErrors['chromium-layout'] = layoutHolder.member.errors;
     await layoutLegs(layoutHolder);
-    evidence.browserErrors = { chromium: chromiumHolder.member.errors, webkit: webkitHolder.member.errors,
-      'chromium-layout': layoutHolder.member.errors };
     for (const [engine, errors] of Object.entries(evidence.browserErrors)) {
       if (errors.length) problem({ engine }, `browser errors: ${errors.join(' | ')}`);
     }
