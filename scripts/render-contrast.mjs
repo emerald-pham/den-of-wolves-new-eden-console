@@ -317,6 +317,8 @@ export function withLowestContrast(measured) {
 function installSampler(format) {
   const elements = [];
   const painters = [];
+  // Each sample as renderContrastSample gave it, by index (0.6.4, #530 review N5 H8).
+  const issued = [];
   const label = (node) => node.tagName.toLowerCase() + (node.id ? `#${node.id}` : '') +
     [...node.classList].slice(0, 2).map((name) => `.${name}`).join('');
   const pseudoPaint = (node) => ['::before', '::after'].flatMap((pseudo) => {
@@ -419,11 +421,16 @@ function installSampler(format) {
    * line box, over whatever lies beside the line: a record's divider was read as the text's ground
    * (0.6.3 runs 16 and 17, 3.56:1), and in WebKit the next record was named as covering the text. The
    * rectangle is trimmed to the line box; a line height of `normal`, or one at least the glyph box's
-   * height, leaves it as it is.
+   * height, leaves it as it is. The box read is never less than 0.8 of the font size (0.6.4, #530 review
+   * N2): below that a centred box cuts into the glyphs' x-height band, and the ground under their strokes
+   * would go unread.
    */
   const lineBox = (rect, parent) => {
-    const height = parseFloat(getComputedStyle(parent).lineHeight);
-    if (!Number.isFinite(height) || height <= 0 || height >= rect.height) return rect;
+    const style = getComputedStyle(parent);
+    const lineHeight = parseFloat(style.lineHeight);
+    if (!Number.isFinite(lineHeight) || lineHeight <= 0) return rect;
+    const height = Math.max(lineHeight, 0.8 * parseFloat(style.fontSize));
+    if (!(height < rect.height)) return rect;
     return new DOMRect(rect.left, rect.top + (rect.height - height) / 2, rect.width, height);
   };
   const textRects = (element) => {
@@ -493,8 +500,10 @@ function installSampler(format) {
     const nested = [...element.querySelectorAll(CONTROLS)].filter((control) => control.tagName !== 'OPTION' &&
       !control.disabled && control.getClientRects().length && control.parentElement.closest(CONTROLS) === element.closest(CONTROLS))
       .map((control) => globalThis.renderContrastSample(control));
-    return { format, index, color: getComputedStyle(element).color, layers, overlays: [...overlays.values()], hitTested,
+    const sample = { format, index, color: getComputedStyle(element).color, layers, overlays: [...overlays.values()], hitTested,
       ownText: textRects(element).length > 0, ...(nested.length ? { nested } : {}) };
+    issued[index] = JSON.stringify(sample);
+    return sample;
   };
 
   /**
@@ -672,6 +681,11 @@ function installSampler(format) {
       for (const animation of paused) animation.play();
       paused = [];
       for (const animation of document.getAnimations()) if (animation instanceof globalThis.CSSTransition) animation.finish();
+    },
+    /** The node of each of `samples` that is not as renderContrastSample gave it. */
+    changed(samples) {
+      return samples.flatMap((sample) => (issued[sample?.index] === JSON.stringify(sample) ? []
+        : [sample?.layers?.[0]?.node ?? 'a sample']));
     },
     /** Saves every scroll position the element's ancestry holds, centres the element and gives its parts. */
     async place(index) {
@@ -894,7 +908,8 @@ async function pixelReading(page, sample, stall) {
   let unchecked = false;
   // Whether the lines being read gave a reading through paint lower than the ground's own once already.
   let confirmed = false;
-  // Each reading through paint dropped for coming out lower than the ground's own, for the evidence.
+  // Each reading through paint dropped for coming out lower than the ground's own, for the evidence: with
+  // the ground's own reading it came with and the reading the fresh screenshots gave.
   const dropped = [];
   const shot = async (clip) => decodePng(await page.screenshot({ clip, scale: 'css', caret: 'hide' }));
   const where = () => page.evaluate((index) => globalThis.renderContrastPixels.where(index), sample.index);
@@ -967,12 +982,18 @@ async function pixelReading(page, sample, stall) {
     // before the checks above, reads as the bare ground (0.6.3 run 19, 1:1). A reading through paint
     // lower than the ground's own is read again from fresh screenshots, and the second one is kept:
     // paint that lies over the glyphs reads low both times.
+    // 0.6.4 (#530, round 2 R2-N1): only where the ground's own reading is at least CONFIRM_BELOW. A lower one
+    // was dropped with it, and a ground low once and high the next time passed on the second reading alone;
+    // it is kept, and the agreement rule reads it again.
     const lowestOf = (list) => list.reduce((low, entry) => Math.min(low, entry.ratio), Infinity);
-    if (readings === throughPaint && !confirmed && lowestOf(throughPaint) < lowestOf(plain)) {
+    const lowestEntry = (list) => list.reduce((low, entry) => (!low || entry.ratio < low.ratio ? entry : low), null);
+    if (readings === throughPaint && !confirmed && lowestOf(throughPaint) < lowestOf(plain) &&
+        lowestOf(plain) >= CONFIRM_BELOW) {
       confirmed = true;
-      dropped.push(throughPaint.reduce((low, entry) => (entry.ratio < low.ratio ? entry : low)));
+      dropped.push({ through: lowestEntry(throughPaint), plain: lowestEntry(plain), fresh: null });
       return false;
     }
+    for (const drop of dropped) drop.fresh ??= lowestEntry(readings);
     if (readings === throughPaint) for (const name of through) above.add(name);
     if (through.length && plain.length && !throughPaint.length) unchecked = true;
     for (const reading of readings) if (!lowest || reading.ratio < lowest.ratio) lowest = reading;
@@ -996,8 +1017,11 @@ async function pixelReading(page, sample, stall) {
     });
     return clear;
   };
-  let found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
+  // 0.6.4 (#530, review N4): placed inside the try, so the scroll positions placing saved are put back
+  // however placing ends.
+  let found = [];
   try {
+    found = await page.evaluate((index) => globalThis.renderContrastPixels.place(index), sample.index);
     const done = new Set(found.flatMap((part, rect) => (part.hidden ? [rect] : [])));
     let centred = new Set();
     for (let attempt = 0; done.size < found.length; attempt += 1) {
@@ -1039,11 +1063,17 @@ async function pixelReading(page, sample, stall) {
   }
   const notes = [...above].map((name) => `paint above the text: ${name}, read through it from the glyphs`);
   if (unchecked) notes.push(`no fully covered glyph pixel showed whether ${through.join(', ')} paints above the text`);
-  for (const reading of dropped) {
-    notes.push(`a reading through paint of ${described(reading)}, below the ground's own, was read again from fresh ` +
-      'screenshots and not kept');
+  for (const { through: reading, plain, fresh } of dropped) {
+    notes.push(`a reading through paint of ${described(reading)} for ${textName(sample)} (the ground's own read ` +
+      `${plain ? described(plain) : 'nothing'}; the fresh screenshots read ${fresh ? described(fresh) : 'nothing'}), ` +
+      'below the ground\'s own, was read again from fresh screenshots and not kept');
   }
   return { ratio: lowest.ratio, ground: lowest.ground, method: 'pixels', ...(notes.length ? { through: notes } : {}) };
+}
+
+/** The text a sample's readings belong to, as the evidence names it (0.6.4, #530 round 2 R2-N4). */
+function textName(sample) {
+  return `the text of ${sample.layers?.[0]?.node ?? 'an element'} in ${sample.color}`;
 }
 
 /** A pixel reading as the evidence names it: its ratio and the ground it was read against. */
@@ -1063,22 +1093,29 @@ function described(reading) {
  */
 async function agreedReading(page, sample, stall) {
   const since = Date.now();
-  const taken = [await pixelReading(page, sample, stall)];
+  const name = textName(sample);
+  // Each reading is also kept with the stall, so one taken before the page replaced the text is named.
+  const read = async () => {
+    const reading = await pixelReading(page, sample, stall);
+    stall.taken.push({ name, reading });
+    return reading;
+  };
+  const taken = [await read()];
   if (taken[0].ratio >= CONFIRM_BELOW) return taken[0];
   while (taken.length < READS_MAX && Date.now() - since <= MOVE_LIMIT_MS) {
     const last = taken.at(-1);
-    const next = await pixelReading(page, sample, stall);
+    const next = await read();
     taken.push(next);
     if (Math.abs(next.ratio - last.ratio) <= AGREE_WITHIN) {
       const kept = next.ratio < last.ratio ? next : last;
       // Every reading taken is named with the one kept, so a render's evidence shows what was dropped.
       const notes = [...new Set(taken.flatMap((reading) => reading.through ?? []))];
-      notes.push(`its ground read ${taken.map(described).join(', then ')}; kept ${described(kept)}, ` +
+      notes.push(`${name}: its ground read ${taken.map(described).join(', then ')}; kept ${described(kept)}, ` +
         `the lower of the two in a row that agreed within ${AGREE_WITHIN}`);
       return { ...kept, through: notes };
     }
   }
-  throw unreadableError([`its ground read ${taken.map(described).join(', then ')}, and no two readings in a row agreed ` +
+  throw unreadableError([`${name}: its ground read ${taken.map(described).join(', then ')}, and no two readings in a row agreed ` +
     `within ${AGREE_WITHIN}, so the ground behind the text kept changing while it was read`]);
 }
 
@@ -1101,17 +1138,35 @@ function area(box) {
  */
 export async function measureContrast(page, measure) {
   // When the page began its current run of moving or replacing the text; each run is bounded on its own.
-  const stall = { since: null };
+  // `taken` holds the pixel readings of the current measurement and `lost` those of measurements the page
+  // cut short by replacing the text (0.6.4, #530 round 2 R2-N2), which the result names.
+  const stall = { since: null, taken: [], lost: [] };
   for (let again = false; ; again = true) {
     try {
-      return await measureOnce(page, measure, stall, again);
+      return withLostReadings(await measureOnce(page, measure, stall, again), stall.lost);
     } catch (error) {
       if (!error?.moved) throw error;
+      stall.lost.push(...stall.taken);
+      stall.taken = [];
       stall.since ??= Date.now();
       if (Date.now() - stall.since > MOVE_LIMIT_MS) throw keptMovingError();
       await page.waitForTimeout(MOVE_PAUSE_MS);
     }
   }
+}
+
+/**
+ * A measurement with the pixel readings taken before the page replaced the text named in its
+ * `pixelReasons`, by text: the replaced text is read afresh, and a low reading taken before is shown.
+ */
+function withLostReadings(result, lost) {
+  if (!lost.length || !result || typeof result !== 'object') return result;
+  const byText = new Map();
+  for (const { name, reading } of lost) byText.set(name, [...(byText.get(name) ?? []), reading]);
+  const records = [...byText].map(([name, readings]) =>
+    `before the page replaced the text, ${name}: its ground read ${readings.map(described).join(', then ')}`);
+  const methods = result.contrastMethods ?? { layers: 0, pixels: 0, pixelReasons: [] };
+  return { ...result, contrastMethods: { ...methods, pixelReasons: [...methods.pixelReasons, ...records] } };
 }
 
 /**
@@ -1129,6 +1184,13 @@ async function measureOnce(page, measure, stall, again) {
   }
   const { rest, samples } = textSamples(measured);
   if (!samples) return { ...rest, minContrast: Infinity };
+  // 0.6.4 (#530, review N5 H8): a sample made by spreading a real one and overriding its layers was read
+  // from the layers it was given.
+  const changed = await page.evaluate((list) => globalThis.renderContrastPixels.changed(list), samples);
+  if (changed.length) {
+    throw new Error(`A contrast sample was changed after renderContrastSample gave it (${[...new Set(changed)].join(', ')}), ` +
+      'so its reading would not be the ground the page has.');
+  }
   const readings = [];
   const fromPixels = [];
   for (const sample of samples) {
