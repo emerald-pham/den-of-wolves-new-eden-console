@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidencePath = process.env.PC09_THREATS_EVIDENCE_PATH;
 assert.ok(evidencePath, 'Set an external evidence path for this disposable authenticated proof.');
@@ -431,11 +432,10 @@ try {
   }, null, 2)}\n`).catch(() => {});
   throw error;
 } finally {
-  try { await browser?.close(); }
-  finally {
-    if (fixture) {
-      await fixture.cleanup();
-      await fixture.db.terminate();
-    }
-  }
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browser close', timeoutMs: 30_000, run: () => browser?.close() },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => fixture?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => fixture?.db.terminate() },
+  ]);
 }

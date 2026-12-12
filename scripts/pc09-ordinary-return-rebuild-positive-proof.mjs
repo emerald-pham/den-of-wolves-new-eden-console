@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 // This proof never starts emulators or mutates hidden attack, inventory, dice,
 // or client-owned game authority. Its only direct fixture write advances
@@ -1585,7 +1586,10 @@ try {
   }, null, 2) + '\n');
   throw error;
 } finally {
-  const keepCleanupAlive = setInterval(() => {}, 1000);
-  try { await browser?.close(); await f.cleanup(); await db.terminate(); }
-  finally { clearInterval(keepCleanupAlive); }
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browser close', timeoutMs: 30_000, run: () => browser?.close() },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => f?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => db.terminate() },
+  ]);
 }

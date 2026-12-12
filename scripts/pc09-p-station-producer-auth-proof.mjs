@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidencePath = process.env.PC09_P_PRODUCER_EVIDENCE_PATH;
 assert.ok(evidencePath, 'Set an external evidence path for this disposable authenticated proof.');
@@ -322,7 +323,10 @@ try {
   throw error;
 } finally {
   if (fixture) {
-    await fixture.cleanup();
-    await fixture.db.terminate();
+    // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+    await settleCleanup([
+      { name: 'session cleanup', timeoutMs: 120_000, run: () => fixture.cleanup() },
+      { name: 'firestore terminate', timeoutMs: 30_000, run: () => fixture.db.terminate() },
+    ]);
   }
 }
