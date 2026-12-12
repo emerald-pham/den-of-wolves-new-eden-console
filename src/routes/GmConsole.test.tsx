@@ -2244,6 +2244,31 @@ describe('#596 the replacement panel offers only players who can take a role, un
     expect(within(select).queryByRole('option', { name: /Kit/ })).toBeNull();
     expect(panel).toHaveTextContent('1 player records');
   });
+
+  // A player kicked after the facilitator chose them: the eligibility refusal names the kick, not GM authority.
+  it('names the kick when the server refuses eligibility for a player kicked after they were chosen', async () => {
+    const user = userEvent.setup();
+    vi.mocked(setReplacementEligibility).mockRejectedValue(Object.assign(new Error('refused'), {
+      code: 'functions/failed-precondition', details: { commandError: 'conflict', reason: 'replacement-target-kicked' },
+    }));
+    const panel = await renderPanel();
+    await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+    await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+    expect(await within(panel).findByText(/ELIGIBILITY REJECTED/)).toHaveTextContent('ELIGIBILITY REJECTED // Ari ' +
+      'was kicked from this session, so they cannot take a replacement role. Choose another player record.');
+    expect(panel).not.toHaveTextContent('active GM authority required');
+  });
+
+  it('keeps the authority line for an eligibility refusal with no reason', async () => {
+    const user = userEvent.setup();
+    vi.mocked(setReplacementEligibility).mockRejectedValue(Object.assign(new Error('refused'),
+      { code: 'functions/permission-denied' }));
+    const panel = await renderPanel();
+    await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+    await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+    expect(await within(panel).findByText(/ELIGIBILITY REJECTED/)).toHaveTextContent(
+      'ELIGIBILITY REJECTED // active GM authority required');
+  });
 });
 
 describe('the stale-station refusal names the player chosen, whatever the roster shows when it arrives', () => {
