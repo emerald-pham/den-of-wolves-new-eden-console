@@ -749,7 +749,8 @@ test('refuses a ground that reads low and high by turns, not keeping whichever r
     "window.turns += 1; document.querySelector('.ground').style.backgroundColor = window.turns % 2 ? 'rgb(92, 51, 18)' : ''; }; " +
     "addEventListener('scroll', turn); }</script>" +
     '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
-    '<div style="height: 600px"></div><div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
+    '<div style="height: 600px"></div>' +
+    '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
     '<div style="height: 600px"></div>'),
   /no two readings in a row agreed/);
   assert.equal(await page.evaluate(() => window.turns), 3);
@@ -765,11 +766,13 @@ test('names every pixel reading taken and the one kept when a low reading is rea
     "window.turns += 1; document.querySelector('.ground').style.backgroundColor = window.turns === 1 ? 'rgb(92, 51, 18)' : ''; }; " +
     "addEventListener('scroll', turn); }</script>" +
     '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
-    '<div style="height: 600px"></div><div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
+    '<div style="height: 600px"></div>' +
+    '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
     '<div style="height: 600px"></div>');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
-  assert.match(result.contrastMethods.pixelReasons.join('; '),
-    /read 3\.56:1 on rgb\(92, 51, 18\), then 6\.34:1 on rgb\(8, 15, 20\), then 6\.34:1 on rgb\(8, 15, 20\); kept 6\.34:1/);
+  const named = 'its ground read 3.56:1 on rgb(92, 51, 18), then 6.34:1 on rgb(8, 15, 20), then 6.34:1 on rgb(8, 15, 20); ' +
+    'kept 6.34:1 on rgb(8, 15, 20), the lower of the two in a row that agreed within 0.1';
+  assert.ok(result.contrastMethods.pixelReasons.includes(named), result.contrastMethods.pixelReasons.join('; '));
 });
 
 test('names a reading through paint that was read again because it came out below the ground\'s own', async () => {
@@ -785,6 +788,7 @@ test('names a reading through paint that was read again because it came out belo
     'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
     '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">IDEMPOTENCY KEY</p></section>');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
-  assert.match(result.contrastMethods.pixelReasons.join('; '),
-    /a reading through paint of [\d.]+:1 on rgb\(\d+, \d+, \d+\), below the ground's own, was read again from fresh screenshots/);
+  const named = result.contrastMethods.pixelReasons.filter((reason) => reason.startsWith('a reading through paint of ') &&
+    reason.endsWith(', below the ground\'s own, was read again from fresh screenshots and not kept'));
+  assert.equal(named.length, 1, result.contrastMethods.pixelReasons.join('; '));
 });
