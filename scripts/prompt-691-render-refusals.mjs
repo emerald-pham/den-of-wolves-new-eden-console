@@ -244,7 +244,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         let result;
         for (let pass = 0; pass < 120; pass += 1) {
           // A live snapshot can remount the view, dropping its tag: tag it again (its lines are then read again).
+          // Round 3: the GM console empties its facilitator feed while it re-verifies authority after the page's
+          // live link drops (WebKit's Firestore emulator channel did, run27 and final), so a view can go for a
+          // moment. Wait up to 30 s for the same text to return before calling the view gone; record it either way.
           if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor)) {
+            const went = { view, engine, viewport: viewport.name, text: text.name, pass, viewWent: await pageState(page) };
+            evidence.notices.push(went);
+            went.returned = await soonOnPage(async () => tagTarget(page, lineText, ancestor), 30_000);
+          }
+          if (!await page.locator(TARGET).count()) {
             const file = `left-${view}-${engine}-${viewport.name}-${text.name}.png`;
             await page.screenshot({ path: join(directory, file) }).catch(() => {});
             throw new Error(`${view}: the view left the page while it was read (${viewport.name}, ${text.name}, ` +
