@@ -93,6 +93,15 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     if (!ok) evidence.missedChecks.push({ name, detail });
     return ok;
   };
+  /** What a page shows when a check misses or a view goes: its route, its alerts and statuses, its headings. */
+  const pageState = (page) => page.evaluate(() => {
+    const texts = (selector) => [...document.querySelectorAll(selector)]
+      .map((element) => element.textContent.replace(/\s+/g, ' ').trim().slice(0, 160)).filter(Boolean).slice(0, 8);
+    return { hash: window.location.hash, alerts: texts('[role="alert"]'), statuses: texts('[role="status"]'),
+      headings: texts('h1, h2'), buttons: [...document.querySelectorAll('button')].filter((button) =>
+        /riot|replacement|join/i.test(button.textContent)).map((button) =>
+        `${button.textContent.trim().slice(0, 60)}${button.disabled ? ' (disabled)' : ''}`).slice(0, 8) };
+  }).catch((error) => ({ unreadable: String(error?.message ?? error).slice(0, 200) }));
   const soonOnPage = async (ready, timeout = 60_000) => {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) { if (await ready().catch(() => false)) return true; await delay(500); }
@@ -210,7 +219,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         for (let pass = 0; pass < 120; pass += 1) {
           // A live snapshot can remount the view, dropping its tag: tag it again (its lines are then read again).
           if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor)) {
-            throw new Error(`${view}: the view left the page while it was read`);
+            const file = `left-${view}-${engine}-${viewport.name}-${text.name}.png`;
+            await page.screenshot({ path: join(directory, file) }).catch(() => {});
+            throw new Error(`${view}: the view left the page while it was read (${viewport.name}, ${text.name}, ` +
+              `pass ${pass}; ${file}): ${JSON.stringify(await pageState(page))}`);
           }
           const next = await page.evaluate((selector) => {
             const target = document.querySelector(selector);
@@ -455,8 +467,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     const riot = member.page.getByRole('button', { name: 'Run riot check' });
     await soonOnPage(async () => riot.isEnabled());
     await riot.click();
-    if (check(`riotEscapeLineShown-${engine}`, await soonOnPage(async () =>
-      (await member.page.getByRole('alert').filter({ hasText: 'can’t be lost with them aboard' }).count()) > 0))) {
+    const riotShown = await soonOnPage(async () =>
+      (await member.page.getByRole('alert').filter({ hasText: 'can’t be lost with them aboard' }).count()) > 0);
+    if (check(`riotEscapeLineShown-${engine}`, riotShown, riotShown ? undefined : await pageState(member.page))) {
       check(`riotEscapeLineText-${engine}`, (await member.page.getByRole('alert')
         .filter({ hasText: 'can’t be lost with them aboard' }).first().innerText()).includes(LINES.riot));
       await sweep(member.page, { engine, view: 'riot-escape-line', text: 'can’t be lost with them aboard', ancestor: 'p' });
@@ -528,8 +541,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     await assign.click();
     const expected = `ASSIGNMENT REJECTED // ${admiralName}'s escape record cannot be read. Use Repair escape record ` +
       'in this panel, then assign the role again.';
-    if (check(`gmEscapeLineShown-${engine}`, await soonOnPage(async () =>
-      (await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).count()) > 0))) {
+    const gmShown = await soonOnPage(async () =>
+      (await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).count()) > 0);
+    if (check(`gmEscapeLineShown-${engine}`, gmShown, gmShown ? undefined : await pageState(gmMember.page))) {
       check(`gmEscapeLineText-${engine}`, (await gmPanel.getByRole('status')
         .filter({ hasText: 'escape record cannot be read' }).first().innerText()).includes(expected), expected);
       await sweep(gmMember.page, { engine, view: 'gm-replacement-escape', text: 'ASSIGNMENT REJECTED', ancestor: PANEL });
