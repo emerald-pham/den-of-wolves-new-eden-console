@@ -1261,6 +1261,29 @@ it('measures wrapped header rows and updates the shared instrument offset', () =
   vi.unstubAllGlobals();
 });
 
+// 0.6.3 round 5 (R4-N1): at 200% text in phone landscape the facilitator's header is taller than the screen and its
+// status starts near the bottom of the view, so a corner notice stopped at the screen's bottom edge lay over the status
+// labels. The header publishes where its status starts, so the notice region can stop above it there.
+it('publishes where the facilitator status starts inside the header, so a corner notice can stop above it (#617, #692)', async () => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  });
+  useSessionStore.getState().setMe({ ...connectedPlayer('u1'), role: 'gm' });
+  useSessionStore.getState().setGmInstance({
+    id: 'gm-instance', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+    deviceLabel: 'macOS / Chrome', claimedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return (this.classList.contains('primary-status') ? { top: 322, height: 522 } : { top: 24, height: 820 }) as DOMRect;
+  });
+  render(<MemoryRouter initialEntries={['/gm']}><AppHeader /></MemoryRouter>);
+  await screen.findByText('2 connected to CIC');
+  expect(within(screen.getByRole('banner')).getByRole('region', { name: 'Primary game status' })).toBeInTheDocument();
+  await waitFor(() => expect(document.documentElement.style.getPropertyValue('--app-header-status-offset')).toBe('298px'));
+});
+
 it('hides rank until a role is selected and hides it again after release', async () => {
   useSessionStore.getState().setMe(connectedPlayer('u1'));
   render(<MemoryRouter><AppHeader /></MemoryRouter>);

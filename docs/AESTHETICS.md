@@ -471,7 +471,29 @@ never under 14px, and the region's insets, the notice's insets and gap and the
 dismiss control's offset stop at their default-text size, so the screen goes to
 words: the #692 resume notice keeps its wait line inside its half-screen region at
 rest on 320 and 375px phones and at 844x390 with 200% text; on a screen under
-32rem tall the region widens to 36rem for the same reason. Where its notices
+32rem tall (844x390, 932x430) the region widens to 48rem, so the notice's heading
+and wait line each take one line. While a notice is up there, the facilitator's
+status readouts compact, every one still shown: each label on its value's line,
+Cycle, Phase, Location and a wider Authority on the first row, Next action and
+Failure state sharing the second. The compact rows need 48rem of the status in
+root text, so at 200% text, and without a notice, the readouts keep their
+accepted layout and whole words. On that short facilitator console the notice
+region also stops 0.5rem below the measured header and scrolls there (a view
+that is not live reads a longer Authority). In phone landscape (667x375,
+740x360, 800x360) that leaves 60 to 80px at default text, so the region opens
+scrolled to its notice's closing line, the #692 wait line, and the heading and
+dismiss control are a scroll or a Tab press away; any region that scrolls opens
+on its newest notice's closing line. With 200% text the facilitator's header is
+taller than the screen, so the region keeps a quarter of the screen and stands
+0.5rem above where the status starts (the header publishes that offset), over
+the session and rank rows instead of the status labels below them. So at rest,
+live or not, no status readout lies under the notice and its wait line is in
+view, in Chromium and WebKit at 667x375, 740x360 and 800x360 at default and
+200% text, and at 844x390, 932x430, 1024x600 and 1366x650 at default text. A
+readout still passes under the notice while the page scrolls the header away.
+The wide region covers the compact DRADIS beside it until the notice is
+dismissed; at 36rem it would leave the DRADIS clear, but the live wait line would
+end just below the region. Where its notices
 still outgrow it, the region is a named Tab stop (`Notices`) with an amber focus
 ring. While it has focus it takes pointer events, which WebKit needs before it
 scrolls a focused scroller from the keyboard; unfocused, the gaps between its
