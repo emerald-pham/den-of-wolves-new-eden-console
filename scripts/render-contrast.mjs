@@ -868,6 +868,8 @@ async function pixelReading(page, sample, stall) {
   const through = ancestorPseudoPaint(sample);
   const above = new Set();
   let unchecked = false;
+  // Whether the lines being read gave a reading through paint lower than the ground's own once already.
+  let confirmed = false;
   const shot = async (clip) => decodePng(await page.screenshot({ clip, scale: 'css', caret: 'hide' }));
   const where = () => page.evaluate((index) => globalThis.renderContrastPixels.where(index), sample.index);
   const same = (one, two) => Boolean(one && two) && ['left', 'top', 'right', 'bottom'].every((side) => Math.abs(one[side] - two[side]) < 0.5);
@@ -935,6 +937,15 @@ async function pixelReading(page, sample, stall) {
       { index: sample.index, rects });
     if (covers.some((list) => list.some(overlayPaints))) return false;
     const readings = throughPaint.some((entry) => entry.strays) ? throughPaint : plain;
+    // Something that lay over the glyphs for the screenshot in their own colour alone, and was gone
+    // before the checks above, reads as the bare ground (0.6.3 run 19, 1:1). A reading through paint
+    // lower than the ground's own is read again from fresh screenshots, and the second one is kept:
+    // paint that lies over the glyphs reads low both times.
+    const lowestOf = (list) => list.reduce((low, entry) => Math.min(low, entry.ratio), Infinity);
+    if (readings === throughPaint && !confirmed && lowestOf(throughPaint) < lowestOf(plain)) {
+      confirmed = true;
+      return false;
+    }
     if (readings === throughPaint) for (const name of through) above.add(name);
     if (through.length && plain.length && !throughPaint.length) unchecked = true;
     for (const reading of readings) if (!lowest || reading.ratio < lowest.ratio) lowest = reading;
@@ -980,6 +991,7 @@ async function pixelReading(page, sample, stall) {
           continue;
         }
         stall.since = null;
+        confirmed = false;
         for (const rect of clear) done.add(rect);
       }
       const next = found.findIndex((part, rect) => !done.has(rect) && !part.hidden);
