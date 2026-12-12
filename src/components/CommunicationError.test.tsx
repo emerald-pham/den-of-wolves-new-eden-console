@@ -177,3 +177,40 @@ it('says "1 second" in the singular on each wait line', () => {
   act(() => vi.advanceTimersByTime(2_500));
   expect(screen.getByRole('alert')).toHaveTextContent(/The wait ends in about 1 second\./);
 });
+
+// #692 N8 (692-A2): the reselect instruction never clears by itself, so on a view that is not live it hides the resume
+// wait for the whole wait. Under the instruction, the view now says how many seconds remain until the app reconnects,
+// counting down from the server's retry time, which the store holds. Nothing else of the instruction changes.
+const showMember = (connection: 'offline' | 'live') => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm', pressEnabled: true,
+      pressAvailabilityRevision: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } as never,
+    { uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player', seatId: null, connectionGeneration: 1,
+      joinedAt: '2026-01-01T00:00:00.000Z' } as never,
+  );
+  useSessionStore.getState().setConnection(connection);
+  useSessionStore.getState().setSessionSnapshotFreshness(connection === 'live' ? 'server' : 'cache');
+};
+const reselect = () => normalizeCommandError({
+  code: 'functions/permission-denied', details: { commandError: 'station-selection-required' },
+});
+
+it('counts down the reconnect wait under the reselect instruction on a view that is not live', () => {
+  showMember('offline');
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'u1', retryAtMs: Date.now() + 3_000,
+    requestGeneration: 1 } } as never);
+  useSessionStore.getState().setCommunicationError(reselect());
+  render(<CommunicationError />);
+
+  const alert = () => screen.getByRole('alert');
+  expect(alert()).toHaveTextContent(/reselect your role/i);
+  expect(alert()).toHaveTextContent('Reconnecting in about 3 seconds.');
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(alert()).toHaveTextContent('Reconnecting in about 2 seconds.');
+  act(() => vi.advanceTimersByTime(1_500));
+  expect(alert()).toHaveTextContent(/Reconnecting in about 1 second\./);
+  // At the retry time the app sends the reclaiming resume; the line goes and the instruction stays.
+  act(() => vi.advanceTimersByTime(500));
+  expect(alert()).toHaveTextContent(/reselect your role/i);
+  expect(alert()).not.toHaveTextContent(/Reconnecting in about/);
+});
