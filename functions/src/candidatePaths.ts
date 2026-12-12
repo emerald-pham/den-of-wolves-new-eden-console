@@ -143,16 +143,21 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
   return { ...raw } as unknown as CandidateAction;
 }
 
+/**
+ * A stored site as `parseCandidateState` accepts it: `reactors` may be absent
+ * (#589 F4 stage 1), and `readSite` reads its absence as an empty record.
+ */
+type StoredCandidateSite = Omit<CandidateSiteState, 'reactors'> & { reactors?: Record<string, number> };
 /** One stored site as `parseCandidateState` accepts it. */
-function isCandidateSiteRecord(key: string, value: unknown, materialRequirement: number): value is CandidateSiteState {
+function isCandidateSiteRecord(key: string, value: unknown, materialRequirement: number): value is StoredCandidateSite {
   return !(!isRecord(value) || typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) ||
         (key !== value.coordinate && key !== `${value.groupId}:${value.coordinate}`) ||
         !['N', 'O', 'P'].includes(String(value.code)) || !/^fleet-[1-9]\d*$/.test(String(value.groupId)) ||
         !counter(value.materials) || value.materials > materialRequirement || !Array.isArray(value.researchIds) ||
         value.researchIds.length > 5 || new Set(value.researchIds).size !== value.researchIds.length ||
         value.researchIds.some(track => typeof track !== 'string' || !Object.hasOwn(ENDEAVOUR_RESEARCH_TRACKS, track)) ||
-        !isRecord(value.ships) || !isRecord(value.reactors) ||
-        Object.values(value.reactors).some(capacity => !counter(capacity) || capacity < 1 || capacity > 10) ||
+        !isRecord(value.ships) || (value.reactors !== undefined && !isRecord(value.reactors)) ||
+        (isRecord(value.reactors) && Object.values(value.reactors).some(capacity => !counter(capacity) || capacity < 1 || capacity > 10)) ||
         Object.values(value.ships).some(reply => !isRecord(reply) || reply.type !== 'candidate-action-result' ||
           Object.keys(reply).some(field => !REPLY_FIELDS.includes(field)) || !id(reply.sessionId) ||
           reply.code !== value.code || reply.action !== (value.code === 'N' ? 'ring-passage' : 'nebula-jump') ||
@@ -164,12 +169,24 @@ function isCandidateSiteRecord(key: string, value: unknown, materialRequirement:
 }
 
 /**
+ * #589 F4 stage 1: a stored site without `reactors` reads as an empty record.
+ * Only a Station (P) site ever held Reactors. Every writer still writes the
+ * record (`siteFor`'s new site, and each whole-state write of a site read
+ * here), because 0.6.4's rollback floor, 0.6.3, refuses a site without it.
+ * Stage 2 (0.6.5, whose floor is 0.6.4 and reads its absence) may stop writing it.
+ */
+function readSite(value: StoredCandidateSite): CandidateSiteState {
+  const site = structuredClone(value);
+  return { ...site, reactors: site.reactors ?? {} };
+}
+
+/**
  * #668: one stored site, checked exactly as `parseCandidateState` checks each
  * site, or undefined when it is malformed. The member cursor reads its own
  * part's sites with this, so another part's records are never parsed for it.
  */
 export function parseCandidateSite(key: string, value: unknown, edition: CandidateEdition): CandidateSiteState | undefined {
-  return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? structuredClone(value) : undefined;
+  return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? readSite(value) : undefined;
 }
 
 function isPartRevisions(value: unknown): value is CandidatePartRevisions {
@@ -185,10 +202,12 @@ export function parseCandidateState(raw: unknown): CandidateState {
       (raw.partRevisions !== undefined && !isPartRevisions(raw.partRevisions))) return fail('Candidate authority is malformed.');
   const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
   const materialRequirement = edition === 'deluxe' ? 15 : 10;
+  const sites: Record<string, CandidateSiteState> = {};
   for (const [key, value] of Object.entries(raw.sites)) {
     if (!isCandidateSiteRecord(key, value, materialRequirement)) return fail('Candidate site authority is malformed.');
+    sites[key] = readSite(value);
   }
-  return { ...structuredClone(raw), edition } as unknown as CandidateState;
+  return { ...structuredClone(raw), edition, sites } as unknown as CandidateState;
 }
 
 /**
@@ -228,6 +247,7 @@ function siteFor(a: CandidateAuthority, state: CandidateState, code: CandidateCo
   const legacy = state.sites[coordinate];
   const existing = scoped ?? (legacy?.groupId === a.groupId ? legacy : undefined);
   if (existing && existing.code !== code) return fail('This candidate authority changed.');
+  // A new site still carries `reactors: {}`: the 0.6.3 rollback floor refuses a site without it (#589 F4).
   return existing ?? { code, coordinate, groupId: a.groupId, materials: 0, researchIds: [], ships: {}, reactors: {} };
 }
 function ownShip(a: CandidateAuthority, command: CandidateAction): CandidateShipAuthority {
