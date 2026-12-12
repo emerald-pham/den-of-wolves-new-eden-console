@@ -1306,6 +1306,11 @@ it('lets no verification job, and no step in one, continue after a failure (#530
       expect(Object.keys(step), `${name}: ${step.name ?? step.uses}`).not.toContain('continue-on-error');
     }
   }
+  // The gate runs on every event; a condition that skips it lets verify pass
+  // (0.6.4 lane 6 re-read S3: mutant C30 survived without this pin).
+  const gate = ciJobs.verify!.steps!.find((step) => step.name === 'Require every verification job to pass on this tree');
+  expect(gate).toBeDefined();
+  expect(Object.keys(gate!)).not.toContain('if');
   // verify records the same commit its jobs checked out: GitHub's test merge, or Deploy's ref.
   const checkoutRef = (name: string) => ciJobs[name]!.steps![0]!.with?.ref;
   expect(checkoutRef('verify')).toBe('${{ inputs.ref || github.sha }}');
