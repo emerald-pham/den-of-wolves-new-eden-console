@@ -3176,11 +3176,30 @@ body {
    focus; otherwise the gaps between its notices let clicks through to the console beneath. */
 .cic-notice-region[tabindex]:focus { pointer-events: auto; }
 .cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
-/* On a short screen (844x390 landscape) the region is wider, so the ticket 692 resume notice's wait line stays inside its
-   half-screen height at rest in WebKit at default text. */
+/* On a short screen (844x390 and 932x430 landscape) the region is wider, so the ticket 692 resume notice takes one line
+   for its heading and its wait line: it keeps that line inside its half-screen height at rest, and is short enough to
+   start below the facilitator's compact status readouts (primary-status.css). */
 @media (max-height: 32rem) {
   .cic-notice-region {
-    width: min(36rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
+    width: min(48rem, calc(100vw - max(min(1rem, 16px), env(safe-area-inset-left)) - max(min(1rem, 16px), env(safe-area-inset-right))));
+  }
+
+  /* On the facilitator's console a notice stays off the header's status readouts at rest (0.6.3 F8, rounds 4 and 5).
+     Where the screen has room below the header, the region stops 0.5rem below it, whatever the readouts say (a view
+     that is not live reads a longer Authority), and scrolls there, opening on its notice's closing line (CicNotice).
+     In phone landscape (667x375, 740x360, 800x360) that room is only 60 to 80px at default text, so the floor is no
+     more than 3rem. Where the header is taller than the screen (200% text), the region keeps a quarter of the screen
+     and stands 0.5rem above where the status starts (AppHeader publishes that offset), over the header's session rows
+     instead: the clamp() turns any shortfall of room below the floor into that whole lift, and none where the status
+     starts below the screen. */
+  html:has(.primary-status) .cic-notice-region {
+    --cic-notice-inset: max(min(1rem, 16px), env(safe-area-inset-bottom));
+    --cic-notice-header-top: max(0.75rem, env(safe-area-inset-top));
+    --cic-notice-room: calc(100dvh - var(--cic-notice-inset) - var(--cic-notice-header-top) - var(--app-header-height, 0px) - 0.5rem);
+    --cic-notice-floor: min(25dvh, 3rem);
+    bottom: calc(var(--cic-notice-inset) + clamp(0px, (var(--cic-notice-floor) - var(--cic-notice-room)) * 1000,
+      max(0px, 100dvh - var(--cic-notice-inset) - var(--cic-notice-header-top) - var(--app-header-status-offset, 100dvh) + 0.5rem)));
+    max-height: min(50dvh, max(var(--cic-notice-floor), var(--cic-notice-room)));
   }
 }
 
