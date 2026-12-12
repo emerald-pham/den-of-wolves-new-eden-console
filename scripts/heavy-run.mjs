@@ -29,7 +29,8 @@
 // Before it queues, it checks the run can start (0.6.2 release finding): the command must exist (a
 // path, or a name on the PATH), every script an argument names by path (`.sh`, `.mjs`, `.cjs`, `.js`,
 // `.ts`, `.mts`, also inside a nested command string such as emulators:exec's), and every file given
-// with --requires. A missing one exits 127 at once, with no slot taken, naming it as not a test result.
+// with --requires. An argument that is an existing file counts whole, so a path holding a space runs.
+// A missing one exits 127 at once, with no slot taken, naming it as not a test result.
 //
 // Options (environment fallbacks in brackets):
 //   --slots-dir DIR    [DOW_HEAVY_SLOTS_DIR] shared slot folder; default `heavy-slots` in the
@@ -98,17 +99,21 @@ function commandFound(name, env = process.env) {
 
 /**
  * The files a run needs that are missing: the command itself, each script an argument names by path
- * (each word of an argument counts, so a script inside a nested command string is seen), and each
+ * (an argument that is an existing file counts whole; otherwise each of its words counts, so a script
+ * inside a nested command string is seen), and each
  * file in `requires`. URLs and words with globs, variables, quotes or `=` are left to the command.
  */
 export function missingFiles(command, args = [], requires = []) {
   const missing = [];
   if (!commandFound(command)) missing.push(command);
-  const scripts = args.flatMap(arg => String(arg).split(/\s+/))
+  const present = path => existsSync(isAbsolute(path) ? path : resolve(path));
+  // Each argument is checked whole first, so a script whose own path holds a space (such as a
+  // checkout under "Minimal Viable Product") is found; only an argument that is not an existing file
+  // is split into the words of a nested command.
+  const scripts = args.map(String).filter(arg => !present(arg)).flatMap(arg => arg.split(/\s+/))
     .filter(word => word.includes('/') && !word.includes('://') && SCRIPT.test(word) && !/[*?$=`'"]/.test(word) && !word.startsWith('-'));
   for (const path of [...scripts, ...requires]) {
-    const full = isAbsolute(path) ? path : resolve(path);
-    if (!existsSync(full) && !missing.includes(path)) missing.push(path);
+    if (!present(path) && !missing.includes(path)) missing.push(path);
   }
   return missing;
 }
