@@ -4453,9 +4453,12 @@ function shuttleRuleRejected(cause: unknown, fallback: string): HttpsError {
     cause instanceof ShuttleUseRefusal ? cause.reason : undefined);
 }
 
-/** Where the facilitator repairs an unreadable escape record (#620). */
+/**
+ * Where the facilitator repairs an unreadable escape record (#620). 0.6.4 (security review N9): the panel's name
+ * as the facilitator sees it, the one every client line uses.
+ */
 const ESCAPE_RECORD_REPAIR_REMEDY =
-  'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
+  'A facilitator can fix it with Repair escape record in Facilitator replacement roles.';
 
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
@@ -8118,17 +8121,19 @@ function requireShipDestructionReady(
   requireCrewEscapeRecordsReadable(players, shipId);
 }
 
-/** #630: a malformed escape record would refuse a loss; name its player before any roll. */
+/**
+ * #630: a malformed escape record would refuse a loss; refuse before any roll. 0.6.4 (security review N6): the
+ * raw text names no crew member and no ship; the reason code carries the refusal, and the facilitator's roster
+ * flags the unreadable record.
+ */
 function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], shipId: string): void {
-  const shipName = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
   for (const player of players) {
     if (!playerHoldsDestroyedShip(player, shipId)) continue;
     const raw = player.get('escapeState');
     if (raw === undefined || raw === null || parsePlayerEscapeState(raw)) continue;
-    const name = cleanName(player.get('displayName'), 'A crew member', 40);
     throw commandError(
       'failed-precondition',
-      `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
+      'A crew member\'s escape record cannot be read, so their ship cannot be lost with them aboard. ' +
         `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
       // 0.6.3 (#681): the client shows its own line for a loss an escape record holds back.
