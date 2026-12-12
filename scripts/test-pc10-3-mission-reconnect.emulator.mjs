@@ -105,6 +105,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-mission-reconnect' })) {
         evidence.heartbeatFailures = f?.heartbeatFailures;
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-mission-reconnect.json'), `${JSON.stringify(evidence, null, 2)}\n`);
+        // 0.6.4 (#530, NAW N6): node:test exits 0 after a throwing describe-level after hook, so a failed
+        // evidence write sets the exit code before it is rethrown.
+      } catch (error) {
+        process.exitCode = 1;
+        throw error;
       } finally {
         // #530 items 8 and 9: every step is bounded and named, the session is deleted in passes and
         // checked empty, and a failed or stalled step fails the run, with the exit code set here.
