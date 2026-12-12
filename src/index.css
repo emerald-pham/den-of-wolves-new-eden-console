@@ -2896,13 +2896,14 @@ body {
 }
 
 /* Ticket 617 (0.6.0 typography review N3): the settlement's number fields and reason box read at the console's
-   0.875rem floor (they were 0.72rem, 11.52px). On a phone at 200% text they stop at 4.5vw, never under 14px, with
-   the reason box's inset at its default-text size, so every typed word fits a line of the narrow box. */
+   0.875rem floor (they were 0.72rem, 11.52px). On a phone at 200% text they stop at 7.2vw (0.6.2's 23.04px on a 320px
+   phone; 0.6.3 stopped them at 4.5vw), never under 14px, with the reason box's inset at its default-text size, so every
+   typed word fits a line of the narrow box (617-A3). */
 .gm-wolf-boarding-settlement :is(input, textarea) { font-size: 0.875rem; }
 @media (max-width: 42rem) {
   .gm-wolf-boarding-settlement :is(input, textarea) {
     padding: min(0.45rem, 7.2px);
-    font-size: min(0.875rem, max(14px, 4.5vw));
+    font-size: min(0.875rem, max(14px, 7.2vw));
   }
 }
 
@@ -3225,9 +3226,10 @@ body {
 
 /* Ticket 617 (ticket 692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
    0.875rem floor at default text (it was 0.72rem, 11.52px). At 200% text it stops where the screen allows, never
-   under 14px: at 4.4vw across (a 320px phone) and 4vh down (844x390 short landscape), with its insets at their
-   default-text size, so the ticket 692 resume notice keeps its "no reload is needed ... the wait ends" line inside its
-   half-screen region at rest on 320 and 375px phones and at 844x390. */
+   under 14px: at 7.2vw across and 4vh down (844x390 short landscape), with its insets at their default-text size.
+   7.2vw is 0.6.2's 23.04px on a 320px phone, where its longest words still fit a line; 0.6.3 stopped it at 4.4vw
+   (14.08px) to keep the resume notice's wait line in its half-screen region, which CicNotice now does by scrolling
+   the region to that line (617-A3). */
 .cic-notice {
   flex: none;
   display: grid;
@@ -3235,7 +3237,7 @@ body {
   padding: min(1rem, 16px) min(3rem, 48px) min(1rem, 16px) min(1rem, 16px);
   background: var(--cic-panel);
   color: var(--cic-ink);
-  font: max(14px, min(0.875rem, 4.4vw, 4vh))/1.5 var(--cic-mono);
+  font: max(14px, min(0.875rem, 7.2vw, 4vh))/1.5 var(--cic-mono);
   pointer-events: auto;
 }
 
@@ -8478,7 +8480,9 @@ body {
 
 .gm-wolf-suspicion-history > li {
   min-width: 0;
-  padding: 0.75rem;
+  /* Its inset stops at its default-text size, so 200% text spends the entry's width on its lines, which then never
+     read smaller than with default text (617-A3). */
+  padding: min(0.75rem, 12px);
   border: 1px solid var(--cic-rule);
   background: rgba(0, 0, 0, 0.18);
   overflow-wrap: anywhere;
