@@ -401,10 +401,12 @@ how to read it:
   glyphs were not drawn as set when a screenshot was taken. A reading through
   paint that comes out lower than the ground's own reading is read once more
   from fresh screenshots and the second reading is kept, so something over the
-  glyphs for one screenshot alone is not read as the text. Any pixel reading
-  below 4.5:1 is likewise read a second time and the second reading kept, so a
-  page that scrolled away for one screenshot is not read against another
-  place's ground. If the page replaces the text and sampling it again finds none, the text is refused.
+  glyphs for one screenshot alone is not read as the text; the dropped reading
+  is named in the view's pixel reasons. A pixel reading below 4.5:1 is read
+  again, up to three readings, until two in a row agree within 0.1, and the
+  lower of those two is kept; a ground that never reads the same twice in a
+  row is refused, not passed. Every reading taken and the one kept are named
+  in the view's pixel reasons. If the page replaces the text and sampling it again finds none, the text is refused.
   Text the page moves (the
   console's landmark follow scrolls its heading back for up to 15 s after a
   route mounts) is placed again with the glyphs kept hidden; text it replaces
