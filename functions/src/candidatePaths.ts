@@ -111,6 +111,8 @@ const id = (value: unknown): value is string => typeof value === 'string' && /^[
 export const isCandidateEdition = (value: unknown): value is CandidateEdition => value === 'home' || value === 'deluxe';
 const counter = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const fail = (message: string): never => { throw new Error(message); };
+/** The type proves every Ring action is planned; at run time an unknown one is refused. */
+const unknownCandidateAction = (action: never): never => { void action; return fail('Choose a known candidate action.'); };
 const ACTION_FIELDS: Record<CandidateCommandName, string[]> = {
   'contribute-materials': ['shipId', 'amount'], 'contribute-research': ['trackIds'],
   'commit-engineering-shuttle': ['shuttleId'], 'ring-passage': ['shipId'],
@@ -326,8 +328,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     fuelSpent = 5; remainingFuel = ship.fuel - 5; shipPatches[command.shipId!] = { fuel: remainingFuel };
     outcome = 'crossed'; summary = 'Ring passage committed. Five fuel spent; the ship reached safety.';
     calculation.fuelSpent = 5;
-  } else {
-    // 'sabotage-ring', the last Ring action (CandidateCommandName).
+  } else if (command.action === 'sabotage-ring') {
     if (!a.actor.gm) return fail('Opposite-side Ring sabotage is an explicit facilitator choice.');
     const crossed = a.vesselIds.filter(shipId => site.ships[shipId]?.outcome === 'crossed');
     if (!site.repairedAt || crossed.length === 0) return fail('At least one paid Ring passage must complete before opposite-side sabotage.');
@@ -338,6 +339,10 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     summary = edition === 'home'
       ? 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.'
       : 'Ring sabotaged from the far side after a paid crossing. Ships that did not cross remain behind.';
+  } else {
+    // Unreachable through parseCandidateAction, which admits Ring actions only;
+    // an action this planner does not know is never planned as another one.
+    return unknownCandidateAction(command.action);
   }
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';
