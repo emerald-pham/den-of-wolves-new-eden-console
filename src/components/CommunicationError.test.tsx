@@ -252,3 +252,18 @@ it('leaves a newer notice up when the old notice\'s life ends', () => {
   });
   expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
 });
+
+// Pin (#692 F5, mutant LIFE-FIXED): the resume wait notice ends at its retry time even when the reclaiming resume is
+// slow to answer and nothing else clears it. A life fixed at the usual 6 s, or at the wait given when the notice was
+// raised, would keep a "reconnects automatically" line up after the wait is over.
+it('ends the resume wait notice at its retry time when the reclaim is slow', () => {
+  useSessionStore.getState().setCommunicationError(Object.assign(
+    resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), { retryAt: Date.now() + 3_000 },
+  ));
+  render(<CommunicationError />);
+
+  act(() => vi.advanceTimersByTime(2_999));
+  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 1 second\./);
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
