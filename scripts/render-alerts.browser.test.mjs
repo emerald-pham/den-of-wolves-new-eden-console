@@ -115,3 +115,13 @@ test('a second alert swapped into the same alertdialog after the first is dismis
   }
 });
 
+test('an alertdialog that still shows the same alert after its Dismiss control is refused', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(IN_PLACE.replace('__QUEUE__', "'AEGIS survivor population has reached 1,200.'"));
+    await assert.rejects(dismissOpenAlerts(page, { timeoutMs: 1_500 }),
+      /Survivor population threshold reached" did not close after "Dismiss population alert"/);
+  } finally {
+    await page.close();
+  }
+});
