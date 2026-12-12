@@ -93,6 +93,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-reconnect' })) {
         evidence.heartbeatFailures = f?.heartbeatFailures;
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-reconnect.json'), `${JSON.stringify(evidence, null, 2)}\n`);
+        // 0.6.4 (#530, NAW N6): node:test exits 0 after a throwing describe-level after hook, so a failed
+        // evidence write sets the exit code before it is rethrown.
+      } catch (error) {
+        process.exitCode = 1;
+        throw error;
       } finally {
         // #530 (0.6.1 proof gap, reproduced in 0.6.2): with member navigation reads still running on the
         // server, the emulator aborted one of recursiveDelete's deletes on a lock timeout, BulkWriter
