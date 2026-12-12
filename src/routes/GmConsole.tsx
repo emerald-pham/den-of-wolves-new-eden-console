@@ -2894,6 +2894,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       shuttleId: entry.shuttleId,
       craftName: SHUTTLECRAFT.find((craft) => craft.id === entry.shuttleId)?.shortName ?? entry.shuttleId,
       holderName: holder.displayName,
+      // 0.6.4 (lane risk review N7): a kicked holder is refused every replacement role (596-A16).
+      holderKicked: holder.kicked === true,
       shipName: [...SHIPS, ...SMALL_SHIPS].find((ship) => ship.id === holder.escapeState?.shipId)?.name ??
         holder.escapeState.shipId,
     }];
@@ -3098,9 +3100,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <ul>
                   {strandedRetainedCraft.map((entry) => <li key={entry.shuttleId}>
                     {entry.craftName} // held by {entry.holderName}, whose console {entry.shipName}'s loss closed
+                    {entry.holderKicked && `. ${entry.holderName} was kicked from this session, so a replacement role ` +
+                      'cannot bring this craft back.'}
                   </li>)}
                 </ul>
-                <p>Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.</p>
+                {strandedRetainedCraft.some((entry) => !entry.holderKicked) && (
+                  <p>Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.</p>
+                )}
               </section>
             )}
             {partitionHoldTurn === currentTurn && (
