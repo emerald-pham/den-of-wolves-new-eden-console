@@ -1784,6 +1784,10 @@ export async function connectAutomatically({
   onResumeUnresolved,
   onRateLimitHold,
 }: ConnectAttemptOptions = {}): Promise<void> {
+  // Closed history the server already returned owes no resume. The App's retry tick skips it; a return to the tab, an
+  // `online` event and the version monitor start attempts outside that tick, so the same check is made here (B7).
+  const shown = useSessionStore.getState();
+  if (shown.session?.phase === 'closed' && shown.sessionSnapshotFreshness === 'server') return;
   const outcome = await connectWithRetryPolicy(true);
   if (outcome === 'accepted') onResumeAccepted?.();
   else if (outcome === 'failed' || outcome === 'unanswered') onResumeUnresolved?.(outcome);
