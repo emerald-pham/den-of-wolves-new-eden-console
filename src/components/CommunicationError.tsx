@@ -60,7 +60,10 @@ export default function CommunicationError() {
     const life = !display.reconnectsAutomatically ? NOTICE_MS
       : error.retryAt !== undefined ? error.retryAt - Date.now()
         : Math.max(NOTICE_MS, (display.retryAfterSeconds ?? 0) * 1_000);
-    const timer = window.setTimeout(() => clear(null), life);
+    // Only this notice: a newer one raised before this effect's cleanup runs stays up (review B5).
+    const timer = window.setTimeout(() => {
+      if (useSessionStore.getState().communicationError === error) clear(null);
+    }, life);
     return () => window.clearTimeout(timer);
   }, [clear, error]);
 
