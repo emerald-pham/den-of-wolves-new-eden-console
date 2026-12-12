@@ -206,6 +206,21 @@ describe('coordination status lists stalled automerge pull requests', () => {
     expect(STALLED_AUTOMERGE_QUERY).toMatch(/autoMergeRequest\s*\{\s*enabledAt\s*\}/);
   });
 
+  // Since #530 (0.6.4) verify always runs over its three jobs, so a superseded,
+  // cancelled or timed-out run reports a failed verify ("Verification
+  // incomplete") rather than a cancelled one (lane 6 risk review S1).
+  it('tells a failed verify to re-run when its gate lists a job cancelled, superseded or timed out', async () => {
+    const report = await coordinationStatusReport({
+      filePath,
+      github: github(pullRequest({ number: 901, landing: 'native', verify: { status: 'COMPLETED', conclusion: 'FAILURE' } })),
+    });
+
+    const stalled = section(report);
+    expect(stalled).toMatch(/#901[^\n]*verify concluded failure/);
+    expect(stalled).toMatch(/#901[\s\S]*fix the failing verify step and push/i);
+    expect(stalled).toMatch(/#901[\s\S]*Verification incomplete[^\n]*cancelled[^\n]*re-run it: gh run rerun 19500000001\b/);
+  });
+
   it('reads GitHub through a single query operation, never a mutation', () => {
     expect(STALLED_AUTOMERGE_QUERY.trimStart()).toMatch(/^query\b/);
     expect(STALLED_AUTOMERGE_QUERY).not.toMatch(/\bmutation\b/);

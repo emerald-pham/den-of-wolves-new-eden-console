@@ -408,8 +408,13 @@ player-facing releases would then wait for the monthly reset.
 A public repository also gets larger hosted runners than a private one: 4 CPUs
 and 16 GB of memory on Linux, against 2 CPUs and 8 GB. On the private runners,
 pull request `verify` ran past 30 minutes. On the public runners 0.6.2's
-passing run took about 52 minutes and the 0.6.3 integration branch's steps 3,613 s,
-past the old 60-minute limit, so `verify` now has an 80-minute limit
+passing run took about 52 minutes. The 0.6.3 integration branch's steps took
+3,613 s before the old 60-minute limit cancelled them, so a full run was at least
+about 63 minutes, and the limit became 80. Since 0.6.4, `verify` runs its work
+in three jobs at once (core checks, the console large-text check and the browser
+ticker smoke) and is expected to report in about 25 to 30 minutes. On a private
+repository every job's minutes count, so the split uses a few more minutes than
+one job did
 ([CI verify time limit](docs/AGENT_EXECUTION_POLICY.md#ci-verify-time-limit)). Deploy skips its own verification of the merged commit
 only when the pull request's CI run tested the identical tree and passed every
 gate the release needs (`scripts/verification-reuse.mjs`; the log names the
