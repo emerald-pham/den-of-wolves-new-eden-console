@@ -403,6 +403,17 @@ describe('#589 the candidate path takes no Deep Nebula (O) action', () => {
       expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'nebula-jump', shipId: 'aegis' }))
       .toThrow('The Deep Nebula uses its own long-jump path.');
   });
+  it('never plans an action the parser does not admit, even for the facilitator at a repaired, crossed Ring', () => {
+    const base = authority();
+    const gm = { ...base, actor: { ...base.actor, gm: true } };
+    const state = parseCandidateState({ revision: 3, sites: { '6798': { code: 'N', coordinate: '6798', groupId: 'fleet-1',
+      materials: 10, researchIds: Object.keys(base.research), shuttleId: 'philia', repairedAt: now, reactors: {},
+      ships: { aegis: { type: 'candidate-action-result', status: 'committed', sessionId: 's1', requestId: 'crossed',
+        revision: 1, code: 'N', action: 'ring-passage', summary: 'Ring passage committed.', outcome: 'crossed',
+        fuelSpent: 5, remainingFuel: 1 } } } } });
+    const forged = { ...command('sabotage-ring', { expectedRevision: 3 }), action: 'nebula-jump' } as unknown as CandidateAction;
+    expect(() => resolveCandidateAction(gm, state, forged)).toThrow('Choose a known candidate action.');
+  });
   it('pairs no other action with code O', () => {
     expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
       expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'ring-passage', shipId: 'aegis' }))
