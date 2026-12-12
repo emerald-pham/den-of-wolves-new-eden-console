@@ -74,3 +74,44 @@ test('the range-wait render dismisses a facilitator alert before each GM reading
   assert.ok(sweep.indexOf('dismissOpenAlerts(page)') < sweep.search(/measure[C]ontrast\(/), 'The alert is dismissed before the reading.');
   assert.match(source, /alertsDismissed: evidence\.alertsDismissed/, 'The dismissals are printed with the result.');
 });
+
+// The 0.6.4 range-wait rerun: React keeps one alertdialog element and swaps the next ship's alert into
+// it when the first is dismissed, so "this element closed" never happens although the alert did.
+const IN_PLACE = `<!doctype html><html><body><main><p id="target">AEGIS boarding reroll unavailable</p></main>
+<div class="unrest-alert" id="population" style="position:fixed;inset:0;background:#000">
+  <section role="alertdialog" aria-modal="true" aria-labelledby="population-alert-title">
+    <h2 id="population-alert-title">Survivor population threshold reached</h2>
+    <p id="ship">AEGIS survivor population has reached 1,200.</p>
+    <button type="button" id="dismiss">Dismiss population alert</button>
+  </section>
+</div>
+<script>
+  const queue = [__QUEUE__];
+  const button = document.getElementById('dismiss');
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    button.textContent = 'Acknowledging';
+    setTimeout(() => {
+      const next = queue.shift();
+      if (next === undefined) { document.getElementById('population').remove(); return; }
+      document.getElementById('ship').textContent = next;
+      button.disabled = false;
+      button.textContent = 'Dismiss population alert';
+    }, 50);
+  });
+</script></body></html>`;
+
+test('a second alert swapped into the same alertdialog after the first is dismissed is dismissed in turn', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(IN_PLACE.replace('__QUEUE__', "'DIONE survivor population has reached 900.'"));
+    assert.deepEqual(await dismissOpenAlerts(page, { timeoutMs: 3_000 }), [
+      { title: 'Survivor population threshold reached', control: 'Dismiss population alert' },
+      { title: 'Survivor population threshold reached', control: 'Dismiss population alert' },
+    ]);
+    assert.deepEqual(await alertsCovering(page, '#target'), []);
+  } finally {
+    await page.close();
+  }
+});
+
