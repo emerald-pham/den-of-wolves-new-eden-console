@@ -830,8 +830,19 @@ export function decodePng(png) {
  * sentinel coverage is not the text's own.
  */
 const STRONG_GLYPH = 0.98;
-/** WCAG's AA minimum for body text, the lowest any render accepts: a pixel reading below it is read twice. */
+/** WCAG's AA minimum for body text, the lowest any render accepts: a pixel reading below it is read again. */
 const CONFIRM_BELOW = 4.5;
+/**
+ * A low pixel reading is kept only when it and the next reading agree: their ratios within
+ * AGREE_WITHIN of each other, the lower kept. The same frame screenshotted twice gives the same
+ * pixels and so the same ratio; 0.1 leaves room only for a glyph edge antialiased a little
+ * differently after the text is placed again, and cannot carry a reading across a render's 3:1 or
+ * 4.5:1 line by more than 0.1, since the lower of the two is kept. A ground that reads differently
+ * by more than that is not one steady ground but paint that changes while it is read.
+ */
+const AGREE_WITHIN = 0.1;
+/** The most pixel readings of one sample taken to find two in a row that agree. */
+const READS_MAX = 3;
 /**
  * How far, in 8-bit levels, a glyph pixel's effective colour may stray from the text colour before
  * paint above it is named: WebKit draws dark text a few levels lighter than a sentinel colour's full
@@ -1028,6 +1039,35 @@ async function pixelReading(page, sample, stall) {
   return { ratio: lowest.ratio, ground: lowest.ground, method: 'pixels', ...(notes.length ? { through: notes } : {}) };
 }
 
+/** A pixel reading as the evidence names it: its ratio and the ground it was read against. */
+function described(reading) {
+  const { r, g, b } = reading.ground;
+  return `${Math.round(reading.ratio * 100) / 100}:1 on rgb(${r}, ${g}, ${b})`;
+}
+
+/**
+ * The sample's pixel reading. One at or above CONFIRM_BELOW is kept as it is. A lower one is read
+ * again, up to READS_MAX readings within MOVE_LIMIT_MS, until two readings in a row agree within
+ * AGREE_WITHIN, and the lower of those two is kept. Paint caught in one set of screenshots only,
+ * such as another place's pixels while the page had scrolled (0.6.3 runs 17 to 19, 3.56:1 against
+ * another record's divider), then gives way to the ground that reads the same twice. A ground that
+ * never reads the same twice in a row, low and high by turns, is refused: it is not settled, and a
+ * player sees its low state each time it comes back (round 2, review B1).
+ */
+async function agreedReading(page, sample, stall) {
+  const since = Date.now();
+  const taken = [await pixelReading(page, sample, stall)];
+  if (taken[0].ratio >= CONFIRM_BELOW) return taken[0];
+  while (taken.length < READS_MAX && Date.now() - since <= MOVE_LIMIT_MS) {
+    const last = taken.at(-1);
+    const next = await pixelReading(page, sample, stall);
+    taken.push(next);
+    if (Math.abs(next.ratio - last.ratio) <= AGREE_WITHIN) return next.ratio < last.ratio ? next : last;
+  }
+  throw unreadableError([`its ground read ${taken.map(described).join(', then ')}, and no two readings in a row agreed ` +
+    `within ${AGREE_WITHIN}, so the ground behind the text kept changing while it was read`]);
+}
+
 function area(box) {
   return box ? Math.max(0, box.right - box.left) * Math.max(0, box.bottom - box.top) : 0;
 }
@@ -1095,12 +1135,7 @@ async function measureOnce(page, measure, stall, again) {
       // there a backdrop-filter ground is read as it is before the filter; the reading says so.
       const webkit = page.context?.()?.browser?.()?.browserType?.().name?.() === 'webkit';
       for (const { sample, unreadable } of fromPixels) {
-        let { through, ...reading } = await pixelReading(page, sample, stall);
-        // A page that scrolls away while a line's ground is screenshotted and is back before the
-        // module checks leaves another place's pixels in the screenshot (0.6.3 runs 17 to 19, 3.56:1
-        // against another record's divider). A reading below CONFIRM_BELOW is read once more, and
-        // the second reading is kept: a ground a player sees reads the same both times.
-        if (reading.ratio < CONFIRM_BELOW) ({ through, ...reading } = await pixelReading(page, sample, stall));
+        const { through, ...reading } = await agreedReading(page, sample, stall);
         const unfiltered = webkit && unreadable.some((reason) => reason.endsWith('has a backdrop-filter'))
           ? ['WebKit screenshots leave the backdrop-filter out, so the ground was read unfiltered'] : [];
         readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? []), ...unfiltered] });
