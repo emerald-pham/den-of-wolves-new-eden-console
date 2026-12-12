@@ -1207,7 +1207,7 @@ it('keeps CI dependency caches, timeouts, and single-pass bundle checking explic
   expect(ci).toContain('node scripts/check-bundle-size.mjs');
 });
 
-it('gives pull-request verification room to finish on private-repository runners', () => {
+it('gives pull-request verification room to finish on the hosted runners', () => {
   // A private repository on GitHub Free runs on smaller hosted runners than a
   // public one. There the unit, typography and unsharded ticker steps outlast a
   // 30-minute limit, so a green pull request would be cancelled instead of merged.
