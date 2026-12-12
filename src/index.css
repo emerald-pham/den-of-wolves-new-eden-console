@@ -3177,6 +3177,19 @@ body {
    focus; otherwise the gaps between its notices let clicks through to the console beneath. */
 .cic-notice-region[tabindex]:focus { pointer-events: auto; }
 .cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
+/* With 200% text a phone's header takes most of the screen (a member's ends near 675px of 844), and a notice up to half
+   the screen started under it, over the session code, rank and Settings. A notice starts below the header instead,
+   scrolling in what room is left (CicNotice opens it on its closing line); where the facilitator's header is taller than
+   the screen, it starts below the header's session rows, over the status readouts the header carries below the fold.
+   The room never falls under min(25dvh, 2rem): a member's header that is not live (it adds the saved-view line) leaves
+   about 80px on a 320px phone, and a larger floor would lie over Settings at its foot. At default text and on wider
+   screens the header is short, and the half-screen cap still wins (617-A4). */
+.cic-notice-region {
+  --cic-notice-below-header: calc(max(0.75rem, env(safe-area-inset-top))
+    + min(var(--app-header-height, 0px), var(--app-header-status-offset, var(--app-header-height, 0px))) + min(0.5rem, 8px));
+  max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh,
+    max(min(25dvh, 2rem), calc(100dvh - max(min(1rem, 16px), env(safe-area-inset-bottom)) - var(--cic-notice-below-header))));
+}
 /* On a short screen (844x390 and 932x430 landscape) the region is wider, so the ticket 692 resume notice takes one line
    for its heading and its wait line: it keeps that line inside its half-screen height at rest, and is short enough to
    start below the facilitator's compact status readouts (primary-status.css). */
@@ -3191,14 +3204,16 @@ body {
      In phone landscape (667x375, 740x360, 800x360) that room is only 60 to 80px at default text, so the floor is no
      more than 3rem. Where the header is taller than the screen (200% text), the region keeps a quarter of the screen
      and stands 0.5rem above where the status starts (AppHeader publishes that offset), over the header's session rows
-     instead: the clamp() turns any shortfall of room below the floor into that whole lift, and none where the status
-     starts below the screen. */
+     instead: the clamp() turns a header that ends below the screen into that whole lift, and none where the status
+     starts below the screen. Where the header fits but leaves less than the floor (740x300, 800x300 and 667x320 at
+     default text), the region keeps the floor at the foot of the screen, over the status's last readouts, and leaves
+     the session code and Settings clear (617-A4). */
   html:has(.primary-status) .cic-notice-region {
     --cic-notice-inset: max(min(1rem, 16px), env(safe-area-inset-bottom));
     --cic-notice-header-top: max(0.75rem, env(safe-area-inset-top));
     --cic-notice-room: calc(100dvh - var(--cic-notice-inset) - var(--cic-notice-header-top) - var(--app-header-height, 0px) - 0.5rem);
     --cic-notice-floor: min(25dvh, 3rem);
-    bottom: calc(var(--cic-notice-inset) + clamp(0px, (var(--cic-notice-floor) - var(--cic-notice-room)) * 1000,
+    bottom: calc(var(--cic-notice-inset) + clamp(0px, (var(--cic-notice-header-top) + var(--app-header-height, 0px) - 100dvh) * 1000,
       max(0px, 100dvh - var(--cic-notice-inset) - var(--cic-notice-header-top) - var(--app-header-status-offset, 100dvh) + 0.5rem)));
     max-height: min(50dvh, max(var(--cic-notice-floor), var(--cic-notice-room)));
   }
