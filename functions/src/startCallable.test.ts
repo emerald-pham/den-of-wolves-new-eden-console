@@ -1582,3 +1582,25 @@ it('rejects a malformed preserved seat instead of dropping it from start readine
   expect(mock.randomInt).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+// 0.6.3 (#691 item 1): the game start stores the fuel record as it enters cycle 1, with every docked
+// shuttle unfuelled, so the stored state is explicit before anyone begins maintenance. A stored record
+// is never replaced.
+it('stores the fuel record with every docked shuttle unfuelled as the game starts (#691)', async () => {
+  await startGame.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'start-seeds-fuel', expectedSetupRevision: 0,
+  }));
+  const sessionUpdate = mock.update.mock.calls.find(([ref]) => ref.path === 'sessions/s1')?.[1];
+  const docked = fixtureDockingsForRoles(roleIds).map(({ shuttleId }) => shuttleId);
+  expect(docked.length).toBeGreaterThan(0);
+  expect(sessionUpdate?.shuttleFuelled).toEqual(Object.fromEntries(docked.map((id) => [id, false])));
+});
+
+it('keeps a fuel record already stored when the game starts (#691)', async () => {
+  mock.session.shuttleFuelled = { starlight: true };
+  await startGame.run(request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'start-keeps-fuel', expectedSetupRevision: 0,
+  }));
+  const sessionUpdate = mock.update.mock.calls.find(([ref]) => ref.path === 'sessions/s1')?.[1];
+  expect(sessionUpdate).not.toHaveProperty('shuttleFuelled');
+});

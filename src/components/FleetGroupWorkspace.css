@@ -1,4 +1,6 @@
-.fleet-group-workspace { font-family: var(--cic-mono); color: var(--cic-ink); border: 1px solid var(--cic-rule); padding: 1rem; min-width: 0; overflow-wrap: anywhere; }
+/* The panel ground keeps its text off the ambient DRADIS globe fixed behind the console, as the crisis report's does
+   (0.6.3 typography review N1: the uncertain group action notice read 2.2:1 over the globe's meridians). */
+.fleet-group-workspace { font-family: var(--cic-mono); color: var(--cic-ink); background: var(--cic-panel); border: 1px solid var(--cic-rule); padding: 1rem; min-width: 0; overflow-wrap: anywhere; }
 .fleet-group-workspace h2 { font-family: var(--cic-display); font-weight: 400; text-transform: uppercase; }
 .fleet-group-workspace > label, .fleet-group-workspace__tool > label { display: grid; gap: 0.4rem; margin-block: 0.75rem; min-width: 0; }
 .fleet-group-workspace :is(textarea, select) { display: block; width: 100%; max-width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; background: var(--cic-void); color: var(--cic-ink); border: 1px solid var(--cic-amber); border-radius: 0; padding: 0.65rem 0.75rem; font: 16px/1.35 var(--cic-mono); }

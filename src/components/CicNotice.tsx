@@ -14,7 +14,82 @@ function noticeRegion(): HTMLElement {
   const region = document.createElement('div');
   region.className = REGION_CLASS;
   document.body.append(region);
+  keepScrollableTabStop(region);
   return region;
+}
+
+/**
+ * The shared region scrolls on its own where its notices outgrow it (200% text on a phone or in short
+ * landscape, or under a facilitator's tall header). While it can scroll it is a named Tab stop, so a keyboard
+ * user reaches and scrolls it, in Safari too (Option-Tab skips a scroller that takes no focus); elsewhere it
+ * costs no Tab press (#617, 0.6.2 typography review S1). The region lives for the page, so its observers do too.
+ *
+ * It re-measures when a notice changes size, when the root's style changes (the header publishes its height
+ * there, which caps the region on a facilitator's short screen) and when the window resizes, in the next frame.
+ * It does not observe the region itself: the region sits shallower than the header, so a ResizeObserver on it
+ * that the header's height change resized again in the same frame left WebKit reporting a ResizeObserver loop.
+ *
+ * Where it scrolls, it opens with the newest notice's closing line (its last line before the reference: the #692
+ * wait line, say) in view: when it starts to scroll, when a notice arrives and when its own height changes, never
+ * when a notice only re-measures, so a position the reader chose stays (#617, 0.6.3 round 5 R4-N1). In phone
+ * landscape the facilitator's region is only a few lines tall below the header, and showed the heading instead.
+ */
+function keepScrollableTabStop(region: HTMLElement): void {
+  if (typeof ResizeObserver === 'undefined') return;
+  let scrolled = false;
+  let arrived = false;
+  let height = -1;
+  const revealClosingLine = () => {
+    const notice = region.lastElementChild;
+    const lines = notice ? [...notice.children].filter((part) => !part.matches('button, .cic-notice__reference')) : [];
+    const line = lines.at(-1);
+    if (!line) return;
+    const view = region.getBoundingClientRect();
+    const below = line.getBoundingClientRect().bottom - view.bottom;
+    if (below > 0) region.scrollTop += below;
+    const above = view.top - line.getBoundingClientRect().top;
+    if (above > 0) region.scrollTop -= above;
+  };
+  const measure = () => {
+    const scrolls = region.scrollHeight > region.clientHeight + 1;
+    if (scrolls) {
+      region.tabIndex = 0;
+      region.setAttribute('role', 'region');
+      region.setAttribute('aria-label', 'Notices');
+      if (!scrolled || arrived || region.clientHeight !== height) revealClosingLine();
+    } else {
+      region.removeAttribute('tabindex');
+      region.removeAttribute('role');
+      region.removeAttribute('aria-label');
+    }
+    scrolled = scrolls;
+    arrived = false;
+    height = region.clientHeight;
+  };
+  let frame = 0;
+  const schedule = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      measure();
+    });
+  };
+  const resize = new ResizeObserver(schedule);
+  const observeParts = () => {
+    for (const part of region.children) resize.observe(part);
+  };
+  observeParts();
+  new MutationObserver((records) => {
+    // A dismissed notice leaves the observer, so the page-lived region holds no notice it no longer shows.
+    for (const record of records) {
+      for (const node of record.removedNodes) if (node instanceof Element) resize.unobserve(node);
+      if (record.addedNodes.length > 0) arrived = true;
+    }
+    observeParts();
+    schedule();
+  }).observe(region, { childList: true });
+  new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  window.addEventListener('resize', schedule);
 }
 
 interface CicNoticeProps {

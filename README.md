@@ -178,6 +178,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   back-off for the resumes after it. An answer starts at most one resume per
   back-off step, so a slow server whose heartbeats only look lost keeps the
   back-off.
+  A resume the server refuses for its rate limit holds that session's resumes
+  until the server's retry time: a live view stays live, the resume stays
+  owed, and the reconnect notice counts down to that time, when the app sends
+  the reclaiming resume (#692).
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
@@ -403,8 +407,10 @@ player-facing releases would then wait for the monthly reset.
 
 A public repository also gets larger hosted runners than a private one: 4 CPUs
 and 16 GB of memory on Linux, against 2 CPUs and 8 GB. On the private runners,
-pull request `verify` ran past 30 minutes; it has a 60-minute limit and has not
-yet been timed on the public ones. Deploy skips its own verification of the merged commit
+pull request `verify` ran past 30 minutes. On the public runners 0.6.2's
+passing run took about 52 minutes and the 0.6.3 integration branch's steps 3,613 s,
+past the old 60-minute limit, so `verify` now has an 80-minute limit
+([CI verify time limit](docs/AGENT_EXECUTION_POLICY.md#ci-verify-time-limit)). Deploy skips its own verification of the merged commit
 only when the pull request's CI run tested the identical tree and passed every
 gate the release needs (`scripts/verification-reuse.mjs`; the log names the
 reused run); otherwise, as after a manual dispatch or when `main` moved, each

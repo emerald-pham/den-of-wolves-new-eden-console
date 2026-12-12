@@ -356,21 +356,20 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-attack-stalls-render' })
     });
     const sharedText = await viewOn('gm-shared-role-held', HELD_SHARED, async (page) =>
       (await page.locator(HELD_SHARED).count()) > 0);
-    // Round 3 (risk review R2-B1): one holder is offline, so the section shows each holder's presence, tells the
-    // facilitator to try Facilitator replacement roles on the offline holder first and to wait only if refused, and
-    // not to re-role the connected holder; it gives no promise that the range then reads one holder.
+    // 0.6.3 (596-A14): one holder is offline, so the section shows each holder's presence and says that Facilitator
+    // replacement roles ends an offline holder's claim even with an out-of-date station record, so the facilitator
+    // re-roles the offline holders first and never the connected one first. The whole section is matched exactly,
+    // as shipped, so neither the 0.6.2 wait copy nor any other wording passes.
     const nameA = (await nameOf(sharedA.localId)).trim();
     const nameB = (await nameOf(sharedB.localId)).trim();
-    check('sharedHeldNamesHolders', sharedText.includes(`${nameA} and ${nameB} each hold the Capybara Recycler role`) &&
-      sharedText.includes(`${nameA} // Connected at last server update`) &&
-      sharedText.includes(`${nameB} // Reconnect pending`) &&
-      sharedText.includes('Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
-        'unless it refuses them because their station record is out of date. Try them first') &&
-      sharedText.includes('If it still refuses a holder whose eligibility and replacement role are in order, no control ' +
-        'in the app ends that holder\'s claim until they rejoin') &&
-      !sharedText.includes('If it refuses a holder, no control') &&
-      sharedText.includes('Do not give the connected holder a replacement role first') &&
-      !sharedText.includes('The range then reads one holder.'), sharedText);
+    const sharedExpected = `RANGE HELD // SHORT RANGE ${nameA} and ${nameB} each hold the Capybara Recycler role, so ` +
+      'the server cannot tell whose support choice it is and the attack stays here. ' +
+      `${nameA} // Connected at last server update ${nameB} // Reconnect pending ` +
+      'Facilitator replacement roles ends the claim of a holder whose reconnect is pending, even when their station ' +
+      'record is out of date. Record all but one holder removed there, starting with those whose reconnect is ' +
+      'pending, then assign each a replacement role. The range then reads one holder. Do not give the connected ' +
+      'holder a replacement role first: the range would still wait for a holder whose reconnect is pending.';
+    check('sharedHeldNamesHolders', sharedText === sharedExpected, { expected: sharedExpected, rendered: sharedText });
 
     // ---- 7. A Maliades state that does not read holds Short Range (B4). ----
     await driver.stateRef.update({

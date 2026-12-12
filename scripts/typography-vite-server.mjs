@@ -22,17 +22,35 @@ async function freeLoopbackPort() {
   return address.port;
 }
 
+// The longest the server waits for the optimizer, as withViteCacheServer does (#625 R2-N6). Its
+// first scan and bundle take well under a second here.
+const SETTLE_LIMIT_MS = 15_000;
+
 /**
  * Wait until the dev server's first dependency scan and bundle have finished (#617).
  * Vite starts them on listen. A close() during the scan cancels the scan but not the
  * bundle that follows it, so the bundle used to write `deps_temp_*` into the cache
  * folder after the caller had removed it.
+ *
+ * The wait is bounded (#625 R2-N6): when the dependency bundle fails in a process that handles
+ * unhandled rejections, the discovered dependencies' promises never settle, and the unbounded
+ * wait hung the caller. In a plain Node process the same failure is Vite's own unhandled
+ * rejection, which ends the process before this returns.
  */
-async function settleDependencyOptimizer(server) {
+async function settleDependencyOptimizer(server, limitMs = SETTLE_LIMIT_MS) {
   const optimizer = server.environments?.client?.depsOptimizer;
   if (!optimizer) return;
-  await optimizer.scanProcessing;
-  await Promise.all(Object.values(optimizer.metadata?.discovered ?? {}).map((dep) => dep.processing));
+  const settled = (async () => {
+    await Promise.resolve(optimizer.scanProcessing).catch(() => undefined);
+    await Promise.allSettled(Object.values(optimizer.metadata?.discovered ?? {}).map((dep) => dep.processing));
+  })();
+  let timer;
+  const limit = new Promise((done) => { timer = setTimeout(done, limitMs); });
+  try {
+    await Promise.race([settled, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -40,7 +58,7 @@ async function settleDependencyOptimizer(server) {
  * from `repositoryRoot` and the root's own vite.config.ts. Returns the
  * server, its URL, its private cache directory and the resolved config paths.
  */
-export async function startTypographyViteServer({ root, repositoryRoot = root, plugins = [] }) {
+export async function startTypographyViteServer({ root, repositoryRoot = root, plugins = [], settleLimitMs = SETTLE_LIMIT_MS }) {
   const requireFromRoot = createRequire(resolve(repositoryRoot, 'package.json'));
   const viteEntry = requireFromRoot.resolve('vite');
   const { createServer } = await import(pathToFileURL(viteEntry).href);
@@ -71,7 +89,7 @@ export async function startTypographyViteServer({ root, repositoryRoot = root, p
       `Vite resolved ${server.config.configFile} instead of the root-owned config ${expectedConfigFile}`,
     );
     await server.listen();
-    await settleDependencyOptimizer(server);
+    await settleDependencyOptimizer(server, settleLimitMs);
     const address = server.httpServer?.address();
     assert.ok(address && typeof address !== 'string', `Vite did not open for ${root}`);
     return {

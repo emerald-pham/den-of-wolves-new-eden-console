@@ -18,13 +18,25 @@
 // (`.cic-notice`, 0.72rem; docs/AESTHETICS.md), and text contrast of at least 4.5:1
 // (scripts/render-contrast.mjs). Each view is saved as a screenshot.
 //
+// 0.6.3 (#692): the wait line counts down to the server's retry time (each second's figure is the
+// time left, give or take the second's rounding), and the reclaiming resume goes out at that time,
+// so the notice and the wait end together. The narrow phone is also laid out with 200% text
+// (a 32 px root); that layout belongs to the typography lane, so its findings are recorded under
+// `largeText`, not counted as this check's problems. Review N7: the same burst and wait run on a
+// facilitator's GM console. The facilitator's join also reloads the page right after Join as GM
+// (#672: a GM page reloaded right after claiming GM must keep the claim id), and records whether
+// the reloaded page ends with the GM instance it claimed.
+//
 // Evidence class: the real app shell against a real local emulator session. The member joins
-// through the ordinary UI as the Aegis Executive Officer; the rest of the table are authenticated
-// HTTP actors (scripts/pc07-authenticated-session.mjs). The limit is reached by ordinary page
-// reloads. Viewport and motion change on the live page.
+// through the ordinary UI as the Aegis Executive Officer; the facilitator joins through the
+// ordinary UI, the app's own local emulator GM control (dev-only, a disclosed shortcut) and Join as
+// GM; the rest of the table are authenticated HTTP actors (scripts/pc07-authenticated-session.mjs).
+// The limit is reached by ordinary page reloads. Viewport, text size and motion change on the live page.
 //
 // Run: `npm run emulators:configure -- auto` (never row 6 on this machine), then
-// `node scripts/prompt-692-render-ratelimit-wait.mjs`. Evidence: PROMPT_692_EVIDENCE_DIR.
+// `node scripts/prompt-692-render-ratelimit-wait.mjs`. PROMPT_692_ENGINE picks `chromium` (the
+// default) or `webkit`; WebKit uses PROMPT_692_WEBKIT_EXECUTABLE when set. Evidence:
+// PROMPT_692_EVIDENCE_DIR.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -35,25 +47,36 @@ import { boundedTeardown } from './proof-teardown.mjs';
 import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
+// WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
+// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
+// reload cut, and the member listener's current-member read (getCurrentMemberSession, #596 in 0.6.3) the reload cut
+// in flight. All are kept in the evidence as reload noise; any other page error is a problem.
+const reloadNoise = (engine, message) => engine === 'webkit' &&
+  (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message) ||
+    /\/us-central1\/getCurrentMemberSession due to access control checks\.$/.test(message) ||
+    message === 'Importing a module script failed.');
+
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
 
 if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' })) {
-  const { chromium } = await import('playwright');
+  process.env.VITE_LOCAL_GM_ACCESS = '1';
+  const { chromium, webkit } = await import('playwright');
+  const engine = process.env.PROMPT_692_ENGINE === 'webkit' ? 'webkit' : 'chromium';
   const { createPc07AuthenticatedSession } = await import('./pc07-authenticated-session.mjs');
   const directory = process.env.PROMPT_692_EVIDENCE_DIR ?? join(tmpdir(), 'prompt-692-ratelimit-wait-render');
   await mkdir(directory, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
-  const evidence = { kind: 'prompt-692-render-ratelimit-wait', sourceCommit: git('rev-parse', 'HEAD'),
+  const evidence = { kind: 'prompt-692-render-ratelimit-wait', engine, sourceCommit: git('rev-parse', 'HEAD'),
     worktreeClean: git('status', '--porcelain') === '', startedAt: new Date().toISOString(),
-    reloads: 0, timeline: [], layout: [], problems: [] };
+    participants: {}, problems: [] };
   const VIEWS = [
     { name: 'narrow-phone', width: 320, height: 844 },
+    { name: 'narrow-phone-200-text', width: 320, height: 844, root: '32px', largeText: true },
     { name: 'wide-desktop', width: 1440, height: 900 },
     { name: 'short-landscape', width: 844, height: 390 },
   ];
   const WAIT_LINE = /reconnects automatically/i;
   let app, browser, f;
-  const problem = (where, text) => { evidence.problems.push({ ...where, problem: text }); };
 
   /** The wait notice's text, place against the header, fonts and contrast samples, as the engine reports them. */
   const inspect = (page) => page.evaluate((pattern) => {
@@ -88,42 +111,58 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     // A notice in the page's flow can be scrolled out of view; the player sees it where it sits now.
     const topElement = document.elementFromPoint(box.left + box.width / 2, Math.max(0, box.top) + 4);
     if (!topElement || !notice.contains(topElement)) problems.push('another element covers the notice');
+    // The cycle-initialization transmission takes no pointer events, so the hit-test above passes through it.
+    if (document.querySelector('.intrusion--fleet, .turn-start-announcement__console')) problems.push('the cycle transmission covers the page');
     return { text: notice.innerText, problems, contrastSamples, fonts: [...fonts], minFontPx,
       notice: { top: box.top, bottom: box.bottom, left: box.left, right: box.right },
       headerBottom: header?.bottom ?? null, viewport: { width: innerWidth, height: innerHeight } };
   }, WAIT_LINE.source);
 
-  try {
-    app = await startEmulatorApp();
-    browser = await chromium.launch({ headless: true });
-    let member;
-    f = await createPc07AuthenticatedSession('#692 rate-limit wait render', 13, { keepAlive: true,
-      serializeFixtureCalls: true, joinBrowserPlayers: { 'executive-officer': async (code) => {
-        member = await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' });
-        return member.join(code);
-      } } });
+  /**
+   * Reloads one participant's page until the server refuses a resume, then samples it once a second
+   * until the seat is reclaimed. Returns the participant's evidence; problems go to the shared list.
+   */
+  const burstAndWatch = async (who, member, route, live) => {
     const { page } = member;
-    const live = (s) => s.connection === 'live' && s.freshness === 'server' && s.sessionId === f.sessionId;
-    await page.goto(`${app.url}/#/ships/aegis/roles/executive-officer`);
-    await member.until('live console before the reloads', live);
+    const record = { reloads: 0, timeline: [], layout: [], largeText: [] };
+    evidence.participants[who] = record;
+    const problem = (where, text) => { evidence.problems.push({ who, ...where, problem: text }); };
+    await page.goto(route);
+    await member.until(`${who}: live console before the reloads`, live);
 
     // Ordinary reloads, each waiting for its resume's answer, until the server refuses one.
     const resumeReplies = () => member.callableResponses.filter((reply) => reply.name === 'resumeSession');
     let refusal;
-    for (let reload = 1; reload <= 14 && !refusal; reload += 1) {
+    for (let reload = 1; reload <= 20 && !refusal; reload += 1) {
       const before = resumeReplies().length;
       await page.reload();
-      evidence.reloads = reload;
+      record.reloads = reload;
       const deadline = Date.now() + 30_000;
       while (resumeReplies().length === before && Date.now() < deadline) await delay(100);
       const reply = resumeReplies().at(-1);
       if (reply && resumeReplies().length > before && reply.error?.status === 'RESOURCE_EXHAUSTED') refusal = reply;
-      else await member.until(`live after reload ${reload}`, live);
+      else await member.until(`${who}: live after reload ${reload}`, live);
+      if (!refusal) continue;
+      // A resume an earlier reload left in flight can still be accepted after the refusal; the page is then rightly
+      // live with no wait. That burst ended in an accepted resume, not a wait: count it and reload on.
+      const settle = Date.now() + 15_000;
+      const requested = () => member.callableRequests.filter((request) => request.name === 'resumeSession').length;
+      while (resumeReplies().length < requested() && Date.now() < settle) await delay(100);
+      await delay(1_000);
+      if (resumeReplies().some((later) => later.at > refusal.at && !later.error)) {
+        record.supersededRefusals = (record.supersededRefusals ?? 0) + 1;
+        refusal = undefined;
+        await member.until(`${who}: live after a superseded refusal`, live);
+      } else {
+        // The page applies the last refusal it hears (a resume still in flight may be refused after the first one);
+        // the wait is timed from that one.
+        refusal = resumeReplies().filter((later) => later.error?.status === 'RESOURCE_EXHAUSTED').at(-1);
+      }
     }
-    assert.ok(refusal, 'A reload burst reaches the resume limit.');
+    assert.ok(refusal, `${who}: a reload burst reaches the resume limit.`);
     const refusedAt = refusal.at;
     const resumesAtRefusal = member.callableRequests.filter((request) => request.name === 'resumeSession').length;
-    evidence.refusal = { reloads: evidence.reloads, at: new Date(refusedAt).toISOString() };
+    record.refusal = { reloads: record.reloads, at: new Date(refusedAt).toISOString() };
 
     // Sample the page once a second until the seat is reclaimed (at most 75 s).
     let viewIndex = 0;
@@ -136,14 +175,23 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       await page.evaluate(CONTRAST_SAMPLER_SOURCE);
       const measured = await inspect(page);
       const resumes = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
-      evidence.timeline.push({ second, connection: state.connection, freshness: state.freshness,
-        notice: measured.missing ? null : measured.text.replace(/\s+/g, ' '), resumesAfterRefusal: resumes });
+      const shownSeconds = measured.missing ? null : Number(measured.text.match(/in about (\d+) seconds?/)?.[1] ?? NaN);
+      // The page's own clock and the notice's retry time, beside this script's, so a lagging countdown can be told
+      // apart from a late sample.
+      const clock = await page.evaluate(async () => {
+        const { useSessionStore } = await import('/src/store/useSessionStore.ts');
+        return { pageNow: Date.now(), retryAt: useSessionStore.getState().communicationError?.retryAt ?? null };
+      }).catch(() => null);
+      record.timeline.push({ second, sampledAtMs: Date.now() - refusedAt, pageNowMs: clock ? clock.pageNow - refusedAt : null,
+        retryAtMs: clock?.retryAt ? clock.retryAt - refusedAt : null,
+        connection: state.connection, freshness: state.freshness, role: state.role,
+        notice: measured.missing ? null : measured.text.replace(/\s+/g, ' '), shownSeconds, resumesAfterRefusal: resumes });
       const accepted = member.callableResponses.some((reply) => reply.name === 'resumeSession' &&
         reply.at > refusedAt && !reply.error);
       // The first notice gives the server's wait, rounded up to a whole second.
-      if (windowSeconds === null && !measured.missing) {
-        windowSeconds = Number(measured.text.match(/in about (\d+) seconds/)?.[1] ?? NaN);
-        evidence.windowSeconds = windowSeconds;
+      if (windowSeconds === null && shownSeconds !== null) {
+        windowSeconds = shownSeconds;
+        record.windowSeconds = windowSeconds;
       }
       // Until the app sends its next resume the console keeps its live authority.
       if (resumes === 0 && !live(state)) {
@@ -152,45 +200,158 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       // Until the server's retry time the wait notice is up (a second's margin for the rounding).
       if (resumes === 0 && (windowSeconds === null || !(second >= windowSeconds - 1))) {
         if (measured.missing) problem({ second }, 'the wait notice is missing during the wait');
-        else if (!/in about \d+ seconds/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
+        else if (!/in about \d+ seconds?/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
         else if (/then retry/i.test(measured.text)) problem({ second }, 'the wait notice asks the player to retry');
         // Review N1: beside a live, in-session header it says the console stays in session.
         else if (live(state) && !/stays in session.*no reload is needed/i.test(measured.text)) {
           problem({ second }, 'the live console\'s wait notice does not say it stays in session');
         }
+        // 0.6.3: the line counts down to the notice's retry time, read against the page's clock at the sample (the
+        // samples after a slow layout read come in a burst, so the script's second is not the page's).
+        else if (clock?.retryAt && Math.abs(shownSeconds - Math.max(1, Math.ceil((clock.retryAt - clock.pageNow) / 1_000))) > 1) {
+          problem({ second }, `the wait line says ${shownSeconds} s with ${Math.ceil((clock.retryAt - clock.pageNow) / 1_000)} s left`);
+        }
       } else if (resumes === 0 && measured.missing) {
-        (evidence.clearedBeforeResumeSeconds ??= []).push(second);
+        (record.clearedBeforeResumeSeconds ??= []).push(second);
       }
       // Lay the notice out in each view early in the wait, while it is certainly up.
-      if (resumes === 0 && !measured.missing && second >= 3 && viewIndex < VIEWS.length * 2) {
+      // Only with at least 3 s left, so the notice cannot end (and its glyphs leave the screen) mid-measure.
+      if (resumes === 0 && !measured.missing && second >= 3 && shownSeconds >= 3 && viewIndex < VIEWS.length * 2) {
         const view = VIEWS[Math.floor(viewIndex / 2)];
         const motion = viewIndex % 2 === 0 ? 'full' : 'reduce';
         viewIndex += 1;
         await page.setViewportSize({ width: view.width, height: view.height });
+        await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root ?? '');
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
         await delay(300);
         const where = { view: view.name, motion };
-        const result = await measureContrast(page, () => inspect(page));
+        let result;
+        try {
+          result = await measureContrast(page, () => inspect(page));
+        } catch (error) {
+          // A notice that ended during the measure is a wait too short for every view, not a layout fault.
+          const after = await inspect(page);
+          await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+          if (!after.missing) throw error;
+          (record.layoutNotReached ??= []).push({ ...where, reason: 'the wait ended during the measure' });
+          continue;
+        }
+        await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
         if (result.missing) { problem(where, 'the wait notice is missing'); continue; }
-        evidence.layout.push({ ...where, ...result });
-        for (const text of result.problems) problem(where, text);
+        const found = [...result.problems];
         // The shared corner-notice size at the default 16 px root (0.72rem).
-        if (!(result.minFontPx >= 11.5)) problem(where, `smallest notice text is ${result.minFontPx}px`);
-        if (result.fonts.some((font) => font !== 'ui-monospace')) problem(where, `notice fonts ${result.fonts.join(', ')}`);
-        if (!(result.minContrast >= 4.5)) problem(where, `text contrast ${result.minContrast}:1 is not at least 4.5:1`);
-        await page.screenshot({ path: join(directory, `wait-notice-${view.name}-${motion}.png`) });
+        if (!(result.minFontPx >= (view.largeText ? 23 : 11.5))) found.push(`smallest notice text is ${result.minFontPx}px`);
+        if (result.fonts.some((font) => font !== 'ui-monospace')) found.push(`notice fonts ${result.fonts.join(', ')}`);
+        if (!(result.minContrast >= 4.5)) found.push(`text contrast ${result.minContrast}:1 is not at least 4.5:1`);
+        if (view.largeText) record.largeText.push({ ...where, ...result, findings: found });
+        else {
+          record.layout.push({ ...where, ...result });
+          for (const text of found) problem(where, text);
+        }
+        await page.screenshot({ path: join(directory, `${engine}-${who}-wait-notice-${view.name}-${motion}.png`) });
       }
       if (accepted && live(state) && measured.missing) { recoveredAt = second; break; }
     }
-    evidence.recoveredAtSecond = recoveredAt;
+    record.recoveredAtSecond = recoveredAt;
+    // A short wait may end before every view is laid out; the views it did not reach are listed, not passed.
+    for (let index = viewIndex; index < VIEWS.length * 2; index += 1) {
+      (record.layoutNotReached ??= []).push({ view: VIEWS[Math.floor(index / 2)].name,
+        motion: index % 2 === 0 ? 'full' : 'reduce', reason: 'the wait ended first' });
+    }
     if (recoveredAt === null) problem({}, 'the console did not recover live with the notice cleared within 75 s');
+    // 0.6.3: the reclaiming resume goes out at the retry time, so the notice ends with the wait, not seconds before.
+    if ((record.clearedBeforeResumeSeconds?.length ?? 0) > 1) {
+      problem({}, `the notice cleared ${record.clearedBeforeResumeSeconds.length} s before the next resume`);
+    }
     const resumesAfter = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
-    evidence.resumesAfterRefusal = resumesAfter;
+    record.resumesAfterRefusal = resumesAfter;
     if (resumesAfter > 1) problem({}, `${resumesAfter} resumes after the refusal; one should reclaim the seat`);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.screenshot({ path: join(directory, 'recovered-phone.png') });
-    evidence.browserErrors = member.errors;
-    if (member.errors.length) problem({}, `browser errors: ${member.errors.join(' | ')}`);
+    await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
+    record.browserErrors = member.errors;
+    record.reloadNoise = member.errors.filter((message) => reloadNoise(engine, message)).length;
+    const pageErrors = member.errors.filter((message) => !reloadNoise(engine, message));
+    if (pageErrors.length) problem({}, `browser errors: ${pageErrors.join(' | ')}`);
+  };
+
+  /**
+   * A browser facilitator: ordinary join, the app's own local GM control, then Join as GM, with a
+   * reload right after the press (#672). Records the claim id the page stored before the reload and
+   * the GM instance the reloaded page ends with.
+   */
+  const openFacilitator = async (joinCode) => {
+    const member = await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' });
+    await member.join(joinCode);
+    await member.page.goto(`${app.url}/#/console`);
+    await member.page.getByRole('button', { name: /settings/i }).first().click();
+    await member.page.getByRole('button', { name: 'Authorize local emulator GM' }).click();
+    await member.page.getByText('GM access remains authorized on this device', { exact: false }).waitFor();
+    await member.page.keyboard.press('Escape');
+    await member.page.getByRole('link', { name: 'GM join' }).click();
+    await member.page.locator('#gm-instance-name').fill(`${engine} facilitator`);
+    await member.page.getByRole('button', { name: 'Join as GM' }).click();
+    const stored = () => member.page.evaluate(() => {
+      const state = JSON.parse(window.localStorage.getItem('dow-new-eden-session') ?? '{}').state ?? {};
+      return { claimInstanceId: state.gmClaimInFlight?.instanceId ?? null, gmInstanceId: state.gmInstance?.id ?? null };
+    });
+    const beforeReload = await stored();
+    const claimRepliesBefore = member.callableResponses.filter((reply) => reply.name === 'claimGmInstance').length;
+    await member.page.reload();
+    const reloadClaim = { beforeReload, claimRepliedBeforeReload: claimRepliesBefore > 0 };
+    evidence.reloadRightAfterClaim = reloadClaim;
+    await member.until('browser facilitator live after the reload', (s) => s.connection === 'live', 90_000);
+    // The reload can cut the claim's request before the server takes it. The page must end in the state the server
+    // holds: the claimed instance if the server committed it, else no GM instance (and the member joins again).
+    const committedOnServer = async () => Boolean(beforeReload.claimInstanceId) &&
+      (await f.db.doc(`sessions/${f.sessionId}/gmInstances/${beforeReload.claimInstanceId}`).get()).exists;
+    // Up to 30 s for a committed claim to be adopted; a claim the server has not taken within 10 s was cut.
+    const started = Date.now();
+    let after = await stored();
+    let committed = await committedOnServer();
+    while (committed ? after.gmInstanceId !== beforeReload.claimInstanceId && Date.now() - started < 30_000
+      : Date.now() - started < 10_000) {
+      await delay(500);
+      after = await stored();
+      committed = await committedOnServer();
+    }
+    reloadClaim.afterReload = after;
+    reloadClaim.committedOnServer = committed;
+    reloadClaim.claimRequests = member.callableRequests.filter((request) => request.name === 'claimGmInstance').length;
+    reloadClaim.keptClaimedInstance = Boolean(beforeReload.claimInstanceId) && after.gmInstanceId === beforeReload.claimInstanceId;
+    if (committed && !reloadClaim.keptClaimedInstance) {
+      evidence.problems.push({ who: 'facilitator', problem: 'the server holds the claim but the reloaded page has not its GM instance' });
+    } else if (!committed && after.gmInstanceId) {
+      evidence.problems.push({ who: 'facilitator', problem: 'the reloaded page shows a GM instance the server does not hold' });
+    }
+    if (!committed) {
+      // Nothing was committed: the facilitator joins again, as at the table.
+      await member.page.goto(`${app.url}/#/console`);
+      await member.page.getByRole('link', { name: 'GM join' }).click();
+      await member.page.locator('#gm-instance-name').fill(`${engine} facilitator`);
+      await member.page.getByRole('button', { name: 'Join as GM' }).click();
+    }
+    await member.until('browser facilitator is GM', (s) => s.role === 'gm' && s.connection === 'live', 90_000);
+    await member.page.evaluate(() => { window.location.hash = '#/gm'; });
+    await member.page.waitForFunction(() => window.location.hash === '#/gm', null, { timeout: 15_000 });
+    return member;
+  };
+
+  try {
+    app = await startEmulatorApp();
+    browser = engine === 'webkit'
+      ? await webkit.launch({ headless: true,
+        ...(process.env.PROMPT_692_WEBKIT_EXECUTABLE ? { executablePath: process.env.PROMPT_692_WEBKIT_EXECUTABLE } : {}) })
+      : await chromium.launch({ headless: true });
+    let member;
+    f = await createPc07AuthenticatedSession('#692 rate-limit wait render', 13, { keepAlive: true,
+      serializeFixtureCalls: true, joinBrowserPlayers: { 'executive-officer': async (code) => {
+        member = await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' });
+        return member.join(code);
+      } } });
+    const live = (s) => s.connection === 'live' && s.freshness === 'server' && s.sessionId === f.sessionId;
+    await burstAndWatch('member', member, `${app.url}/#/ships/aegis/roles/executive-officer`, live);
+    const facilitator = await openFacilitator((await f.session.get()).get('joinCode'));
+    await burstAndWatch('facilitator', facilitator, `${app.url}/#/gm`, (s) => live(s) && s.role === 'gm');
     evidence.result = evidence.problems.length ? 'rendered-problems' : 'pass';
   } catch (error) {
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;
@@ -198,7 +359,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     evidence.completedAt = new Date().toISOString();
     await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     evidence.teardown = await boundedTeardown([
-      { name: 'chromium.close', timeoutMs: 30_000, run: () => browser?.close() },
+      { name: `${engine}.close`, timeoutMs: 30_000, run: () => browser?.close() },
       { name: 'session cleanup', timeoutMs: 60_000, run: () => f?.cleanup() },
       { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
     ], { log: console.log });

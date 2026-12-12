@@ -2046,6 +2046,171 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   );
 });
 
+// #596 (0.6.3, the 0.6.2 risk review's R3-N1 and the 660-681 copy review's N4): the replacement panel names why the
+// server refused, for the one refusal no eligibility or role choice settles: a connected player whose station record
+// names a seat they do not hold. Every other refusal keeps the general line.
+describe('#596 the replacement panel says why it refused', () => {
+  const refuse = async (details: Record<string, unknown> | undefined) => {
+    const user = userEvent.setup();
+    useSessionStore.getState().setSession({
+      ...useSessionStore.getState().session!, phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+      activeRoleIds: ['admiral'], expansion: 'base',
+    });
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([{ uid: 'u2', sessionId: 's1', displayName: 'Ari', role: 'player', seatId: 'admiral',
+        assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: true,
+        joinedAt: '2026-01-01T00:01:00.000Z' }]);
+      return vi.fn();
+    });
+    vi.mocked(setReplacementEligibility).mockResolvedValue({
+      status: 'committed', sessionId: 's1', targetUid: 'u2', revision: 1, setupRevision: 5,
+      actorUid: 'u1', recordedAt: '2026-09-20T17:00:00.000Z',
+    });
+    vi.mocked(assignReplacementRole).mockRejectedValue(Object.assign(new Error('refused'),
+      { code: 'functions/failed-precondition', ...(details ? { details } : {}) }));
+    renderConsole();
+    const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+    await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+    await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+    await waitFor(() => expect(setReplacementEligibility).toHaveBeenCalled());
+    await user.click(within(panel).getByRole('button', { name: 'Assign replacement role' }));
+    await waitFor(() => expect(assignReplacementRole).toHaveBeenCalled());
+    return panel;
+  };
+
+  it('names a connected player\'s out-of-date station record and how it is repaired', async () => {
+    const panel = await refuse({ commandError: 'unavailable-service', reason: 'station-pointer-stale' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari is ' +
+      'connected, but their station record names a seat they no longer hold. Reloading the app repairs it; then ' +
+      'assign the role again.');
+    expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
+  });
+
+  // 0.6.3 risk review B1: a kicked player record stays in the list, so the panel names the kick, not the general line.
+  it('names a kicked player record, which cannot take a replacement role', async () => {
+    const panel = await refuse({ commandError: 'conflict', reason: 'replacement-target-kicked' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari was ' +
+      'kicked from this session, so they cannot take a replacement role. Choose another player record.');
+    expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
+  });
+
+  // 0.6.3 (#681 item 6): an unreadable escape record holds the replacement; the panel names it and its repair,
+  // which sits in this same panel, and keeps lane 596's stale-station and kicked lines.
+  it('names an unreadable escape record and the repair in this panel', async () => {
+    const panel = await refuse({ commandError: 'malformed-input', reason: 'escape-record-unreadable' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
+      'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+    expect(panel).not.toHaveTextContent('review eligibility, role availability, and station state');
+  });
+
+  it.each([
+    ['no reason', undefined],
+    ['another reason', { commandError: 'conflict', reason: 'ship-in-mutiny' }],
+  ])('keeps the general line for a refusal with %s', async (_case, details) => {
+    const panel = await refuse(details);
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent(
+      'ASSIGNMENT REJECTED // review eligibility, role availability, and station state');
+    expect(panel).not.toHaveTextContent('station record names a seat');
+  });
+});
+
+// 0.6.3 round 4 (#681, #596): the facilitator feed empties its roster while it re-verifies authority after the
+// page's live link drops (#502), and the selected player stays selected. A refusal for that player still names them
+// as they were last named on the roster (the 691 render saw "Player's escape record…" in WebKit); a player with no
+// name on record reads "This player", never "Player".
+type RosterChange = 'empty' | 'without-target';
+const refuseAfterRosterChange = async (
+  details: Record<string, unknown>,
+  { displayName = 'Ari', change, when }: { displayName?: string; change: RosterChange; when: 'before-assign' | 'during-call' },
+) => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+    activeRoleIds: ['admiral'], expansion: 'base',
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const target = { uid: 'u2', sessionId: 's1', displayName, role: 'player' as const, seatId: 'admiral',
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: true, joinedAt: '2026-01-01T00:01:00.000Z' };
+  const other = { ...target, uid: 'u3', displayName: 'Bo', seatId: null, assignedRoleId: null, activeConsoleRoleId: null };
+  let deliverPlayers: (players: never[]) => void = () => undefined;
+  const changeRoster = () => deliverPlayers((change === 'empty' ? [] : [other]) as never[]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    deliverPlayers = onPlayers as (players: never[]) => void;
+    onPlayers([target, other]);
+    return vi.fn();
+  });
+  vi.mocked(setReplacementEligibility).mockResolvedValue({
+    status: 'committed', sessionId: 's1', targetUid: 'u2', revision: 1, setupRevision: 5,
+    actorUid: 'u1', recordedAt: '2026-09-20T17:00:00.000Z',
+  });
+  vi.mocked(assignReplacementRole).mockImplementation(async () => {
+    if (when === 'during-call') act(changeRoster);
+    throw Object.assign(new Error('refused'), { code: 'functions/failed-precondition', details });
+  });
+  renderConsole();
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+  await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+  await waitFor(() => expect(setReplacementEligibility).toHaveBeenCalled());
+  if (when === 'before-assign') act(changeRoster);
+  await user.click(within(panel).getByRole('button', { name: 'Assign replacement role' }));
+  await waitFor(() => expect(assignReplacementRole).toHaveBeenCalledWith('u2', expect.anything(), 1, 5));
+  return panel;
+};
+
+describe('the escape-record refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const unreadable = { commandError: 'malformed-input', reason: 'escape-record-unreadable' };
+  it.each([
+    ['empty', 'before-assign'], ['without-target', 'before-assign'], ['empty', 'during-call'],
+  ] as const)('names them when the roster is %s %s', async (change, when) => {
+    const panel = await refuseAfterRosterChange(unreadable, { change, when });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
+      'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+    expect(panel).not.toHaveTextContent("Player's escape record");
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(unreadable, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player\'s escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+  });
+});
+
+describe('the kicked-player refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const kicked = { commandError: 'conflict', reason: 'replacement-target-kicked' };
+  it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
+    const panel = await refuseAfterRosterChange(kicked, { change, when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari was ' +
+      'kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(kicked, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player was kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+});
+
+describe('the stale-station refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const stale = { commandError: 'unavailable-service', reason: 'station-pointer-stale' };
+  it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
+    const panel = await refuseAfterRosterChange(stale, { change, when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari is ' +
+      'connected, but their station record names a seat they no longer hold. Reloading the app repairs it; then ' +
+      'assign the role again.');
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(stale, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player is connected, but their station record names a seat they no longer hold. Reloading the app repairs it; ' +
+      'then assign the role again.');
+  });
+});
+
 // #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
 it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
   useSessionStore.getState().setSession({
@@ -5531,6 +5696,77 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
   });
 
+  // 0.6.3 (release security review N1): an escape record that does not read names its player and the repair.
+  it('names the player whose escape record holds the range and the repair', async () => {
+    showHold({ actionCount: 0, reason: 'escape-record-unreadable' }, { reason: 'escape-record-unreadable',
+      holders: [{ uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on an escape record' });
+    expect(hold).toHaveTextContent('Range held // short range');
+    expect(hold).toHaveTextContent("Tovah's escape record cannot be read, so the server cannot tell which roles " +
+      'they hold and the attack stays here.');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent('Choose them as the Player record in Facilitator replacement roles and use ' +
+      'Repair escape record. The range then resolves.');
+  });
+
+  // 0.6.3 (#596 item 4): each other cause that holds the range names itself.
+  it.each([
+    ['support-launch-unrecorded', 'maliades', 'Range held on a launch choice',
+      'The Maliades is launched, but its launch choice for this attack is missing or does not match this attack and ' +
+      'cycle, so the server cannot resolve the range and the attack stays here.'],
+    ['support-launch-unrecorded', 'fighter-wing-alpha', 'Range held on a launch choice',
+      'The Alpha Fighter Wing is launched, but its launch choice'],
+    ['support-custody-missing', 'maliades', 'Range held on craft custody',
+      'The Maliades is launched, but no player has custody of it on record, so the server cannot resolve the range ' +
+      'and the attack stays here.'],
+    // Lane risk review N6: the cause names each way a choice stops matching, not only its holder and dock.
+    ['support-choice-mismatch', 'highwall', 'Range held on a support choice',
+      'The Highwall choice recorded for this range no longer matches its craft: who holds it or where it is docked ' +
+      'changed, or it can no longer fire as chosen, so the server cannot resolve the range and the attack stays here.'],
+    ['support-choice-mismatch', 'gorgoneion-missile-array', 'Range held on a support choice',
+      'The Gorgoneion Missile Array choice recorded for this range no longer matches its craft: who holds it or where ' +
+      'it is docked changed, or it can no longer fire as chosen, so the server'],
+    // The Boa's choice is read with the Wolf ship it targeted, which may no longer be a contact.
+    ['support-choice-mismatch', 'boa', 'Range held on a support choice',
+      'The Boa choice recorded for this range no longer matches its craft: who holds it or where it is docked ' +
+      'changed, or the Wolf ship it targeted is no longer a contact, so the server'],
+  ])('names a %s hold for the %s', async (reason, sourceId, region, text) => {
+    showHold({ actionCount: 0, reason }, { reason, sourceId });
+    const hold = await screen.findByRole('region', { name: region });
+    expect(hold).toHaveTextContent(text);
+    expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+  });
+
+  it.each([
+    ['aegis-damage-unreadable', 'Range held on the AEGIS damage record',
+      'The AEGIS damage record cannot be read, so the server cannot tell which AEGIS systems work and the attack ' +
+      'stays here.'],
+    ['aegis-upgrades-unreadable', 'Range held on the AEGIS upgrade record',
+      'The AEGIS upgrade record cannot be read, so the server cannot tell which AEGIS weapons are fitted and the ' +
+      'attack stays here.'],
+  ])('names a %s hold', async (reason, region, text) => {
+    showHold({ reason }, { reason });
+    const hold = await screen.findByRole('region', { name: region });
+    expect(hold).toHaveTextContent(text);
+    expect(hold).toHaveTextContent('No facilitator control in the app corrects this record.');
+  });
+
+  // 0.6.3 (#596 item 3): the Gorgoneion Captain is itself a replacement role, so the replacement remedy does not
+  // settle it; the section names both Captains and what does.
+  it('names two Gorgoneion Captains and what settles them', async () => {
+    showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
+      roleId: 'gorgoneion-captain', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
+    const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
+    expect(hold).toHaveTextContent('Mira and Tovah each hold the Gorgoneion Captain role');
+    expect(hold).toHaveTextContent('Mira // Connected at last server update');
+    expect(hold).toHaveTextContent('Tovah // Reconnect pending');
+    expect(hold).toHaveTextContent('The Gorgoneion Captain is itself a replacement role, so Facilitator replacement ' +
+      'roles cannot settle this. A connected Captain who should not hold it can use Leave session, which ends the ' +
+      'role, or Kick removes them. A Captain whose reconnect is pending keeps the role until they return, and the ' +
+      'range waits for that.');
+    expect(hold).not.toHaveTextContent('Record all but one');
+  });
+
   // Round 2 (risk review B1): this row now has every holder connected, the only case the replacement-role remedy
   // settles; the offline case below has its own copy. The row's own assertions are unchanged.
   it('names the players who share a support role and how to settle it', async () => {
@@ -5546,30 +5782,25 @@ describe('#596 a held range always says why', () => {
   });
 
   // #596 round 3 (risk review R2-B1, probes N3b to N3g; replaces the round-2 row, whose copy said no control ends an
-  // offline holder's claim): Facilitator replacement roles refuses only a holder whose station record is out of
-  // date, not an offline one, so the facilitator tries the offline holder first and waits for them only if refused.
-  // Presence uses the decision row's words (R2-N5).
-  const OFFLINE_REMEDY = 'Facilitator replacement roles can end the claim of a holder whose reconnect is pending, ' +
-    'unless it refuses them because their station record is out of date. Try them first: record all but one holder ' +
-    'removed there, starting with those whose reconnect is pending, then assign each a replacement role.';
-  // Round 3 re-check (R3-N1): a refusal for eligibility or role availability is settled without a rejoin, so the wait
-  // applies only to a holder whose eligibility and replacement role are in order. Stronger than the round 3 row it
-  // replaces: it also pins that the unconditional sentence is gone.
-  const OFFLINE_REFUSED = 'If it still refuses a holder whose eligibility and replacement role are in order, no control ' +
-    'in the app ends that holder\'s claim until they rejoin; try again once they have.';
-  const UNCONDITIONAL_REFUSED = 'If it refuses a holder, no control';
-  it('says to try the offline holder first, to wait only if refused, and not to re-role the connected holder', async () => {
+  // offline holder's claim). 0.6.3 (596-A14): Facilitator replacement roles now ends the claim of a holder whose
+  // reconnect is pending even when their station record is out of date, so the round-3 copy, which said the
+  // facilitator waits for a holder it refused, is no longer true. These rows change in their own test commit, before
+  // the copy, and now pin that the wait sentence is gone. Presence uses the decision row's words (R2-N5).
+  const OFFLINE_REMEDY = 'Facilitator replacement roles ends the claim of a holder whose reconnect is pending, even ' +
+    'when their station record is out of date. Record all but one holder removed there, starting with those whose ' +
+    'reconnect is pending, then assign each a replacement role. The range then reads one holder.';
+  const ROUND_3_WAIT = 'until they rejoin';
+  it('says to re-role the offline holder first and not to re-role the connected holder', async () => {
     showHold({ actionCount: 0, reason: 'support-holder-ambiguous' }, { reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] });
     const hold = await screen.findByRole('region', { name: 'Range held on a shared support role' });
     expect(hold).toHaveTextContent('Mira // Connected at last server update');
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
-    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
-    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
+    expect(hold).not.toHaveTextContent(ROUND_3_WAIT);
+    expect(hold).not.toHaveTextContent('unless it refuses them');
     expect(hold).toHaveTextContent('Do not give the connected holder a replacement role first: the range would still ' +
       'wait for a holder whose reconnect is pending.');
-    expect(hold).not.toHaveTextContent('The range then reads one holder.');
     expect(hold).not.toHaveTextContent('no control in the app ends it');
   });
 
@@ -5581,8 +5812,7 @@ describe('#596 a held range always says why', () => {
     expect(hold).toHaveTextContent('Mira // Reconnect pending');
     expect(hold).toHaveTextContent('Tovah // Reconnect pending');
     expect(hold).toHaveTextContent(OFFLINE_REMEDY);
-    expect(hold).toHaveTextContent(OFFLINE_REFUSED);
-    expect(hold).not.toHaveTextContent(UNCONDITIONAL_REFUSED);
+    expect(hold).not.toHaveTextContent(ROUND_3_WAIT);
     expect(hold).not.toHaveTextContent('connected holder');
   });
 });

@@ -23,7 +23,15 @@ export const REQUEST_RECOVERY_GUIDANCE =
  * (#660). The client never shows the server's text, so without one the player
  * reads only the generic line of the refusal's kind.
  */
-export type CommandRefusalReason = 'ship-in-mutiny' | 'scout-target-unavailable' | 'fleet-part-shuttle-away';
+export type CommandRefusalReason = 'ship-in-mutiny' | 'scout-target-unavailable' | 'fleet-part-shuttle-away' |
+  /** 0.6.3 (#691): a shuttle action that needs fuel, or a shuttle allowance already used. */
+  'shuttle-not-fuelled' | 'shuttle-allowance-used' |
+  /** 0.6.3 (#681): an unreadable escape record, and the loss it holds back. */
+  'escape-record-unreadable' | 'escape-record-blocks-loss' |
+  /** #596 (0.6.3): a connected player's station pointer names a seat they do not hold. */
+  'station-pointer-stale' |
+  /** #596 (0.6.3, risk review B1): a kicked player record cannot take a replacement role. */
+  'replacement-target-kicked';
 
 /**
  * Attach a non-secret, machine-readable taxonomy discriminant to a callable

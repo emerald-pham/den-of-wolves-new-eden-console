@@ -14,6 +14,25 @@ export interface FleetGroupContext {
   readonly gmInstanceId?: string; readonly navigationRevision?: number | undefined;
   readonly currentCycle?: number | undefined; readonly shuttleControlRevisions?: Readonly<Record<string, number>>;
 }
+/**
+ * A P.D.F. relay attempt the service keeps (its reply was lost or not confirmed, or it is still out), with what binds
+ * it: the session, member and part of the fleet it was for, its text and Press choice, and its request id. The relay
+ * panel keeps it in the tab's session storage so that a page reload can replay it under the same id (#666 edge (a)).
+ */
+export interface KeptPdfNewsRelay {
+  readonly sessionId: string; readonly actorUid: string; readonly groupId: string;
+  readonly text: string; readonly handToPress: boolean; readonly requestId: string;
+}
+/** The relay attempt hooks of each action set this module made; a stand-in action set has none. */
+const relayAttempts = new WeakMap<object, { kept: () => KeptPdfNewsRelay | null; restore: (kept: KeptPdfNewsRelay) => void }>();
+/** The relay attempt these actions keep for an exact replay, if any (#666 edge (a)). */
+export function keptPdfNewsRelay(actions: object): KeptPdfNewsRelay | null {
+  return relayAttempts.get(actions)?.kept() ?? null;
+}
+/** Restores a relay attempt a reloaded page found in the tab's storage into these actions (#666 edge (a)). */
+export function restorePdfNewsRelay(actions: object, kept: KeptPdfNewsRelay): void {
+  relayAttempts.get(actions)?.restore(kept);
+}
 export interface FleetGroupNote { readonly id: string; readonly actorUid: string; readonly text: string; readonly sentAt: string }
 export interface FleetGroupNotes { readonly groupId: string; readonly messages: readonly FleetGroupNote[] }
 /** #620: one part of a split fleet as the facilitator reads it: its ships and its group notes. */
@@ -269,7 +288,32 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     flights.set(action, flight);
     try { return await flight; } finally { flights.delete(action); }
   };
-  return {
+  /** The relay attempt kept for an exact replay, if any (#666 edge (a)). */
+  const keptRelay = (): KeptPdfNewsRelay | null => {
+    const attempt = attempts.get('relayPdfColonelNews');
+    if (!attempt) return null;
+    const { text, handToPress, requestId } = attempt.payload;
+    return typeof text === 'string' && typeof handToPress === 'boolean' && typeof requestId === 'string'
+      ? { sessionId: attempt.context.sessionId, actorUid: attempt.context.actorUid, groupId: attempt.context.groupId,
+        text, handToPress, requestId } : null;
+  };
+  /**
+   * Brings back a relay attempt a reloaded page found in the tab's storage, as if this page had kept it: only that
+   * text with that Press choice, from that member in that part of the fleet, may then be relayed, under its own
+   * request id, and the server's receipt answers a replay of a relay it already took. A member's relay attempt binds
+   * no facilitator console. An attempt already kept here wins.
+   */
+  const restoreRelay = (kept: KeptPdfNewsRelay) => {
+    if (attempts.has('relayPdfColonelNews')) return;
+    const data = { text: kept.text, handToPress: kept.handToPress };
+    attempts.set('relayPdfColonelNews', {
+      context: { sessionId: kept.sessionId, actorUid: kept.actorUid, groupId: kept.groupId, role: 'player',
+        live: false, fresh: false, active: false },
+      text: JSON.stringify(data),
+      payload: { ...data, sessionId: kept.sessionId, expectedGroupId: kept.groupId, requestId: kept.requestId },
+    });
+  };
+  const actions = {
     send: async (text: string) => {
       if (!text.trim() || text.length > 240) throw new ClientGuardError('Enter a group note of 1 to 240 characters.');
       return invoke('sendFleetGroupMessage', text.trim());
@@ -366,6 +410,8 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       return projection;
     },
   };
+  relayAttempts.set(actions, { kept: keptRelay, restore: restoreRelay });
+  return actions;
 }
 export function createCurrentFleetGroupActions(commandTransport: CommandTransport = callableCommandTransport) {
   return createFleetGroupActions(() => {
