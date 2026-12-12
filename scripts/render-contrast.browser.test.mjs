@@ -911,3 +911,12 @@ test('refuses a sample changed after renderContrastSample gave it', async () => 
     }),
   }))), /changed after renderContrastSample gave it/);
 });
+
+// 0.6.4 (#530, 0.6.3 review N2 a): the line-box trim's negative control. Text at `line-height: 1` on a ground
+// too low for it inside its line box still reads low: the trim drops only ground outside the line box.
+test('still reads text at line-height 1 low on a low ground inside its line box', async () => {
+  const result = await measure('<div style="background: #000"><p data-text style="font: 20px/1 monospace; padding: 0; ' +
+    'color: #fff; background: linear-gradient(#0000, #0000), #bbb">Low inside the line box</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 4.5, `read ${result.minContrast}`);
+});
