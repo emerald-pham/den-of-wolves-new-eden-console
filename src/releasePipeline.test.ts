@@ -1295,6 +1295,23 @@ it('keeps verify the required check over the parallel verification jobs (#530)',
   }
 });
 
+// Job-level continue-on-error reports a failed job to `needs` as success, and a
+// step-level one lets the gate fail while verify passes and uploads the record.
+// 0.6.4 lane 6 risk review S2: mutants C7, C8 and C21 survived without this pin.
+it('lets no verification job, and no step in one, continue after a failure (#530)', () => {
+  for (const name of ['verify', ...VERIFICATION_JOBS]) {
+    const job = ciJobs[name] as CiJob & Record<string, unknown>;
+    expect(Object.keys(job), name).not.toContain('continue-on-error');
+    for (const step of job.steps!) {
+      expect(Object.keys(step), `${name}: ${step.name ?? step.uses}`).not.toContain('continue-on-error');
+    }
+  }
+  // verify records the same commit its jobs checked out: GitHub's test merge, or Deploy's ref.
+  const checkoutRef = (name: string) => ciJobs[name]!.steps![0]!.with?.ref;
+  expect(checkoutRef('verify')).toBe('${{ inputs.ref || github.sha }}');
+  for (const name of VERIFICATION_JOBS) expect(checkoutRef(name), name).toBe(checkoutRef('verify'));
+});
+
 // Every step the single 0.6.3 verify job ran, and the job that runs it now.
 const VERIFY_STEP_MAP: Array<[string, string]> = [
   ['Attach exact-SHA verification branch', 'verify-core'],
