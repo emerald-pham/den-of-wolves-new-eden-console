@@ -1239,6 +1239,24 @@ test('BP1 compatibility does not admit evidence under another source identity', 
     /Catalog changes outside source-reviewed definitions/);
 });
 
+// 0.6.4 (#698): the repository is public, and E-321-SCOUT-ENTITLEMENTS's evidence source named two
+// rulebook files by their absolute path under the owner's home folder. Its one reviewed change writes
+// that folder as `<home>/`; the immutable crosswalk's structure lock accepts that change and no other.
+/** The catalog with E-321's evidence source naming the home folder as `<home>/`, whatever it says now. */
+function withE321PathRedacted(catalog) {
+  const redacted = structuredClone(catalog);
+  const row = redacted.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS');
+  row.source = row.source.replace(/\/Users\/[^/]+\//g, '<home>/');
+  return redacted;
+}
+
+test('the structure lock accepts E-321\'s evidence source with the home folder written as <home>/', async () => {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  // Past the lock, the read reaches the tracker transport, which this test refuses.
+  await assert.rejects(readBeforeTrackerTransport(withE321PathRedacted(sourceCatalog), crosswalk),
+    /Unexpected tracker transport read/);
+});
+
 test('BP1 compatibility rejects a missing evidence row or either required history link', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
   const withoutRow = structuredClone(sourceCatalog);
