@@ -236,3 +236,19 @@ it('adds no reconnect wait under the reselect instruction on a live view, or for
   expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
   expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about/);
 });
+
+// #692 B5 (0.6.3 review W3b): a notice's life timer clears only that notice. A newer notice raised just before the old
+// timer fires (in one batch, before React's effect cleanup) stays up.
+it('leaves a newer notice up when the old notice\'s life ends', () => {
+  useSessionStore.getState().setCommunicationError({
+    code: 'failed-precondition', message: 'That GM instance is already gone.',
+  });
+  render(<CommunicationError />);
+  act(() => vi.advanceTimersByTime(5_999));
+
+  act(() => {
+    useSessionStore.getState().setCommunicationError(reselect());
+    vi.advanceTimersByTime(1);
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+});
