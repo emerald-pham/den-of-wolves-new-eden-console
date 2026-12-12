@@ -251,7 +251,7 @@ These are the inputs for the Opus max release security review over `origin/main.
 **Targets.** `node scripts/deployment-targets.mjs --before ce77a5bc2… --verification-before ce77a5bc2… --after <head> --current-main-tip <head> --manual false`, with full SHAs, on `fb7c0849c` and again on `8b085d969` (output in `validation-logs/deployment-targets-fb7c0849c.txt` and `-8b085d969.txt`). The two runs give the same targets, Functions and unknown file; the later one also lists the P637 baseline among the ignored files. The record commit adds only documentation:
 
 - `targets=hosting,firestore,functions`;
-- **244 Functions**, every one with a "reaches" reason (shared modules such as `functions/src/actionAdmission.ts`, `actor.ts` and `commandErrors.ts` changed);
+- **244 Functions**, every one with a "reaches" reason. Every one of the 244 lists "reaches functions/src/commandErrors.ts", the shared refusal module that lane 4 changed, so that change alone selects all 244. `functions/src/actionAdmission.ts` and `actor.ts` did not change (`git diff --stat origin/main..HEAD -- functions/src`). The other changed modules, such as `index.ts`, `shuttleFuel.ts` and `macawRepair.ts`, only add reasons to Functions it already selects;
 - `delete_functions` empty, `baseline_ancestry=true`, `verification_baseline_ancestry=true`;
 - `unknown_files=["config/player-copy-contract.json"]`.
 
@@ -270,6 +270,16 @@ These are the inputs for the Opus max release security review over `origin/main.
 - **Lane 2 (#694, #692, #666, #672):** client only. A kept relay attempt is ignored by 0.6.2, so a reload after a rollback can relay the restored draft under a fresh id, as 0.6.2 did.
 - **Lanes 1, 5, 7 and 8:** tooling, CSS and tests, and the CI time limit; nothing stored.
 - Rollback deletes nothing and needs no Firestore change.
+
+**How a rollback runs.**
+
+- **Re-running Deploy run 48783541265 does not work.** The deploy job runs only for the current `main` tip (`.github/workflows/deploy.yml:251`, `current_tip`), and its "Confirm commit remains current main tip" step refuses a stale commit (`deploy.yml:331-333`, "Refusing stale deployment").
+- **A rollback is one of two things:**
+  - a revert of the 0.6.3 product changes merged to `main`, which deploys as an ordinary push;
+  - the owner's manual dispatch of Deploy on that revert's tip, a full deployment with `--delete-functions-missing-from-source` (`deploy.yml:363`).
+- **Either way it redeploys Hosting and all 244 Functions,** because the revert changes `functions/src/commandErrors.ts` again. It also re-publishes Firestore, because the revert changes the unknown `config/player-copy-contract.json`.
+- **It deletes nothing.** 0.6.3 adds no Function, so no deployed Function is missing from the reverted source, and only those are deleted (`scripts/deploy-firebase-surfaces.mjs:101-108`).
+- **Keep lane 7's CI change.** Revert the product changes and keep the `.github/workflows/ci.yml` timeout line. A revert that touches `.github/workflows/` needs the owner to merge it.
 
 **The workflow change.** This release changes `.github/workflows/ci.yml`: verify `timeout-minutes` 60 → 80 (lane 7, `verify-budget-0603`, `d17a8a38d`; NOT A WEAKENING WITH NOTES), with every step unchanged. The repository's landing rule says the owner merges a PR that changes `.github/workflows/`, or says yes in chat for an agent to.
 
@@ -994,7 +1004,7 @@ None of these is built here. Each is filed under its ticket. Ids are the ones th
 - **#530 (runners, CI time and emulator setup).**
   - **Release 0.6.3 (release agent):**
     - The deploy selector does not know `config/player-copy-contract.json`, so it selects every target, Firestore included, for any range that changes it (0.6.3 re-publishes byte-identical rules and indexes because of it). Teach `scripts/deployment-targets.mjs` that file (test-time copy guard configuration; no deployed surface).
-    - `heavy-run`'s missing-file check splits every argument on whitespace, so a script path that contains a space (such as anything under `Minimal Viable Product/`) is reported missing and the run exits 127 with no slot taken. The release's first S9 attempt failed this way for every run; the scripts were moved to a space-free scratch folder. Check each argument whole before splitting it into words, or document the limit.
+    - `heavy-run`'s missing-file check splits every argument on whitespace, so a script path that contains a space is reported missing and the run exits 127 with no slot taken. The release's first S9 attempt failed this way for every run; the scripts were moved to a space-free scratch folder. Check each argument whole before splitting it into words, or document the limit.
     - Runner cleanup is unbounded in places. PC09 composed attack's `finally` keeps the process alive with `setInterval` while `f.cleanup()` and `f.db.terminate()` run, so a stalled emulator delete hung attempt 2 for 39 minutes after its dice miss was recorded (149 emulator lock-timeout warnings that run). The PC11 launch's Admin `recursiveDelete` likewise ran into its cleanup deadline once. Bound each cleanup and report a stalled one as cleanup-incomplete, never as a pass.
     - `test-pc10-8-capybara-sparse.emulator.mjs` writes `evidence.resume` only after its 2,000 ms allowance assertion, so a failure leaves no overshoot figure. Record `shiftMs` and the overshoot before asserting; whether 2 s is the right allowance under emulator latency is a separate question for the runner's owner.
     - Release S9 wrappers should name runners by their path from the repository root, since `heavy-run` checks path arguments from there (a `../companion/...` name relative to `scripts/` exits 127).
