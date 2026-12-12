@@ -331,8 +331,9 @@ const TOOLING_SCRIPT_TESTS = Object.freeze([
 
 test('every verification and local handoff runs the tooling script node tests', () => {
   const ci = load(readFileSync(join(sourceRoot, '.github/workflows/ci.yml'), 'utf8'));
-  const ciStep = ci.jobs.verify.steps.find((step) => step.name === 'Tooling script contracts');
-  assert.ok(ciStep, 'ci.yml verify runs a Tooling script contracts step');
+  // #530: verify's steps run in its verify-core job.
+  const ciStep = ci.jobs['verify-core'].steps.find((step) => step.name === 'Tooling script contracts');
+  assert.ok(ciStep, 'ci.yml verify-core runs a Tooling script contracts step');
   assert.equal(ciStep.if, undefined, 'the step runs for every change scope');
   assert.equal(ciStep.run, `node --test ${TOOLING_SCRIPT_TESTS.join(' ')}`);
 
@@ -347,11 +348,11 @@ test('every verification and local handoff runs the tooling script node tests', 
 // #617: the scripts lint runs wherever the application lint runs, in CI and in the handoff.
 test('every verification and local handoff lints the scripts right after the application lint', () => {
   const ci = load(readFileSync(join(sourceRoot, '.github/workflows/ci.yml'), 'utf8'));
-  const steps = ci.jobs.verify.steps;
+  const steps = ci.jobs['verify-core'].steps;
   const lint = steps.findIndex((step) => step.name === 'Lint');
   const scripts = steps.findIndex((step) => step.name === 'Lint scripts');
-  assert.ok(lint >= 0, 'ci.yml verify runs a Lint step');
-  assert.equal(scripts, lint + 1, 'ci.yml verify runs a Lint scripts step right after Lint');
+  assert.ok(lint >= 0, 'ci.yml verify-core runs a Lint step');
+  assert.equal(scripts, lint + 1, 'ci.yml verify-core runs a Lint scripts step right after Lint');
   assert.equal(steps[scripts].run, 'npm run lint:scripts');
   assert.equal(steps[scripts].if, steps[lint].if, 'the scripts lint follows the same change scope as Lint');
 
