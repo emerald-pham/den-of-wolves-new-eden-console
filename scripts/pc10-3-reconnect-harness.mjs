@@ -92,6 +92,24 @@ export async function startEmulatorApp() {
  * One real browser member: its own context (storage, Auth, Firestore), the
  * ordinary UI join, and network controls for genuine disconnect/reconnect.
  */
+/**
+ * The callable replies a member page receives from the backend: each with its callable name, when it
+ * was recorded (`at`), its HTTP status, its error, and when its own request was sent (`sentAt`).
+ */
+export function callableResponseRecorder({ backendPorts, requestSentAt, now = Date.now }) {
+  const responses = [];
+  const onResponse = async response => {
+    const url = new URL(response.url());
+    if (!backendPorts.has(url.port) || !url.pathname.includes('/us-central1/')) return;
+    let error = null;
+    try { const body = await response.json(); error = body?.error ? { status: body.error.status, message: body.error.message } : null; }
+    catch { /* body unavailable */ }
+    responses.push({ name: url.pathname.split('/').at(-1), at: now(), httpStatus: response.status(), error,
+      sentAt: requestSentAt.get(response.request()) ?? null });
+  };
+  return { responses, onResponse };
+}
+
 export async function openReconnectMember(browser, { uiUrl, label }) {
   const env = await emulatorEnvironment();
   const backendPorts = new Set([env.VITE_FIREBASE_AUTH_EMULATOR_PORT, env.VITE_FIREBASE_FUNCTIONS_EMULATOR_PORT,
@@ -116,16 +134,8 @@ export async function openReconnectMember(browser, { uiUrl, label }) {
       callableRequests.push({ name: url.pathname.split('/').at(-1), at, partitioned });
     }
   });
-  const callableResponses = [];
-  page.on('response', async response => {
-    const url = new URL(response.url());
-    if (!backendPorts.has(url.port) || !url.pathname.includes('/us-central1/')) return;
-    let error = null;
-    try { const body = await response.json(); error = body?.error ? { status: body.error.status, message: body.error.message } : null; }
-    catch { /* body unavailable */ }
-    callableResponses.push({ name: url.pathname.split('/').at(-1), at: Date.now(), httpStatus: response.status(), error,
-      sentAt: requestSentAt.get(response.request()) ?? null });
-  });
+  const { responses: callableResponses, onResponse } = callableResponseRecorder({ backendPorts, requestSentAt });
+  page.on('response', onResponse);
   const backendRoute = url => backendPorts.has(url.port);
   const blockBackend = route => route.abort('internetdisconnected');
 
