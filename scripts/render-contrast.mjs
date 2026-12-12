@@ -894,6 +894,8 @@ async function pixelReading(page, sample, stall) {
   let unchecked = false;
   // Whether the lines being read gave a reading through paint lower than the ground's own once already.
   let confirmed = false;
+  // Each reading through paint dropped for coming out lower than the ground's own, for the evidence.
+  const dropped = [];
   const shot = async (clip) => decodePng(await page.screenshot({ clip, scale: 'css', caret: 'hide' }));
   const where = () => page.evaluate((index) => globalThis.renderContrastPixels.where(index), sample.index);
   const same = (one, two) => Boolean(one && two) && ['left', 'top', 'right', 'bottom'].every((side) => Math.abs(one[side] - two[side]) < 0.5);
@@ -968,6 +970,7 @@ async function pixelReading(page, sample, stall) {
     const lowestOf = (list) => list.reduce((low, entry) => Math.min(low, entry.ratio), Infinity);
     if (readings === throughPaint && !confirmed && lowestOf(throughPaint) < lowestOf(plain)) {
       confirmed = true;
+      dropped.push(throughPaint.reduce((low, entry) => (entry.ratio < low.ratio ? entry : low)));
       return false;
     }
     if (readings === throughPaint) for (const name of through) above.add(name);
@@ -1036,6 +1039,10 @@ async function pixelReading(page, sample, stall) {
   }
   const notes = [...above].map((name) => `paint above the text: ${name}, read through it from the glyphs`);
   if (unchecked) notes.push(`no fully covered glyph pixel showed whether ${through.join(', ')} paints above the text`);
+  for (const reading of dropped) {
+    notes.push(`a reading through paint of ${described(reading)}, below the ground's own, was read again from fresh ` +
+      'screenshots and not kept');
+  }
   return { ratio: lowest.ratio, ground: lowest.ground, method: 'pixels', ...(notes.length ? { through: notes } : {}) };
 }
 
@@ -1062,7 +1069,14 @@ async function agreedReading(page, sample, stall) {
     const last = taken.at(-1);
     const next = await pixelReading(page, sample, stall);
     taken.push(next);
-    if (Math.abs(next.ratio - last.ratio) <= AGREE_WITHIN) return next.ratio < last.ratio ? next : last;
+    if (Math.abs(next.ratio - last.ratio) <= AGREE_WITHIN) {
+      const kept = next.ratio < last.ratio ? next : last;
+      // Every reading taken is named with the one kept, so a render's evidence shows what was dropped.
+      const notes = [...new Set(taken.flatMap((reading) => reading.through ?? []))];
+      notes.push(`its ground read ${taken.map(described).join(', then ')}; kept ${described(kept)}, ` +
+        `the lower of the two in a row that agreed within ${AGREE_WITHIN}`);
+      return { ...kept, through: notes };
+    }
   }
   throw unreadableError([`its ground read ${taken.map(described).join(', then ')}, and no two readings in a row agreed ` +
     `within ${AGREE_WITHIN}, so the ground behind the text kept changing while it was read`]);
