@@ -2206,6 +2206,46 @@ describe('the kicked-player refusal names the player chosen, whatever the roster
   });
 });
 
+// 0.6.4 (#596 X2, release 0.6.3 security review N3): a kicked record is never eligible and never offered.
+// 0.6.4 (0.6.3 lane risk review N3.2, security review N9): the panel shows one name, the one every line uses.
+describe('#596 the replacement panel offers only players who can take a role, under one name', () => {
+  const renderPanel = async () => {
+    useSessionStore.getState().setSession({
+      ...useSessionStore.getState().session!, phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+      activeRoleIds: ['admiral'], expansion: 'base',
+    });
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([
+        { uid: 'u2', sessionId: 's1', displayName: 'Ari', role: 'player', seatId: 'admiral',
+          assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: true,
+          joinedAt: '2026-01-01T00:01:00.000Z' },
+        { uid: 'u3', sessionId: 's1', displayName: 'Kit', role: 'player', seatId: null,
+          assignedRoleId: null, activeConsoleRoleId: null, connected: false, kicked: true,
+          joinedAt: '2026-01-01T00:02:00.000Z' },
+      ] as never[]);
+      return vi.fn();
+    });
+    renderConsole();
+    return screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  };
+
+  it('shows its accessible name, Facilitator replacement roles, as its visible heading', async () => {
+    const panel = await renderPanel();
+    expect(within(panel).getByRole('heading', { name: 'Facilitator replacement roles' })).toBeVisible();
+    expect(within(panel).queryByRole('heading', { name: 'Assign replacement role' })).toBeNull();
+  });
+
+  it('does not offer a kicked player record', async () => {
+    const panel = await renderPanel();
+    const select = within(panel).getByLabelText('Player record');
+    expect(within(select).getByRole('option', { name: 'Ari' })).toBeInTheDocument();
+    expect(within(select).queryByRole('option', { name: /Kit/ })).toBeNull();
+    expect(panel).toHaveTextContent('1 player records');
+  });
+});
+
 describe('the stale-station refusal names the player chosen, whatever the roster shows when it arrives', () => {
   const stale = { commandError: 'unavailable-service', reason: 'station-pointer-stale' };
   it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
