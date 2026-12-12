@@ -12,8 +12,9 @@
 //   that tree is the merge commit's tree;
 // - every required check passed: `verify` in that run, and closing-keywords
 //   and deploy-targets in the newest PR body run for the same head;
-// - every gate the exact-commit run would need ran and passed in that run's
-//   verify job, except the sub-second, tree-only checks in
+// - each job verify needs (VERIFICATION_JOBS) passed exactly once in that run;
+// - every gate the exact-commit run would need ran and passed in the job that
+//   runs it (verificationJobFor), except the sub-second, tree-only checks in
 //   STEPS_DEPLOY_RERUNS_ON_REUSE, which a pull request run may skip and Deploy then
 //   runs itself at the exact commit;
 // - the build artifacts the deployment downloads are still held by that run,
@@ -44,7 +45,20 @@ export const STEPS_DEPLOY_RERUNS_ON_REUSE = Object.freeze([
   'Validate documentation',
 ]);
 
-// The verify-job steps an exact-commit run always runs, in CI order.
+// Since #530 verify's steps run in three parallel jobs, and verify, the
+// required check, passes only when all three passed on the tree it records.
+export const VERIFICATION_JOBS = Object.freeze(['verify-core', 'verify-large-text', 'verify-ticker']);
+const STEP_JOBS = Object.freeze({
+  'Console large-text rendered check': 'verify-large-text',
+  'Browser ticker smoke': 'verify-ticker',
+});
+
+/** The pull request CI job that runs a gate step; every other one runs in verify-core. */
+export function verificationJobFor(step) {
+  return STEP_JOBS[step] ?? 'verify-core';
+}
+
+// The verification steps an exact-commit run always runs, in CI order.
 const ALWAYS = [
   'Typography release-gate contract',
   'Bounded proof-tool contract preflight',
@@ -61,9 +75,9 @@ const ALWAYS = [
   'Lint scripts',
 ];
 
-// The verify-job steps each exact-commit gate runs, in CI order. The ticker and
+// The verification steps each exact-commit gate runs, in CI order. The ticker and
 // render gates run at the exact commit as separate jobs (the ticker one in
-// shards); a pull request runs the same scripts unsharded in its verify job.
+// shards); a pull request runs the same scripts unsharded in its verify jobs.
 const GATED = [
   ['unit', 'Unit tests'],
   ['functions', 'Functions tests'],
@@ -200,11 +214,17 @@ function decide({ github, mergeSha, manual, gates, now }) {
     }
   }
 
-  const verify = ciJobs.find((job) => job?.name === 'verify');
-  if (!verify) return refuse(`${describeRun(ciRun)} has no verify job.`);
+  const verificationJobs = new Map();
+  for (const name of VERIFICATION_JOBS) {
+    const jobs = ciJobs.filter((job) => job?.name === name);
+    if (jobs.length !== 1 || jobs[0].status !== 'completed' || jobs[0].conclusion !== 'success') {
+      return refuse(`${describeRun(ciRun)} did not pass its ${name} job exactly once.`);
+    }
+    verificationJobs.set(name, jobs[0]);
+  }
   const { steps: required, artifacts: neededArtifacts } = exactCommitRequirements(gates);
   const missing = required.filter((name) => !STEPS_DEPLOY_RERUNS_ON_REUSE.includes(name)).filter((name) => {
-    const steps = (verify.steps ?? []).filter((step) => step?.name === name);
+    const steps = (verificationJobs.get(verificationJobFor(name)).steps ?? []).filter((step) => step?.name === name);
     return steps.length !== 1 || steps[0].conclusion !== 'success';
   });
   if (missing.length > 0) {

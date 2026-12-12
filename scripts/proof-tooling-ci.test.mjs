@@ -45,8 +45,14 @@ test('CI runs once per pull request commit and for exact-SHA calls, never for br
   // js-yaml reads the bare `on:` key as the boolean true.
   assert.deepEqual(Object.keys(workflow.on ?? workflow[true]).sort(), ['pull_request', 'workflow_call']);
   assert.equal(workflow.jobs['select-candidate'], undefined, 'no push run remains to deduplicate');
-  assert.equal(workflow.jobs.verify.needs, undefined);
-  assert.equal(workflow.jobs.verify.if, undefined);
+  // #530: verify waits for its three verification jobs and always reports; those
+  // start at once, with no condition, for every pull request and exact-SHA call.
+  assert.deepEqual([workflow.jobs.verify.needs].flat().sort(), ['verify-core', 'verify-large-text', 'verify-ticker']);
+  assert.equal(workflow.jobs.verify.if, '${{ always() }}');
+  for (const job of ['verify-core', 'verify-large-text', 'verify-ticker']) {
+    assert.equal(workflow.jobs[job].needs, undefined, job);
+    assert.equal(workflow.jobs[job].if, undefined, job);
+  }
   // Deploy granted pull-request reads only for the removed selector's PR lookup.
   assert.deepEqual(load(deploy).permissions, { actions: 'read', contents: 'read' });
 });
@@ -68,8 +74,9 @@ test('the named proof preflight runs only its maintained source contracts', () =
   // #530: the native runners' dice-precondition retry and its miss-or-failure rules join it,
   // so a change that turns a failed claim into a retried miss fails CI.
   // #530 (0.6.1): the native runner checks and the shared heavy-run command join it too.
+  // #691 (0.6.4, risk review R3-N3): the 691 render's source checks join it, so CI runs them.
   assert.equal(packageJson.scripts['test:proof-preflight'],
-    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs scripts/native-runner-checks.test.mjs scripts/heavy-run.test.mjs');
+    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs scripts/native-runner-checks.test.mjs scripts/heavy-run.test.mjs scripts/prompt-691-render-refusals.test.mjs');
 });
 
 test('tooling and shared UI selector risks use the existing unit gate and bounded browser smoke', () => {
@@ -106,7 +113,7 @@ test('the cheap proof preflight always runs and exact-head unit risk remains thr
   assert.match(deploy, /unit_required: \$\{\{ needs\.determine-targets\.outputs\.unit_required == 'true' \}\}/);
 });
 
-test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run in the verify job', () => {
+test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run in the verify-core job', () => {
   assert.equal(packageJson.scripts['test:pc10-base-proofs'],
     'node --test scripts/test-pc10-mutiny-recovery-contract.mjs scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs');
   // The mounted PT2B population-alert and PT2C endgame Continue consumers share
@@ -115,7 +122,7 @@ test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run
     'node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs scripts/pc10-endgame-continue-consumer.browser.test.mjs');
 
   const workflow = load(ci);
-  const steps = workflow.jobs.verify.steps;
+  const steps = workflow.jobs['verify-core'].steps;
   const index = name => steps.findIndex(step => step.name === name);
   const preflight = index('Bounded proof-tool contract preflight');
   const contracts = index('PT2A Base consumer contracts');
