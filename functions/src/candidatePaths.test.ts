@@ -393,3 +393,19 @@ describe('#589 stored Deep Nebula (O) and Station (P) sites survive, one check p
       activatedAt: '2026-10-04T11:00:00.000Z' });
   });
 });
+
+// #589 F2: the Deep Nebula (O) has its own long-jump path (attemptNebulaJump), and
+// the candidate path pairs no action with it. One explicit refusal remains, at the
+// parser, so a stale or forged request reads why it is refused.
+describe('#589 the candidate path takes no Deep Nebula (O) action', () => {
+  it('refuses a nebula-jump with the Nebula\'s own path named, before any authority is read', () => {
+    expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'nebula-jump', shipId: 'aegis' }))
+      .toThrow('The Deep Nebula uses its own long-jump path.');
+  });
+  it('pairs no other action with code O', () => {
+    expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'ring-passage', shipId: 'aegis' }))
+      .toThrow('Invalid candidate choices');
+  });
+});
