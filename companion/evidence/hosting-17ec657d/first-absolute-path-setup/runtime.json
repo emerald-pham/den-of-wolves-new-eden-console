@@ -11,7 +11,7 @@
   "reservation": {
     "id": "72467-1791509714164-4d7a76d0-6b3c-47a6-862b-a85e24f86c6d",
     "slot": 5,
-    "worktree": "/Users/emeraldpham/Documents/Codex/2026-10-08/task-14/casting-companion",
+    "worktree": "<home>/Documents/Codex/2026-10-08/task-14/casting-companion",
     "kind": "emulators",
     "command": "Granted Hosting-only HTTP qualification",
     "pid": 72467,

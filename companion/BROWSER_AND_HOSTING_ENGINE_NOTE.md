@@ -8,7 +8,7 @@ browser/IAB provider. Import:
 `/private/tmp/dow-pc09-execution-20261004/node_modules/playwright/index.mjs`;
 call `chromium.launch({headless:true,timeout:10000})`, then an owned context/page.
 The bundled executable was
-`/Users/emeraldpham/Library/Caches/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell`.
+`<home>/Library/Caches/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell`.
 
 Capability check opened only `about:blank` and closed in `finally`. Initial
 sandbox launch failed at macOS MachPort bootstrap permission; the explicit
