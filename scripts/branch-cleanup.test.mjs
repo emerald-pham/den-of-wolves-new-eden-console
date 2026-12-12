@@ -656,6 +656,38 @@ test('an unconfirmed remote deletion timeout retains local recovery when origin 
   }
 });
 
+// 0.6.4 (#530; CI 48913608201 attempt 1): the short command bound a test gives to make a remote
+// delete hang time out also bounded the recovery bundle's independent restore (init, fetch, fsck),
+// which is local work. A slow runner then failed test 14 with recovery-not-self-contained. The
+// restore check keeps its own bound, so a command bound shorter than a slow restore still verifies
+// the bundle and removes the branch.
+test('a slow independent restore is not cut short by a short command bound', async () => {
+  const fixture = await createBranchCleanupFixture();
+  const shimDirectory = join(fixture.root, 'slow-git-bin');
+  const priorPath = process.env.PATH;
+  try {
+    const realGit = (await execFileAsync('which', ['git'], { encoding: 'utf8' })).stdout.trim();
+    await mkdir(shimDirectory, { recursive: true });
+    const shim = join(shimDirectory, 'git');
+    await writeFile(shim, [
+      '#!/bin/sh',
+      'for argument in "$@"; do',
+      '  if [ "$argument" = "fsck" ]; then sleep 1.5; fi',
+      'done',
+      `exec ${JSON.stringify(realGit)} "$@"`,
+    ].join('\n') + '\n');
+    await chmod(shim, 0o700);
+    process.env.PATH = `${shimDirectory}${delimiter}${priorPath}`;
+    const report = await fixture.cleanup({ apply: true, commandTimeoutMs: 1_000 });
+    assert.equal(report.decision, 'removed', JSON.stringify(report, null, 2));
+    assert.equal(report.recovery.verified, true);
+    assert.equal(report.recovery.independentlyRestored, true);
+  } finally {
+    process.env.PATH = priorPath;
+    await fixture.dispose();
+  }
+});
+
 test('another registered checkout retains the branch, including a missing worktree path', async () => {
   const fixture = await createBranchCleanupFixture();
   const alternateCheckout = join(fixture.root, 'alternate-checkout');
