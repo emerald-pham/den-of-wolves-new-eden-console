@@ -33,6 +33,11 @@ const execFileAsync = promisify(execFile);
 const commandTimeoutContext = new AsyncLocalStorage();
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const MAX_COMMAND_TIMEOUT_MS = 300_000;
+// The recovery bundle's independent restore (init, fetch, rev-parse, fsck into an empty repository) is
+// local work with its own bound: a short command bound, which a caller sets to stop a hanging remote
+// command, must not fail it on a slow machine (CI 48913608201, test 14). It never runs shorter than
+// the command bound.
+const RESTORE_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
 const DEFAULT_ARTIFACT_DIRECTORY = resolve(
   homedir(), '.codex', 'recovery-bundles', 'den-of-wolves-branch-cleanup',
 );
@@ -583,7 +588,12 @@ async function recoveryDirectoryReason({ root, identity, branch, coordinationFil
   }
 }
 
-async function verifyBundleRestoresIndependently({ root, branch, targetSha, bundlePath }) {
+function verifyBundleRestoresIndependently(options) {
+  const bound = Math.max(commandTimeoutContext.getStore() ?? DEFAULT_COMMAND_TIMEOUT_MS, RESTORE_TIMEOUT_MS);
+  return commandTimeoutContext.run(bound, () => restoreIntoEmptyRepository(options));
+}
+
+async function restoreIntoEmptyRepository({ root, branch, targetSha, bundlePath }) {
   let verificationDirectory;
   try {
     verificationDirectory = await mkdtemp(join(dirname(bundlePath), '.branch-cleanup-restore-'));
