@@ -1257,6 +1257,17 @@ test('the structure lock accepts E-321\'s evidence source with the home folder w
     /Unexpected tracker transport read/);
 });
 
+test('the structure lock refuses any other change to E-321\'s evidence row, before or after the redaction', async () => {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  for (const catalog of [sourceCatalog, withE321PathRedacted(sourceCatalog)]) {
+    for (const field of ['source', 'language', 'direction', 'type']) {
+      const altered = structuredClone(catalog);
+      altered.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS')[field] += ' An extra unreviewed claim.';
+      await assert.rejects(readBeforeTrackerTransport(altered, crosswalk), /Catalog changes outside source-reviewed definitions/);
+    }
+  }
+});
+
 test('BP1 compatibility rejects a missing evidence row or either required history link', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
   const withoutRow = structuredClone(sourceCatalog);
