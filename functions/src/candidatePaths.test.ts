@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
+  candidateWorkspace, parseCandidateAction, parseCandidateSite, parseCandidateState, resolveCandidateAction,
   type CandidateAuthority, type CandidateAction, type CandidateState,
 } from './candidatePaths';
 import { endeavourResearchTrack } from './endeavourResearch';
@@ -407,5 +407,34 @@ describe('#589 the candidate path takes no Deep Nebula (O) action', () => {
     expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
       expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'ring-passage', shipId: 'aegis' }))
       .toThrow('Invalid candidate choices');
+  });
+});
+
+// #589 F4 stage 1: a site no longer needs a stored `reactors` record; only a Station (P)
+// site ever used one. 0.6.4 reads its absence as an empty record, so 0.6.5, whose
+// rollback floor is 0.6.4, can stop writing it. 0.6.4 still writes it (the 0.6.3 floor
+// refuses its absence): candidatePathsCallable.test.ts pins that against 0.6.3's parser.
+describe('#589 a stored site without a Reactor record reads as an empty one', () => {
+  const ringWithout = () => ({ code: 'N', coordinate: '6798', groupId: 'fleet-1', materials: 4,
+    researchIds: ['reactor'], ships: {} });
+  it('reads the whole candidate state with an empty Reactor record in that site', () => {
+    expect(parseCandidateState({ revision: 2, sites: { '6798': ringWithout() } }).sites['6798'])
+      .toEqual({ ...ringWithout(), reactors: {} });
+  });
+  it('reads one site the same way for the member cursor', () => {
+    expect(parseCandidateSite('6798', ringWithout(), 'home')).toEqual({ ...ringWithout(), reactors: {} });
+  });
+  it('plans a Ring commit on it that writes the empty Reactor record back', () => {
+    const state = parseCandidateState({ revision: 2, sites: { '6798': ringWithout() } });
+    const committed = resolveCandidateAction(authority(), state,
+      command('contribute-materials', { expectedRevision: 2, shipId: 'aegis', amount: 1 })).state;
+    expect(committed.sites['6798']).toEqual({ ...ringWithout(), materials: 5, reactors: {} });
+  });
+  it('still refuses a Reactor record that is present but malformed', () => {
+    for (const reactors of [null, [], { aegis: 0 }, { aegis: 11 }, { aegis: 'five' }]) {
+      expect(() => parseCandidateState({ revision: 2, sites: { '6798': { ...ringWithout(), reactors } } }))
+        .toThrow('Candidate site authority is malformed.');
+      expect(parseCandidateSite('6798', { ...ringWithout(), reactors }, 'home')).toBeUndefined();
+    }
   });
 });

@@ -1467,3 +1467,30 @@ describe('#589 every candidate write still reads under the 0.6.3 rollback floor 
       materials: 1, researchIds: [], ships: {} } } })).toBe(RING);
   });
 });
+
+// #589 F4 stage 1: 0.6.4 reads a stored site without `reactors` (0.6.5 may write one) and,
+// because the 0.6.3 rollback floor refuses that absence, writes the record back on its next commit.
+describe('#589 a stored site without a Reactor record still loads, and the next write restores the record', () => {
+  const ringWithout = () => ({ code: 'N', coordinate: RING, groupId: 'fleet-1', materials: 10,
+    researchIds: FIVE_TRACKS, shuttleId: 'philia', repairedAt: '2026-10-05T11:00:00.000Z', ships: {} });
+  it('reads the Ring workspace and commits a passage that stores the site in the 0.6.3 shape', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    put('sessions/s1/serverState/candidates', { revision: 3, edition: 'home', sites: { [RING]: ringWithout() } });
+
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect(ringPath(member)).toMatchObject({ code: 'N', coordinate: RING, repaired: true });
+    await expect(handlers.execute(request(ringAction('f4-crossing', 3, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toMatchObject({ status: 'committed', outcome: 'crossed' });
+    expect((storedCandidates().sites as Record<string, Fields>)[RING]).toMatchObject({ reactors: {} });
+    expect(FLOOR_0_6_3(storedCandidates())).toBeUndefined();
+  });
+  it('stores an edition change over a held site without the record in the 0.6.3 shape', async () => {
+    const STATION = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'P')![0];
+    put('sessions/s1/serverState/candidates', { revision: 0, edition: 'home', sites: { [`fleet-1:${STATION}`]: {
+      code: 'P', coordinate: STATION, groupId: 'fleet-1', materials: 0, researchIds: [], ships: {} } } });
+    await expect(handlers.selectEdition(request({ sessionId: 's1', requestId: 'f4-edition', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', instanceId: 'instance1', edition: 'deluxe' }, 'gm')))
+      .resolves.toMatchObject({ status: 'committed', edition: 'deluxe' });
+    expect(FLOOR_0_6_3(storedCandidates())).toBeUndefined();
+  });
+});
