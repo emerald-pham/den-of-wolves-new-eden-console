@@ -1191,3 +1191,145 @@ describe('#596 a facilitator replacement ends a disconnected player\'s stale sta
       expect.objectContaining({ path: expect.stringContaining('replacementAssignments') }), expect.anything());
   });
 });
+
+// 0.6.4 (#596 X2, release 0.6.3 security review N3, 596-A16): a kicked record has left the game. It is never eligible
+// for a replacement role, whether or not it keeps a station pointer, and a role it still holds is free for a player
+// still at the table: the assignment that gives the role to someone else releases it from the kicked record in the
+// same transaction. A Wolf Commander's rerolls still lapse while the role stays on the kicked record.
+describe('#596 a kicked record never takes a replacement role, and a role it holds can be given to another player', () => {
+  const kickedFields = { connected: false, activeConsoleRoleId: null, fleetGroupId: null, kickedAt: 'server-time' };
+  function assign(uid = 'gm-1', replacementRoleId = 'wolf-commander') {
+    return assignReplacementRole.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'replacement-kicked',
+      targetUid: 'player-1', replacementRoleId, expectedRevision: 1, expectedSetupRevision: 4,
+    }, uid));
+  }
+  function decide(uid = 'gm-1') {
+    return setReplacementEligibility.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'eligibility-kicked',
+      targetUid: 'player-1', reason: 'removed', expectedRevision: 0, expectedSetupRevision: 4,
+    }, uid));
+  }
+  function expectNothingWritten(): void {
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: expect.stringMatching(/replacementAssignments|replacementEligibility|roleBriefs/) }),
+      expect.anything());
+  }
+  function withHolder(fields: Record<string, unknown>): void {
+    mock.players = [...mock.players, { id: 'holder-1', fields: { role: 'player', replacementRoleId: 'wolf-commander',
+      replacementStatus: null, assignedRoleId: 'executive-officer', seatId: null, ...fields } }];
+  }
+
+  describe('eligibility', () => {
+    it.each([
+      ['with no station pointer', { seatId: null }],
+      ['with a station pointer', { seatId: 'admiral' }],
+    ] as const)('refuses to record eligibility for a kicked record %s, naming the kick, and writes nothing',
+      async (_case, pointer) => {
+        Object.assign(mock.target, kickedFields, pointer);
+        await expect(decide()).rejects.toMatchObject({ code: 'failed-precondition',
+          details: { commandError: 'conflict', reason: 'replacement-target-kicked' } });
+        expectNothingWritten();
+      });
+
+    it('refuses a caller who is not a facilitator before the kick, and writes nothing', async () => {
+      Object.assign(mock.target, kickedFields);
+      const refusal = await decide('player-2').catch((cause: unknown) => cause);
+      expect(refusal).toMatchObject({ code: 'permission-denied' });
+      expect((refusal as { details?: { reason?: unknown } }).details).not.toMatchObject({ reason: 'replacement-target-kicked' });
+      expectNothingWritten();
+    });
+  });
+
+  describe('assignment', () => {
+    beforeEach(() => {
+      mock.eligibility = { eligible: true, reason: 'removed', revision: 1 };
+    });
+
+    it('refuses a kicked record with no station pointer, naming the kick, and writes nothing', async () => {
+      Object.assign(mock.target, kickedFields, { seatId: null });
+      await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
+        message: 'A kicked player cannot receive a replacement role.',
+        details: { commandError: 'conflict', reason: 'replacement-target-kicked' } });
+      expectNothingWritten();
+    });
+
+    it('refuses a kicked record on the stale-eligibility path too, naming the kick, and writes nothing', async () => {
+      Object.assign(mock.target, kickedFields, { seatId: null });
+      mock.eligibility = { eligible: true, reason: 'removed', revision: 2 };
+      await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
+        details: { commandError: 'conflict', reason: 'replacement-target-kicked' } });
+      expectNothingWritten();
+    });
+
+    it('gives a role a kicked record still holds to another player, releasing it from the kicked record', async () => {
+      withHolder(kickedFields);
+      await expect(assign()).resolves.toMatchObject({ status: 'committed', replacementRoleId: 'wolf-commander' });
+      expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/players/holder-1' }),
+        { replacementRoleId: null });
+      expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/players/player-1' }),
+        expect.objectContaining({ replacementRoleId: 'wolf-commander' }));
+      expect(mock.set).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-kicked' }),
+        expect.objectContaining({ kickedHoldersReleased: ['holder-1'] }));
+    });
+
+    it('releases a kicked record\'s role on the same ship as the role given', async () => {
+      mock.session.activeVesselIds = ['aegis', 'dione'];
+      withHolder({ ...kickedFields, replacementRoleId: 'comms-officer' });
+      await expect(assign('gm-1', 'comms-officer')).resolves.toMatchObject({ status: 'committed' });
+      expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/players/holder-1' }),
+        { replacementRoleId: null });
+    });
+
+    it.each([
+      ['a connected', { connected: true }],
+      ['an offline but not kicked', { connected: false }],
+    ] as const)('still refuses a role held by %s player and writes nothing', async (_case, fields) => {
+      withHolder(fields);
+      await expect(assign()).rejects.toMatchObject({ code: 'failed-precondition',
+        message: 'That replacement role is already assigned.' });
+      expectNothingWritten();
+    });
+
+    it('records no released holder when no kicked record held the role', async () => {
+      await expect(assign()).resolves.toMatchObject({ status: 'committed' });
+      expect(mock.set).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-kicked' }),
+        expect.not.objectContaining({ kickedHoldersReleased: expect.anything() }));
+    });
+
+    it('refuses a caller who is not a facilitator and releases nothing', async () => {
+      withHolder(kickedFields);
+      await expect(assign('player-2')).rejects.toMatchObject({ code: 'permission-denied' });
+      expectNothingWritten();
+    });
+  });
+
+  // 0.6.3 lane risk review N2: the refusals come in a fixed order, so a facilitator's repair path is deterministic.
+  // A kick cannot be repaired, so it comes before the escape record, whose repair would be wasted; then the escape
+  // record, the eligibility decision, and last the station pointer.
+  it('refuses in a fixed order: kick, escape record, eligibility, station pointer', async () => {
+    mock.session.activeVesselIds = ['aegis', 'dione'];
+    const seatPath = 'sessions/s1/seats/admiral';
+    const base = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (ref: { path: string }) => ref.path === seatPath
+      ? snapshot({ roleId: 'admiral', status: 'claimed', holderUid: 'player-2' }, ref.path) : base(ref));
+    Object.assign(mock.target, kickedFields, { connected: true, seatId: 'admiral',
+      escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 'two' } });
+    mock.eligibility = { eligible: false, reason: 'removed', revision: 1 };
+    const reason = async () => {
+      const refusal = await assign().catch((cause: unknown) => cause) as { details?: Record<string, unknown> };
+      return refusal.details;
+    };
+    expect(await reason()).toMatchObject({ reason: 'replacement-target-kicked' });
+    delete mock.target.kickedAt;
+    expect(await reason()).toMatchObject({ reason: 'escape-record-unreadable' });
+    delete mock.target.escapeState;
+    expect(await reason()).toEqual({ commandError: 'stale-revision' });
+    mock.eligibility = { eligible: true, reason: 'removed', revision: 1 };
+    expect(await reason()).toMatchObject({ reason: 'station-pointer-stale' });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+});
