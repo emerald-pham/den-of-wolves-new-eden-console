@@ -75,7 +75,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-battlesheet-admiral' })) {
     assert.equal(refused.status, 403, `Wing Commander C&C read: ${JSON.stringify(refused).slice(0, 300)}`);
     evidence.wingCommanderRefusal = refused.error?.message ?? null;
 
-    const targeting = (await driver.stateRef.get()).data();
+    // 0.6.4 (#530, #596 follow-up 5): the summary trigger can land after the launches, so the runner waits
+    // for the summary to name an operator instead of reading it once.
+    const targeting = await driver.until(s => s?.decisionSummary?.battleSheetOperator, 'facilitator summary names an operator');
     evidence.targetingSummary = targeting.decisionSummary ?? null;
     assert.equal(targeting.decisionSummary?.battleSheetOperator, 'admiral', 'The facilitator summary names the Admiral.');
     await driver.passCommandAndControl(admiral);
