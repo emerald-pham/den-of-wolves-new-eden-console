@@ -136,3 +136,53 @@ test('every PC09, PC10 and PC11 runner bounds the session delete and Firestore t
   }
   assert.deepEqual(unbounded, []);
 });
+
+// 0.6.4 (#530, NAW N7): the Blacksmith, 681, range-wait and attack-stalls renders wrote evidence.json
+// before their bounded teardown, ignored its result and called process.exit(0) after a pass, so a lost
+// teardown ended clean. A render's teardown goes through settleRenderCleanup: a lost step turns a
+// passing result into CLEANUP_INCOMPLETE (a failing result keeps its own reason) and the evidence
+// records the teardown.
+test('a render whose teardown is lost no longer passes; a failing render keeps its own reason', async () => {
+  const { settleRenderCleanup } = await import('./proof-teardown.mjs');
+  const quiet = { log: () => {}, setTimer: () => ({ unref() {} }) };
+  const passed = { result: 'pass' };
+  const host = { exitCode: undefined, exit() {} };
+  const problem = await settleRenderCleanup(passed, [
+    { name: 'session 0 cleanup', timeoutMs: 50, run: () => new Promise(() => {}) },
+    { name: 'stop dev server', timeoutMs: 50, run: async () => {} },
+  ], { ...quiet, host });
+  assert.match(problem, /session 0 cleanup timed out/);
+  assert.match(passed.result, /^CLEANUP_INCOMPLETE: Teardown did not finish: session 0 cleanup timed out/);
+  assert.equal(passed.cleanupProblem, problem);
+  assert.deepEqual(passed.teardown.map(step => step.outcome), ['timeout', 'ok']);
+  assert.equal(host.exitCode, 1);
+
+  const failed = { result: 'fail: the line was covered' };
+  await settleRenderCleanup(failed, [{ name: 'chromium.close', timeoutMs: 50, run: async () => { throw new Error('closed'); } }],
+    { ...quiet, host: { exitCode: undefined, exit() {} } });
+  assert.equal(failed.result, 'fail: the line was covered');
+  assert.match(failed.cleanupProblem, /chromium\.close failed after \d+ ms: closed/);
+
+  const clean = { result: 'pass' };
+  assert.equal(await settleRenderCleanup(clean, [{ name: 'stop dev server', timeoutMs: 50, run: async () => {} }], quiet), null);
+  assert.equal(clean.result, 'pass');
+  assert.equal(clean.cleanupProblem, undefined);
+});
+
+test('the Blacksmith, 681, range-wait and attack-stalls renders settle their teardown before the result and rewrite the evidence after it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const renders = ['prompt-620-render-blacksmith.mjs', 'prompt-681-gm-wolf-clue-render.mjs', 'prompt-596-range-wait-render.mjs',
+    'prompt-596-attack-stalls-render.mjs'];
+  const problems = [];
+  for (const name of renders) {
+    const source = await readFile(new URL(name, import.meta.url), 'utf8');
+    const tail = source.slice(source.lastIndexOf('} finally {'));
+    const settled = tail.indexOf('await settleRenderCleanup(evidence,');
+    if (settled < 0) { problems.push(`${name}: the teardown result is not settled into the evidence`); continue; }
+    if (!/writeFile\(join\(directory, 'evidence\.json'\)/.test(tail.slice(settled))) {
+      problems.push(`${name}: evidence.json is not written after the teardown`);
+    }
+    if (tail.indexOf("assert.equal(evidence.result, 'pass'") < settled) problems.push(`${name}: the result is asserted before the teardown`);
+  }
+  assert.deepEqual(problems, []);
+});
