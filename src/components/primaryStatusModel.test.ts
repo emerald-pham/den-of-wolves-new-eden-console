@@ -206,3 +206,24 @@ it('names the base small-ship Capybara Captain without repeating the header sepa
   expect(primaryStatusModel(context({ pathname: '/replacement/capybara-small-captain' })).location)
     .toBe('S.A.N.S. Capybara // Capybara Captain, base small ship');
 });
+
+// #617 (0.6.4 lane 1, item 10): a facilitator whose name the view does not hold, on a view that is not live, read
+// "FACILITATOR // LAST REPORTED // LAST REPORTED // VERIFY LIVE AUTHORITY". The header says LAST REPORTED once.
+it('says LAST REPORTED once for a facilitator without a name on a view that is not live', () => {
+  for (const overrides of [
+    { facilitatorActive: true, facilitator: null },
+    { player: { role: 'gm' } as Player, facilitator: null },
+  ] satisfies Partial<PrimaryStatusContext>[]) {
+    expect(primaryStatusModel(context({
+      ...overrides,
+      connection: 'offline',
+      snapshotFreshness: 'cache',
+    })).authority).toBe('FACILITATOR // LAST REPORTED // VERIFY LIVE AUTHORITY');
+  }
+  expect(primaryStatusModel(context({
+    facilitatorActive: true,
+    facilitator: { name: 'Ada' } as GmInstance,
+    connection: 'offline',
+    snapshotFreshness: 'cache',
+  })).authority).toBe('FACILITATOR // Ada // LAST REPORTED // VERIFY LIVE AUTHORITY');
+});
