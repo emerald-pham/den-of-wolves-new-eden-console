@@ -214,3 +214,25 @@ it('counts down the reconnect wait under the reselect instruction on a view that
   expect(alert()).toHaveTextContent(/reselect your role/i);
   expect(alert()).not.toHaveTextContent(/Reconnecting in about/);
 });
+
+// Pin (#692 N8): the seconds line is only for a view that is not live, and only for this member's own hold.
+it('adds no reconnect wait under the reselect instruction on a live view, or for a hold of another member', () => {
+  showMember('live');
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'u1', retryAtMs: Date.now() + 30_000,
+    requestGeneration: 1 } } as never);
+  useSessionStore.getState().setCommunicationError(reselect());
+  const live = render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about|The wait ends/);
+  live.unmount();
+
+  act(() => {
+    showMember('offline');
+    useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'u-other', retryAtMs: Date.now() + 30_000,
+      requestGeneration: 1 } } as never);
+    useSessionStore.getState().setCommunicationError(reselect());
+  });
+  render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about/);
+});
