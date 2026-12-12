@@ -1013,8 +1013,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     .filter((player) => player.role === 'player')
     .sort((left, right) =>
     normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
+  // 0.6.4 (#596 X2, 596-A16): a kicked record never takes a replacement role, so it is never offered.
   const replacementCandidates = allPlayers
-    .filter((player) => player.role === 'player' &&
+    .filter((player) => player.role === 'player' && player.kicked !== true &&
       (!player.replacementRoleId || player.escapeState !== undefined || player.escapeStateMalformed === true))
     .sort((left, right) => normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementEligibilityByUid = new Map(
@@ -5099,7 +5100,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <header className="gm-casting-board__header">
                   <div>
                     <p className="eyebrow">Live adjudication</p>
-                    <h3>Assign replacement role</h3>
+                    {/* 0.6.4 (#681 review N3.2, security N9): the heading is the name every line uses. */}
+                    <h3>Facilitator replacement roles</h3>
                   </div>
                   <span>{replacementCandidates.length} player records</span>
                 </header>
