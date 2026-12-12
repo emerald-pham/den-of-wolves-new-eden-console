@@ -8,11 +8,17 @@ import { ENDEAVOUR_RESEARCH_TRACKS, endeavourResearchTrack,
  */
 export type CandidateCode = 'N' | 'O' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
-export type CandidateActionName = 'contribute-materials' | 'contribute-research' |
-  'commit-engineering-shuttle' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump';
+/**
+ * A stored candidate reply's action. `nebula-jump` is only ever stored: a
+ * Deep Nebula (O) site written before 0.5.89 may hold one (#589 F2).
+ */
+export type CandidateActionName = CandidateCommandName | 'nebula-jump';
+/** The actions the candidate path takes: Ring (N) work only (#589 F2). */
+export type CandidateCommandName = 'contribute-materials' | 'contribute-research' |
+  'commit-engineering-shuttle' | 'ring-passage' | 'sabotage-ring';
 export interface CandidateAction {
   sessionId: string; requestId: string; expectedRevision: number; expectedGroupId: string;
-  code: CandidateCode; coordinate: string; action: CandidateActionName; instanceId?: string;
+  code: 'N'; coordinate: string; action: CandidateCommandName; instanceId?: string;
   shipId?: string; amount?: number; trackIds?: string[]; shuttleId?: string;
 }
 export interface CandidateShipAuthority {
@@ -103,20 +109,23 @@ const id = (value: unknown): value is string => typeof value === 'string' && /^[
 export const isCandidateEdition = (value: unknown): value is CandidateEdition => value === 'home' || value === 'deluxe';
 const counter = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const fail = (message: string): never => { throw new Error(message); };
-const ACTION_FIELDS: Record<CandidateActionName, string[]> = {
+const ACTION_FIELDS: Record<CandidateCommandName, string[]> = {
   'contribute-materials': ['shipId', 'amount'], 'contribute-research': ['trackIds'],
   'commit-engineering-shuttle': ['shuttleId'], 'ring-passage': ['shipId'],
-  'sabotage-ring': [], 'nebula-jump': ['shipId'],
+  'sabotage-ring': [],
 };
 const REPLY_FIELDS = ['type', 'status', 'sessionId', 'requestId', 'revision', 'code', 'action',
   'summary', 'outcome', 'fuelSpent', 'remainingFuel'];
 
 /** No client-owned randomness, derived counts, outcome or private chart is accepted. */
 export function parseCandidateAction(raw: unknown): CandidateAction {
+  // The one explicit Deep Nebula (O) refusal: the Nebula has its own long-jump
+  // path (attemptNebulaJump), so the candidate path pairs no action with O (#589 F2).
+  if (isRecord(raw) && raw.action === 'nebula-jump') return fail('The Deep Nebula uses its own long-jump path.');
   if (!isRecord(raw) || typeof raw.action !== 'string' || !Object.hasOwn(ACTION_FIELDS, raw.action)) {
     return fail('Choose a known candidate action.');
   }
-  const action = raw.action as CandidateActionName;
+  const action = raw.action as CandidateCommandName;
   const fields = ['sessionId', 'requestId', 'expectedRevision', 'expectedGroupId', 'code', 'coordinate',
     'action', ...ACTION_FIELDS[action], ...(raw.instanceId === undefined ? [] : ['instanceId'])];
   if (Object.keys(raw).length !== fields.length || Object.keys(raw).some(key => !fields.includes(key)) ||
@@ -125,7 +134,7 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
       typeof raw.expectedGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(raw.expectedGroupId) ||
       typeof raw.coordinate !== 'string' || !/^\d{4}$/.test(raw.coordinate) ||
       (raw.instanceId !== undefined && !id(raw.instanceId)) ||
-      raw.code !== (action === 'nebula-jump' ? 'O' : 'N') ||
+      raw.code !== 'N' ||
       ('shipId' in raw && !id(raw.shipId)) || ('shuttleId' in raw && !id(raw.shuttleId)) ||
       ('amount' in raw && (!counter(raw.amount) || raw.amount < 1 || raw.amount > 15)) ||
       ('trackIds' in raw && (!Array.isArray(raw.trackIds) || raw.trackIds.length < 1 || raw.trackIds.length > 5 ||
@@ -238,8 +247,8 @@ function outcomeFor(a: CandidateAuthority, site: CandidateSiteState, command: Ca
 }
 
 /**
- * Pure server planner for the Ring (N). The Deep Nebula (O) has its own
- * long-jump path (`attemptNebulaJump`), so a candidate `nebula-jump` is refused.
+ * Pure server planner for the Ring (N). `parseCandidateAction` admits Ring
+ * actions only; the Deep Nebula (O) has its own long-jump path (`attemptNebulaJump`).
  */
 export function resolveCandidateAction(a: CandidateAuthority, original: CandidateState,
   command: CandidateAction, partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateResolution {
@@ -295,7 +304,8 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     fuelSpent = 5; remainingFuel = ship.fuel - 5; shipPatches[command.shipId!] = { fuel: remainingFuel };
     outcome = 'crossed'; summary = 'Ring passage committed. Five fuel spent; the ship reached safety.';
     calculation.fuelSpent = 5;
-  } else if (command.action === 'sabotage-ring') {
+  } else {
+    // 'sabotage-ring', the last Ring action (CandidateCommandName).
     if (!a.actor.gm) return fail('Opposite-side Ring sabotage is an explicit facilitator choice.');
     const crossed = a.vesselIds.filter(shipId => site.ships[shipId]?.outcome === 'crossed');
     if (!site.repairedAt || crossed.length === 0) return fail('At least one paid Ring passage must complete before opposite-side sabotage.');
@@ -306,9 +316,6 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     summary = edition === 'home'
       ? 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.'
       : 'Ring sabotaged from the far side after a paid crossing. Ships that did not cross remain behind.';
-  } else {
-    // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump).
-    return fail('The Deep Nebula uses its own long-jump path.');
   }
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';
@@ -348,12 +355,22 @@ export function memberCandidateSiteView(site: CandidateSiteState, vesselIds: rea
   };
 }
 
+/**
+ * The N/O rules edition locks once Ring work begins in any fleet group, or a
+ * Deep Nebula long jump is committed on its own path (`nebulaStarted`, from
+ * serverState/nebulaJumps). The workspace shows, and edition selection
+ * enforces, this one rule. A stored Deep Nebula candidate site (only builds
+ * before 0.5.89 wrote one) no longer counts: the long jump record does (#589 F2).
+ */
+export function candidateEditionLocked(state: CandidateState, nebulaStarted: boolean): boolean {
+  return nebulaStarted || Object.values(state.sites).some(site => site.code === 'N');
+}
+
 /** Member-safe operational view: private calculations and unrevealed coordinates are absent. */
 export function candidateWorkspace(a: CandidateAuthority, state: CandidateState, nebulaStarted = false) {
   const edition = state.edition ?? 'home';
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
-  // A committed Deep Nebula long jump (its own path) locks the edition as Ring work does.
-  const editionLocked = nebulaStarted || Object.values(state.sites).some(site => site.code === 'N' || site.code === 'O');
+  const editionLocked = candidateEditionLocked(state, nebulaStarted);
   const researchEligible = (track: string) => {
     const view = endeavourResearchTrack(a.research, track as EndeavourResearchTrackId);
     return edition === 'home' ? view.crossedBoxes >= 4 : view.complete;
