@@ -65,12 +65,14 @@ export interface CandidateSiteState {
  * exactly as the base, and a mix of 0.5.94 and 0.5.95 instances in a deploy
  * or rollback window computed the same number from the same state.
  *
- * #669 phase 2 turns it ON, in a release deployed only after 0.5.95 is live
+ * #669 phase 2 turned it ON in 0.5.96, deployed only after 0.5.95 was live
  * everywhere, never in the same deploy. A mix of that release and 0.5.95
- * computes every number from the stored record the same way. From this
- * release on, 0.5.95 is the rollback floor: a build before 0.5.95 checks the
- * session-wide revision directly and would disagree with the per-part reads,
- * stalling a split fleet's Ring work in the window (S1).
+ * computes every number from the stored record the same way. When 0.5.96
+ * shipped, that made 0.5.95 its rollback floor: a build before 0.5.95 checks
+ * the session-wide revision directly and would disagree with the per-part
+ * reads, stalling a split fleet's Ring work in the window (S1). Every later
+ * floor is at or past 0.5.95, so this no longer limits a rollback; each
+ * release names its own floor (#589 F3).
  *
  * Tests set it explicitly only through `createCandidateCallables`' `partRevisionWrites`.
  */
