@@ -61,22 +61,22 @@ was added; this coverage extends the existing typography harness.
 
 - `npm run test:font-consistency -- --reporter=verbose`: 62/62 tests pass after
   repair. The test-first failure (61 passed, one new color assertion failed)
-  is retained at `/Users/emeraldpham/Documents/PC06-active/evidence/typography/red-test-first-unit.log`.
+  is retained at `<home>/Documents/PC06-active/evidence/typography/red-test-first-unit.log`.
 - `npm run test:typography:browser`: 56 exact-PC01 comparisons and eight
   Voyage metadata renders pass; both normal and reduced motion are covered.
   The red pre-repair run and its measurements are retained at
-  `/Users/emeraldpham/Documents/PC06-active/evidence/typography/red-test-first-browser/`.
+  `<home>/Documents/PC06-active/evidence/typography/red-test-first-browser/`.
 - After-render screenshots and measurements are retained at
-  `/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-candidate-after/`.
+  `<home>/Documents/PC06-active/evidence/typography/voyage-candidate-after/`.
   The before-render set is at
-  `/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/`.
+  `<home>/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/`.
   Representative normal-motion pairs:
-  [narrow before](/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/normal-phone-small.png),
-  [narrow after](/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-candidate-after/voyage33/normal/phone-narrow/voyage-movement.png),
-  [landscape before](/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/normal-short-landscape.png),
-  [landscape after](/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-candidate-after/voyage33/normal/short-landscape/voyage-movement.png),
-  [desktop before](/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/normal-desktop.png), and
-  [desktop after](/Users/emeraldpham/Documents/PC06-active/evidence/typography/voyage-candidate-after/voyage33/normal/desktop/voyage-movement.png).
+  narrow before (`<home>/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/normal-phone-small.png`),
+  narrow after (`<home>/Documents/PC06-active/evidence/typography/voyage-candidate-after/voyage33/normal/phone-narrow/voyage-movement.png`),
+  landscape before (`<home>/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/normal-short-landscape.png`),
+  landscape after (`<home>/Documents/PC06-active/evidence/typography/voyage-candidate-after/voyage33/normal/short-landscape/voyage-movement.png`),
+  desktop before (`<home>/Documents/PC06-active/evidence/typography/voyage-0.5.62-before/normal-desktop.png`), and
+  desktop after (`<home>/Documents/PC06-active/evidence/typography/voyage-candidate-after/voyage33/normal/desktop/voyage-movement.png`).
 - `npm run test:typography:release-gate` and `npm run lint` both pass.
 
 The correction is now deployed in build 0.5.63 at exact main
