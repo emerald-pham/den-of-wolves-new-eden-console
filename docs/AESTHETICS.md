@@ -295,7 +295,12 @@ Shared utilities, all in src/styles/cic.css:
 - `.cic-action-button` — the square, ruled command control for actions inside
   an instrument. It uses an amber edge around cyan text, a transparent ground,
   and a 44px minimum target; use `.cic-text-button` for link-like navigation
-  and low-emphasis controls instead.
+  and low-emphasis controls instead. Disabled, it is unavailable without
+  fading: its label takes `--cic-disabled-ink` (muted dimmed toward the void,
+  at least 3:1 on the void, the panels and the confirm ground), its edge turns
+  dashed and the cursor is `not-allowed`. Players read an unavailable action to
+  learn what the rules allow now, so never fade a label with `opacity`: it drops
+  under 2:1 and the shared contrast measure cannot read it (617-A2).
 - Every single-line `select` (the shared rule at the top of `cic.css`) draws
   its own two-stroke arrow in its text colour, with `appearance: none` and
   square `--cic-radius` corners, and keeps a 44px minimum target. WebKit lays out a native select at its own
@@ -466,11 +471,16 @@ the bottom-up `--cic-notice-clearance` that `CicNotice` publishes on the root
 for pages that reserve room under a standing notice; keep the two names apart.
 Add a new corner notice through `CicNotice`, not its own fixed position.
 A corner notice reads at the console's 0.875rem floor at default text. At
-enlarged text it stops where the screen allows, at 4.4vw across and 4vh down,
-never under 14px, and the region's insets, the notice's insets and gap and the
-dismiss control's offset stop at their default-text size, so the screen goes to
-words: the #692 resume notice keeps its wait line inside its half-screen region at
-rest on 320 and 375px phones and at 844x390 with 200% text; on a screen under
+enlarged text it stops where the screen allows, at 7.2vw across (0.6.2's
+23.04px on a 320px phone) and 4vh down, never under 14px, and the region's
+insets, the notice's insets and gap and the dismiss control's offset stop at
+their default-text size, so the screen goes to words. On a phone with 200% text
+the header takes most of the screen, so the region starts below it (or, where
+the facilitator's header is taller than the screen, below its session rows,
+where the status starts) and scrolls in the room left, never less than
+min(25dvh, 2rem); it opens on its newest notice's closing line, so the #692
+resume notice's wait line is in view at rest, and the session code, rank and
+Settings stay clear (617-A3, 617-A4). On a screen under
 32rem tall (844x390, 932x430) the region widens to 48rem, so the notice's heading
 and wait line each take one line. While a notice is up there, the facilitator's
 status readouts compact, every one still shown: each label on its value's line,
@@ -486,7 +496,11 @@ dismiss control are a scroll or a Tab press away; any region that scrolls opens
 on its newest notice's closing line. With 200% text the facilitator's header is
 taller than the screen, so the region keeps a quarter of the screen and stands
 0.5rem above where the status starts (the header publishes that offset), over
-the session and rank rows instead of the status labels below them. So at rest,
+the session and rank rows instead of the status labels below them. Where the
+header fits the screen but leaves less than that floor (740x300, 800x300 and
+667x320 at default text), the region keeps the floor at the foot of the screen
+over the status's last readouts, so the session code and Settings stay clear
+and Settings focused from the keyboard is never under it (617-A4). So at rest,
 live or not, no status readout lies under the notice and its wait line is in
 view, in Chromium and WebKit at 667x375, 740x360 and 800x360 at default and
 200% text, and at 844x390, 932x430, 1024x600 and 1366x650 at default text. A
@@ -495,8 +509,9 @@ The wide region covers the compact DRADIS beside it until the notice is
 dismissed; at 36rem it would leave the DRADIS clear, but the live wait line would
 end just below the region. Where its notices
 still outgrow it, the region is a named Tab stop (`Notices`) with an amber focus
-ring. While it has focus it takes pointer events, which WebKit needs before it
-scrolls a focused scroller from the keyboard; unfocused, the gaps between its
+ring. While it has keyboard focus (`:focus-visible`) it takes pointer events,
+which WebKit needs before it scrolls a focused scroller from the keyboard;
+unfocused, or focused by a pointer press on a notice, the gaps between its
 notices let clicks through. Elsewhere it takes no Tab press.
 
 Fleet broadcasts share the measured top chrome row with the session-code
@@ -1240,7 +1255,11 @@ fleet-card name 6.5em for ten letters. Console page tabs never shrink below
 their longest word and move to another row instead. On phones, ship-system
 values and maintenance choice labels stop at 7.5vw, and the facilitator's Wolf
 attack preparation keeps its nested gutters at their default-text size, with
-its hold notice at 5vw and its Wolf card and modifier labels at 4.5vw. The AEGIS
+its hold notice at 5vw and its Wolf card and modifier labels at 4.5vw. Its
+Settle boarding fields stop at 7.2vw, 0.6.2's 23.04px on a 320px phone, and a
+Wolf receipt's history entries keep their inset at its default-text size, so
+their lines never read smaller with 200% text than with default text (617-A3).
+The AEGIS
 coordinate readout is never narrower than its coordinates, so the digit bank
 moves to the next row rather than overlapping them. The rendered checks lay
 pages out at SF Mono's width in Chromium with a local monospace face scaled to
