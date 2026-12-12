@@ -27,7 +27,7 @@
     {
       "id": "89905-1791512676159-4a8c6c95-c5a1-417d-8e6f-777f6a529a18",
       "slot": 5,
-      "worktree": "/Users/emeraldpham/Documents/Codex/2026-10-08/task-14/casting-release",
+      "worktree": "<home>/Documents/Codex/2026-10-08/task-14/casting-release",
       "kind": "emulators",
       "command": "Parent-allocated final casting synthetic qualification",
       "pid": 89905,
@@ -45,7 +45,7 @@
     {
       "id": "89905-1791512676196-4ca7162f-4921-4dd3-91a2-20003ea8332c",
       "slot": 5,
-      "worktree": "/Users/emeraldpham/Documents/Codex/2026-10-08/task-14/casting-release",
+      "worktree": "<home>/Documents/Codex/2026-10-08/task-14/casting-release",
       "kind": "vite",
       "command": "Parent-allocated final casting actual entry",
       "pid": 89905,
