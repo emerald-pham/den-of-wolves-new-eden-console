@@ -427,6 +427,19 @@ test('a script whose path contains a space runs, and is not reported missing', a
   assert.doesNotMatch(lines.join('\n'), /not a test result/);
 });
 
+// Pin (passes on the base): a missing script whose path holds a space must still stop the run, so
+// checking each argument whole cannot let a missing path through.
+test('a missing script whose path contains a space still exits 127 before taking a slot', async () => {
+  const { dir, slotsDir } = fixture();
+  const lines = [];
+  const missing = join(dir, 'Minimal Viable Product', 'absent.mjs');
+  const code = await runHeavy({ command: process.execPath, args: [missing], slotsDir, slots: 2, maxLoad: 8, pollMs: 20,
+    label: 'lane-space', readLoad: () => 1, log: line => lines.push(line) });
+  assert.equal(code, 127);
+  assert.deepEqual(readdirSync(slotsDir), [], 'No slot or ticket was taken.');
+  assert.match(lines.join('\n'), /not a test result.*absent\.mjs/s);
+});
+
 test('a file given with --requires that is missing exits 127 before taking a slot; present files run', async () => {
   const { dir, slotsDir } = fixture();
   const present = join(dir, 'present.sh');
