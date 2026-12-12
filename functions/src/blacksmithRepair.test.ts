@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseBlacksmithRepairLedger, resolveBlacksmithRepair } from './blacksmithRepair';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 const base = {
   actorUid: 'holder', currentCycle: 3, expectedControlRevision: 2, expectedRepairRevision: 0,
@@ -73,5 +74,32 @@ describe('Blacksmith repair identity', () => {
 
   it('refuses an empty console id', () => {
     expect(() => resolveBlacksmithRepair({ ...base, systemIds: [''] })).toThrow();
+  });
+});
+
+// 0.6.4 (#691, 691-A2, 0.6.3 risk review N4): a fuelled Blacksmith is refused a third ship too, so an unfuelled
+// Blacksmith's refusal on a third ship names no fuel; only the second ship does.
+describe('the Blacksmith fuel refusal names fuel only where fuel would allow the request (#691)', () => {
+  const onShip = (shipId: string, hosts: readonly { shipId: string; systemIds: readonly string[] }[]) => {
+    try {
+      resolveBlacksmithRepair({ ...base, expectedRepairRevision: hosts.length,
+        ledger: { cycle: 3, revision: hosts.length, hosts },
+        dockings: [{ shuttleId: 'blacksmith', shipId, dockedAt: 'later' }] });
+    } catch (cause) {
+      return cause;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('names the missing fuel for a second ship', () => {
+    expect(onShip('dione', [{ shipId: 'icebreaker', systemIds: ['storage'] }])).toMatchObject({ reason: 'shuttle-not-fuelled' });
+  });
+
+  it('does not name fuel for a third ship, which a fuelled Blacksmith is refused too', () => {
+    const beyond = onShip('shepherd', [
+      { shipId: 'icebreaker', systemIds: ['storage'] }, { shipId: 'dione', systemIds: ['storage'] },
+    ]);
+    expect(beyond).toBeInstanceOf(Error);
+    expect(beyond).not.toBeInstanceOf(ShuttleUseRefusal);
   });
 });
