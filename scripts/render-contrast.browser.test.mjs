@@ -651,6 +651,27 @@ test('reads text again whose countdown ticked while its glyphs were read, not th
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
 
+// 0.6.3 base runs (#692 render with this module, Chromium member short landscape): text read again
+// after a failed read was placed again before the scroll positions were put back, so the positions
+// saved the second time were the scrolled ones and the page was left scrolled. The notice region, a
+// scroll box, stayed 8 px down, and its notice's top lay outside it. Every scroll box is put back as the
+// page had it before the text was read, however often the text was placed.
+test('puts every scroll box back as it was before the text was read, after the text was read again', async () => {
+  const result = await measure(`<script>window.ticks = 0; { ${ONE_PAGE}` +
+    "if (window.ticks === 0 && document.querySelector('[data-render-contrast-glyphs=\"text\"]')) { window.ticks = 1; " +
+    "const clock = document.querySelector('[data-text]').firstChild; clock.data = clock.data.replace('20', '19'); } }); " +
+    "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>" +
+    '<style>.box { height: 120px; overflow-y: auto; } .cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+    'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
+    'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
+    '<div class="box"><div style="height: 200px"></div><section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">' +
+    'The wait ends in about 20 seconds</p></section><div style="height: 200px"></div></div>');
+  assert.equal(await page.evaluate(() => window.ticks), 1);
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.equal(await page.evaluate(() => document.querySelector('.box').scrollTop), 0);
+});
+
 // 0.6.3 run 18 (#596 range-wait render, Chromium, 1:1 and 1.05:1 with the content check in place): the
 // glyphs drawn in the text's own colour for a reading through paint took that colour from a custom
 // property on the element's inline style, so a page that rewrites the element's style attribute while
