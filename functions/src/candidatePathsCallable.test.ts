@@ -664,7 +664,8 @@ describe('Deep Nebula O stays on its own long-jump path', () => {
     expect(workspace.paths.map(path => path.code)).toEqual([]);
     await expect(handlers.execute(request({ sessionId: 's1', requestId: 'candidate-nebula', expectedRevision: 0,
       expectedGroupId: 'fleet-1', code: 'O', coordinate: NEBULA, action: 'nebula-jump', shipId: 'aegis' })))
-      .rejects.toMatchObject({ code: 'failed-precondition' });
+      // #589 F2: the one explicit refusal now stands at the action parser, before any read.
+      .rejects.toMatchObject({ code: 'invalid-argument', message: 'The Deep Nebula uses its own long-jump path.' });
     expect([...documents.entries()]).toEqual(before);
   });
 });
