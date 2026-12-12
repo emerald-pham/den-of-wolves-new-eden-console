@@ -3174,8 +3174,9 @@ body {
 
 /* Where its notices outgrow it, the region is a named Tab stop (CicNotice), and shows where the keyboard is. WebKit
    scrolls a focused scroller from the keyboard only if it takes pointer events, so the region takes them while it has
-   focus; otherwise the gaps between its notices let clicks through to the console beneath. */
-.cic-notice-region[tabindex]:focus { pointer-events: auto; }
+   keyboard focus; otherwise, and after a pointer press on a notice focuses it, the gaps between its notices let clicks
+   through to the console beneath (ticket 617, R2-N1). */
+.cic-notice-region[tabindex]:focus-visible { pointer-events: auto; }
 .cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
 /* With 200% text a phone's header takes most of the screen (a member's ends near 675px of 844), and a notice up to half
    the screen started under it, over the session code, rank and Settings. A notice starts below the header instead,
