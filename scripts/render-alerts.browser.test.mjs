@@ -1,0 +1,75 @@
+// 0.6.4 (#596 F2, #530): the range-wait render read the GM boarding lapse line while the GM
+// survivor-threshold alertdialog filled the screen over it. A render dismisses an open alert through
+// its own Dismiss control, as a facilitator would, records each one, and fails a view whose target
+// still sits under an open alertdialog; a view whose target is missing is a problem, not a crash.
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { chromium } from 'playwright';
+import { alertsCovering, dismissOpenAlerts, sweepProblems } from './render-alerts.mjs';
+
+let browser;
+before(async () => { browser = await chromium.launch({ headless: true }); });
+after(async () => { await browser?.close(); });
+
+const PAGE = `<!doctype html><html><body>
+<main><section aria-label="Boarding choices lost to a lapse"><p>AEGIS boarding reroll unavailable</p></section></main>
+<div class="unrest-alert" id="population" style="position:fixed;inset:0;background:#000">
+  <section role="alertdialog" aria-modal="true" aria-labelledby="population-alert-title">
+    <h2 id="population-alert-title">Survivor population threshold reached</h2>
+    <button type="button" onclick="setTimeout(() => document.getElementById('population').remove(), 50)">Dismiss population alert</button>
+  </section>
+</div></body></html>`;
+
+test('an open alertdialog over the target is named; none is named once it is dismissed through its own control', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(PAGE);
+    const selector = 'section[aria-label="Boarding choices lost to a lapse"]';
+    assert.deepEqual(await alertsCovering(page, selector), ['Survivor population threshold reached']);
+    assert.deepEqual(await dismissOpenAlerts(page), [{ title: 'Survivor population threshold reached',
+      control: 'Dismiss population alert' }]);
+    assert.deepEqual(await alertsCovering(page, selector), []);
+    assert.deepEqual(await dismissOpenAlerts(page), [], 'Nothing is left to dismiss.');
+  } finally {
+    await page.close();
+  }
+});
+
+test('text inside the alertdialog itself is not covered by it', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(PAGE);
+    assert.deepEqual(await alertsCovering(page, '#population-alert-title'), []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('an alertdialog with no Dismiss control is refused, never left over the view', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(PAGE.replace(/<button[^]*?<\/button>/, ''));
+    await assert.rejects(dismissOpenAlerts(page), /Survivor population threshold reached.*no Dismiss control/);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a missing target, layout problems and low contrast are each a view problem', () => {
+  const selector = 'section[aria-label="Boarding choices lost to a lapse"]';
+  assert.deepEqual(sweepProblems({ missing: true }, selector), [`${selector} is not on the page`]);
+  assert.deepEqual(sweepProblems({ problems: ['p "x" overflows'], minContrast: 3.2 }, selector),
+    ['p "x" overflows', 'text contrast 3.2:1 below 4.5:1']);
+  assert.deepEqual(sweepProblems({ problems: [], minContrast: 6.34 }, selector), []);
+});
+
+test('the range-wait render dismisses a facilitator alert before each GM reading and fails a covered or missing view', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('./prompt-596-range-wait-render.mjs', import.meta.url), 'utf8');
+  const sweep = source.slice(source.indexOf('const sweep = async'), source.indexOf('const openFacilitator = async'));
+  assert.match(sweep, /view\.startsWith\('gm-'\)[^]*?await dismissOpenAlerts\(page\)/, 'GM views dismiss an open alert first.');
+  assert.match(sweep, /await alertsCovering\(page, selector\)/, 'Every view checks for an alertdialog over its target.');
+  assert.match(sweep, /sweepProblems\(result, selector\)/, 'A missing target is a view problem.');
+  assert.ok(sweep.indexOf('dismissOpenAlerts(page)') < sweep.indexOf('measureContrast('), 'The alert is dismissed before the reading.');
+  assert.match(source, /alertsDismissed: evidence\.alertsDismissed/, 'The dismissals are printed with the result.');
+});
