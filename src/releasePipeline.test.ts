@@ -243,6 +243,18 @@ it('skips proven documentation, test, and tooling-only changes', () => {
   expect(formatGitHubOutputs(result)).toContain('has_targets=false');
 });
 
+// #530 (0.6.3 security review N11): the copy guard's configuration is read only
+// by scripts/player-copy-contract.mjs and its tests; no deployed surface loads it.
+it('selects no Firebase surface for a range that changes only the copy-guard configuration', () => {
+  const result = classifyChangedFiles(['config/player-copy-contract.json']);
+
+  expect(result.targets).toEqual([]);
+  expect(result.unknownFiles).toEqual([]);
+  expect(formatGitHubOutputs(result)).toContain('has_targets=false');
+  // Verification still runs the guard: the unit gate holds its test.
+  expect(result.riskGates.unit).toBe(true);
+});
+
 it('runs render verification for the known performance budget without selecting Firebase surfaces', () => {
   const result = classifyChangedFiles(['config/render-performance-baseline.json']);
 
