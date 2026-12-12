@@ -573,6 +573,17 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   const [replacementRevision, setReplacementRevision] = useState(0);
   const [replacementSetupRevision, setReplacementSetupRevision] = useState(0);
   const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
+  // 0.6.3 round 4 (#681, #596): the last name each player had on the roster. The facilitator feed empties the
+  // roster while it re-verifies authority (#502) and the chosen player stays chosen, so a refusal names the player
+  // as they were last named, not as the roster reads when the refusal arrives.
+  const lastRosterNames = useRef(new Map<string, string>());
+  useEffect(() => {
+    for (const player of allPlayers) {
+      const name = typeof player.displayName === 'string' ? player.displayName.trim() : '';
+      if (name) lastRosterNames.current.set(player.uid, name);
+      else lastRosterNames.current.delete(player.uid);
+    }
+  }, [allPlayers]);
   // #620: a confirmed repair of a crew member's escape record that no longer reads.
   const [escapeRepairConfirmUid, setEscapeRepairConfirmUid] = useState<string | null>(null);
   const [escapeRepairBusy, setEscapeRepairBusy] = useState(false);
@@ -1614,6 +1625,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
 
   async function commitReplacement(): Promise<void> {
     if (!replacementTargetUid || !replacementRoleId) return;
+    // Named before the call: a player with no name on record reads "This player", never "Player".
+    const lastName = lastRosterNames.current.get(replacementTargetUid);
+    const targetName = lastName ? normalizeDisplayName(lastName) : 'This player';
     setReplacementBusy(true);
     setReplacementMessage(null);
     try {
@@ -1636,8 +1650,6 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       // whose station record names a seat they no longer hold, which their next resume repairs, and a kicked player.
       const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
       const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
-      const target = allPlayers.find((player) => player.uid === replacementTargetUid);
-      const targetName = normalizeDisplayName(target?.displayName) || 'This player';
       // 0.6.3 risk review B1: a kicked player record stays in the list, but it can never take a replacement role.
       setReplacementMessage(reason === 'station-pointer-stale'
         ? `ASSIGNMENT REJECTED // ${targetName} is connected, but ` +
