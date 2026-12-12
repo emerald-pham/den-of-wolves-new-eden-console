@@ -1233,6 +1233,13 @@ describe('#596 a kicked record never takes a replacement role, and a role it hol
         expectNothingWritten();
       });
 
+    // 0.6.4 round 2 (lane risk review S3): the kick check reads the kick, not the connection, so a player who
+    // dropped, the panel's main use, is still eligible.
+    it('records eligibility for an offline player who was not kicked', async () => {
+      Object.assign(mock.target, { connected: false });
+      await expect(decide()).resolves.toMatchObject({ status: 'committed' });
+    });
+
     it('refuses a caller who is not a facilitator before the kick, and writes nothing', async () => {
       Object.assign(mock.target, kickedFields);
       const refusal = await decide('player-2').catch((cause: unknown) => cause);
@@ -1275,12 +1282,26 @@ describe('#596 a kicked record never takes a replacement role, and a role it hol
         expect.objectContaining({ kickedHoldersReleased: ['holder-1'] }));
     });
 
-    it('releases a kicked record\'s role on the same ship as the role given', async () => {
+    // Each replacement role has its own ship today, so the same-ship clause of the release is reached only through
+    // the same role (lane risk review N1).
+    it('releases a kicked record\'s role when that same role is given', async () => {
       mock.session.activeVesselIds = ['aegis', 'dione'];
       withHolder({ ...kickedFields, replacementRoleId: 'comms-officer' });
       await expect(assign('gm-1', 'comms-officer')).resolves.toMatchObject({ status: 'committed' });
       expect(mock.update).toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/players/holder-1' }),
         { replacementRoleId: null });
+    });
+
+    // 0.6.4 round 2 (lane risk review S2): the release reaches only the role given, so a kicked Wolf Commander or
+    // captain keeps a different role (and a kicked Commander keeps lapsing, 596-A16).
+    it('leaves a kicked record holding a different role with that role', async () => {
+      withHolder({ ...kickedFields, replacementRoleId: 'comms-officer' });
+      await expect(assign()).resolves.toMatchObject({ status: 'committed', replacementRoleId: 'wolf-commander' });
+      expect(mock.update).not.toHaveBeenCalledWith(expect.objectContaining({ path: 'sessions/s1/players/holder-1' }),
+        expect.anything());
+      expect(mock.set).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'sessions/s1/replacementAssignments/replacement-kicked' }),
+        expect.not.objectContaining({ kickedHoldersReleased: expect.anything() }));
     });
 
     it.each([
