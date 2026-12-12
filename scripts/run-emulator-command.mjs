@@ -93,6 +93,7 @@ export function runCommand(
     const cleanupSignals = () => {
       signalSource.removeListener('SIGINT', onInterrupt);
       signalSource.removeListener('SIGTERM', onTerminate);
+      signalSource.removeListener('SIGHUP', onHangup);
     };
     const settleError = (error) => {
       if (settled) return;
@@ -113,6 +114,8 @@ export function runCommand(
     };
     const onInterrupt = () => onSignal('SIGINT');
     const onTerminate = () => onSignal('SIGTERM');
+    // #530 review N-6: a closed terminal stops the command too.
+    const onHangup = () => onSignal('SIGHUP');
 
     try {
       child = spawnProcess(command, args, {
@@ -127,6 +130,7 @@ export function runCommand(
 
     signalSource.once('SIGINT', onInterrupt);
     signalSource.once('SIGTERM', onTerminate);
+    signalSource.once('SIGHUP', onHangup);
     spawnReady = Promise.resolve(onSpawn(child)).catch(async (error) => {
       spawnError = error;
       await terminate(child, 'SIGTERM');
