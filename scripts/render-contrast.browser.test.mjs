@@ -669,3 +669,25 @@ test('reads text through paint when the page rewrites the element\'s style while
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
+
+// 0.6.3 run 19 (#681 render, Chromium, short landscape at 200% text, 1:1 once in five runs): read
+// through the frame's paint, the screenshot in the text's own colour showed the bare ground where the
+// sentinel screenshots showed ink, and nothing was left over the text, moved or changed by the time the
+// module checked. Something over the glyphs for that screenshot alone is not what a player reads: a
+// reading through paint that comes out lower than the ground's own reading is read again, and the
+// second reading is kept.
+test('reads text through paint again when something lay over its glyphs only while they were drawn in their own colour', async () => {
+  const result = await measure(`<script>window.covers = 0; { ${ONE_PAGE}` +
+    "const text = document.querySelector('[data-text]'); const mode = text?.getAttribute('data-render-contrast-glyphs'); " +
+    "if (window.covers === 0 && mode === 'text') { window.covers = 1; const bar = document.createElement('div'); bar.id = 'bar'; " +
+    "bar.style.cssText = 'position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgb(4, 7, 10)'; document.body.append(bar); } " +
+    "else if (window.covers === 1 && !mode) { window.covers = 2; document.getElementById('bar')?.remove(); } }); " +
+    "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>" +
+    '<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+    'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
+    'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
+    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">IDEMPOTENCY KEY</p></section>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+});
