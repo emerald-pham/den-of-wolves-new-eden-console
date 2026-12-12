@@ -1,7 +1,11 @@
 // #610: bounded teardown for native emulator proofs. A proof's after() hook
 // must finish, and must stop the dev server it started, even when an earlier
 // step (a browser close, the session's recursive delete) never settles.
+import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+
+/** The file a parent names for a child's incomplete cleanup (0.6.4, #530). */
+export const CLEANUP_INCOMPLETE_PATH_ENV = 'PROOF_CLEANUP_INCOMPLETE_PATH';
 
 /**
  * Run each teardown step in order, each raced against its own bound. A step
@@ -69,12 +73,17 @@ export function teardownProblem(report) {
  * the problem, or null.
  */
 export async function settleCleanup(steps, {
-  host = process, log = line => console.error(line), setTimer = setTimeout, exitAfterMs = 10_000,
+  host = process, log = line => console.error(line), setTimer = setTimeout, exitAfterMs = 10_000, env = process.env,
 } = {}) {
   const report = await boundedTeardown(steps, { log });
   const problem = teardownProblem(report);
   if (problem) {
     log(`CLEANUP_INCOMPLETE: ${problem}`);
+    // A fresh-process parent (dice-precondition-retry.mjs) names this file, so an attempt that also
+    // recorded a dice miss is not retried to a pass.
+    if (env[CLEANUP_INCOMPLETE_PATH_ENV]) {
+      await writeFile(env[CLEANUP_INCOMPLETE_PATH_ENV], `${JSON.stringify({ problem }, null, 2)}\n`).catch(error => log(String(error)));
+    }
     host.exitCode = 1;
     setTimer(() => host.exit(1), exitAfterMs).unref?.();
   }
