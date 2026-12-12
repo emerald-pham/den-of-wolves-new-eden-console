@@ -929,7 +929,12 @@ function confirmDroppedGmClaim(instanceId: string): void {
       if (droppedGmClaim?.instanceId !== instanceId) return;
       // The device forgot this claim (a leave, kick, sign-out or newer claim): close the watch (#694 R23-b).
       if (state.gmClaimInFlight?.instanceId !== instanceId) forgetDroppedGmClaim();
-      else if (canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
+      // The confirm runs after this notification, never inside it, and once per watch. A confirm that watches again
+      // (were the shared check above ever bypassed) then waits for the next store change instead of being called in
+      // this same notification forever, so it cannot hang the page or a test worker (#694 B3).
+      else if (canConfirmDroppedGmClaim(state)) {
+        queueMicrotask(() => { if (droppedGmClaim?.stop === stop) confirmDroppedGmClaim(instanceId); });
+      }
     });
     droppedGmClaim = { instanceId, stop };
     return;
