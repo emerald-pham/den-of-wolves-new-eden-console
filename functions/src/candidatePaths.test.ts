@@ -23,7 +23,7 @@ const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
 const empty = (): CandidateState => ({ revision: 0, sites: {} });
 const command = (action: CandidateAction['action'], extra: Record<string, unknown> = {}) =>
   parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
-    expectedGroupId: 'fleet-1', code: action === 'nebula-jump' ? 'O' : 'N',
+    expectedGroupId: 'fleet-1', code: 'N',
     coordinate: '6798', action, ...extra });
 
 describe('candidate source calculations and explicit choices', () => {
@@ -151,8 +151,10 @@ describe('candidate source calculations and explicit choices', () => {
     }))).toThrow('Endeavour research progress contains an invalid crossed-box count.');
     expect(() => candidateWorkspace(a, deluxeState)).toThrow('Endeavour research progress contains an invalid crossed-box count.');
   });
+  // #589 F2: this check rode on the Deep Nebula action, which leaves the candidate path; it now rides on the
+  // Ring passage, the live action that takes the same ship choice, so a client-owned field is still what fails.
   it.each(['roll', 'dice', 'hiddenScoutCount', 'modifier', 'outcome', 'wolfRoster'])('rejects client-owned %s', field => {
-    expect(() => command('nebula-jump', { shipId: 'aegis', [field]: 6 })).toThrow();
+    expect(() => command('ring-passage', { shipId: 'aegis', [field]: 6 })).toThrow('Invalid candidate choices');
   });
   it('keeps edition selection out of per-action requests', () => {
     expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
