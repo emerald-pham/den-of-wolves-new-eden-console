@@ -350,3 +350,39 @@ describe('#589 a stored site of another code is never taken for the Ring', () =>
     expect(() => candidateWorkspace(a, state)).toThrow('This candidate authority changed.');
   });
 });
+
+// Risk review 589-669 N7: each stored-state check the #589 stored-session test
+// in candidatePathsCallable.test.ts makes at once has its own row here (mutants
+// S4, S6, S7 and S8), so a failure names the one record that was lost. Stored
+// Deep Nebula (O) and Station (P) sites come only from builds before 0.5.89;
+// a parse failure would stop the session's whole candidate path.
+describe('#589 stored Deep Nebula (O) and Station (P) sites survive, one check per row', () => {
+  const storedStation = { code: 'P', coordinate: '4888', groupId: 'fleet-1', materials: 0, researchIds: [],
+    ships: {}, reactors: { aegis: 5, shepherd: 4 }, liberatedSourceId: 'wolf-attack-1',
+    activatedAt: '2026-10-04T11:00:00.000Z' };
+  const storedNebula = { code: 'O', coordinate: '0408', groupId: 'fleet-2', materials: 0, researchIds: [],
+    reactors: {}, ships: { dione: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+      requestId: 'dione-nebula', revision: 2, code: 'O', action: 'nebula-jump', summary: 'Nebula long jump committed.',
+      outcome: 'reached', fuelSpent: 3, remainingFuel: 7 } } };
+  const stored = () => ({ revision: 3, sites: {
+    '6798': { code: 'N', coordinate: '6798', groupId: 'fleet-1', materials: 10,
+      researchIds: ['reactor', 'jump-drive', 'hydroponics', 'water-reclamation', 'fuel-refinery'],
+      shuttleId: 'philia', repairedAt: now, ships: {}, reactors: {} },
+    'fleet-1:4888': storedStation, '0408': storedNebula } });
+  const crossing = () => resolveCandidateAction(authority(), parseCandidateState(stored()),
+    command('ring-passage', { expectedRevision: 3, shipId: 'aegis' })).state.sites;
+
+  it('S4: reads a stored Deep Nebula site whose ship reply is a nebula-jump', () => {
+    expect(parseCandidateState(stored()).sites['0408']).toEqual(storedNebula);
+  });
+  it('S6: keeps the stored Deep Nebula and Station sites when a Ring passage commits', () => {
+    expect(Object.keys(crossing()).sort()).toEqual(['0408', '6798', 'fleet-1:4888']);
+  });
+  it('S7: keeps the stored Station site\'s Reactor record when a Ring passage commits', () => {
+    expect(crossing()['fleet-1:4888']?.reactors).toEqual({ aegis: 5, shepherd: 4 });
+  });
+  it('S8: keeps the stored Station site\'s liberation and activation marks when a Ring passage commits', () => {
+    expect(crossing()['fleet-1:4888']).toMatchObject({ liberatedSourceId: 'wolf-attack-1',
+      activatedAt: '2026-10-04T11:00:00.000Z' });
+  });
+});
