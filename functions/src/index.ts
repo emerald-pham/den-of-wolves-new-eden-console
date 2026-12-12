@@ -22756,15 +22756,30 @@ export const kickPlayer = onCall(async (request) => {
         kickedAt: FieldValue.serverTimestamp(),
         lastSeenAt: FieldValue.serverTimestamp(),
       });
+      // 0.6.4 (lane risk review S1, 596-A17): Kick dissolves the kicked player's complete Friend pair, as Leave does,
+      // so the remaining Friend's card never names whoever later takes the kicked player's role or seat.
+      const secretDocuments = secrets.docs ?? [];
+      const kickedLoyalty = secretDocuments.find((secret) => secret.id === `loyalty-${action.targetUid}`);
+      const kickedFriendUid = privateFriendPartnerUid(kickedLoyalty, action.targetUid);
+      const kickedFriendSecret = kickedFriendUid
+        ? secretDocuments.find((secret) => secret.id === `loyalty-${kickedFriendUid}`)
+        : undefined;
+      const removedLoyalty = new Map<string, LoyaltyCensusEntry | null>([[action.targetUid, null]]);
+      if (kickedFriendUid !== null &&
+          privateFriendPartnerUid(kickedFriendSecret, kickedFriendUid) === action.targetUid) {
+        writes.delete(db.doc(`sessions/${action.sessionId}/secrets/loyalty-${action.targetUid}`));
+        writes.delete(db.doc(`sessions/${action.sessionId}/secrets/loyalty-${kickedFriendUid}`));
+        removedLoyalty.set(kickedFriendUid, null);
+      }
       if (census.exists) {
         setLoyaltyCensusFromSecrets(
           writes,
           action.sessionId,
           setupRevision(session),
-          secrets.docs ?? [],
+          secretDocuments,
           playersSnapshot.docs,
           configuredRoleIds(session),
-          new Map([[action.targetUid, null]]),
+          removedLoyalty,
           census,
         );
       }
