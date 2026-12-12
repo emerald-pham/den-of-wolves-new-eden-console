@@ -8,7 +8,7 @@ import { callableCommandTransport, type CommandTransport } from './callableComma
 import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
-import type { PendingCommand } from '@/store/useSessionStore';
+import type { PendingCommand, ResumeRateLimitHold } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
 import { deliberateStationChoicePending } from './stationReselect';
 import { beginStationEntry, stationEntryIsCurrent, supersedeStationEntry } from './stationEntryGeneration';
@@ -184,16 +184,12 @@ const TRANSIENT_COMMAND_ERRORS = new Set([
 ]);
 export const CONNECT_RETRY_INTERVAL_MS = 2_000;
 
-interface ResumeRateLimitHold {
-  readonly sessionId: string;
-  readonly uid: string;
-  readonly retryAtMs: number;
-  readonly requestGeneration: number;
-}
-
 let latestConnectAttemptGeneration = 0;
-/** A refused `resumeSession`: the session's resume waits until its retry time (#692). */
-let resumeRateLimitHold: ResumeRateLimitHold | null = null;
+/**
+ * A refused `resumeSession`: the session's resume waits until its retry time (#692). The hold is the store's
+ * `resumeRateLimitHold`, so the reselect instruction can count the wait down on a view that is not live (N8).
+ */
+const resumeRateLimitHold = (): ResumeRateLimitHold | null => useSessionStore.getState().resumeRateLimitHold;
 /**
  * A refused `listGmInstances` (#692 review N3). The limiter keeps one budget per callable, so this holds only the GM
  * reconcile's list, never the resume: until its retry time the GM console stays held for recovery without listing.
@@ -201,11 +197,11 @@ let resumeRateLimitHold: ResumeRateLimitHold | null = null;
 let gmListRateLimitHold: Omit<ResumeRateLimitHold, 'requestGeneration'> | null = null;
 
 /**
- * Test isolation only (#692 review N6): the hold is module state, so a test case that aborts mid-wait would leave it set
- * for the next case. Nothing in the app calls this; the hold ends at its retry time or after an accepted resume.
+ * Test isolation only (#692 review N6): the list hold is module state and the resume hold outlives a store change that
+ * is not a reset, so a test case that aborts mid-wait would leave them set for the next case. Nothing in the app calls this; the hold ends at its retry time or after an accepted resume.
  */
 export function forgetConnectRateLimitHoldsForTests(): void {
-  resumeRateLimitHold = null;
+  useSessionStore.getState().setResumeRateLimitHold(null);
   gmListRateLimitHold = null;
 }
 
@@ -226,17 +222,17 @@ function rememberConnectRateLimit(
     !sessionId || !uid || state.session?.id !== sessionId || authenticatedUid !== uid
   ) return false;
   const retryAfterSeconds = normalizeCommandError(cause).retryAfterSeconds ?? 60;
-  resumeRateLimitHold = {
+  state.setResumeRateLimitHold({
     sessionId,
     uid,
     retryAtMs: Date.now() + retryAfterSeconds * 1_000,
     requestGeneration,
-  };
+  });
   return true;
 }
 
 function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, requestGeneration: number): void {
-  const hold = resumeRateLimitHold;
+  const hold = resumeRateLimitHold();
   const state = useSessionStore.getState();
   if (
     requestGeneration === latestConnectAttemptGeneration &&
@@ -244,7 +240,7 @@ function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, req
     state.sessionSnapshotFreshness === 'server' && auth().currentUser?.uid === uid
   ) {
     if (hold && rateLimitHoldMatches(hold, sessionId, uid) && hold.requestGeneration < requestGeneration) {
-      resumeRateLimitHold = null;
+      state.setResumeRateLimitHold(null);
     }
     if (state.communicationError?.kind === 'rate-limited') state.setCommunicationError(null);
   }
@@ -1791,7 +1787,7 @@ export async function connectAutomatically({
   const outcome = await connectWithRetryPolicy(true);
   if (outcome === 'accepted') onResumeAccepted?.();
   else if (outcome === 'failed' || outcome === 'unanswered') onResumeUnresolved?.(outcome);
-  const hold = resumeRateLimitHold;
+  const hold = resumeRateLimitHold();
   const sessionId = useSessionStore.getState().session?.id;
   const uid = auth().currentUser?.uid;
   if (outcome === 'failed' && hold && sessionId && uid && rateLimitHoldMatches(hold, sessionId, uid) &&
@@ -1816,7 +1812,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     const store = useSessionStore.getState();
     attemptedSessionId = store.session?.id;
     attemptedUid = auth().currentUser?.uid;
-    const hold = resumeRateLimitHold;
+    const hold = resumeRateLimitHold();
     if (
       respectRateLimitWait && attemptedSessionId && attemptedUid && hold &&
       rateLimitHoldMatches(hold, attemptedSessionId, attemptedUid) && Date.now() < hold.retryAtMs
@@ -1914,10 +1910,14 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
       resumeRefused && isRateLimitedCommandError(cause) &&
-      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) && resumeRateLimitHold &&
+      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) &&
       // The hold is recorded either way; the reselect instruction, which never clears by itself, stays (review N9).
+      // On a view that is not live, the instruction counts the wait down from the store's hold instead (N8).
       store.communicationError?.kind !== 'station-selection-required'
-    ) store.setCommunicationError(resumeWaitNotice(cause, resumeRateLimitHold.retryAtMs));
+    ) {
+      const recorded = resumeRateLimitHold();
+      if (recorded) store.setCommunicationError(resumeWaitNotice(cause, recorded.retryAtMs));
+    }
     if (attemptedSessionId === undefined) return 'ended';
     return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
