@@ -3242,10 +3242,10 @@ body {
 
 /* Ticket 617 (ticket 692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
    0.875rem floor at default text (it was 0.72rem, 11.52px). At 200% text it stops where the screen allows, never
-   under 14px: at 7.2vw across and 4vh down (844x390 short landscape), with its insets at their default-text size.
-   7.2vw is 0.6.2's 23.04px on a 320px phone, where its longest words still fit a line; 0.6.3 stopped it at 4.4vw
-   (14.08px) to keep the resume notice's wait line in its half-screen region, which CicNotice now does by scrolling
-   the region to that line (617-A3). */
+   under 14px: at 10vw less 14px across and 4vh down (844x390 short landscape), with its insets at their default-text
+   size. Below the header on a phone (617-A4) the region is all the room left, and the whole ticket 692 wait line still fits
+   it at rest (CicNotice scrolls the region to that line): 18px on a 320px phone, where the facilitator's region is 144px
+   tall, 23.5px at 375px and 25px at 390px, past 0.6.2's 23.04px. 0.6.3 stopped it at 4.4vw, 14.08px at 320px (617-A3). */
 .cic-notice {
   flex: none;
   display: grid;
@@ -3253,7 +3253,7 @@ body {
   padding: min(1rem, 16px) min(3rem, 48px) min(1rem, 16px) min(1rem, 16px);
   background: var(--cic-panel);
   color: var(--cic-ink);
-  font: max(14px, min(0.875rem, 7.2vw, 4vh))/1.5 var(--cic-mono);
+  font: max(14px, min(0.875rem, calc(10vw - 14px), 4vh))/1.5 var(--cic-mono);
   pointer-events: auto;
 }
 
