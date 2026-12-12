@@ -691,3 +691,26 @@ test('reads text through paint again when something lay over its glyphs only whi
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
+
+// 0.6.3 runs 17 to 19 (#681 render, 3.56:1 in WebKit, and the same line at 3.56 in a Chromium probe):
+// the page scrolled away while the line's ground was screenshotted and was back where it had been
+// by the time the module checked, so the screenshot held a divider of another record (rgb 92, 51, 18)
+// where the line's ground is. Here the ground changes for that one screenshot alone. A reading below
+// 4.5:1 is read once more, and the second reading is kept.
+test('reads a line again whose ground changed for the one screenshot it was read from, keeping the second reading', async () => {
+  // Once the glyphs are hidden, the module's hit-test style comes and goes as they are hidden, before a
+  // read and after its screenshot: the ground changes before the first read and changes back after it.
+  const result = await measure('<script>window.reads = 0; { const page = Symbol(); window.page = page; ' +
+    'const observer = new MutationObserver((records) => { if (window.page !== page) return observer.disconnect(); ' +
+    "if (!document.querySelector('style[data-render-contrast]')) return; " +
+    'for (const record of records) for (const node of record.addedNodes) { ' +
+    "if (node.nodeName !== 'STYLE' || node.dataset.renderContrast !== undefined) continue; " +
+    "window.reads += 1; const ground = document.querySelector('.ground'); " +
+    "if (window.reads === 2) ground.style.backgroundColor = 'rgb(92, 51, 18)'; " +
+    "if (window.reads === 3) ground.style.backgroundColor = ''; } }); " +
+    'observer.observe(document.head, { childList: true }); }</script>' +
+    '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
+    '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+});
