@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -29,6 +30,16 @@ import { classifyDeploymentRange } from '../scripts/deployment-targets.mjs';
 
 const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
 const deploy = readFileSync('.github/workflows/deploy.yml', 'utf8');
+const yaml = createRequire(import.meta.url)('js-yaml') as { load: (source: string) => unknown };
+interface CiStep {
+  name?: string; id?: string; if?: string; run?: string; uses?: string;
+  env?: Record<string, string>; with?: Record<string, unknown>;
+}
+interface CiJob {
+  needs?: string | string[]; if?: string; 'timeout-minutes'?: number;
+  outputs?: Record<string, string>; steps?: CiStep[];
+}
+const ciJobs = (yaml.load(ci) as { jobs: Record<string, CiJob> }).jobs;
 const packageJson = JSON.parse(readFileSync('package.json', 'utf8')) as {
   scripts: Record<string, string>;
 };
@@ -1224,10 +1235,152 @@ it('gives pull-request verification room to finish on the hosted runners', () =>
   // public one. There the unit, typography and unsharded ticker steps outlast a
   // 30-minute limit, so a green pull request would be cancelled instead of merged.
   // On the public runners the 0.6.3 integration branch's steps took 3,613 s and
-  // were cancelled at 60 minutes, so the job now has 80 (#530).
-  const verifyJob = ci.match(/\n {2}verify:\n([\s\S]*?)\n {2}[a-z][\w-]*:\n/)?.[1] ?? '';
-  const timeout = Number(verifyJob.match(/\n {4}timeout-minutes: (\d+)/)?.[1]);
-  expect(timeout).toBeGreaterThanOrEqual(80);
+  // were cancelled at 60 minutes, so the job got 80 (#530).
+  // 0.6.4 (#530): verify's steps run in three parallel jobs. verify-core keeps
+  // verify's 80 minutes, now also at most 90, so a hung step still fails within a
+  // bounded time (0.6.3 not-a-weakening note 1).
+  const limit = (job: string) => ciJobs[job]?.['timeout-minutes'];
+  expect(limit('verify-core')).toBeGreaterThanOrEqual(80);
+  expect(limit('verify-core')).toBeLessThanOrEqual(90);
+  // The two moved checks took up to 1,563 s (large text) and 839 s (ticker) in
+  // 0.6.2 and 0.6.3; each job has room for that and its setup, and its own bound.
+  expect(limit('verify-large-text')).toBeGreaterThanOrEqual(45);
+  expect(limit('verify-large-text')).toBeLessThanOrEqual(90);
+  expect(limit('verify-ticker')).toBeGreaterThanOrEqual(30);
+  expect(limit('verify-ticker')).toBeLessThanOrEqual(90);
+  // verify itself only compares, records and uploads; waiting for its jobs does
+  // not count against its own limit.
+  expect(limit('verify')).toBeGreaterThan(0);
+  expect(limit('verify')).toBeLessThanOrEqual(15);
+});
+
+const VERIFICATION_JOBS = ['verify-core', 'verify-large-text', 'verify-ticker'];
+
+it('keeps verify the required check over the parallel verification jobs (#530)', () => {
+  expect(Object.keys(ciJobs).sort()).toEqual([
+    'exact-sha-browser-gates', 'exact-sha-render-gate', 'verify', ...VERIFICATION_JOBS,
+  ]);
+  const verify = ciJobs.verify!;
+  expect([verify.needs].flat().sort()).toEqual(VERIFICATION_JOBS);
+  // A job skipped by its condition reports success to the main ruleset, so verify
+  // always runs and fails itself unless every job it needs passed.
+  expect(verify.if).toBe('${{ always() }}');
+  for (const name of VERIFICATION_JOBS) {
+    const job = ciJobs[name]!;
+    expect(job.needs, name).toBeUndefined();
+    expect(job.if, name).toBeUndefined();
+    expect(job.outputs?.tree, name).toBe('${{ steps.checked_out_tree.outputs.tree }}');
+  }
+  // The three jobs check out and scope the same commit the same way.
+  const prologue = (name: string) => ciJobs[name]!.steps!.slice(0, 5);
+  expect(prologue('verify-core').map((step) => step.name ?? step.uses)).toEqual([
+    'actions/checkout@v7', 'Attach exact-SHA verification branch', 'Name the checked-out tree',
+    'actions/setup-node@v7', 'Identify changed paths',
+  ]);
+  expect(prologue('verify-large-text')).toEqual(prologue('verify-core'));
+  expect(prologue('verify-ticker')).toEqual(prologue('verify-core'));
+
+  // Only verify records the tested tree, and it runs no pull request code.
+  expect(verify.steps!.map((step) => step.name ?? step.uses)).toEqual([
+    'actions/checkout@v7',
+    'Record the tested tree for Deploy',
+    'Require every verification job to pass on this tree',
+    'Upload tested tree record for Deploy',
+  ]);
+  expect(verify.steps!.some((step) => /\b(?:npm|npx|node)\b/.test(step.run ?? ''))).toBe(false);
+  for (const name of [...VERIFICATION_JOBS, 'exact-sha-browser-gates', 'exact-sha-render-gate']) {
+    const names = ciJobs[name]!.steps!.map((step) => step.name);
+    expect(names, name).not.toContain('Record the tested tree for Deploy');
+    expect(names, name).not.toContain('Upload tested tree record for Deploy');
+  }
+});
+
+// Every step the single 0.6.3 verify job ran, and the job that runs it now.
+const VERIFY_STEP_MAP: Array<[string, string]> = [
+  ['Attach exact-SHA verification branch', 'verify-core'],
+  ['Record the tested tree for Deploy', 'verify'],
+  ['Identify changed paths', 'verify-core'],
+  ['Install locked root dependencies for release contracts', 'verify-core'],
+  ['Typography release-gate contract', 'verify-core'],
+  ['Bounded proof-tool contract preflight', 'verify-core'],
+  ['PT2A Base consumer contracts', 'verify-core'],
+  ['Branch cleanup safeguards', 'verify-core'],
+  ['Firebase deployment batching contract', 'verify-core'],
+  ['Local CI handoff contract', 'verify-core'],
+  ['Automerge contracts', 'verify-core'],
+  ['Tooling script contracts', 'verify-core'],
+  ['Check prompt catalog and generated views', 'verify-core'],
+  ['Check GitHub tracker consumers', 'verify-core'],
+  ['Validate documentation', 'verify-core'],
+  ['Validate runtime threat model', 'verify-core'],
+  ['Lint', 'verify-core'],
+  ['Lint scripts', 'verify-core'],
+  ['Unit tests', 'verify-core'],
+  ['Install Playwright Chromium for proof-tool browser smoke', 'verify-core'],
+  ['Functions tests', 'verify-core'],
+  ['Firestore security-rule tests', 'verify-core'],
+  ['Build web', 'verify-core'],
+  ['Check built site-access gate', 'verify-core'],
+  ['Console font consistency', 'verify-core'],
+  ['Install rendered typography browser', 'verify-core'],
+  ['Fleetwide Red Alert selector browser smoke', 'verify-core'],
+  ['PT2A Base consumer browser checks', 'verify-core'],
+  ['Computed-style typography gate', 'verify-core'],
+  ['Production-built cycle briefing typography', 'verify-core'],
+  ['Site access browser gate', 'verify-core'],
+  ['Console large-text rendered check', 'verify-large-text'],
+  ['Console notices rendered check', 'verify-core'],
+  ['Upload rendered typography evidence', 'verify-core'],
+  ['Install ticker smoke browser', 'verify-ticker'],
+  ['Browser ticker smoke', 'verify-ticker'],
+  ['Render-performance baselines', 'verify-core'],
+  ['Upload render-performance evidence', 'verify-core'],
+  ['Upload ticker smoke failure screenshots', 'verify-ticker'],
+  ['Check web bundle size', 'verify-core'],
+  ['Build functions', 'verify-core'],
+  ['PC10.1 native emulator proofs', 'verify-core'],
+  ['Upload web build artifact', 'verify-core'],
+  ['Verify Functions runtime artifact', 'verify-core'],
+  ['Upload Functions build artifact', 'verify-core'],
+  ['Upload tested tree record for Deploy', 'verify'],
+];
+
+it('runs every step the single verify job ran, once, in the job that now owns it (#530)', () => {
+  const stepIn = (job: string, name: string) => ciJobs[job]!.steps!.filter((step) => step.name === name);
+  for (const [name, job] of VERIFY_STEP_MAP) expect(stepIn(job, name), `${name} in ${job}`).toHaveLength(1);
+  // The two moved checks keep their commands, conditions and evidence folders.
+  const [largeText] = stepIn('verify-large-text', 'Console large-text rendered check');
+  expect(largeText).toMatchObject({
+    if: "steps.change_scope.outputs.typography == 'true'",
+    env: { CONSOLE_TEXT_EVIDENCE_DIR: '/tmp/pc04-typography/console-large-text' },
+    run: 'node --test scripts/console-large-text.browser.test.mjs',
+  });
+  const [ticker] = stepIn('verify-ticker', 'Browser ticker smoke');
+  expect(ticker).toMatchObject({
+    if: "steps.change_scope.outputs.ticker == 'true' && steps.change_scope.outputs.exact_head_commit != 'true'",
+    run: 'npm run test:ticker:browser',
+  });
+  expect(stepIn('verify-ticker', 'Install ticker smoke browser')[0]).toMatchObject({ if: ticker!.if });
+  expect(stepIn('verify-ticker', 'Upload ticker smoke failure screenshots')[0]).toMatchObject({ if: 'failure()' });
+  // The render baselines still get Chromium when no typography install ran first.
+  expect(stepIn('verify-core', 'Install render baseline browser')[0]).toMatchObject({
+    if: "steps.change_scope.outputs.render == 'true' && steps.change_scope.outputs.typography != 'true' && " +
+      "steps.change_scope.outputs.exact_head_commit != 'true'",
+    run: 'npx playwright install --with-deps chromium',
+  });
+  // The large-text check reads a dist built exactly as the one verify-core uploads.
+  const [coreBuild] = stepIn('verify-core', 'Build web');
+  const [largeTextBuild] = stepIn('verify-large-text', 'Build web');
+  expect(largeTextBuild).toMatchObject({ if: largeText!.if, env: coreBuild!.env, run: coreBuild!.run });
+  // No step is left in a job that never runs it, and nothing else is added.
+  expect(ciJobs['verify-large-text']!.steps!.slice(5).map((step) => step.name)).toEqual([
+    'Install locked root dependencies', 'Install Functions dependencies for the web build', 'Build web',
+    'Install rendered typography browser', 'Console large-text rendered check', 'Upload console large-text evidence',
+  ]);
+  expect(ciJobs['verify-ticker']!.steps!.slice(5).map((step) => step.name)).toEqual([
+    'Install locked root dependencies', 'Install ticker smoke browser', 'Browser ticker smoke',
+    'Upload ticker smoke failure screenshots',
+  ]);
 });
 
 it('shards exact-SHA ticker coverage and render checks without weakening branch validation', () => {
