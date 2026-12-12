@@ -6474,6 +6474,35 @@ it('#630 names the role-reassignment remedy for a craft retained by crew of a lo
     'Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.');
 });
 
+// 0.6.4 round 2 (lane risk review N7): a kicked holder cannot take a replacement role, so the console does not
+// suggest one for their craft; it says why instead, and keeps the remedy for any holder who can still take one.
+it('#596 does not suggest a replacement role for a craft held by a kicked crew member', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    retainedShuttles: { 'snn-press-shuttle': { status: 'retained', shuttleId: 'snn-press-shuttle',
+      ownerRoleId: 'press-officer', holderUid: 'u5', destroyedHostShipId: 'dione', controlRevision: 1,
+      retainedAt: '2026-09-24T19:00:00.000Z' } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+      assignedRoleId: 'press-officer', activeConsoleRoleId: null, connected: false, kicked: true,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+      escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'nebula-loss-1', revision: 1 },
+    }] as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const retained = await screen.findByRole('region', { name: 'Craft held by crew of lost ships' });
+  expect(within(retained).getByRole('listitem')).toHaveTextContent(
+    "SNN Press Shuttle // held by Reporter, whose console Dione's loss closed. Reporter was kicked from this " +
+    'session, so a replacement role cannot bring this craft back.');
+  expect(retained).not.toHaveTextContent('Give that player a replacement role');
+});
+
 // #620 (from batch C #630/#624): a crew member's escape record that no longer
 // reads refuses every action that reads it, replacement roles included. The
 // facilitator repairs it from the replacement panel through the server.
