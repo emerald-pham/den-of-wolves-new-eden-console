@@ -88,6 +88,13 @@
   .primary-status__grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  /* Failure state carries a sentence (a wait notice's, for one): it takes the readout's whole width, so with 200% text
+     at 667x375 and on a 320px phone AUTOMATICALLY stays whole (0.6.3 typography review N6, ticket 617). */
+  .primary-status__field:last-child {
+    grid-column: 1 / -1;
+    border-inline-start: 0;
+  }
 }
 
 @media (max-width: 32rem) {
