@@ -181,7 +181,12 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   A resume the server refuses for its rate limit holds that session's resumes
   until the server's retry time: a live view stays live, the resume stays
   owed, and the reconnect notice counts down to that time, when the app sends
-  the reclaiming resume (#692).
+  the reclaiming resume (#692). The hold is the store's `resumeRateLimitHold`
+  (never persisted), so on a view that is not live the reselect instruction,
+  which the wait line does not replace, counts the same wait down under it
+  (692-A2). Closed history the server already returned owes no resume: no
+  automatic attempt, including a return to the tab or an `online` event,
+  sends one.
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
