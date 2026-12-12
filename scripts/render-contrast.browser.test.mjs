@@ -735,3 +735,22 @@ test('reads a line again whose ground changed for the one screenshot it was read
   assert.equal(result.minContrastSample.method, 'pixels');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
 });
+
+// 0.6.3 round 2, review B1: a reading below 4.5:1 was replaced by a second reading whatever it said, so a
+// ground that is low for every other set of screenshots, as a page's own animation may paint it, read
+// only the high one and passed. A player sees the low ground each time it comes back. A low reading is
+// kept only when two readings in a row agree, and a ground that never reads the same twice is refused.
+// The text starts below the fold, so each reading scrolls the window down to it once: the ground turns
+// low at the first reading's scroll, high at the second's and low again at the third's.
+test('refuses a ground that reads low and high by turns, not keeping whichever reading came last', async () => {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await assert.rejects(measure('<script>window.turns = 0; { const page = Symbol(); window.page = page; ' +
+    'const turn = () => { if (window.page !== page) return removeEventListener(\'scroll\', turn); if (scrollY === 0) return; ' +
+    "window.turns += 1; document.querySelector('.ground').style.backgroundColor = window.turns % 2 ? 'rgb(92, 51, 18)' : ''; }; " +
+    "addEventListener('scroll', turn); }</script>" +
+    '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
+    '<div style="height: 600px"></div><div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
+    '<div style="height: 600px"></div>'),
+  /no two readings in a row agreed/);
+  assert.equal(await page.evaluate(() => window.turns), 3);
+});
