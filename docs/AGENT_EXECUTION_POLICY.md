@@ -556,8 +556,10 @@ routed to the lane whose merge caused it as that lane's next round, before its
 work reaches a release branch. The coordinator closes the draft when the release
 PR lands.
 
-CI concurrency cancels an in-progress `verify` when a newer push arrives. Merges
-that land faster than a run therefore get no verdict of their own; only the
+CI concurrency cancels an in-progress `verify` when a newer push arrives. Since
+0.6.4 an earlier merge head's `verify` then shows failed, "Verification
+incomplete", with its jobs listed `cancelled`; that is a cancellation, not a red
+to route. Merges that land faster than a run therefore get no verdict of their own; only the
 last one runs to the end. The coordinator handles this as follows:
 
 - **Green:** the cumulative result covers every merge it includes.
@@ -581,7 +583,8 @@ CI `verify` is the required check in the `main` ruleset, and Deploy reuses its
 tested-tree record. Since 0.6.4 (#530) its steps run in three jobs at once
 (`.github/workflows/ci.yml`):
 
-- `verify-core` runs every step but two, with an 80-minute limit;
+- `verify-core` runs every verification step except the large-text check and
+  the ticker smoke, with an 80-minute limit;
 - `verify-large-text` runs the console large-text rendered check on a web build
   made the way `verify-core` makes the one it uploads, with 60 minutes;
 - `verify-ticker` runs the browser ticker smoke, with 40 minutes.
@@ -590,7 +593,10 @@ tested-tree record. Since 0.6.4 (#530) its steps run in three jobs at once
 condition would count as passed, and it passes only when all three passed on
 the tree it checked out. Only then does it record that tree for Deploy. Its own
 limit is 10 minutes, since waiting does not count. `src/releasePipeline.test.ts`
-keeps `verify-core` between 80 and 90 minutes and gives every job a bound.
+keeps `verify-core` between 80 and 90 minutes and gives every job a bound. Each
+of the old job's 50 steps (46 named, 4 unnamed) has exactly one home, unchanged
+except that the ticker browser install moved with the smoke and `verify-core`
+keeps a render-only browser install.
 
 The limit was 60 minutes until 0.6.3 and 80 from then.
 
@@ -607,9 +613,15 @@ The limit was 60 minutes until 0.6.3 and 80 from then.
 
 Split, `verify` is expected to report in about 25 to 30 minutes. The large-text
 job sets that time: its check took 1,204 to 1,563 s, and setup and the build add
-about two minutes. `verify-core` takes about 15 minutes and `verify-ticker` about 14.
-The release record replaces this estimate with the first green split run's
-timings. A cancelled `verify` is never a pass: rerun it or fix the cause.
+about two minutes. `verify-core` takes about 15 to 22 minutes and
+`verify-ticker` about 14. The release record replaces this estimate with the
+first green split run's timings.
+
+`verify` always runs, so a cancelled or timed-out job makes it fail with
+"Verification incomplete" instead of showing cancelled. Its gate log lists each
+job's result. A job listed `cancelled` was superseded, cancelled or reached its
+time limit: re-run it, or raise a limit it reached. It is not a defect to route.
+A cancelled or incomplete `verify` is never a pass.
 
 ## Closeout after turning on auto-merge
 
@@ -621,11 +633,14 @@ time, about 75 minutes:
 
 - Pull request `verify` took about 52 to 63 minutes before 0.6.4 split it, and is
   expected to take about 25 to 30 minutes split
-  ([CI verify time limit](#ci-verify-time-limit)). The 75 minutes keep room
-  for a Deploy that runs verification again.
-- Deploy then reuses that verification for an identical tree or runs it again,
-  and its Firebase step took about 12 minutes for 129 Functions
-  ([PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline)).
+  ([CI verify time limit](#ci-verify-time-limit)).
+- Deploy then reuses that verification for an identical tree or runs it again.
+  The `deploy` job of the last four push Deploys before 0.6.4 took about 30 to
+  40 minutes, so CI plus a reusing Deploy fits in the 75 minutes. A Deploy that
+  verifies again needs about 80 to 100 minutes; if the first wake-up finds it
+  still running, schedule the one more wake-up described below. The
+  [PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline) had
+  its Firebase step at about 12 minutes for 129 Functions.
 - Release 0.5.85 took 71 minutes from its last push to a finished Deploy.
 
 On waking, check the merge and the Deploy run. A merge by auto-merge or by
