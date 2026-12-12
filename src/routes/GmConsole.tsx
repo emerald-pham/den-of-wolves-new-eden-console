@@ -1574,8 +1574,16 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  /** The server's refusal reason on a replacement command, if it sent one. */
+  function replacementRefusalReason(error: unknown): unknown {
+    const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
+    return typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
+  }
+
   async function adjudicateReplacement(): Promise<void> {
     if (!replacementTargetUid) return;
+    const lastName = lastRosterNames.current.get(replacementTargetUid);
+    const targetName = lastName ? normalizeDisplayName(lastName) : 'This player';
     setReplacementBusy(true);
     setReplacementMessage(null);
     try {
@@ -1593,8 +1601,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         setReplacementDecisionAttribution({ actorUid: result.actorUid, recordedAt: result.recordedAt });
         setReplacementMessage(`ELIGIBILITY RECORDED // ${replacementReason.toUpperCase()} // revision ${result.revision}`);
       }
-    } catch {
-      setReplacementMessage('ELIGIBILITY REJECTED // active GM authority required');
+    } catch (error) {
+      // 0.6.4 (#596 X2, 596-A16): the server refuses eligibility for a kicked record, which this panel no longer
+      // offers; a player kicked after the facilitator chose them reaches it.
+      setReplacementMessage(replacementRefusalReason(error) === 'replacement-target-kicked'
+        ? `ELIGIBILITY REJECTED // ${targetName} was kicked from this session, so they cannot take a replacement ` +
+          'role. Choose another player record.'
+        : 'ELIGIBILITY REJECTED // active GM authority required');
     } finally {
       setReplacementBusy(false);
     }
@@ -1649,9 +1662,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     } catch (error) {
       // #596 (0.6.3): the server names the refusals no eligibility or role choice settles: a connected player
       // whose station record names a seat they no longer hold, which their next resume repairs, and a kicked player.
-      const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
-      const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
-      // 0.6.3 risk review B1: a kicked player record stays in the list, but it can never take a replacement role.
+      const reason = replacementRefusalReason(error);
+      // 0.6.3 risk review B1: a kicked player record can never take a replacement role. 0.6.4 (596-A16): the panel no
+      // longer offers one, so only a player kicked after the facilitator chose them reaches this line.
       setReplacementMessage(reason === 'station-pointer-stale'
         ? `ASSIGNMENT REJECTED // ${targetName} is connected, but ` +
           'their station record names a seat they no longer hold. Reloading the app repairs it; then assign the role again.'
