@@ -819,6 +819,8 @@ export function decodePng(png) {
  * sentinel coverage is not the text's own.
  */
 const STRONG_GLYPH = 0.98;
+/** WCAG's AA minimum for body text, the lowest any render accepts: a pixel reading below it is read twice. */
+const CONFIRM_BELOW = 4.5;
 /**
  * How far, in 8-bit levels, a glyph pixel's effective colour may stray from the text colour before
  * paint above it is named: WebKit draws dark text a few levels lighter than a sentinel colour's full
@@ -1082,7 +1084,12 @@ async function measureOnce(page, measure, stall, again) {
       // there a backdrop-filter ground is read as it is before the filter; the reading says so.
       const webkit = page.context?.()?.browser?.()?.browserType?.().name?.() === 'webkit';
       for (const { sample, unreadable } of fromPixels) {
-        const { through, ...reading } = await pixelReading(page, sample, stall);
+        let { through, ...reading } = await pixelReading(page, sample, stall);
+        // A page that scrolls away while a line's ground is screenshotted and is back before the
+        // module checks leaves another place's pixels in the screenshot (0.6.3 runs 17 to 19, 3.56:1
+        // against another record's divider). A reading below CONFIRM_BELOW is read once more, and
+        // the second reading is kept: a ground a player sees reads the same both times.
+        if (reading.ratio < CONFIRM_BELOW) ({ through, ...reading } = await pixelReading(page, sample, stall));
         const unfiltered = webkit && unreadable.some((reason) => reason.endsWith('has a backdrop-filter'))
           ? ['WebKit screenshots leave the backdrop-filter out, so the ground was read unfiltered'] : [];
         readings.push({ ...reading, sample, unreadable: [...unreadable, ...(through ?? []), ...unfiltered] });
