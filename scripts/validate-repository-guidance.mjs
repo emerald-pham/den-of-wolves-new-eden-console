@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -330,6 +331,33 @@ function checkMarkdownFile(cwd, filePath, scripts, errors) {
   }
 }
 
+/**
+ * 0.6.4 (#698): a local account path in tracked text, `/Users/<name>/` or `/home/<name>/`, one finding
+ * per file and line. The repository is public; tracked text names repository-relative paths,
+ * `<home>/…` or `<private-reference>/…` placeholders, or plain descriptions. Untracked and binary files
+ * are not read.
+ */
+export const ACCOUNT_PATH_FINDING = 'names a local account path; use a repository-relative path, a <home>/… or ' +
+  '<private-reference>/… placeholder, or a plain description';
+
+export function findAccountPaths({ cwd = process.cwd() } = {}) {
+  let output;
+  try {
+    output = execFileSync('git', ['grep', '-I', '-n', '-z', '-E', '-e', '/(Users|home)/[A-Za-z0-9._-]+/'],
+      { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    // git grep exits 1 when nothing matches; anything else is a real failure.
+    if (error?.status === 1 && !error.stderr) return [];
+    throw error;
+  }
+  const findings = new Set();
+  for (const line of output.split('\n')) {
+    const [file, number] = line.split('\0');
+    if (file && number) findings.add(`${file}:${number}: ${ACCOUNT_PATH_FINDING}`);
+  }
+  return [...findings];
+}
+
 /** Validate the deterministic, useful portion of the repository guidance. */
 export function validateDocumentation({ cwd = process.cwd(), files } = {}) {
   const packagePath = resolve(cwd, 'package.json');
@@ -358,6 +386,7 @@ export function validateDocumentation({ cwd = process.cwd(), files } = {}) {
   if (!existsSync(resolve(cwd, CATALOG_PATH))) {
     errors.push(`${CATALOG_PATH}: JSON prompt catalog is missing`);
   }
+  errors.push(...findAccountPaths({ cwd }));
   return errors;
 }
 
