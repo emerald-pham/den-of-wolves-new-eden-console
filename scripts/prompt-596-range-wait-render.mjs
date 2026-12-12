@@ -71,6 +71,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { settleRenderCleanup } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
+import { alertsCovering, dismissOpenAlerts, sweepProblems } from './render-alerts.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-596-range-wait-render.mjs';
@@ -85,7 +86,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
   const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
   const evidence = { kind: 'prompt-596-range-wait-render', sourceCommit: git('rev-parse', 'HEAD'),
     worktreeClean: git('status', '--porcelain') === '', startedAt: new Date().toISOString(),
-    views: [], checks: {}, problems: [], missedChecks: [], observations: [] };
+    views: [], checks: {}, problems: [], missedChecks: [], observations: [], alertsDismissed: [] };
   const VIEWPORTS = [
     { name: 'narrow-phone', width: 320, height: 740 },
     { name: 'desktop', width: 1440, height: 900 },
@@ -180,22 +181,36 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
       for (const text of TEXT) {
         await page.setViewportSize({ width: viewport.width, height: viewport.height });
         await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, text.root);
+        const at = { view, engine, viewport: viewport.name, text: text.name };
+        // #596 F2 (0.6.4): the GM survivor-threshold alert can open over a facilitator view. On a GM view it
+        // is dismissed through its own Dismiss control, as a facilitator would, and each dismissal is
+        // recorded and printed with the result. No other view dismisses anything.
+        if (view.startsWith('gm-')) {
+          const dismissed = await dismissOpenAlerts(page);
+          if (dismissed.length) evidence.alertsDismissed.push({ ...at, alerts: dismissed });
+        }
         const target = page.locator(selector).first();
         try { await target.waitFor({ state: 'visible', timeout: 30_000 }); } catch (error) {
           evidence.diagnosis = await diagnose(page, `${view}-${engine}`); throw error;
         }
         await target.scrollIntoViewIfNeeded();
         await delay(300);
+        // A target still under an open alertdialog fails the view; it is never read.
+        const covering = await alertsCovering(page, selector);
+        const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
+        if (covering.length) {
+          await page.screenshot({ path: join(directory, file.replace('.png', '-covered.png')) });
+          evidence.problems.push({ ...at, problems: [`${selector} is under the open alertdialog ${covering.join(', ')}`] });
+          continue;
+        }
         // A ground its background colours cannot give is read from pixels (review N10).
         const result = await measureContrast(page, () => inspect(page, selector));
-        const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
         await target.screenshot({ path: join(directory, file) });
         // The view in place: the element with what surrounds it on screen.
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
-        evidence.views.push({ view, engine, viewport: viewport.name, text: text.name, file, ...result });
-        if (result.problems.length) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name, problems: result.problems });
-        if (result.minContrast < 4.5) evidence.problems.push({ view, engine, viewport: viewport.name, text: text.name,
-          problems: [`text contrast ${result.minContrast}:1 below 4.5:1`] });
+        evidence.views.push({ ...at, file, ...result });
+        const problems = sweepProblems(result, selector);
+        if (problems.length) evidence.problems.push({ ...at, problems });
       }
     }
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
@@ -705,7 +720,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
       { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
     ], { log: console.log });
     await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
-    console.log(JSON.stringify({ result: evidence.result, problems: evidence.problems, checks: evidence.checks }, null, 2));
+    console.log(JSON.stringify({ result: evidence.result, problems: evidence.problems, checks: evidence.checks,
+      alertsDismissed: evidence.alertsDismissed }, null, 2));
     console.log(`Evidence: ${directory}`);
   }
   assert.equal(evidence.result, 'pass', evidence.result);
