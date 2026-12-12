@@ -49,6 +49,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { viewReturned } from './prompt-691-view-return.mjs';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
@@ -250,7 +251,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
           if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor)) {
             const went = { view, engine, viewport: viewport.name, text: text.name, pass, viewWent: await pageState(page) };
             evidence.notices.push(went);
-            went.returned = await soonOnPage(async () => tagTarget(page, lineText, ancestor), 30_000);
+            went.returned = await viewReturned(view, async () => tagTarget(page, lineText, ancestor), soonOnPage);
           }
           if (!await page.locator(TARGET).count()) {
             const file = `left-${view}-${engine}-${viewport.name}-${text.name}.png`;
