@@ -3498,6 +3498,17 @@ export async function claimGmInstance(name: string): Promise<CommandDisposition>
  * claim, and an id the server does not list is simply forgotten. A transient failure keeps the id for
  * the next reconnect.
  */
+/** One retry of a rate-limited claim confirm list, at the list hold's retry time (#672 B1). */
+let gmClaimListRetry: ReturnType<typeof setTimeout> | undefined;
+function retryGmClaimListAt(retryAtMs: number): void {
+  clearTimeout(gmClaimListRetry);
+  gmClaimListRetry = setTimeout(() => {
+    gmClaimListRetry = undefined;
+    // The recovery checks again that the claim is still this page's and member's, with GM access, before it lists.
+    void recoverGmClaimInFlight();
+  }, Math.max(0, retryAtMs - Date.now()));
+}
+
 async function recoverGmClaimInFlight(): Promise<void> {
   const before = useSessionStore.getState();
   const claim = before.gmClaimInFlight;
@@ -3534,11 +3545,24 @@ async function recoverGmClaimInFlight(): Promise<void> {
     if (useSessionStore.getState().gmClaimInFlight === claim) useSessionStore.getState().setGmClaimInFlight(null);
     return;
   }
+  // While the list is rate-limited for this member and session, nothing is listed and the claim stays remembered; the
+  // list is tried again once the server's retry time passes (#672 B1).
+  const listHold = gmListRateLimitHold;
+  if (listHold && listHold.sessionId === claim.sessionId && listHold.uid === claim.uid && Date.now() < listHold.retryAtMs) {
+    retryGmClaimListAt(listHold.retryAtMs);
+    return;
+  }
   let instances: readonly GmInstance[];
   try {
     instances = await listGmInstances();
   } catch (cause) {
-    if (!isTransientCommandError(cause) && useSessionStore.getState().gmClaimInFlight === claim) {
+    if (isRateLimitedCommandError(cause)) {
+      // The server's limiter answered, not the claim: a committed claim forgotten here could never be adopted, nor
+      // named at sign-out (#672 B1, 0.6.3 review F2). Keep it and list again after the server's retry time.
+      gmListRateLimitHold = { sessionId: claim.sessionId, uid: claim.uid,
+        retryAtMs: Date.now() + (normalizeCommandError(cause).retryAfterSeconds ?? 60) * 1_000 };
+      retryGmClaimListAt(gmListRateLimitHold.retryAtMs);
+    } else if (!isTransientCommandError(cause) && useSessionStore.getState().gmClaimInFlight === claim) {
       useSessionStore.getState().setGmClaimInFlight(null);
     }
     return;
