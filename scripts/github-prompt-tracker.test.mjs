@@ -1240,18 +1240,24 @@ test('BP1 compatibility does not admit evidence under another source identity', 
 });
 
 // 0.6.4 (#698): the repository is public, and E-321-SCOUT-ENTITLEMENTS's evidence source named two
-// rulebook files by their absolute path under the owner's home folder. Its one reviewed change writes
-// that folder as `<home>/`; the immutable crosswalk's structure lock accepts that change and no other.
-/** The catalog with E-321's evidence source naming the home folder as `<home>/`, whatever it says now. */
+// rulebook files by their absolute path under the owner's home folder. Its one reviewed change names
+// each file by a plain description in place of that path (the file names themselves are private-source
+// text); the immutable crosswalk's structure lock accepts that change and no other.
+const E321_PRINT = "the private source library's v1.1 A4 single-sided print PDF";
+const E321_GUIDE = "the private source library's v1.1 facilitator guide PDF";
+/** The catalog with E-321's two rulebook paths written as descriptions, whatever form they take now. */
 function withE321PathRedacted(catalog) {
   const redacted = structuredClone(catalog);
   const row = redacted.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS');
-  row.source = row.source.replace(/\/Users\/[^/]+\//g, '<home>/');
+  row.source = row.source.replace(/(?:\/Users\/[^/;]+\/|<home>\/)[^;]*?\.pdf/g,
+    (path) => (/Facilitator/.test(path) ? E321_GUIDE : E321_PRINT));
   return redacted;
 }
 
-test('the structure lock accepts E-321\'s evidence source with the home folder written as <home>/', async () => {
+test('the structure lock accepts E-321\'s evidence source with its rulebook paths written as descriptions', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  assert.doesNotMatch(withE321PathRedacted(sourceCatalog).evidence
+    .find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS').source, /\.pdf/, 'Both paths are described.');
   // Past the lock, the read reaches the tracker transport, which this test refuses.
   await assert.rejects(readBeforeTrackerTransport(withE321PathRedacted(sourceCatalog), crosswalk),
     /Unexpected tracker transport read/);
