@@ -7,6 +7,8 @@ import { personName, vesselName, type NamedPlayer } from '@/lib/personName';
 import type { Seat } from '@/types/game';
 
 interface TaxiPlayer { readonly uid: string; readonly label: string }
+/** The member's own input ends the notice's hold on the view: from then on the page is theirs to move. */
+const NOTICE_HOLD_ENDS = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
 const EMPTY_OPTIONS = [] as const;
 interface Props {
   readonly groupId: string; readonly actorUid: string; readonly notes: readonly FleetGroupNote[];
@@ -67,7 +69,23 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
   // answers the member's own press is brought into view, by the least scroll that shows it, when it appears (#666).
   const noteNotice = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (notice && noticeAfterNotes && revealNotice) noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
+    if (!notice || !noticeAfterNotes || !revealNotice) return undefined;
+    const reveal = (): void => noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
+    reveal();
+    // The page above can still grow or shrink after the notice appears (a tab return's resume re-renders the panels
+    // above the fleet workspace by hundreds of pixels, #666 F11), carrying the notice off screen. Until the member
+    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back.
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(reveal);
+    const stop = (): void => {
+      observer.disconnect();
+      window.clearTimeout(timeout);
+      for (const type of NOTICE_HOLD_ENDS) window.removeEventListener(type, stop, true);
+    };
+    const timeout = window.setTimeout(stop, 60_000);
+    for (const type of NOTICE_HOLD_ENDS) window.addEventListener(type, stop, true);
+    observer.observe(document.documentElement);
+    return stop;
   }, [notice, noticeAfterNotes, revealNotice]);
   const [coordinate, setCoordinate] = useState('');
   const [recipientShipIds, setRecipientShipIds] = useState<readonly string[]>([]);

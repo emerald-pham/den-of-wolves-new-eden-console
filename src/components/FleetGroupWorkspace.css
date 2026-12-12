@@ -22,6 +22,8 @@
 /* Ticket 645: the heading names a part by its ships, so on phones it stops at 8.5vw, where an
    11-character word such as "Icebreaker," stays whole at enlarged text; default text is unchanged. */
 @media (max-width: 42rem) { .fleet-group-workspace h2 { font-size: min(1.5em, 8.5vw); } }
-@media (max-width: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace__actions button { width: 100%; } .fleet-group-workspace fieldset { padding-inline: 0.5rem; } }
+/* Ticket 666 (0.6.3 risk review F11): with 200% text on a phone, the stacked note buttons' padding and gaps stop at their
+   default-text size, so the notice under Send note and Refresh notes stays in view while Send note is mid-view. */
+@media (max-width: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace__actions { gap: min(0.75rem, 12px); } .fleet-group-workspace__actions button { width: 100%; padding: min(0.75rem, 12px); } .fleet-group-workspace fieldset { padding-inline: 0.5rem; } }
 @media (orientation: landscape) and (max-height: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace fieldset { gap: 0.2rem 0.4rem; } .fleet-group-workspace fieldset label { flex-basis: 9rem; } .fleet-group-workspace__actions { gap: 0.5rem; } }
 @media (prefers-reduced-motion: reduce) { .fleet-group-workspace * { animation: none; transition: none; } }
