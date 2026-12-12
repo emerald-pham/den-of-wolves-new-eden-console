@@ -227,6 +227,8 @@ it('refuses a replacement over an unreadable escape record, naming the facilitat
 });
 
 // #681: a player can read this refusal, so it names the facilitator console, not the GM console.
+// 0.6.4 (release 0.6.3 security review N9, 0.6.3 lane risk review N3.2): it names the panel as the facilitator
+// sees it, Facilitator replacement roles, the panel's heading and the name every client line uses.
 it('names the facilitator console, not the GM console, in the unreadable escape record refusal (#681)', async () => {
   mock.session.activeVesselIds = ['aegis', 'dione'];
   mock.target = { ...mock.target, replacementRoleId: 'vip-host', activeConsoleRoleId: null,
@@ -239,7 +241,7 @@ it('names the facilitator console, not the GM console, in the unreadable escape 
     targetUid: 'player-1', replacementRoleId: 'wolf-commander', expectedRevision: 1, expectedSetupRevision: 4,
   }))).rejects.toMatchObject({ code: 'failed-precondition',
     message: 'This crew member\'s escape record cannot be read. A facilitator can fix it with ' +
-      'Repair escape record in the Assign replacement role panel of the facilitator console.' });
+      'Repair escape record in Facilitator replacement roles.' });
 });
 
 // 0.6.3 (#681): the unreadable-record refusal carries the escape-record-unreadable reason, so the
