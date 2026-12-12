@@ -53,3 +53,7 @@ export interface DocumentationValidationInput {
 export function validateDocumentation(
   input?: DocumentationValidationInput,
 ): string[];
+
+export const ACCOUNT_PATH_FINDING: string;
+
+export function findAccountPaths(input?: { cwd?: string }): string[];
