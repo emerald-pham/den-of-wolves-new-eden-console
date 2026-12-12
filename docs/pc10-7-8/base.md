@@ -21,7 +21,7 @@ post-ending route), `175f14441` (an attack that opens on a later range).
 | Runtime | Auth/Functions/Firestore emulators via `emulators:exec`, emulator row 4 (Auth 9139, Functions 5041, Firestore 8120, Eventarc 9339, Tasks 9539, Vite 5177), Vite dev server, installed Chrome 158 headless |
 | Clock | Real. Started 21:12:56Z, ended 22:01:56Z; each Team Phase ran out on its own; no clock write |
 | Result | `passed`, evidence kind `normal-authenticated-local-emulator-browser-full-base-game` |
-| Log / evidence | `final2.log` and `final2/evidence.json` (+ 5 screenshots) under `/private/tmp/claude-501/-Users-emeraldpham-Documents-Minimal-Viable-Product-den-of-wolves-new-eden-console/f5ca5068-a774-4010-8b67-c5cc8914fcdd/scratchpad/base/` (temporary scratch; not committed) |
+| Log / evidence | `final2.log` and `final2/evidence.json` (+ 5 screenshots) under `<session-scratchpad>/base/` (temporary scratch; not committed) |
 | Ordered actions | 698 callable calls in the evidence (607 HTTP, 91 through the two browsers' own Firebase SDK); 674 accepted, 24 expected refusals (20 "boarding not open" polls, 2 unaffordable Hydroponics skipped as at the table, 1 foreign scout read, 1 action on a just-destroyed ship) |
 | Return | Wrapper exited; no listener on any row-4 port afterwards; browser errors 0; heartbeat failures 0 |
 
