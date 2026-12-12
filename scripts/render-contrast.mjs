@@ -667,7 +667,9 @@ function installSampler(format) {
     /** Saves every scroll position the element's ancestry holds, centres the element and gives its parts. */
     async place(index) {
       const element = elements[index];
-      saved = { x: scrollX, y: scrollY, nodes: ancestry(element).map((node) => [node, node.scrollLeft, node.scrollTop]) };
+      // Placed again after a failed read, before restore: keep the positions the page had before the
+      // first place, or restore would put back the scrolled ones (the #692 notice region, base runs).
+      saved ??= { x: scrollX, y: scrollY, nodes: ancestry(element).map((node) => [node, node.scrollLeft, node.scrollTop]) };
       element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       // scrollIntoView also scrolls overflow: hidden boxes, which no player can (round 5 Q1d): put
       // those back, so text such a box has run on past stays out of reach.
