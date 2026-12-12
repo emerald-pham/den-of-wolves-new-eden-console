@@ -296,7 +296,7 @@ product decision is required. Only `done` prompts are checked in the source plan
 ### Prompt 004/051 historical 0.3.9 failing-first evidence
 
 Before changing production roster code, the underlying printed artifact was
-inspected at `/Users/emeraldpham/Documents/DoWNE v1.1/Home Printing/DoWNE - Facilitator Guide v1.1.pdf`, PDF page 5 (printed page 3), and the new
+inspected at `<home>/Documents/DoWNE v1.1/Home Printing/DoWNE - Facilitator Guide v1.1.pdf`, PDF page 5 (printed page 3), and the new
 matrix/readiness and production-path acceptance tests were run from the
 dedicated Prompt 004 worktree with:
 
