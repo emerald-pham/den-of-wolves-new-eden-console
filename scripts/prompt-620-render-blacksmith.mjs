@@ -14,7 +14,10 @@
 //      the second button in the actions row, and the retry commits. Both states are checked at 320 px
 //      with 200% root text and in short landscape at default and 200% text: overflow, the notice and
 //      buttons inside the panel, each button's 44 px target, and text contrast through
-//      scripts/render-contrast.mjs.
+//      scripts/render-contrast.mjs. Each of these views has its own session, stale repair and hold,
+//      since a held read must end under the app's 15 s read timeout and one view's reading takes about
+//      4 s (0.6.3 run 18: three views and the transmission's wait in one hold took 16.5 s), and a ship
+//      takes at most two Blacksmith repairs a cycle.
 //
 // Evidence class: the real app shell against a real local emulator session. One member per engine
 // joins through the ordinary UI as the Icebreaker Engineer, who holds the Blacksmith; the rest of the
@@ -47,7 +50,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
-import { measureContrast } from './render-contrast.mjs';
+import { CONTRAST_SAMPLER_SOURCE, measureContrast, paintedAbove } from './render-contrast.mjs';
 import { memberReadHold, startPausableProxy } from './native-runner-checks.mjs';
 import { emulatorEnvironment, enterReconnectRow, openReconnectMember, repository, startEmulatorApp }
   from './pc10-3-reconnect-harness.mjs';
@@ -89,8 +92,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
   const browsers = {}, sessions = [];
   const problem = (where, text) => { evidence.problems.push({ ...where, problem: text }); };
 
-  /** The panel's text, layout, buttons and contrast samples, as the engine reports them. */
-  const inspect = (page, alone = []) => page.evaluate(({ selector, repair, retry, alone }) => {
+  const SAMPLED = 'h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd';
+  /**
+   * The panel's text, layout, buttons and contrast samples, as the engine reports them. Each sampled
+   * element's coverage comes from the same evaluate as its sample (530-flake N5): whether it is on
+   * screen, and what lies over it, by the shared module's own hit test, which counts pass-through
+   * overlays such as the cycle transmission (0.6.2 release F1).
+   */
+  const inspect = (page) => page.evaluate(({ selector, sampled, repair, retry }) => {
     const panel = document.querySelector(selector);
     if (!panel) return { missing: true };
     // Each text element is sampled by the shared page sampler that measureContrast installs;
@@ -102,23 +111,32 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     }
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`panel spans ${Math.round(box.left)}-${Math.round(box.right)}`);
     const contrastSamples = [];
+    const covers = [];
     // A disabled control is faded with opacity, which the shared module refuses to measure (it changes
     // the text as well as its ground). Its text is an inactive control's label, which WCAG 1.4.3 exempts
-    // from the contrast minimum, so it is listed, not sampled; its overflow, size and target are checked.
+    // from the contrast minimum, so it is listed, not sampled; its overflow and its target are checked.
     const disabledText = [];
-    let sampledIndex = -1;
+    // Font sizes are recorded, with the element that has the smallest, not asserted here: the
+    // typography gate owns them (#530 item 10, 530-flake N4).
     let minFontPx = Infinity;
-    for (const element of panel.querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
+    let minFontText = null;
+    for (const element of panel.querySelectorAll(sampled)) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim()) continue;
+      const text = `${element.tagName.toLowerCase()}.${element.className} "${element.textContent.trim().slice(0, 40)}"`;
       if (rect.left < box.left - 1 || rect.right > box.right + 1 || element.scrollWidth > element.clientWidth + 1) {
         problems.push(`${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 40)}" overflows`);
       }
       const style = getComputedStyle(element);
       if (element.closest('button:disabled')) disabledText.push(element.textContent.trim().slice(0, 60));
-      // Off screen or covered here: sampled on its own once it is scrolled clear (see uncoveredContrast).
-      else if (!alone.includes(sampledIndex += 1)) contrastSamples.push(globalThis.renderContrastSample(element));
-      minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
+      else {
+        contrastSamples.push(globalThis.renderContrastSample(element));
+        covers.push({ text, ...globalThis.renderContrastAbove(element) });
+      }
+      if (parseFloat(style.fontSize) < minFontPx) {
+        minFontPx = parseFloat(style.fontSize);
+        minFontText = text;
+      }
     }
     const button = (name) => {
       const element = [...panel.querySelectorAll('button')].find((candidate) => candidate.textContent.trim() === name);
@@ -129,70 +147,99 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         rowIndex: [...(element.parentElement?.children ?? [])].indexOf(element) };
     };
     const notice = [...panel.querySelectorAll('p[role="status"]')].map((element) => element.textContent.trim());
-    return { problems, contrastSamples, disabledText, minFontPx, repair: button(repair), retry: button(retry), notice,
-      viewport: { width: innerWidth, height: innerHeight } };
-  }, { selector: PANEL, repair: REPAIR, retry: RETRY, alone });
+    return { problems, contrastSamples, covers, disabledText, minFontPx, minFontText, repair: button(repair),
+      retry: button(retry), notice, viewport: { width: innerWidth, height: innerHeight } };
+  }, { selector: PANEL, sampled: SAMPLED, repair: REPAIR, retry: RETRY });
 
   // #530 (M1-b): the shared module reads each sample's ground from the painted pixels, so a text element
-  // must be on screen and uncovered when it is sampled. In 0.6.2 a transient full-screen cycle
-  // interstitial covered the panel, and text above the viewport was read, giving 4.15:1 for amber text
-  // that reads 7.74:1 when visible. Each sampled element's centre must hit-test to the element or a
-  // descendant; one that is off screen or covered is scrolled to the centre and sampled on its own, and
-  // one still covered after the bound is a named problem with what covers it.
+  // must be on screen and uncovered when it is sampled. In 0.6.2 the full-screen cycle transmission
+  // (`.intrusion`, pointer-events: none, so a plain hit test saw through it) covered the panel, and amber
+  // text that reads 7.74:1 when visible was read at 4.15:1 through it. The view first waits, up to the
+  // bound, until some of its on-screen text is clear, as it is once an interstitial over the panel has
+  // gone (a pinned bar over a line or two leaves the rest clear, 0.6.3 run 14); text still off screen or
+  // covered where it rests is scrolled to the centre and sampled on its own; one still covered after the
+  // bound is a named problem with what covers it.
   const COVER_BOUND_MS = 10_000;
   // The panel re-renders, so every call tags the sampled elements afresh, in the order inspect walks them.
   const TAG_SAMPLED = `(() => {
     const elements = [];
-    for (const element of document.querySelector(${JSON.stringify(PANEL)})
-      .querySelectorAll('h2, h3, h4, p, li, span, strong, label, legend, button, dt, dd')) {
+    for (const element of document.querySelector(${JSON.stringify(PANEL)})?.querySelectorAll(${JSON.stringify(SAMPLED)}) ?? []) {
       const rect = element.getBoundingClientRect();
       if (rect.width < 2 || !element.textContent.trim() || element.closest('button:disabled')) continue;
       elements.push(element);
     }
     return elements;
   })()`;
-  /** Where each listed sampled element is: on screen, and whether its centre hit-tests to itself. */
-  const coverage = (page, indices) => page.evaluate(({ tag, indices }) => {
-    const elements = (0, eval)(tag);
-    return elements.map((element, index) => ({ index, element })).filter(({ index }) => !indices || indices.includes(index))
-      .map(({ index, element }) => {
-        const rect = element.getBoundingClientRect();
-        const x = (rect.left + rect.right) / 2;
-        const y = (rect.top + rect.bottom) / 2;
-        const onScreen = x >= 0 && x < innerWidth && y >= 0 && y < innerHeight;
-        const hit = onScreen ? document.elementFromPoint(x, y) : null;
-        return { index, text: `${element.tagName.toLowerCase()}.${element.className} "${element.textContent.trim().slice(0, 40)}"`,
-          clear: Boolean(hit && element.contains(hit)), onScreen,
-          coveredBy: hit && !element.contains(hit) ? `${hit.tagName.toLowerCase()}.${String(hit.className)}` : null };
-      });
-  }, { tag: TAG_SAMPLED, indices });
-  /** Wait, up to the bound, until the listed elements are clear; returns the last coverage. */
-  const awaitClear = async (page, indices) => {
+  const coverEntry = ({ index, text, onScreen, above }) => {
+    const covers = paintedAbove({ above });
+    return { index, text, onScreen, clear: onScreen && covers.length === 0, coveredBy: covers.join(', ') || null };
+  };
+  /** Where each listed sampled element is: on screen, and whether anything painted lies over it. */
+  const coverage = async (page, indices) => {
+    await page.evaluate(CONTRAST_SAMPLER_SOURCE);
+    const found = await page.evaluate(({ tag, indices }) => {
+      const elements = (0, eval)(tag);
+      return elements.map((element, index) => ({ index, element })).filter(({ index }) => !indices || indices.includes(index))
+        .map(({ index, element }) => ({ index, text: `${element.tagName.toLowerCase()}.${element.className} ` +
+          `"${element.textContent.trim().slice(0, 40)}"`, ...globalThis.renderContrastAbove(element) }));
+    }, { tag: TAG_SAMPLED, indices });
+    return found.map(coverEntry);
+  };
+  /**
+   * Wait, up to the bound, until the listed elements are clear (`anyClear`: until some text on screen
+   * is clear, as it is once an interstitial over the whole panel has gone; text a pinned bar covers
+   * for good is then scrolled to and read alone, instead of holding every view for the bound);
+   * returns the last coverage.
+   */
+  const awaitClear = async (page, indices, { anyClear = false } = {}) => {
     const deadline = Date.now() + COVER_BOUND_MS;
     for (;;) {
       const state = await coverage(page, indices);
-      if (state.every((entry) => entry.clear) || Date.now() >= deadline) return state;
+      const done = anyClear ? state.some((entry) => entry.clear) || state.every((entry) => !entry.onScreen)
+        : state.every((entry) => entry.clear);
+      if (done || Date.now() >= deadline) return state;
       await delay(250);
     }
   };
   /** The contrast of every sampled element, each read where it is on screen and uncovered. */
   const uncoveredContrast = async (page, where) => {
-    const atRest = await coverage(page, null);
-    const alone = atRest.filter((entry) => !entry.clear).map((entry) => entry.index);
-    const result = await measureContrast(page, () => inspect(page, alone));
+    // A transient interstitial over the panel (the cycle transmission) is waited out first, with the bound.
+    const waitStarted = Date.now();
+    await awaitClear(page, null, { anyClear: true });
+    const clearWaitMs = Date.now() - waitStarted;
+    let alone = [];
+    const result = await measureContrast(page, async () => {
+      const found = await inspect(page);
+      if (found.missing) return found;
+      const { covers, contrastSamples, ...rest } = found;
+      const clear = covers.map((cover, index) => coverEntry({ index, ...cover }).clear);
+      alone = clear.flatMap((isClear, index) => (isClear ? [] : [index]));
+      const atRest = contrastSamples.filter((_, index) => clear[index]);
+      // Nothing clear where it rests (530-flake N7): every element is read alone below instead.
+      return atRest.length ? { ...rest, contrastSamples: atRest } : rest;
+    });
     if (result.missing) return result;
+    result.minContrast ??= Infinity;
     const moved = [];
     const covered = [];
+    let read = result.minContrast !== Infinity;
     let remaining = [...alone];
     while (remaining.length) {
       const [first] = remaining;
       await page.evaluate(({ tag, i }) => (0, eval)(tag)[i]?.scrollIntoView({ block: 'center' }), { tag: TAG_SAMPLED, i: first });
       const [entry] = await awaitClear(page, [first]);
-      if (!entry?.clear) {
+      if (!entry) {
+        // The panel re-rendered with fewer elements: this one has left it and cannot be read.
+        problem(where, `sampled element ${first} left the panel when it re-rendered, before its contrast was read`);
+        remaining = remaining.slice(1);
+        continue;
+      }
+      if (!entry.clear) {
         const text = entry?.text ?? `sampled element ${first}`;
         moved.push(text);
         covered.push(text);
-        problem(where, `${text} is still covered by ${entry?.coveredBy ?? 'the edge of the screen'} after ${COVER_BOUND_MS} ms, so its contrast was not read`);
+        problem(where, `${text} is still ${entry?.onScreen === false ? 'off screen' : `covered by ${entry?.coveredBy ?? 'the panel'}`} ` +
+          `after ${COVER_BOUND_MS} ms, so its contrast was not read`);
         remaining = remaining.slice(1);
         continue;
       }
@@ -202,18 +249,29 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       const indices = batch.map((candidate) => candidate.index);
       const reading = await measureContrast(page, () => page.evaluate(({ tag, indices }) => {
         const elements = (0, eval)(tag);
-        return { contrastSamples: indices.map((i) => globalThis.renderContrastSample(elements[i])) };
+        // The panel re-renders, and the module samples it afresh when it does: an element that has left it
+        // by then is not sampled but counted, and named as a problem below.
+        const left = indices.filter((i) => elements[i]);
+        const gone = indices.length - left.length;
+        return left.length ? { contrastSamples: left.map((i) => globalThis.renderContrastSample(elements[i])), gone }
+          : { contrastSamples: [], gone, textless: true, textlessReason: 'every element to read alone left the panel when it re-rendered' };
       }, { tag: TAG_SAMPLED, indices }));
+      if (reading.gone) problem(where, `${reading.gone} sampled element(s) left the panel when it re-rendered, before their contrast was read`);
+      if (reading.minContrast !== Infinity) read = true;
       if (reading.minContrast < result.minContrast) {
         Object.assign(result, { minContrast: reading.minContrast, minContrastSample: reading.minContrastSample });
       }
+      (result.aloneMethods ??= []).push(reading.contrastMethods);
       remaining = remaining.filter((index) => !indices.includes(index));
     }
+    if (!read) problem(where, 'no text in the panel could be read: every element stayed covered or off screen');
     if (alone.length) {
       await page.locator(PANEL).scrollIntoViewIfNeeded();
       await delay(200);
     }
-    return { ...result, contrastMoved: moved.length, contrastMovedText: moved, contrastCovered: covered };
+    // How long the view waited for the panel to clear and then measured it, so a timed leg can see where its time went.
+    return { ...result, contrastMoved: moved.length, contrastMovedText: moved, contrastCovered: covered, clearWaitMs,
+      measureMs: Date.now() - waitStarted - clearWaitMs };
   };
 
   const liveHolder = (member, f, holder) => member.until('live Blacksmith holder', (s) => s.connection === 'live' &&
@@ -339,9 +397,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     await liveHolder(member, f, holder);
   };
 
-  /** Measure one recovery state at every recovery view. */
-  const measureRecovery = async (page, engine, state, expect) => {
-    for (const view of RECOVERY_VIEWS) {
+  /** Measure one recovery state at each of `views`. */
+  const measureRecovery = async (page, engine, state, expect, views) => {
+    for (const view of views) {
       const where = { leg: 'recovery', engine, state, view: view.name };
       await page.setViewportSize({ width: view.width, height: view.height });
       await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
@@ -370,8 +428,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     }
   };
 
-  /** 2. A real stale repair, the waiting notice, the retry in the actions row, and its commit. */
-  const recoveryLeg = async ({ f, member, holder }, engine) => {
+  /** 2. A real stale repair, the waiting notice, the retry in the actions row, and its commit, at `view`. */
+  const recoveryLeg = async ({ f, member, holder }, engine, view) => {
+    const views = [view];
+    const leg = `${engine}-${view.name}`;
     const { page } = member;
     const replies = [];
     page.on('response', async (response) => {
@@ -402,6 +462,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
       await route.fulfill({ response });
     });
     await selectConsole(page, 'Reactor');
+    // The view is set, and an interstitial over the panel (the cycle transmission) waited out, before the
+    // hold starts, so the hold covers the stale repair and this view's reading only.
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root);
+    await page.locator(PANEL).scrollIntoViewIfNeeded();
+    const clearBeforeHold = await awaitClear(page, null, { anyClear: true });
+    evidence[`clearBeforeHold-${leg}`] = clearBeforeHold.filter((entry) => !entry.clear)
+      .map(({ text, onScreen, coveredBy }) => ({ text, onScreen, coveredBy }));
     const before = (await f.session.get()).data();
     // Never past 12 s: a later view would then honestly show the caught-up page, not a timed-out read.
     hold = memberReadHold({ capMs: 12_000 });
@@ -426,7 +494,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         if (!result.notice.includes(WAITING)) problem(where, 'the waiting notice is not shown');
         if (result.retry) problem(where, 'the retry button is offered before the live projection caught up');
         if (!target(result.repair)) problem(where, `the repair button is under 44 px: ${JSON.stringify(result.repair)}`);
-      });
+      }, views);
       // The page was held, not merely slow (review N-3): a current-member read carrying the newer repair
       // revision is held within the hold, and the page still waits. A member's Firestore listeners watch
       // its player document, seats and away hands, not the session, so the proxy's held bytes are
@@ -444,14 +512,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
         'The retry is not offered while the newer projection is held.');
       // Review R2-1: had the cap released the held reads before here, "while held" would be unproven.
       assert.equal(hold.capProblem(), null, hold.capProblem() ?? '');
-      evidence[`heldBytes-${engine}`] = proxy.heldBytes();
+      evidence[`heldBytes-${leg}`] = proxy.heldBytes();
     } finally {
       proxy.resume();
       const gate = hold;
       hold = null;
       gate.commit();
       gate.release();
-      evidence[`memberReadHold-${engine}`] = { heldReads, heldRevisions: gate.revisions, heldNewer: gate.newer,
+      evidence[`memberReadHold-${leg}`] = { heldReads, heldRevisions: gate.revisions, heldNewer: gate.newer,
         serverRevision: gate.serverRevision, capReleased: gate.capProblem() !== null, heldMs: Date.now() - holdStartedAt };
     }
     const retry = page.locator(PANEL).getByRole('button', { name: RETRY, exact: true });
@@ -465,7 +533,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
           result.retry?.rowIndex !== 1 || result.repair?.rowIndex !== 0) {
         problem(where, `the retry is not the second button in the actions row: ${JSON.stringify({ repair: result.repair, retry: result.retry })}`);
       }
-    });
+    }, views);
     await retry.click();
     // The console's status line sits outside the repair panel.
     await page.getByText(/^Repaired 1 console \/\/ \d+ materials remain\.$/).waitFor({ timeout: 30_000 });
@@ -477,8 +545,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     assert.equal(replies[1]?.status, 'committed', 'The retry committed.');
     // The holder is still the live, server-fresh Blacksmith holder after the commit (review N-3).
     await liveHolder(member, f, holder);
-    await page.locator(PANEL).screenshot({ path: join(directory, `recovery-committed-${engine}.png`) });
-    evidence[`committed-${engine}`] = { replies, repaired, materials: after.shipResources.icebreaker.materials };
+    await page.locator(PANEL).screenshot({ path: join(directory, `recovery-committed-${leg}.png`) });
+    evidence[`committed-${leg}`] = { replies, repaired, materials: after.shipResources.icebreaker.materials };
   };
 
   try {
@@ -496,14 +564,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-620-render-blacksmith' })) {
     // Each leg has its own session. The layout leg reloads the page sixteen times, and each reload
     // resumes the session, which the server limits to ten a minute for one member; a recovery leg
     // after it on the same session met a refused resume and lost its live authority (0.6.2 run 2).
-    const chromiumHolder = await openHolder('chromium');
-    await recoveryLeg(chromiumHolder, 'chromium');
-    const webkitHolder = await openHolder('webkit');
-    await recoveryLeg(webkitHolder, 'webkit');
+    // Each recovery view has its own session too: the stale repair and the retry take the Icebreaker's
+    // two Blacksmith repairs for the cycle, and one hold covers one view's reading.
+    evidence.browserErrors = {};
+    for (const engine of ['chromium', 'webkit']) {
+      for (const view of RECOVERY_VIEWS) {
+        const recoveryHolder = await openHolder(engine);
+        evidence.browserErrors[`${engine}-${view.name}`] = recoveryHolder.member.errors;
+        await recoveryLeg(recoveryHolder, engine, view);
+        // A finished leg's page would go on polling its session beside the next leg's.
+        await recoveryHolder.member.page.context().close();
+      }
+    }
     const layoutHolder = await openHolder('chromium');
+    evidence.browserErrors['chromium-layout'] = layoutHolder.member.errors;
     await layoutLegs(layoutHolder);
-    evidence.browserErrors = { chromium: chromiumHolder.member.errors, webkit: webkitHolder.member.errors,
-      'chromium-layout': layoutHolder.member.errors };
     for (const [engine, errors] of Object.entries(evidence.browserErrors)) {
       if (errors.length) problem({ engine }, `browser errors: ${errors.join(' | ')}`);
     }

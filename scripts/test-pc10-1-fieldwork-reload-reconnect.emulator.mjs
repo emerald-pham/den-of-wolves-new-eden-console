@@ -222,7 +222,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         if (airspace === 'restricted') {
           // Only the exact retry replays: a new request id or a changed payload is refused and records nothing (review N2).
           await assert.rejects(requestScout.run(call(scientist, { ...scout, requestId: 'scout-2' })),
-            { code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.' });
+            { code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.' });
           await assert.rejects(requestScout.run(call(scientist, { ...scout, targetCoordinate: '5143' })),
             denied('failed-precondition'));
           assert.equal((await doc('scoutRequests/scout-2').get()).exists, false);

@@ -1568,6 +1568,39 @@ it('#630 names the facilitator console, not the GM console, when a malformed esc
   expect(mock.randomInt).not.toHaveBeenCalled();
 });
 
+// 0.6.3 (#681): the riot refusal carries the escape-record-blocks-loss reason, so a player sees the
+// client's fixed line, never the server text. A wrong actor is refused first, without the reason; no
+// die is rolled and nothing is written either way.
+it('refuses a riot over a malformed escape record with the escape-record-blocks-loss reason (#681)', async () => {
+  const maintenance = riotReadinessFixture();
+  mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
+    escapeState: { status: 'pending' } };
+  const before = structuredClone(maintenance.session);
+  await expect(runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-escape-reason',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition', details: { commandError: 'conflict', reason: 'escape-record-blocks-loss' },
+  });
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+  expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('refuses a wrong actor\'s riot over a malformed escape record without the escape reason (#681)', async () => {
+  const maintenance = riotReadinessFixture();
+  mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
+    escapeState: { status: 'pending' } };
+  const before = structuredClone(maintenance.session);
+  const refusal = await runMaintenance.run(request({
+    ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-escape-stranger',
+  }, 'stranger')).catch((cause: unknown) => cause);
+  expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition|unauthenticated/) });
+  expect((refusal as { details?: { reason?: unknown } }).details).not.toMatchObject({ reason: 'escape-record-blocks-loss' });
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(maintenance.session).toEqual(before);
+  expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
+});
+
 // Review 8 N9 (#620): a re-roled player serves on their replacement role's ship,
 // so a later loss of their first ship is not their escape. The readiness check and
 // the escape marking share one rule, so a re-roled Admiral now serving as the
@@ -5458,7 +5491,7 @@ it('refuses a player maintenance start during a Coordination Wolf attack that st
   mock.wolfAttackState = { status: 'declared', airspaceLocked: true, turn: 1 };
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-wolf-attack' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   // runMaintenance draws its fixed server inputs before the transaction, so no write is the proof.
   expect(mock.update).not.toHaveBeenCalled();
@@ -5472,7 +5505,7 @@ it.each([
   playerTeamClock(now);
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-late' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -5527,7 +5560,7 @@ it('refuses a player maintenance start under an open-window hold during a Coordi
   mock.wolfAttackState = { status: 'declared', airspaceLocked: true, turn: 1 };
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-open-hold' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
@@ -5540,7 +5573,7 @@ it('refuses a player maintenance start on a phase with no readable clock while t
   mock.activeConsoleRoleId = 'admiral';
 
   await expect(runMaintenance.run(request({ ...data, requestId: 'maintenance-clockless' }))).rejects.toMatchObject({
-    code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+    code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();

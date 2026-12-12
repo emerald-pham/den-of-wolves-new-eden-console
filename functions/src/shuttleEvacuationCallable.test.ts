@@ -197,7 +197,7 @@ describe('an evacuation while a Wolf attack holds one part of a split fleet (#65
     }
     put(wolfAttackStatePath('s1'), declaredSplitAttack(3, target));
   }
-  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+  const phaseRefusal = 'Transfer is only available during Coordination Phase.';
 
   it('commits when the attack holds the other part', async () => {
     declareSplitAttack(otherPart);

@@ -656,6 +656,8 @@ async function rateLimitedResume(
   // Every alert's text, each second of the whole minute.
   const alerts: string[][] = [];
   const sessions: (string | null)[] = [];
+  // How many resumes had been sent by each second.
+  const resumes: number[] = [];
   for (let second = 1; second <= 60; second += 1) {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     // The live listener hears from the server at t = 1 s and every 5 s after.
@@ -664,7 +666,10 @@ async function rateLimitedResume(
     if (event) act(() => event(handlers));
     alerts.push(screen.queryAllByRole('alert').map((alert) => alert.textContent ?? ''));
     sessions.push(useSessionStore.getState().session?.id ?? null);
-    if (second < 41) {
+    resumes.push(stationLossServer.callsTo('resumeSession').length);
+    // The window ends at t = 40 s, when the reclaiming resume goes out (#692 follow-up, handback item 2), so the
+    // wait is read through t = 39 s; at 40 s the notice has gone with the wait.
+    if (second < 40) {
       const notice = screen.queryAllByRole('alert')
         .find((alert) => /reconnects automatically/i.test(alert.textContent ?? ''));
       waitLines.push(notice?.textContent ?? null);
@@ -672,7 +677,7 @@ async function rateLimitedResume(
       states.push({ connection: state.connection, freshness: state.sessionSnapshotFreshness });
     }
   }
-  return { waitLines, states, alerts, sessions };
+  return { waitLines, states, alerts, sessions, resumes };
 }
 
 it('keeps a live view live and the wait line visible while a rate-limited resume waits out its window', async () => {
@@ -681,7 +686,7 @@ it('keeps a live view live and the wait line visible while a rate-limited resume
   states.forEach((state, index) => expect({ second: index + 1, ...state })
     .toEqual({ second: index + 1, connection: 'live', freshness: 'server' }));
   waitLines.forEach((line, index) => {
-    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/in about \d+ seconds/) });
+    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/in about \d+ seconds?/) });
     expect(line).not.toMatch(/then retry|private limiter detail/);
     // Review N1: beside a live, in-session header the wait line says the console stays in
     // session and needs no reload, rather than "Reconnecting".
@@ -703,12 +708,41 @@ it('keeps the wait line visible through the whole window after a cold reload, th
   states.forEach((state, index) => expect({ second: index + 1, ...state })
     .toEqual({ second: index + 1, connection: 'offline', freshness: 'cache' }));
   waitLines.forEach((line, index) => {
-    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/Reconnecting in about \d+ seconds/) });
+    expect({ second: index + 1, line }).toEqual({ second: index + 1, line: expect.stringMatching(/Reconnecting in about \d+ seconds?/) });
     expect(line).not.toMatch(/stays in session/i);
   });
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(2);
   expect(useSessionStore.getState()).toMatchObject({ connection: 'live', sessionSnapshotFreshness: 'server' });
   expect(screen.queryByText(/reconnects automatically/i)).not.toBeInTheDocument();
+}, 30_000);
+
+// #692 follow-up (handback item 1): the wait line reads from the server's retry time and counts down each
+// second, instead of keeping the count it had at the last paced retry ("about 8 seconds" with 2 s left).
+it.each(['live', 'cold'] as const)('counts the wait line down to the server\'s retry time on a %s view', async (listener) => {
+  const { waitLines } = await rateLimitedResume(`rate-limit-countdown-${listener}`, listener);
+
+  // The window ends 40 s after the page opened, so at second s about 40 - s seconds remain.
+  waitLines.slice(0, 39).forEach((line, index) => {
+    const second = index + 1;
+    const count = Number(/in about (\d+) seconds?/.exec(line ?? '')?.[1] ?? Number.NaN);
+    expect({ second, countInRange: count >= 40 - second && count <= 41 - second, line })
+      .toEqual({ second, countInRange: true, line });
+  });
+}, 30_000);
+
+// #692 follow-up (handback item 2): the reclaiming resume goes out at the hold's retry time, when the notice ends,
+// not at the next paced retry up to a pace later. No second passes with neither the notice nor that resume.
+it.each(['live', 'cold'] as const)('sends the reclaiming resume at the retry time on a %s view, as the notice ends', async (listener) => {
+  const { alerts, resumes } = await rateLimitedResume(`rate-limit-expiry-${listener}`, listener);
+
+  expect({ resumesBy39: resumes[38], resumesBy40: resumes[39] }).toEqual({ resumesBy39: 1, resumesBy40: 2 });
+  alerts.forEach((texts, index) => {
+    const second = index + 1;
+    const waitLine = texts.some((text) => /reconnects automatically/i.test(text));
+    expect({ second, waitLineOrResumeSent: waitLine || resumes[index]! >= 2 })
+      .toEqual({ second, waitLineOrResumeSent: true });
+  });
+  expect(resumes.at(-1)).toBe(2);
 }, 30_000);
 
 // Review R3: once the session ends during the wait (here the facilitator removes the member), no
@@ -748,6 +782,25 @@ it('clears the reconnect wait line within one retry tick when the session closes
     .toEqual({ second: closeAt + 2 + index, reconnectLine: false }));
   // Closed history needs no further resume.
   expect(stationLossServer.callsTo('resumeSession')).toHaveLength(1);
+}, 30_000);
+
+// Review N10: on closed history the server already returned, a return to the tab or an `online` event during the
+// window starts an attempt outside the retry tick; it must not raise the reconnect line again, since no resume is owed.
+it('does not raise the reconnect wait line again on closed history when the tab returns or the browser comes online', async () => {
+  const closeAt = 10;
+  const { alerts } = await rateLimitedResume('rate-limit-closed-return', 'live', {
+    [closeAt]: (handlers) => {
+      handlers?.onSession?.({ ...scientistSession, id: 'rate-limit-closed-return', phase: 'closed',
+        updatedAt: '2026-09-12T02:00:00.000Z' } as typeof scientistSession);
+      handlers?.onSessionFreshness?.(true);
+    },
+    14: () => { document.dispatchEvent(new Event('visibilitychange')); },
+    20: () => { window.dispatchEvent(new Event('online')); },
+  });
+
+  alerts.slice(closeAt + 1).forEach((texts, index) => expect({ second: closeAt + 2 + index,
+    reconnectLine: texts.some((text) => /reconnects automatically/i.test(text)) })
+    .toEqual({ second: closeAt + 2 + index, reconnectLine: false }));
 }, 30_000);
 
 // Review N2: the station-loss instruction never clears by itself. The wait's paced retries must

@@ -2,6 +2,7 @@ import type { ShipResourceInventory } from './resources';
 import { isResourceShipId } from './resources';
 import type { AuthoritativeShuttleDocking } from './shuttleDocking';
 import type { ShuttleControlEntry } from './shuttleControl';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 export const BOA_RECYCLING_LIMIT_PER_CYCLE = 2;
 
@@ -141,7 +142,7 @@ export function resolveBoaRecycling(input: Readonly<{
     throw new Error('Boa recycling is available during the Coordination Phase only.');
   }
   if (input.fuelled !== true) {
-    throw new Error('Fuel the Boa during the Team Phase before recycling.');
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Fuel the Boa during the Team Phase before recycling.');
   }
   if (!Number.isSafeInteger(input.expectedLedgerRevision) || input.expectedLedgerRevision < 0 ||
       input.ledger.revision !== input.expectedLedgerRevision ||

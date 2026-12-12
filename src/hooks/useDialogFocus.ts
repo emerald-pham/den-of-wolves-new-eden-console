@@ -11,6 +11,18 @@ const FOCUSABLE_SELECTOR = [
 
 const MODAL_SELECTOR = '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]';
 
+/** `focusVisible` is in the HTML focus options; TypeScript's DOM library does not list it yet. */
+interface KeyboardFocusOptions extends FocusOptions {
+  readonly focusVisible?: boolean;
+}
+
+/**
+ * Tab moves focus by script inside the trap. A dialog opened by a pointer has no focus ring yet, and WebKit then
+ * draws none on the controls Tab reaches by script either, so Tab's moves ask for the ring (ticket 617, 0.6.0
+ * typography review N1).
+ */
+const KEYBOARD_FOCUS: KeyboardFocusOptions = { focusVisible: true };
+
 export interface UseDialogFocusOptions {
   readonly open: boolean;
   readonly dialogRef: RefObject<HTMLElement | null>;
@@ -152,7 +164,7 @@ export function useDialogFocus({
       if (currentIndex < 0) {
         event.preventDefault();
         if (current instanceof Node && dialog.contains(current) && focusable.length > 0) {
-          focusable[event.shiftKey ? focusable.length - 1 : 0]?.focus();
+          focusable[event.shiftKey ? focusable.length - 1 : 0]?.focus(KEYBOARD_FOCUS);
         } else {
           focusFirst();
         }
@@ -162,7 +174,7 @@ export function useDialogFocus({
         ? (currentIndex === 0 ? focusable.length - 1 : currentIndex - 1)
         : (currentIndex === focusable.length - 1 ? 0 : currentIndex + 1);
       event.preventDefault();
-      focusable[nextIndex]?.focus();
+      focusable[nextIndex]?.focus(KEYBOARD_FOCUS);
     };
 
     // A replaced dialog keeps the opener restoration target, but starts its

@@ -217,6 +217,13 @@ it.each([
   ['aegis-maintenance-unreadable', 'The AEGIS maintenance record cannot be read // the range is held'],
   ['support-state-unreadable', 'A support state for this attack cannot be read // the range is held'],
   ['support-holder-ambiguous', 'Two players hold one support role // the range is held'],
+  // 0.6.3 (release security review N1; #596 item 4): each newly named cause.
+  ['escape-record-unreadable', 'A player escape record cannot be read // the range is held'],
+  ['support-launch-unrecorded', 'A launched craft has no matching launch choice // the range is held'],
+  ['support-custody-missing', 'A launched craft has no custody record // the range is held'],
+  ['support-choice-mismatch', 'A support choice no longer matches its craft // the range is held'],
+  ['aegis-damage-unreadable', 'The AEGIS damage record cannot be read // the range is held'],
+  ['aegis-upgrades-unreadable', 'The AEGIS upgrade record cannot be read // the range is held'],
 ] as const)('names the range hold %s in the decision row', (reason, text) => {
   render(<GmWolfDecisionSummary summary={{ ...pending,
     range: { range: 'short-range', status: 'pending', actors: [{ uid: 'private-eo-uid', connected: true }], reason },

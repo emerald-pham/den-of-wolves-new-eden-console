@@ -52,7 +52,9 @@ vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => testState.db,
   Timestamp: class MockTimestamp { static now() { return { toMillis: () => Date.now() }; } } }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
-  HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
+  HttpsError: class HttpsError extends Error {
+    constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); }
+  },
   onCall: (handler: (request: unknown) => unknown) => ({ run: handler }),
 }));
 vi.mock('firebase-functions/v2/firestore', () => ({ onDocumentWritten: (_path: string, handler: (event: unknown) => unknown) => ({ run: handler }) }));
@@ -429,6 +431,23 @@ it('refuses a Chepu relocation sent with an out-of-date control revision and cha
     expectedControlRevision: 1 }, 'colonel-chepu-stale-control')).rejects.toMatchObject({
     code: 'failed-precondition', message: 'The current shuttle holder, host, or revision changed.',
   });
+  expect([...testState.documents.values()]).toEqual(before);
+});
+
+// 0.6.3 (#691 item 5): the relocation reads fuel through the shared reader. The relocation stage opens
+// only for a fuelled craft, so a record that turns malformed or unfuelled after the view is refused
+// (by the stage or the read), and nothing changes.
+it.each([
+  ['a list', []],
+  ['a non-boolean Chepu entry', { pallas: true, chepu: 'yes' }],
+  ['text', 'fuelled'],
+  ['Chepu unfuelled', { pallas: true, chepu: false }],
+])('still refuses a Chepu relocation when the fuel record is %s, changing nothing (#691)', async (_label, stored) => {
+  await colonelChepuRelocationFixture();
+  patch(sessionPath, { shuttleFuelled: stored });
+  const before = structuredClone([...testState.documents.values()]);
+  await expect(special('colonel-1', { kind: 'relocation', craftId: 'chepu', targetShipId: 'dione',
+    expectedControlRevision: 0 }, 'colonel-chepu-fuel-changed')).rejects.toMatchObject({ code: 'failed-precondition' });
   expect([...testState.documents.values()]).toEqual(before);
 });
 

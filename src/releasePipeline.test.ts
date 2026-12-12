@@ -1211,9 +1211,11 @@ it('gives pull-request verification room to finish on private-repository runners
   // A private repository on GitHub Free runs on smaller hosted runners than a
   // public one. There the unit, typography and unsharded ticker steps outlast a
   // 30-minute limit, so a green pull request would be cancelled instead of merged.
+  // On the public runners the 0.6.3 integration branch's steps took 3,613 s and
+  // were cancelled at 60 minutes, so the job now has 80 (#530).
   const verifyJob = ci.match(/\n {2}verify:\n([\s\S]*?)\n {2}[a-z][\w-]*:\n/)?.[1] ?? '';
   const timeout = Number(verifyJob.match(/\n {4}timeout-minutes: (\d+)/)?.[1]);
-  expect(timeout).toBeGreaterThanOrEqual(60);
+  expect(timeout).toBeGreaterThanOrEqual(80);
 });
 
 it('shards exact-SHA ticker coverage and render checks without weakening branch validation', () => {

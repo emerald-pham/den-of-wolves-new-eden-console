@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp as makeTemporaryFolder, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { DicePreconditionMiss, recordDicePreconditionMiss, retryInFreshProcesses,
   retryOnDicePreconditionMiss, spawnScriptAttempt, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
+
+// #530 item 12: every temporary folder a case makes is removed when that case ends.
+const made = [];
+const mkdtemp = async prefix => {
+  const folder = await makeTemporaryFolder(prefix);
+  made.push(folder);
+  return folder;
+};
+afterEach(async () => {
+  await Promise.all(made.splice(0).map(folder => rm(folder, { recursive: true, force: true })));
+});
 
 test('the first attempt whose dice meet the precondition proves the claims, and each earlier miss is recorded with its dice', async () => {
   const sessions = [];
@@ -230,4 +241,25 @@ test('real child processes: the attempt log carries the failed child\'s own mess
   const summary = JSON.parse(await readFile(join(directory, 'dice-precondition-attempts.json'), 'utf8'));
   assert.equal(summary.result, 'failed');
   assert.match(summary.attempts[1].message, /exited with code 1.*claim failed: scrap was not debited/s);
+});
+
+// 0.6.3 (#530 item 12): each case removes the dice-retry folder it made when it ends. The cases run
+// in a child test process whose TMPDIR is a fresh folder, which must be empty of them afterwards.
+test('every case removes its dice-retry folder when it ends', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { fileURLToPath } = await import('node:url');
+  const fresh = await mkdtemp(join(tmpdir(), 'dice-retry-cleanup-'));
+  // Without the outer runner's NODE_TEST_CONTEXT, the child runs as a test run of its own.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, ['--test', '--test-reporter', 'tap', '--test-name-pattern',
+      '^(fresh-process|real child|a child records|a missed)', fileURLToPath(import.meta.url)], { env: { ...env, TMPDIR: fresh } });
+    assert.ok(Number(/# pass (\d+)/.exec(stdout)?.[1]) >= 10, 'The cases that make a folder ran in the child.');
+    assert.match(stdout, /# fail 0\b/);
+    assert.deepEqual((await readdir(fresh)).filter(name => name.startsWith('dice-retry-')), []);
+  } finally {
+    await rm(fresh, { recursive: true, force: true });
+  }
 });

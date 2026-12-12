@@ -5934,7 +5934,7 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
     at(instant);
     await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-jump', destination: '5143' })))
       .rejects.toMatchObject({
-        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+        code: 'failed-precondition', message: 'Jump is only available during Coordination Phase.',
       });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
@@ -5947,7 +5947,7 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
     mock.randomInt.mockReturnValue(0);
     await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'late-blind', blind: true })))
       .rejects.toMatchObject({
-        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+        code: 'failed-precondition', message: 'Jump is only available during Coordination Phase.',
       });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
@@ -5998,7 +5998,7 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
     mock.turnPhase = { turn: 1, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
     await expect(jumpShip.run(vesselRequest({ ...data, requestId: 'clockless-jump', destination: '5143' })))
       .rejects.toMatchObject({
-        code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+        code: 'failed-precondition', message: 'Jump is only available during Coordination Phase.',
       });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
@@ -6049,7 +6049,7 @@ describe('jumpShip closes an ordinary player jump with the Coordination deadline
       ...data, requestId: 'late-failure-emergency', destination: '5143', emergency: true,
       failureRequestId: 'current-failure',
     }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Jump is only available during Coordination Phase.',
     });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();

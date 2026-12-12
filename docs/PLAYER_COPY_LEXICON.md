@@ -34,8 +34,12 @@ reviewed as facilitator-only under `facilitatorWording` in
 until someone decides who reads it: reword it for a player, or review it in
 with the guard that keeps players out. A quoted mention ("GM") is not a use, and
 release notes frozen under their own version stay as published; the entry being
-written for the current release is checked. The guard reads `src/` only, so
-server refusals in `functions/src/` that reach a player are still reviewed by hand.
+written for the current release is checked. The guard also reads `functions/src/`
+for the text the server stores in documents players can read (notices, ticker
+lines and summaries). A thrown refusal reaches a player only as the client's
+fixed line from `src/lib/commandErrors.ts`, so literals under a throw, an error
+builder or a log call are outside the guard; how far it should reach over
+refusal lines is the owner's call.
 
 ATC, Press, Aegis, DRADIS, CIC, fleet, ship, station, role, phase, session,
 cycle, and console are established terms. Player-visible errors state what the

@@ -813,3 +813,107 @@ it('keeps revoking a consent open while a pursuit emergency holds the fleet (#67
   await user.click(revoke);
   await waitFor(() => expect(sent('revokePermissionedDismantlingConsent')).toHaveLength(1));
 });
+
+// 0.6.3 (#691 review N4): the Macaw dismantles against the same allowance its repairs use: two
+// consoles on one ship, each console once, and a second ship only when fuelled. The panel closes a
+// request and an apply the server would refuse, with the reason next to the control.
+const MACAW_NEEDS_FUEL = 'Macaw has already worked on another ship this cycle. ' +
+  'Dismantling on a second ship needs fuel from Team Phase maintenance.';
+const MACAW_SHIP_FULL = 'Macaw has already used both of its consoles on this ship this cycle. Its allowance resets next cycle.';
+const MACAW_CONSOLE_USED = 'Macaw has already repaired or dismantled this console this cycle. Choose another console.';
+const MACAW_SHIPS_USED = 'Macaw has already worked on two ships this cycle. Its allowance resets next cycle.';
+
+function setMacawAllowance(macawRepairs: unknown, fuelled: boolean): void {
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, macawRepairs, shuttleFuelled: { macaw: fuelled },
+  } as GameSession);
+}
+
+function renderMacawProposer() {
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
+    targetShipId="capybara" targetSystems={[
+      { id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }, { id: 'reactor', name: 'Reactor' },
+    ]} damagedSystemIds={[]} connection="live" canAct />);
+  return screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+}
+
+it.each([
+  ['an unfuelled second ship', { cycle: 3, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }] },
+    false, MACAW_NEEDS_FUEL],
+  ['both consoles used on this ship', { cycle: 3, revision: 2, hosts: [{ shipId: 'capybara', systemIds: ['storage', 'jump-drive'] }] },
+    true, MACAW_SHIP_FULL],
+  ['two other ships used while fuelled', { cycle: 3, revision: 2, hosts: [
+    { shipId: 'icebreaker', systemIds: ['reactor'] }, { shipId: 'dione', systemIds: ['reactor'] }] },
+  true, MACAW_SHIPS_USED],
+])('closes a new Macaw request for %s with its reason beside the control (#691)', async (_label, ledger, fuelled, reason) => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  setMacawAllowance(ledger, fuelled);
+  const panel = renderMacawProposer();
+  // A chosen console leaves the allowance as the only reason the request is closed.
+  await user.selectOptions(within(panel).getByRole('combobox'), 'reactor');
+
+  const request = within(panel).getByRole('button', { name: 'Request target-player permission' });
+  expect(request).toBeDisabled();
+  expect(request).toHaveAccessibleDescription(expect.stringContaining(reason));
+  expect(within(panel).getByText(reason)).toBeVisible();
+  await user.click(request);
+  expect(sent('proposePermissionedDismantling')).toEqual([]);
+});
+
+it('opens a Macaw request on a second ship once Macaw is fuelled, and ignores a ledger from an earlier cycle (#691)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  setMacawAllowance({ cycle: 3, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }] }, true);
+  const view = renderMacawProposer();
+  await user.selectOptions(within(view).getByRole('combobox'), 'reactor');
+  expect(within(view).getByRole('button', { name: 'Request target-player permission' })).toBeEnabled();
+  expect(view).not.toHaveTextContent(MACAW_NEEDS_FUEL);
+
+  setMacawAllowance({ cycle: 2, revision: 2, hosts: [
+    { shipId: 'icebreaker', systemIds: ['reactor'] }, { shipId: 'dione', systemIds: ['reactor'] }] }, false);
+  await waitFor(() => expect(within(view).getByRole('button', { name: 'Request target-player permission' })).toBeEnabled());
+  expect(view).not.toHaveTextContent(MACAW_SHIPS_USED);
+});
+
+it('closes a Macaw request for a console Macaw already used this cycle, and opens it for another console (#691)', async () => {
+  const user = userEvent.setup();
+  mocks.subscribe.mockImplementation(() => vi.fn());
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  setMacawAllowance({ cycle: 3, revision: 1, hosts: [{ shipId: 'capybara', systemIds: ['advanced-hydroponics'] }] }, false);
+  const panel = renderMacawProposer();
+
+  await user.selectOptions(within(panel).getByRole('combobox'), 'advanced-hydroponics');
+  const request = within(panel).getByRole('button', { name: 'Request target-player permission' });
+  expect(request).toBeDisabled();
+  expect(request).toHaveAccessibleDescription(expect.stringContaining(MACAW_CONSOLE_USED));
+  await user.selectOptions(within(panel).getByRole('combobox'), 'reactor');
+  expect(within(panel).getByRole('button', { name: 'Request target-player permission' })).toBeEnabled();
+  expect(panel).not.toHaveTextContent(MACAW_CONSOLE_USED);
+});
+
+it('closes the consented Macaw apply for an unfuelled second ship with its reason (#691)', async () => {
+  const user = userEvent.setup();
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:captain:macaw', JSON.stringify({
+    proposalId: 'macaw-proposal', craftId: 'macaw', targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...macawInbox, status: 'consented', consentId: 'consent-macaw' });
+    return vi.fn();
+  });
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  setMacawAllowance({ cycle: 3, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }] }, false);
+  const panel = renderMacawProposer();
+
+  const apply = within(panel).getByRole('button', { name: 'Apply consented dismantling' });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(MACAW_NEEDS_FUEL));
+  await user.click(apply);
+  expect(sent('applyPermissionedDismantling')).toEqual([]);
+});

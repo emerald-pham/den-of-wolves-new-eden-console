@@ -13,7 +13,10 @@ const SETTLE_LIMIT_MS = 15_000;
  * (#617, as `scripts/typography-vite-server.mjs` does since 0.6.1). A close() during the scan
  * cancels the scan but not the bundle that follows it, so the bundle used to write `deps_temp_*`
  * into the cache folder after it was removed. A server that never listened has nothing in flight.
- * A failed scan or bundle is not this helper's error: the scene's own result or error stands.
+ * A failed scan or bundle does not end the wait early, but it is not caught here either: a failing
+ * dependency bundle is Vite's own unhandled rejection, which ends a plain Node process (exit 1, the
+ * scene's own result or error lost); only a process that handles unhandled rejections, as test
+ * runners do, reaches the bound below and gets the scene's result (#625 R2-N1).
  *
  * The wait is bounded. When a scene closes the server itself, Vite cancels the crawl-end step
  * and the discovered dependencies' promises never settle; the bound then lets the helper close

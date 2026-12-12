@@ -225,6 +225,21 @@ const SCOUT_TARGET_UNAVAILABLE =
 const SHUTTLE_IN_OTHER_PART = 'Your shuttle is docked with another part of the fleet. ' +
   'It can’t act until it docks in your part of the fleet.';
 
+/**
+ * 0.6.3 (#691): a shuttle action the server refuses for want of fuel, or because the shuttle's
+ * allowance for that console, ship or cycle is used. A race can reach either after the console
+ * enabled the control, so each says why rather than reading as a lost race.
+ */
+const SHUTTLE_NOT_FUELLED =
+  'This shuttle isn’t fuelled this cycle. This action needs the fuel it gets in Team Phase maintenance.';
+const SHUTTLE_ALLOWANCE_USED =
+  'This shuttle has already used its allowance for that console, that ship or this cycle. It resets next cycle.';
+/** 0.6.3 (#681, 660-681 review N1): an unreadable escape record, with the facilitator's repair. */
+const ESCAPE_RECORD_REPAIR = 'The facilitator can fix it with Repair escape record in Facilitator replacement roles.';
+const ESCAPE_RECORD_UNREADABLE = `A crew escape record can’t be read, so this action is held. ${ESCAPE_RECORD_REPAIR}`;
+const ESCAPE_RECORD_BLOCKS_LOSS = 'A crew member’s escape record can’t be read, so this ship can’t be lost with ' +
+  `them aboard. Nothing was rolled. ${ESCAPE_RECORD_REPAIR}`;
+
 /** Whether the server refused because the caller's shuttle is docked with another part of a split fleet (#660). */
 export function isShuttleInOtherPartRefusal(cause: unknown): boolean {
   return rawCode(cause) === 'permission-denied' && details(cause)?.reason === 'fleet-part-shuttle-away';
@@ -260,6 +275,10 @@ export function commandRefusalReasonLine(cause: unknown): string | undefined {
       return 'Capybara’s damage deck is exhausted. Ask the facilitator to rule on the next damage result.';
     case 'ship-in-mutiny': return SHIP_IN_MUTINY;
     case 'scout-target-unavailable': return SCOUT_TARGET_UNAVAILABLE;
+    case 'shuttle-not-fuelled': return SHUTTLE_NOT_FUELLED;
+    case 'shuttle-allowance-used': return SHUTTLE_ALLOWANCE_USED;
+    case 'escape-record-unreadable': return ESCAPE_RECORD_UNREADABLE;
+    case 'escape-record-blocks-loss': return ESCAPE_RECORD_BLOCKS_LOSS;
     default:
       return isFleetPartitionHold(cause)
         ? `Cycle advance held: a fleet group has ships in more than one system. ${FLEET_PARTITION_HOLD.remedy}`

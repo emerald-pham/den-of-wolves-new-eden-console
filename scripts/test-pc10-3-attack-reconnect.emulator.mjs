@@ -68,6 +68,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { boundedTeardown } from './proof-teardown.mjs';
+import { deleteSessionTree, settleTeardown } from './pc10-3-casting-session.mjs';
 import { emulatorEnvironment, enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-3-attack-reconnect.emulator.mjs';
@@ -126,6 +127,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
     });
 
     after(async () => {
+      let teardownFailure = null;
       try {
         for (const member of [eo, peer]) {
           await member?.page.screenshot({ path: join(evidenceDirectory, `final-${member.label}.png`), fullPage: true }).catch(() => {});
@@ -139,12 +141,22 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         // #610: every step is bounded and the dev server is always stopped.
         evidence.teardown = await boundedTeardown([
           { name: 'browser.close', timeoutMs: 30_000, run: () => browser?.close() },
-          { name: 'session cleanup', timeoutMs: 60_000, run: () => f?.cleanup() },
+          // In passes that refuse BulkWriter's retries, then checked empty (#530 item 8).
+          { name: 'session cleanup', timeoutMs: 120_000, run: async () => {
+            if (!f) return;
+            await f.stopHeartbeats();
+            evidence.teardownDelete = await deleteSessionTree(f.db, f.session);
+          } },
           { name: 'firestore terminate', timeoutMs: 15_000, run: () => f?.db.terminate() },
           { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
         ], { log: console.log });
-        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify(evidence.teardown, null, 2)}\n`).catch(() => {});
+        // #530 items 8 and 9: a failed or stalled step fails the run, with the exit code set here,
+        // inside the finally, since node:test (Node 22) exits 0 after a failed describe-level after hook.
+        teardownFailure = settleTeardown(evidence.teardown);
+        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify({ steps: evidence.teardown,
+          sessionDelete: evidence.teardownDelete ?? null }, null, 2)}\n`).catch(() => {});
       }
+      if (teardownFailure) assert.fail(teardownFailure);
     });
 
     it('L2.2 #244: real attack stage and result replace the cache; locked dice stay locked; a peer is denied the private dice', async () => {

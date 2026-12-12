@@ -115,8 +115,14 @@ const {
   getWolfAmnestyView,
   respondToWolfAmnesty,
   recordWolfAmnestyConsequence,
+  forgetConnectRateLimitHoldsForTests,
 } = await import('./sessionService');
 const { httpsCallable } = await import('firebase/functions');
+
+// #692 review N6: the rate-limit hold is module state. A case that fails mid-wait would leave it set, and the next
+// case for the same session and uid would wait it out instead of resuming; forgetting it after each case keeps a
+// failure in its own case.
+afterEach(() => forgetConnectRateLimitHoldsForTests());
 const { acceptCallableSessionAuthority, sessionSnapshotAuthorityFor } = await import('./firestore');
 const { acceptServerSessionAuthority } = await import('./sessionSnapshotAuthority');
 
@@ -939,6 +945,82 @@ describe('connect', () => {
     expect(resume).toHaveBeenCalledTimes(2);
     expect(useSessionStore.getState().connection).toBe('live');
     expect(useSessionStore.getState().pendingCommands).toEqual([]);
+  });
+
+  // #692 review N9: the first refusal of a window must not replace the reselect instruction, which never clears by
+  // itself; the hold is still recorded, so the next automatic attempt waits it out.
+  it('keeps the station-loss instruction when a resume is first refused for a rate limit, and still records the hold', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-23T12:00:00.000Z'));
+    useSessionStore.getState().setSession(session);
+    useSessionStore.getState().setMe(player);
+    useSessionStore.getState().setCommunicationError(normalizeCommandError({
+      code: 'functions/permission-denied', details: { commandError: 'station-selection-required' },
+    }));
+    const resume = Object.assign(vi.fn().mockRejectedValue({
+      code: 'functions/resource-exhausted',
+      details: { commandError: 'rate-limited', retryAfterSeconds: 60 },
+    }), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'resumeSession'
+      ? resume : callableReturning({ data: {} }));
+
+    await connectAutomatically();
+    expect(useSessionStore.getState().communicationError?.kind).toBe('station-selection-required');
+
+    vi.advanceTimersByTime(10_000);
+    await connectAutomatically();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().communicationError?.kind).toBe('station-selection-required');
+  });
+
+  // #692 review N3: the limiter keeps one budget per callable, so a rate-limited GM instance list inside a reconnect
+  // holds only the list. The resume was accepted: the attempt keeps that outcome, raises no resume wait, and leaves
+  // the view live with the GM console held for recovery. Later attempts in the list's window resume without listing,
+  // and the first reconcile after it lists again.
+  it('holds only the GM instance list when it is rate-limited after an accepted resume', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-23T12:00:00.000Z'));
+    const sessionId = 'n3-list-hold';
+    const own = { ...session, id: sessionId };
+    const gmMember = { ...player, sessionId, role: 'gm' as const };
+    const gm = { id: 'instance-n3', sessionId, uid: 'u1', name: 'Bridge laptop',
+      deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z' };
+    useSessionStore.getState().setIdentity(own, gmMember);
+    useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
+    useSessionStore.getState().setGmInstance(gm);
+    const resume = Object.assign(vi.fn().mockResolvedValue({ data: { session: own, player: gmMember } }),
+      { stream: vi.fn() });
+    const list = Object.assign(vi.fn()
+      .mockRejectedValueOnce({
+        code: 'functions/resource-exhausted',
+        details: { commandError: 'rate-limited', retryAfterSeconds: 30 },
+      })
+      .mockResolvedValue({ data: { instances: [gm] } }), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockImplementation((_, name) => name === 'resumeSession' ? resume
+      : name === 'listGmInstances' ? list : callableReturning({ data: {} }));
+    const outcomes: string[] = [];
+    const options = {
+      onResumeAccepted: () => outcomes.push('accepted'),
+      onResumeUnresolved: (reason: string) => outcomes.push(reason),
+    };
+
+    await connectAutomatically(options);
+    expect(outcomes).toEqual(['accepted']);
+    expect(useSessionStore.getState().communicationError?.message ?? '')
+      .not.toMatch(/reconnect requests|reconnects automatically/i);
+    expect(useSessionStore.getState()).toMatchObject({ connection: 'live', gmRecoveryPending: true });
+
+    vi.advanceTimersByTime(10_000);
+    await connectAutomatically(options);
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(1);
+    await reconcileGmAuthority();
+    expect(list).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(20_000);
+    await reconcileGmAuthority();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(useSessionStore.getState()).toMatchObject({ gmInstance: { id: 'instance-n3' }, gmRecoveryPending: false });
   });
 
   it('suppresses the App reconnect loop for a cached session without a player projection', async () => {

@@ -2,6 +2,7 @@ import type { ShuttleControlEntry } from './shuttleControl';
 import type { AuthoritativeShuttleDocking } from './shuttleDocking';
 import type { ShipDamageState } from './shipDamage';
 import { isResourceShipId } from './resources';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 /** Materials per repaired console, printed the same for both service shuttles. */
 export const SERVICE_SHUTTLE_REPAIR_COST = 4;
@@ -114,7 +115,7 @@ export function resolveServiceShuttleRepair(vessel: ServiceShuttleRepairVessel, 
     throw new Error(`${vessel.name} may repair at most two consoles on one ship each cycle.`);
   }
   if (!priorHost && priorHosts.length >= 1 && !input.fuelled) {
-    throw new Error(`Fuel ${vessel.name} before repairing a second ship this cycle.`);
+    throw new ShuttleUseRefusal('shuttle-not-fuelled', `Fuel ${vessel.name} before repairing a second ship this cycle.`);
   }
   if (!priorHost && priorHosts.length >= 2) {
     throw new Error(`${vessel.name} may repair at most two ships each cycle.`);

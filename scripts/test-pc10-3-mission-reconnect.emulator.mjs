@@ -40,6 +40,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { boundedTeardown } from './proof-teardown.mjs';
+import { deleteSessionTree, settleTeardown } from './pc10-3-casting-session.mjs';
 import { emulatorEnvironment, enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-3-mission-reconnect.emulator.mjs';
@@ -96,6 +98,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-mission-reconnect' })) {
     });
 
     after(async () => {
+      let teardownFailure = null;
       try {
         await explorer?.page.screenshot({ path: join(evidenceDirectory, 'final-quellon-explorer.png'), fullPage: true }).catch(() => {});
         evidence.browserErrors = explorer?.errors;
@@ -103,10 +106,24 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-mission-reconnect' })) {
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-mission-reconnect.json'), `${JSON.stringify(evidence, null, 2)}\n`);
       } finally {
-        await browser?.close();
-        if (f) { await f.cleanup(); await f.db.terminate(); }
-        await app?.stop();
+        // #530 items 8 and 9: every step is bounded and named, the session is deleted in passes and
+        // checked empty, and a failed or stalled step fails the run, with the exit code set here.
+        evidence.teardown = await boundedTeardown([
+          { name: 'browser.close', timeoutMs: 30_000, run: () => browser?.close() },
+          // In passes that refuse BulkWriter's retries, then checked empty (#530 item 8).
+          { name: 'session cleanup', timeoutMs: 120_000, run: async () => {
+            if (!f) return;
+            await f.stopHeartbeats();
+            evidence.teardownDelete = await deleteSessionTree(f.db, f.session);
+          } },
+          { name: 'firestore terminate', timeoutMs: 15_000, run: () => f?.db.terminate() },
+          { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
+        ], { log: console.log });
+        teardownFailure = settleTeardown(evidence.teardown);
+        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify({ steps: evidence.teardown,
+          sessionDelete: evidence.teardownDelete ?? null }, null, 2)}\n`).catch(() => {});
       }
+      if (teardownFailure) assert.fail(teardownFailure);
     });
 
     it('L2.1 #243: the returning participant sees the resolved mission and private result; its choice stays locked; peers are denied', async () => {

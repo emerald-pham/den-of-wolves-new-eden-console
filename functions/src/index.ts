@@ -68,6 +68,7 @@ import {
   DEMO_COMPLETE_RESULT,
   getSinglePlayerDemoAdvanceBoundary,
   getSinglePlayerDemoJumpDenial,
+  singlePlayerDemoShuttleControl,
   publicSinglePlayerDemoState,
 } from './singlePlayerDemoPolicy';
 import {
@@ -436,7 +437,7 @@ import {
   shuttleDockingsMatchRoleOwnedCraft,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { readShuttleFuelled } from './shuttleFuel';
+import { cycleOneShuttleFuelled, readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
 import { resolveHolderBasedDocking, type AuthoritativeShuttleDocking } from './shuttleDocking';
 import {
   authorizeShuttleDeparture,
@@ -4442,6 +4443,16 @@ function nextConnectionGeneration(player: DocumentSnapshot): number {
   return (current as number) + 1;
 }
 
+/**
+ * A shuttle resolver's refusal as a callable refusal. 0.6.3 (#691): a typed shuttle-rule refusal
+ * keeps its reason (missing fuel or a used allowance), so the client shows that fixed line rather
+ * than the generic conflict line.
+ */
+function shuttleRuleRejected(cause: unknown, fallback: string): HttpsError {
+  return commandError('failed-precondition', cause instanceof Error ? cause.message : fallback, 'conflict',
+    cause instanceof ShuttleUseRefusal ? cause.reason : undefined);
+}
+
 /** Where the facilitator repairs an unreadable escape record (#620). */
 const ESCAPE_RECORD_REPAIR_REMEDY =
   'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
@@ -4455,9 +4466,20 @@ function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeS
       'failed-precondition',
       `This crew member's escape record cannot be read. ${ESCAPE_RECORD_REPAIR_REMEDY}`,
       'malformed-input',
+      // 0.6.3 (#681): the client shows its own escape-record line, never this text.
+      'escape-record-unreadable',
     );
   }
   return parsed;
+}
+
+/**
+ * #596 (0.6.3, the 0.6.2 release security review's N1): whether a player record carries an escape record that does
+ * not read, which `playerEscapeState` refuses. A summary-only reader uses it to name the record, never to admit.
+ */
+function hasUnreadableEscapeRecord(player: Pick<DocumentSnapshot, 'get'>): boolean {
+  const raw = player.get('escapeState');
+  return raw !== undefined && raw !== null && !parsePlayerEscapeState(raw);
 }
 
 /** A player waiting for a replacement role takes no ship action. */
@@ -4912,6 +4934,11 @@ function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: Ac
   requirePhaseBeforeCoordinationDeadline(session.get('turnPhase'), action, now);
 }
 
+/** 0.6.3 (660-681 follow-up 2): a phase refusal opens with its action in sentence case ("Transfer is …"). */
+function actionPhaseSubject(action: ActionId): string {
+  return `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+}
+
 /**
  * #679 round 4: a player's new Coordination action closes with the
  * Coordination deadline of the phase it reads (the spared part's phase while a
@@ -4925,7 +4952,7 @@ function requireBeforeCoordinationDeadline(session: DocumentSnapshot, action: Ac
 function requirePhaseBeforeCoordinationDeadline(turnPhase: unknown, action: ActionId, now: number): void {
   const phase = turnPhaseState(turnPhase);
   if (!phase || phaseWindowDeadlinePassed(phase, 'open', now)) {
-    throw commandError('failed-precondition', `${action} is only available during Coordination Phase.`, 'invalid-phase');
+    throw commandError('failed-precondition', `${actionPhaseSubject(action)} is only available during Coordination Phase.`, 'invalid-phase');
   }
 }
 
@@ -4961,7 +4988,7 @@ function requireActionPhase(
   const label = ACTION_METADATA[action].requiredPhase === 'team' ? 'Team' : 'Coordination';
   throw commandError(
     'failed-precondition',
-    `${action} is only available during ${label} Phase.`,
+    `${actionPhaseSubject(action)} is only available during ${label} Phase.`,
     'invalid-phase',
   );
 }
@@ -7790,12 +7817,15 @@ export const startGame = onCall<{
           fleetRedAlert: authority.session.get('fleetRedAlert'),
           pressDispatch: authority.session.get('pressDispatch'),
         });
+        // 0.6.3 (#691): cycle 1 starts with the fuel record stored, every docked shuttle unfuelled.
+        const shuttleFuelled = cycleOneShuttleFuelled(currentDockingsForManifest, authority.session.get('shuttleFuelled'));
         const transition = advanceTurnInTransaction(writes, sessionRef, start.sessionId, authority.session, false, {
           phase: 'active',
           configurationLocked: true,
           setupRevision: committedSetupRevision,
           pursuitGroups: removeLegacyNavigationField(),
           shuttleControl,
+          ...(shuttleFuelled ? { shuttleFuelled } : {}),
           ...turnOneState,
         });
         const result = {
@@ -8101,6 +8131,8 @@ function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], 
       `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
         `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
+      // 0.6.3 (#681): the client shows its own line for a loss an escape record holds back.
+      'escape-record-blocks-loss',
     );
   }
 }
@@ -9503,11 +9535,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const rechargeRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
-      'conflict',
-    );
+    const rechargeRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Service-shuttle recharge was rejected.');
     // Everything a new recharge checks before its compare-and-set over the
     // control and maintenance revisions, in the order it always ran.
     const read = readOnce(() => {
@@ -9861,11 +9889,7 @@ export const repairConsolesFromBlacksmith = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const repairRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
-      'conflict',
-    );
+    const repairRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Blacksmith repair was rejected.');
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       requireCandidateCraftNotConsumed(session, ['blacksmith']);
@@ -10157,11 +10181,7 @@ export const repairConsolesFromPhilia = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const repairRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Philia repair was rejected.',
-      'conflict',
-    );
+    const repairRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Philia repair was rejected.');
     // Everything a new repair checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       requireCandidateCraftNotConsumed(session, ['philia']);
@@ -10474,11 +10494,7 @@ export const repairConsolesFromMacaw = onCall<{
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
         });
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Macaw repair was rejected.',
-          'conflict',
-        );
+        throw shuttleRuleRejected(cause, 'Macaw repair was rejected.');
       }
       if (result.status === 'stale') {
         return { current: ledger.revision, stale: {
@@ -10592,11 +10608,7 @@ export const recycleWithBoa = onCall<{
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
     const fleetParts = await readFleetParts(tx, data.sessionId, session);
-    const recyclingRejected = (cause: unknown) => commandError(
-      'failed-precondition',
-      cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
-      'conflict',
-    );
+    const recyclingRejected = (cause: unknown) => shuttleRuleRejected(cause, 'Boa recycling was rejected.');
     // Everything a new recycling checks before its compare-and-set, in the order it always ran.
     const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
@@ -10952,7 +10964,7 @@ export const repairConsolesFromChacau = onCall(async request => {
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger: current.ledger,
         });
       } catch (cause) {
-        throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Chacau repair was rejected.', 'conflict');
+        throw shuttleRuleRejected(cause, 'Chacau repair was rejected.');
       }
     };
     // The unstored stale reply, once the module finds the repair, cycle or control moved on.
@@ -11318,11 +11330,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
           currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
-          'conflict',
-        );
+        throw shuttleRuleRejected(cause, 'Endeavour field upgrades were rejected.');
       }
     });
     const outcome = await runCommandReceipt<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply>(tx, db, {
@@ -14400,9 +14408,22 @@ export const assignReplacementRole = onCall<{
         const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
           ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
         const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-        if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
-            targetSeat.get('status') !== 'claimed')) {
-          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
+        const holdsTargetSeat = targetSeatRef !== undefined && targetSeat?.exists === true &&
+          targetSeat.get('holderUid') === assignment.targetUid && targetSeat.get('status') === 'claimed';
+        // #596 (0.6.3, 596-A14): the presence sweep keeps a dropped player's pointer after it opens their seat, which
+        // another player may then take. A player who is not connected keeps no seat through a stale pointer, so the
+        // replacement ends their claim: it clears the pointer and leaves the seat, which is not theirs, untouched.
+        // A connected player's stale pointer is still refused, with a reason the facilitator console names.
+        // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, and a kicked record never rejoins, so a role
+        // given to it would stay occupied for good. The replacement never ends a kicked player's claim.
+        if (targetSeatRef && !holdsTargetSeat && isKickedRecord(target)) {
+          throw commandError('failed-precondition', 'A kicked player cannot receive a replacement role.', 'conflict',
+            'replacement-target-kicked');
+        }
+        const stalePointerCleared = targetSeatRef !== undefined && !holdsTargetSeat && !isActiveSessionMember(target);
+        if (targetSeatRef && !holdsTargetSeat && !stalePointerCleared) {
+          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.',
+            'unavailable-service', 'station-pointer-stale');
         }
         // A Friend counterpart may need the target's new replacement identity. Read
         // and update that private secret only for a complete reciprocal pair with
@@ -14503,7 +14524,7 @@ export const assignReplacementRole = onCall<{
           ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
           ...(placement ? { fleetGroupId: placement.to.id } : {}),
         });
-        if (targetSeatRef) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        if (targetSeatRef && holdsTargetSeat) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
         writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
         writes.set(eligibilityRef, {
           ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
@@ -14514,7 +14535,8 @@ export const assignReplacementRole = onCall<{
           sessionId: assignment.sessionId, targetUid: assignment.targetUid,
           sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
           replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
-          previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
+          previousSeatId: storedSeatId ?? null, seatReleased: holdsTargetSeat,
+          ...(stalePointerCleared ? { stalePointerCleared: true } : {}),
           loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
           revision: result.revision, setupRevision: result.setupRevision,
           recordedAt: result.recordedAt,
@@ -25659,8 +25681,22 @@ export const startSinglePlayerDemo = onCall<{
     // facilitator devices (#666), so the demo's transmission plays and releases itself.
     const airspaceClosureHandled = false;
     const holdBriefingForFacilitator = false;
+    // 0.6.3 (#691): the demo enters cycle 1 as a game start does. It stores shuttle control for the lone
+    // player's docked craft, so the Shuttle console mounts its control (the Blacksmith among them), and the
+    // fuel record with every docked shuttle unfuelled. Neither replaces a stored value.
+    const demoRoleIds = sessionActiveRoleIds(session);
+    const demoDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(demoRoleIds);
+    const shuttleControl = singlePlayerDemoShuttleControl({
+      craft: roleOwnedCraftForRoles(demoRoleIds), dockings: demoDockings, playerUid: uid,
+      assignedRoleId: player.get('assignedRoleId'), stored: session.get('shuttleControl'),
+    });
+    const shuttleFuelled = cycleOneShuttleFuelled(demoDockings, session.get('shuttleFuelled'));
     const result = advanceTurnInTransaction(
-      tx, sessionRef, sessionId, session, false, { singlePlayerDemo: marker },
+      tx, sessionRef, sessionId, session, false, {
+        singlePlayerDemo: marker,
+        ...(shuttleControl ? { shuttleControl } : {}),
+        ...(shuttleFuelled ? { shuttleFuelled } : {}),
+      },
       undefined, undefined, airspaceClosureHandled, holdBriefingForFacilitator,
     );
     return { ...result, singlePlayerDemo: marker };
@@ -29616,10 +29652,21 @@ type WolfFighterRangeBundle = Readonly<{
   shifts?: readonly WolfRangeTargetShiftChoice[];
   /** #596: the holders the range waits for, when `status` is 'waiting'. */
   waitingFor?: readonly WolfRangeWaitingHolder[];
+  /** #596 (0.6.3): what holds the range, when `status` is 'unsupported' for a cause the facilitator is told. */
+  hold?: WolfRangeBundleHold;
 }>;
 
 /** #596: a holder whose own range choice a range waits for, and the craft or weapon it is for. */
 type WolfRangeWaitingHolder = Readonly<{ sourceId: string; uid: string }>;
+
+/**
+ * #596 (0.6.3, item 4; 596-A13): a cause a range collector found holding the range: a launched craft or wing whose
+ * launch choice is missing or does not match, a Maliades with no custody entry, or a support choice that no longer
+ * matches its holder or host. It travels to the facilitator in the range note.
+ */
+type WolfRangeBundleHold = Readonly<{
+  reason: 'support-launch-unrecorded' | 'support-custody-missing' | 'support-choice-mismatch'; sourceId: string;
+}>;
 
 type WolfRangeSupportSourceId = 'highwall' | 'gorgoneion-missile-array' | 'boa';
 type WolfRangeSupportChoiceRecord = Readonly<{
@@ -29646,6 +29693,8 @@ type WolfRangeSupportBundle = Readonly<{
   unavailableSourceIds: readonly WolfRangeSupportSourceId[];
   /** #596: the holders the range waits for, when `status` is 'waiting'. */
   waitingFor?: readonly WolfRangeWaitingHolder[];
+  /** #596 (0.6.3): what holds the range, when `status` is 'unsupported' for a cause the facilitator is told. */
+  hold?: WolfRangeBundleHold;
 }>;
 
 function wolfRangeSupportSourceId(value: unknown): WolfRangeSupportSourceId | null {
@@ -29724,13 +29773,11 @@ const WOLF_RANGE_SUPPORT_ROLES = [
 /**
  * #596 (0.6.2, the 0.6.1 review's B4): what holds a range whose support the server cannot settle, when its support
  * choice records read. A support role two current players hold is named with each holder's presence: a replacement
- * role for all but one settles it. A holder who dropped keeps their claim, and `assignReplacementRole` refuses them
- * only while their station pointer is stale (their seat opened by the sweep or taken by another player), not for being
- * offline, so the facilitator tries an offline holder first and waits for them only if it still refuses a holder whose
- * eligibility and replacement role are in order (round 3, risk review R2-B1; round 3 re-check R3-N1: a refusal for
- * eligibility or role availability is settled without a rejoin). A Maliades, P.D.F. or AEGIS fighter-wing state that does not read is named by source.
- * Anything else names nothing, as before: among it two Gorgoneion Captains, a replacement role that a further
- * replacement role does not settle.
+ * role for all but one settles it. Since 0.6.3 (596-A14) `assignReplacementRole` ends the claim of a holder who is no
+ * active session member even when their station pointer is stale, so an offline holder is re-roled first. Two
+ * Gorgoneion Captains are named too (0.6.3, item 3), though a replacement role does not settle them. A Maliades,
+ * P.D.F. or AEGIS fighter-wing state that does not read, or a launch choice record that does not read for this attack
+ * and cycle (0.6.3, item 4), is named by source. The range collectors name the other causes they find (`hold`).
  */
 function wolfRangeSupportHoldNote(input: Readonly<{
   session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
@@ -29751,6 +29798,19 @@ function wolfRangeSupportHoldNote(input: Readonly<{
     const owners = currentWolfRoleOwners(input.players, input.fleetGroups, roleId, vesselId, input.attack);
     if (owners.length > 1) return { reason: 'support-holder-ambiguous', roleId, holders: holders(owners) };
   }
+  // 0.6.3 (item 3): two Gorgoneion Captains, read where the range reads them (`wolfRangeSupportAvailability`): an
+  // admitted Gorgoneion docked with a host the attack defends. A replacement role does not settle this one.
+  const smallShipStates = input.session.get('smallShipStates');
+  if (isRecord(smallShipStates) && Object.hasOwn(smallShipStates, 'gorgoneion')) {
+    const smallShip = storedSmallShipState(input.session, 'gorgoneion');
+    const admitted = isExtraShipAdmitted({ activeVesselIds: activeVessels, smallShipStates,
+      smallShipId: 'gorgoneion', expansion: input.session.get('expansion'),
+      capybaraEnabled: input.session.get('capybaraEnabled') });
+    if (admitted && smallShip?.hostShipId && wolfAttackDefends(input.attack, smallShip.hostShipId)) {
+      const captains = currentWolfGorgoneionCaptains(input.players);
+      if (captains.length > 1) return { reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain', holders: holders(captains) };
+    }
+  }
   if (input.range === 'long-range') return undefined;
   if (!parseMaliadesState(input.session.get('maliadesState'))) return { reason: 'support-state-unreadable', sourceId: 'maliades' };
   if (!parsePdfEscortWingState(input.pdfWing.exists ? input.pdfWing.data() : undefined)) {
@@ -29763,6 +29823,20 @@ function wolfRangeSupportHoldNote(input: Readonly<{
     }
   } catch {
     return { reason: 'support-state-unreadable', sourceId: 'aegis-fighter-wings' };
+  }
+  // 0.6.3 (item 4): a launch choice record from another attack or cycle, or one that does not read, refuses every
+  // launch choice the range reads; name its source.
+  if (typeof attackId === 'string' && attackId) {
+    const raw = input.attack.get('fighterLaunchChoices');
+    const unreadable = isRecord(raw) ? WOLF_FIGHTER_LAUNCH_SOURCE_IDS.find((sourceId) => {
+      if (!Object.hasOwn(raw, sourceId)) return false;
+      try {
+        wolfFighterLaunchChoiceMap({ get: () => ({ [sourceId]: raw[sourceId] }) } as unknown as DocumentSnapshot,
+          input.turn, attackId);
+        return false;
+      } catch { return true; }
+    }) : undefined;
+    if (unreadable) return { reason: 'support-launch-unrecorded', sourceId: unreadable };
   }
   return undefined;
 }
@@ -29888,7 +29962,7 @@ function collectWolfEscortRangeChoices(input: Readonly<{
   session: DocumentSnapshot; attack: DocumentSnapshot; pdfWing: DocumentSnapshot;
   players: readonly DocumentSnapshot[]; fleetGroups: readonly DocumentSnapshot[];
   range: unknown; turn: number; inputs: ReturnType<typeof requireWolfRangeState>;
-}>): WolfEscortRangeBundle & { waitingFor?: readonly WolfRangeWaitingHolder[] } {
+}>): WolfEscortRangeBundle & { waitingFor?: readonly WolfRangeWaitingHolder[]; hold?: WolfRangeBundleHold } {
   if (input.range !== 'medium-range' && input.range !== 'short-range') return { status: 'not-applicable' };
   const attackId = input.attack.get('attackId');
   if (typeof attackId !== 'string' || !attackId) return { status: 'unsupported' };
@@ -29898,13 +29972,21 @@ function collectWolfEscortRangeChoices(input: Readonly<{
   const launchChoices = wolfFighterLaunchChoiceMap(input.attack, input.turn, attackId);
   const pdfActive = pdf.attackId === attackId && pdf.attackCycle === input.turn && pdf.launched && pdf.fighters > 0;
   const maliadesActive = maliades.attackId === attackId && maliades.attackCycle === input.turn && maliades.launched && !maliades.destroyed;
-  if ((pdfActive && launchChoices['pdf-escort-fighter-wing']?.status !== 'launched') ||
-      (maliadesActive && launchChoices.maliades?.status !== 'launched')) return { status: 'unsupported' };
+  // #596 (0.6.3, item 4): each cause below holds the range as before, and is named by its source.
+  if (pdfActive && launchChoices['pdf-escort-fighter-wing']?.status !== 'launched') {
+    return { status: 'unsupported', hold: { reason: 'support-launch-unrecorded', sourceId: 'pdf-escort-fighter-wing' } };
+  }
+  if (maliadesActive && launchChoices.maliades?.status !== 'launched') {
+    return { status: 'unsupported', hold: { reason: 'support-launch-unrecorded', sourceId: 'maliades' } };
+  }
   const colonels = currentWolfRoleOwners(input.players, input.fleetGroups, 'refinery-124-pdf-colonel', 'refinery-124',
     input.attack);
   const engineers = currentWolfRoleOwners(input.players, input.fleetGroups, 'dione-engineer', 'dione', input.attack);
   const control = parseShuttleControl(input.session.get('shuttleControl'));
-  if (colonels.length > 1 || engineers.length > 1 || (maliadesActive && !control?.maliades)) return { status: 'unsupported' };
+  if (colonels.length > 1 || engineers.length > 1) return { status: 'unsupported' };
+  if (maliadesActive && !control?.maliades) {
+    return { status: 'unsupported', hold: { reason: 'support-custody-missing', sourceId: 'maliades' } };
+  }
   const escorts = collectWolfEscortRange({ attackId, turn: input.turn, range: input.range,
     roster: input.inputs.roster, ring: input.inputs.receipt.ring,
     pdf, maliades, choices: input.attack.get('escortRangeChoices'),
@@ -29941,6 +30023,9 @@ function collectWolfRangeSupportChoices(input: Readonly<{
   const unavailableSourceIds: WolfRangeSupportSourceId[] = [];
   const sourceIds: WolfRangeSupportSourceId[] = [];
   const waitingFor: WolfRangeWaitingHolder[] = [];
+  const mismatch = (sourceId: WolfRangeSupportSourceId): WolfRangeSupportBundle => ({ status: 'unsupported', actions: [],
+    actionTargets: {}, automaticSourceIds: [], sourceIds: [], unavailableSourceIds: [],
+    hold: { reason: 'support-choice-mismatch', sourceId } });
   for (const sourceId of ['highwall', 'gorgoneion-missile-array', 'boa'] as const) {
     let available: WolfRangeSupportAvailability;
     try {
@@ -29953,13 +30038,14 @@ function collectWolfRangeSupportChoices(input: Readonly<{
     if (!available.applicable) continue;
     sourceIds.push(sourceId);
     const choice = choices[sourceId];
+    // #596 (0.6.3, item 4): a recorded choice that no longer matches its holder, host or source holds the range.
     if (choice) {
       if (choice.attackId !== attackId || choice.turn !== input.turn || choice.range !== input.range ||
           choice.actorRoleId !== available.actorRoleId ||
           (available.ownerUid !== undefined && choice.actorUid !== available.ownerUid) ||
           choice.revision > input.inputs.revision || choice.hostShipId !== available.hostShipId ||
           choice.controlRevision !== available.controlRevision) {
-        return { status: 'unsupported', actions: [], actionTargets: {}, automaticSourceIds: [], sourceIds: [], unavailableSourceIds: [] };
+        return mismatch(sourceId);
       }
       if (choice.choice === 'used') {
         const sourceActions = sourceId === 'highwall'
@@ -29968,14 +30054,14 @@ function collectWolfRangeSupportChoices(input: Readonly<{
             ? boaWolfRangeActions({ range: input.range, scrapAvailable: Math.max(1, choice.scrapBefore ?? 0), destroyed: false })
             : gorgoneionWolfRangeActions({ range: input.range, charged: true, damaged: false, destroyed: false });
         if (sourceActions.length !== 1 || (!available.actionAvailable && sourceId !== 'boa')) {
-          return { status: 'unsupported', actions: [], actionTargets: {}, automaticSourceIds: [], sourceIds: [], unavailableSourceIds: [] };
+          return mismatch(sourceId);
         }
         actions.push(...sourceActions);
         if (sourceId === 'boa') {
           const targetInstanceId = choice.targetInstanceId;
           const index = input.inputs.roster.findIndex((ship) => ship.instanceId === targetInstanceId);
           if (!targetInstanceId || index < 0 || !available.contacts.some(({ contactId }) => contactId === wolfRangeContactId(index))) {
-            return { status: 'unsupported', actions: [], actionTargets: {}, automaticSourceIds: [], sourceIds: [], unavailableSourceIds: [] };
+            return mismatch(sourceId);
           }
           actionTargets[sourceActions[0]!.actionId] = targetInstanceId;
         }
@@ -29996,8 +30082,10 @@ function collectWolfRangeSupportChoices(input: Readonly<{
 type WolfRangeChoiceBundles = Readonly<{
   status: WolfFighterRangeBundle['status'];
   fighters: WolfFighterRangeBundle;
-  escorts: WolfEscortRangeBundle & { waitingFor?: readonly WolfRangeWaitingHolder[] };
+  escorts: WolfEscortRangeBundle & { waitingFor?: readonly WolfRangeWaitingHolder[]; hold?: WolfRangeBundleHold };
   support: WolfRangeSupportBundle;
+  /** #596 (0.6.3): the first named cause that holds an 'unsupported' range. */
+  hold?: WolfRangeBundleHold;
   actions: readonly WolfRangeAction[];
   actionTargets: Readonly<Record<string, string>>;
   shifts: readonly WolfRangeTargetShiftChoice[];
@@ -30020,8 +30108,9 @@ function collectWolfRangeChoiceBundles(input: Readonly<{
   const status = bundles.some(({ status: item }) => item === 'unsupported') ? 'unsupported'
     : bundles.some(({ status: item }) => item === 'waiting') ? 'waiting'
       : bundles.every(({ status: item }) => item === 'not-applicable') ? 'not-applicable' : 'ready';
+  const hold = status === 'unsupported' ? fighters.hold ?? escorts.hold ?? support.hold : undefined;
   return {
-    status, fighters, escorts, support,
+    status, fighters, escorts, support, ...(hold ? { hold } : {}),
     actions: [...(fighters.actions ?? []), ...(escorts.actions ?? []), ...support.actions],
     actionTargets: { ...(fighters.actionTargets ?? {}), ...(escorts.actionTargets ?? {}), ...support.actionTargets },
     shifts: [...(fighters.shifts ?? []), ...(escorts.shifts ?? [])],
@@ -30202,7 +30291,9 @@ function collectWolfAegisFighterRangeChoices(input: Readonly<{
       if (choice === undefined) waitingFor.push(...owners.map((owner) => ({ sourceId: wingId, uid: owner.id })));
       continue;
     }
-    if (launchChoices[wingId]?.status !== 'launched') return { status: 'unsupported' };
+    if (launchChoices[wingId]?.status !== 'launched') {
+      return { status: 'unsupported', hold: { reason: 'support-launch-unrecorded', sourceId: wingId } };
+    }
     const reservedIndex = fighterAceReservedIndex(input.attack, wingId, input.range);
     if (choice === undefined) {
       // Disconnected assigned holders remain in owners and keep the choice
@@ -30467,7 +30558,17 @@ type WolfRangeSummaryNoteReason = 'support-targets-pending' | 'support-choices-p
   /** #596 (0.6.2, B4): a support role two current players hold (`roleId`, `holders`). */
   'support-holder-ambiguous' |
   /** #596 (0.6.2, B4): a Maliades, P.D.F. or AEGIS fighter-wing state that does not read (`sourceId`). */
-  'support-state-unreadable';
+  'support-state-unreadable' |
+  /** #596 (0.6.3, release security review N1): a player escape record that does not read (`holders`). */
+  'escape-record-unreadable' |
+  /** #596 (0.6.3, item 4): a launched source's launch choice is missing or does not match (`sourceId`). */
+  'support-launch-unrecorded' |
+  /** #596 (0.6.3, item 4): a launched Maliades has no custody entry (`sourceId`). */
+  'support-custody-missing' |
+  /** #596 (0.6.3, item 4): a support choice no longer matches its holder, host or source (`sourceId`). */
+  'support-choice-mismatch' |
+  /** #596 (0.6.3, item 4): the AEGIS damage or upgrade record the range reads does not read. */
+  'aegis-damage-unreadable' | 'aegis-upgrades-unreadable';
 
 /** #596: the note stored beside the summary; a GM tab ignores a reason or field it does not know. */
 type WolfRangeSummaryNote = Readonly<{
@@ -30506,6 +30607,13 @@ function wolfAttackDecisionSummary(
   const actor = (player: DocumentSnapshot): WolfAttackDecisionActorProjection => ({
     uid: player.id, connected: isActiveSessionMember(player),
   });
+  // #596 (0.6.3, release security review N1): an escape record that does not read refuses every owner lookup that
+  // reaches it, which stopped this summary at each range. The summary's own owner lookups skip that record; the
+  // range note names it instead, since the range itself still holds on it.
+  const unreadableEscapePlayers = players.filter((player) => player.get('role') === 'player' &&
+    !isKickedRecord(player) && hasUnreadableEscapeRecord(player));
+  const ownerPlayers = unreadableEscapePlayers.length === 0 ? players
+    : players.filter((player) => !unreadableEscapePlayers.includes(player));
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
   // The Battle Sheet operator: the seated Executive Officer, or the Admiral with that seat vacant (#628).
@@ -30660,10 +30768,25 @@ function wolfAttackDecisionSummary(
     // #596 (596-A2, 596-A3): the range, and dice locked in it, never wait on an
     // operator whose seat the server opened after their lease lapsed.
     const rangeOperators = executiveOfficers.filter((player) => !lapsedOperatorUids.has(player.id));
+    // 0.6.3 (lane risk review N1, N2): the escape records that the range's operator lookup reads and refuses, as the
+    // range step and the release of locked dice read every player. Each unreadable record is read alone beside the readable ones, so a record the
+    // lookup skips (a player awaiting a re-role, or holding another replacement role) is never named.
+    const escapeBlockers = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+      ? unreadableEscapePlayers.filter((player) => {
+        try {
+          currentWolfRoleOwners([...ownerPlayers, player], fleetGroupSnapshots, battleSheetOperator, 'aegis', state);
+          return false;
+        } catch { return true; }
+      }) : [];
     const entitledOperators = locked && rangeOperators.length === 0
-      ? currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+      ? currentWolfRoleOwners(ownerPlayers, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
         .filter((player) => !lapsedOperatorUids.has(player.id)) : [];
-    const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0;
+    // Lane risk review N1: with no operator at the console, the facilitator's release of locked dice reads every
+    // player's escape record, so one the lookup refuses refuses the release too. The dice then wait on that record,
+    // which is named, not on a missing operator, so Release range is not offered.
+    const lockEntitlementUnreadable = locked && rangeOperators.length === 0 && escapeBlockers.length > 0;
+    const lockHolderGone = locked && rangeOperators.length === 0 && entitledOperators.length === 0 &&
+      !lockEntitlementUnreadable;
     // R3-S1: a seated operator who is offline or away from the console holds the
     // release closed, so the facilitator is told who they are and that they are absent.
     const lockHolderAway = locked && !rangeOperators.some((player) => isActiveSessionMember(player)) &&
@@ -30680,8 +30803,14 @@ function wolfAttackDecisionSummary(
       const damageRoot = session.get('shipDamage');
       const rawAegisDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
       const destroyed = isRecord(rawAegisDamage) && rawAegisDamage.destroyed === true;
-      if (damage !== 'unknown' && aegisRangeMaintenanceUnreadable(session, turn as number, destroyed)) {
+      const maintenanceUnreadable = aegisRangeMaintenanceUnreadable(session, turn as number, destroyed);
+      // 0.6.3 (item 4): the range read refuses the AEGIS damage record first, then maintenance, then upgrades.
+      if (aegisRangeDamageUnreadable(session)) {
+        supportNote = { reason: 'aegis-damage-unreadable' };
+      } else if (damage !== 'unknown' && maintenanceUnreadable) {
         supportNote = { reason: 'aegis-maintenance-unreadable' };
+      } else if (!maintenanceUnreadable && aegisRangeUpgradesUnreadable(session)) {
+        supportNote = { reason: 'aegis-upgrades-unreadable' };
       }
     }
     if (status === 'pending' && rangeInputs && pdfWing) {
@@ -30694,8 +30823,13 @@ function wolfAttackDecisionSummary(
         // Risk review B4: only a support choice record that does not read is named so. Other support state the
         // range cannot settle is named by its own cause (0.6.2, N3): a role two players hold, or a state by source.
         supportNote = wolfRangeSupportChoicesUnreadable(state, currentStep) ? { reason: 'support-record-unreadable' }
-          : wolfRangeSupportHoldNote({ session, attack: state, pdfWing, players, fleetGroups: fleetGroupSnapshots,
-            range: currentStep, turn: rangeInputs.turn });
+          : wolfRangeSupportHoldNote({ session, attack: state, pdfWing, players: ownerPlayers,
+            fleetGroups: fleetGroupSnapshots, range: currentStep, turn: rangeInputs.turn }) ??
+            // 0.6.3 (item 4): a cause a range collector found.
+            (bundles?.hold ? { ...bundles.hold } : undefined) ??
+            // 0.6.3 (N1): with no other cause named, an escape record that does not read holds the range.
+            (unreadableEscapePlayers.length > 0
+              ? { reason: 'escape-record-unreadable', holders: unreadableEscapePlayers.map(actor) } : undefined);
       } else if (actionCount === 0 && bundles.status === 'waiting' && bundles.waitingFor.length > 0) {
         supportNote = { reason: 'support-choices-pending', holders: bundles.waitingFor.map(({ sourceId, uid }) => {
           const holder = players.find((player) => player.id === uid);
@@ -30705,6 +30839,19 @@ function wolfAttackDecisionSummary(
         supportTargetsPending = bundles.status === 'ready' &&
           bundles.actions.some(({ actionId }) => !bundles!.actionTargets[actionId]);
       }
+      // 0.6.3 (N1): once its support is settled, the range step reads the operator role's owners, so an escape
+      // record that the lookup reads and refuses holds it there too. Lane risk review N2: not while an operator at
+      // the console still has dice or support weapons to aim, since their own commands resolve the range.
+      const operatorAssigns = bundles !== undefined &&
+        rangeOperators.some((player) => !unreadableEscapePlayers.includes(player)) &&
+        ((actionCount ?? 0) > 0 || bundles.actions.some(({ actionId }) => !bundles!.actionTargets[actionId]));
+      if (!supportNote && bundles && bundles.status !== 'unsupported' && bundles.status !== 'waiting' &&
+          escapeBlockers.length > 0 && !operatorAssigns) {
+        supportNote = { reason: 'escape-record-unreadable', holders: escapeBlockers.map(actor) };
+      }
+    }
+    if (!supportNote && lockEntitlementUnreadable) {
+      supportNote = { reason: 'escape-record-unreadable', holders: escapeBlockers.map(actor) };
     }
     range = {
       range: currentStep, status,
@@ -30757,7 +30904,7 @@ function wolfAttackDecisionSummary(
       : { status: 'pending', reason: 'malformed-combat-roster', targets: [] };
   }
 
-  const warheadOwners = currentWolfRoleOwners(players, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
+  const warheadOwners = currentWolfRoleOwners(ownerPlayers, fleetGroupSnapshots, battleSheetOperator, 'aegis', state)
     .filter((player) => !lapsedOperatorUids.has(player.id));
   let warheadStatus: 'pending' | 'enriched' | 'passed' | 'unavailable' = 'unavailable';
   try { warheadStatus = currentAegisEnrichedWarheads(state) ??
@@ -32408,8 +32555,13 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
     // does. An entitled operator holds the range only with the console open:
     // Release role is their own step away from the sheet, while a dropped
     // connection or a hidden tab keeps the console, and with it the choice.
-    const allEntitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
-      ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    // #596 (0.6.3, release security review N1): an escape record that does not read holds the range, as it always
+    // has, but by returning here, so the summary update above still commits and names the record.
+    let allEntitledOperators: readonly DocumentSnapshot[];
+    try {
+      allEntitledOperators = executiveOfficerRoleConfigured && wolfAttackActiveVesselIds(session).includes('aegis')
+        ? currentWolfRoleOwners(players.docs, fleetGroups.docs, battleSheetOperator, 'aegis', state) : [];
+    } catch { return; }
     // #596 (596-A2): an operator whose seat the server opened after their lease lapsed is absent.
     const entitledOperators = allEntitledOperators.filter((player) => !lapsedOperatorUids.has(player.id));
     const hasCurrentExecutiveOfficer = entitledOperators
@@ -33760,6 +33912,25 @@ function aegisChargesThisCycle(session: DocumentSnapshot, turn: number): readonl
  * only a record that does not read refuses it, as before #596; otherwise a record dated after the current cycle
  * refuses too. The range read and the facilitator's held-range note share this one reading.
  */
+/** #596 (0.6.3, item 4): whether the AEGIS damage record the range reads does not read (`requireWolfRangeState`). */
+function aegisRangeDamageUnreadable(session: DocumentSnapshot): boolean {
+  const damageRoot = session.get('shipDamage');
+  const rawDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
+  const knownDamageIds = new Set((SHIP_DAMAGE_DECKS.aegis ?? []).map(({ systemId }) => systemId));
+  return !isRecord(rawDamage) || !Array.isArray(rawDamage.damagedSystemIds) ||
+    rawDamage.damagedSystemIds.some((id) => typeof id !== 'string' || !knownDamageIds.has(id)) ||
+    new Set(rawDamage.damagedSystemIds).size !== rawDamage.damagedSystemIds.length ||
+    typeof rawDamage.destroyed !== 'boolean';
+}
+
+/** #596 (0.6.3, item 4): whether the AEGIS upgrade record the range reads does not read (`requireWolfRangeState`). */
+function aegisRangeUpgradesUnreadable(session: DocumentSnapshot): boolean {
+  const upgradesRoot = session.get('shipUpgrades');
+  const rawUpgrades = isRecord(upgradesRoot) ? upgradesRoot.aegis : undefined;
+  return rawUpgrades !== undefined && (!Array.isArray(rawUpgrades) ||
+    rawUpgrades.some((upgrade) => typeof upgrade !== 'string') || new Set(rawUpgrades).size !== rawUpgrades.length);
+}
+
 function aegisRangeMaintenanceUnreadable(session: DocumentSnapshot, turn: number, destroyed: boolean): boolean {
   const rawCycles = session.get('maintenanceCycles');
   const rawCycle = isRecord(rawCycles) ? rawCycles.aegis : undefined;
@@ -35579,10 +35750,7 @@ function requireWolfRangeState(
   }
   const damageRoot = session.get('shipDamage');
   const rawDamage = isRecord(damageRoot) ? damageRoot.aegis : undefined;
-  const knownDamageIds = new Set((SHIP_DAMAGE_DECKS.aegis ?? []).map(({ systemId }) => systemId));
-  if (!isRecord(rawDamage) || !Array.isArray(rawDamage.damagedSystemIds) ||
-      rawDamage.damagedSystemIds.some((id) => typeof id !== 'string' || !knownDamageIds.has(id)) ||
-      new Set(rawDamage.damagedSystemIds).size !== rawDamage.damagedSystemIds.length ||
+  if (aegisRangeDamageUnreadable(session) || !isRecord(rawDamage) || !Array.isArray(rawDamage.damagedSystemIds) ||
       typeof rawDamage.destroyed !== 'boolean') {
     throw commandError('failed-precondition', 'The current AEGIS damage authority is malformed.', 'conflict');
   }
@@ -35593,8 +35761,7 @@ function requireWolfRangeState(
   }
   const upgradesRoot = session.get('shipUpgrades');
   const rawUpgrades = isRecord(upgradesRoot) ? upgradesRoot.aegis : undefined;
-  if (rawUpgrades !== undefined && (!Array.isArray(rawUpgrades) ||
-      rawUpgrades.some((upgrade) => typeof upgrade !== 'string') || new Set(rawUpgrades).size !== rawUpgrades.length)) {
+  if (aegisRangeUpgradesUnreadable(session) || (rawUpgrades !== undefined && !Array.isArray(rawUpgrades))) {
     throw commandError('failed-precondition', 'The current AEGIS upgrade authority is malformed.', 'conflict');
   }
   const actions = aegisWolfRangeActions({
@@ -39133,7 +39300,9 @@ export const commitWolfBoardingSpecialChoice = onCall<{
           const dockings = rawDockings as WolfBoardingCraftAuthorityInput['dockings'];
           const visits = (session.get('shuttleVisitLog') ?? initialShuttleVisitsForDockings(dockings)) as WolfBoardingCraftAuthorityInput['visits'];
           const control = session.get('shuttleControl');
-          if (!control || !isRecord(session.get('shuttleFuelled'))) {
+          // 0.6.3 (#691 item 5): the shared fuel reader, so a malformed record is refused as every shuttle refuses it.
+          const fuelled = readShuttleFuelled(session.get('shuttleFuelled'));
+          if (!control || !fuelled) {
             throw commandError('failed-precondition', 'Current shuttle control and fuel state are required for relocation.', 'conflict');
           }
           let moved: ReturnType<typeof relocateWolfBoardingSupportCraft>;
@@ -39146,7 +39315,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
             moved = relocateWolfBoardingSupportCraft({ authority,
               targetShipId,
               requestId, now: committedAt, activeRoleIds, activeVesselIds, dockings, visits,
-              control, fuelled: session.get('shuttleFuelled') });
+              control, fuelled });
           } catch (error) {
             throw commandError('failed-precondition', error instanceof Error ? error.message : 'The shuttle did not relocate.', 'conflict');
           }
@@ -47617,8 +47786,7 @@ export const runHighwallMining = onCall<{
           cargo: highwallCargo(authority!.session),
         });
       } catch (cause) {
-        throw commandError('failed-precondition',
-          cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
+        throw shuttleRuleRejected(cause, 'Highwall mining was rejected.');
       }
     };
     return runCommandReceipt<HighwallMiningResult>(tx, db, {
@@ -48281,7 +48449,9 @@ async function requireHummingbirdExplorerAuthority(
   }
   const fuelled = session.get('shuttleFuelled');
   if (!isRecord(fuelled) || fuelled.hummingbird !== true) {
-    throw commandError('failed-precondition', 'Hummingbird must be fuelled during the Team Phase first.', 'conflict');
+    // 0.6.3 (#691): a missing or readable record without fuel names the missing fuel; a malformed one does not.
+    throw commandError('failed-precondition', 'Hummingbird must be fuelled during the Team Phase first.', 'conflict',
+      fuelled === undefined || isRecord(fuelled) ? 'shuttle-not-fuelled' : undefined);
   }
   requireActiveGameplayPhase(session);
   requireTurnOneForGameplay(session);

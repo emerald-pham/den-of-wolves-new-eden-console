@@ -261,7 +261,8 @@ export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => 
       }
       // #691: before any maintenance stored a fuel record the Maliades is simply unfuelled.
       if (fuelled.maliades !== true) {
-        throw commandError('failed-precondition', 'Fuel the Maliades in a Shuttle Bay before repairing it.', 'conflict');
+        throw commandError('failed-precondition', 'Fuel the Maliades in a Shuttle Bay before repairing it.', 'conflict',
+          'shuttle-not-fuelled');
       }
       const expectedHostShipId = command.expectedHostShipId;
       const damageToRepair = command.damageToRepair;

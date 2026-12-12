@@ -56,6 +56,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { boundedTeardown } from './proof-teardown.mjs';
+import { settleTeardown } from './pc10-3-casting-session.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/test-pc10-3-station-loss.emulator.mjs';
@@ -389,6 +390,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
     });
 
     after(async () => {
+      let teardownFailure = null;
       try {
         for (const member of Object.values(members)) {
           await member.page.screenshot({ path: join(evidenceDirectory, `final-${member.label}.png`), fullPage: true }).catch(() => {});
@@ -401,12 +403,18 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
         // #610: every step is bounded and the dev server is always stopped.
         evidence.teardown = await boundedTeardown([
           { name: 'browser.close', timeoutMs: 30_000, run: () => browser?.close() },
-          { name: 'session cleanup', timeoutMs: 60_000, run: () => f?.cleanup() },
+          // The casting session deletes its tree in passes and checks it empty (#530 item 8).
+          { name: 'session cleanup', timeoutMs: 120_000, run: async () => { evidence.teardownDelete = await f?.cleanup(); } },
           { name: 'firestore terminate', timeoutMs: 15_000, run: () => f?.db.terminate() },
           { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
         ], { log: console.log });
-        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify(evidence.teardown, null, 2)}\n`).catch(() => {});
+        // #530 items 8 and 9: a failed or stalled step fails the run, with the exit code set here,
+        // inside the finally, since node:test (Node 22) exits 0 after a failed describe-level after hook.
+        teardownFailure = settleTeardown(evidence.teardown);
+        await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify({ steps: evidence.teardown,
+          sessionDelete: evidence.teardownDelete ?? null }, null, 2)}\n`).catch(() => {});
       }
+      if (teardownFailure) assert.fail(teardownFailure);
     });
 
     it('L1.4 #242 + T2.1 #252: a member who claimed its station uncast returns to the chooser, keeps its draft, and its queued command is refused without a write', async () => {

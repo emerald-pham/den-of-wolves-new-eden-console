@@ -6,6 +6,7 @@ import {
   type Transaction,
 } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { commandError } from './commandErrors';
 import { shipForRole } from './crewAccess';
 import {
   ROLE_OWNED_CRAFT_CATALOG,
@@ -33,7 +34,7 @@ import {
   type PermissionedDismantlingProposal,
 } from './permissionedDismantling';
 import { withVesselStateRevisions } from './vesselStateRevisions';
-import { readShuttleFuelled } from './shuttleFuel';
+import { readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
 
 type Data = Record<string, unknown>;
 
@@ -1578,6 +1579,11 @@ export function createPermissionedDismantlingCallables(
             ledger,
           });
         } catch (cause) {
+          // 0.6.3 (#691 review N4): fuel and a spent allowance carry their reason, so the client
+          // names them rather than showing its generic failure line.
+          if (cause instanceof ShuttleUseRefusal) {
+            throw commandError('failed-precondition', cause.message, 'conflict', cause.reason);
+          }
           precondition(cause instanceof Error ? cause.message : 'Macaw has no dismantling allowance left this cycle.');
         }
       }

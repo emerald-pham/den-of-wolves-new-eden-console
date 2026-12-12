@@ -2215,3 +2215,53 @@ security and typography reviews follow on this candidate. The per-lane heads, th
 native rerun-or-waiver record are in the
 [0.6.2 execution record](RELEASE_0_6_2_EXECUTION_RECORD.md). Exact-commit CI,
 deployment and gameplay on the live site are not yet verified.
+
+### Release 0.6.3 candidate — 2026-12-12
+
+Version 0.6.3 is built as one integration branch, `integration/release-0603-20261211`. It is cut from `main` at 0.6.2 (`ce77a5bc2`), which has not moved since, so the deploy selector reads the range.
+
+It ships:
+
+- **Recovery (#692, #666, #694).**
+  - A rate-limited reconnect counts down to when the console tries again by itself.
+  - Relaying an unconfirmed P.D.F. news draft again cannot post it twice, even after a reload.
+  - A note's notice sits just below Send note and Refresh notes.
+  - A facilitator who reloads right after joining keeps the facilitator console.
+- **Replacement roles and held Wolf attack ranges (#596, assumptions 596-A13 and 596-A14, provisional).**
+  - Facilitators can assign a replacement role to a player whose reconnect is pending.
+  - The facilitator console names more of what holds a Wolf attack range.
+- **Shuttle refusals (#691, #681).**
+  - Shuttle refusals say when a shuttle isn't fuelled now.
+  - The Macaw's dismantling panel says why it can't dismantle.
+  - A single-player demo hands over the role's shuttles.
+  - An unreadable escape record names its repair, and the replacement panel names whose record it is.
+- **Large text (#617, #692).**
+  - At 200% text, corner notices, shuttle menus, Wolf receipts and the Settle form keep whole words.
+  - The facilitator's compact Fleet DRADIS leaves names to Zoom on a small plot.
+  - The population and unrest alerts scroll to Dismiss on a phone held sideways.
+  - The facilitator's reconnect wait notice stays clear of the game status in short landscape.
+- **Not player-facing:**
+  - the stricter render sampler and runner fixes (#686, #530, #625);
+  - the DRADIS fixture wait (#530);
+  - the copy guard's Functions scan (#660);
+  - the CI `verify` time limit, raised from 60 to 80 minutes in `.github/workflows/ci.yml`.
+
+The catalog reads 738/751 (98.27%), unchanged since 0.5.95.
+
+Each lane's independent risk review or not-a-weakening review approved, with notes, on its recorded head. Lane 4's round 4 got its own re-read, which approved it, and the coordinator checked the later test-only rounds.
+
+Local release validation passed:
+
+- **CI mirror:** unit 5,804, Functions 7,898, rules 248; console large text 324/324 with "WebKit: 131 ran" and no Fleet DRADIS timeout; ticker 47/47.
+- **P637:** passed on a v33 ceiling, after v32 failed on raw bytes, as the integration CI did.
+- **Browser gates.**
+- **S9 native record:** 97 runs, 90 passing, and every `proofs:affected` runner ran.
+  - Four failures were diagnosed and passed on rerun: two cleanup stalls against the Firestore emulator, a 2 s timing allowance and a wrapper path.
+  - Three renders failed on items lane 1 had already classified for the next batch: the population alert over the GM lapse line, and the #666 note line below the fold at 200% text in both engines. They were not rerun.
+
+Deploy between games, with Firestore, 244 Functions and Hosting, and no deletions.
+
+- Firestore is selected only because the selector does not know `config/player-copy-contract.json`. Rules and indexes are byte-identical to 0.6.2, so that step re-publishes them unchanged.
+- Rollback to 0.6.2 deletes nothing.
+
+The independent release security and typography reviews follow on this candidate. The per-lane heads, the deploy and rollback notes, the test history and the native rerun-or-waiver record are in the [0.6.3 execution record](RELEASE_0_6_3_EXECUTION_RECORD.md). Exact-commit CI, deployment and gameplay on the live site are not yet verified.

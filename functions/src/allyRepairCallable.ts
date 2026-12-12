@@ -1,6 +1,7 @@
 import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { requireCandidateCraftNotConsumed } from './candidateAvailability';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { commandError } from './commandErrors';
 import { onCall } from './securityDenialTelemetry';
 import { actionAuditActorRoleId } from './actionAudit';
 import { decideActionAuthorization } from './actionMetadata';
@@ -29,7 +30,7 @@ import {
   resolveAllyRepair,
 } from './allyRepair';
 import { withVesselStateRevisions } from './vesselStateRevisions';
-import { readShuttleFuelled } from './shuttleFuel';
+import { readShuttleFuelled, ShuttleUseRefusal } from './shuttleFuel';
 
 type RecordValue = Record<string, unknown>;
 type AllyRepairReply = Readonly<{
@@ -263,6 +264,8 @@ export const repairConsolesFromAlly = onCall<{
           ledger,
         });
       } catch (cause) {
+        // 0.6.3 (#691): a fuel refusal names its reason, so the client shows its fuel line.
+        if (cause instanceof ShuttleUseRefusal) throw commandError('failed-precondition', cause.message, 'conflict', cause.reason);
         throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Ally repair was rejected.');
       }
       if (stale) {

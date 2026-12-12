@@ -378,7 +378,7 @@ describe('drawVipCard', () => {
         airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
       };
       await expect(drawVipCard.run(request({ ...drawCommand, requestId: 'late-draw', consoleRoleId: 'vip-host' }, 'vip')))
-        .rejects.toMatchObject({ code: 'failed-precondition', message: 'maintenance is only available during Team Phase.' });
+        .rejects.toMatchObject({ code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.' });
       await expect(drawVipCard.run(request({ ...drawCommand, requestId: 'late-other', consoleRoleId: 'vip-host' }, 'other')))
         .rejects.toMatchObject({ code: 'permission-denied' });
       expect(mock.randomInt).not.toHaveBeenCalled();
@@ -558,7 +558,7 @@ describe('transferVipCard while a Wolf attack holds one part of a split fleet (#
 
   it.each([
     ['hands the card over when the attack holds the other part', otherPart, undefined],
-    ['refuses when the attack holds the players\' part', vipPart, 'transfer is only available during Coordination Phase.'],
+    ['refuses when the attack holds the players\' part', vipPart, 'Transfer is only available during Coordination Phase.'],
   ] as const)('%s', async (_name, target, refusal) => {
     mock.documents.set(wolfAttackStatePath('s1'), declaredSplitAttack(1, target));
     const run = transferVipCard.run(request(command, 'alice'));

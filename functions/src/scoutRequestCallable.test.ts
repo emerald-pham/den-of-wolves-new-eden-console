@@ -594,7 +594,7 @@ describe('requestScout closes a new request with the Coordination deadline (#679
   ])('refuses a request that arrives %s without any write', async (_label, instant) => {
     clockAt(instant);
     await expect(requestScout.run(request({ ...scout, requestId: 'late-scout' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.',
     });
     expect(mock.create).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
@@ -629,7 +629,7 @@ describe('requestScout closes a new request with the Coordination deadline (#679
   it('refuses a request when the stored phase has no readable clock, writing nothing', async () => {
     mock.documents.get('sessions/s1')!.turnPhase = { turn: 2, airspace: { state: 'lifted' } };
     await expect(requestScout.run(request({ ...scout, requestId: 'clockless-scout' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'scouting is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Scouting is only available during Coordination Phase.',
     });
     expect(mock.create).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import {
   parseEndeavourFieldUpgradeState,
   resolveEndeavourFieldUpgrades,
 } from './endeavourFieldUpgrades';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 const target = (shipId: string, systemId: string) => ({ shipId, systemId });
 
@@ -147,5 +148,34 @@ describe('Endeavour field upgrades', () => {
     });
     expect(result.state).toMatchObject({ cycle: 3, revision: 8, targets: expect.any(Array) });
     expect(result.state.targets).toHaveLength(1);
+  });
+});
+
+// 0.6.3 (#691): an unfuelled Endeavour's refusal names the missing fuel only where fuel would allow the
+// request (up to four consoles); beyond four, fuel would not help, so it is a plain refusal.
+describe('the Endeavour fuel refusal (#691)', () => {
+  const fiveTargets = [
+    target('aegis', 'reactor'), target('dione', 'reactor'), target('icebreaker', 'mining-drone-control'),
+    target('refinery-124', 'fuel-refinery'), target('shepherd', 'advanced-hydroponics'),
+  ];
+  const materialsByShip = { aegis: 8, dione: 8, icebreaker: 18, 'refinery-124': 14, shepherd: 18 };
+  const refusal = (targets: readonly { shipId: string; systemId: string }[]) => {
+    try {
+      resolveEndeavourFieldUpgrades({ ...base, targets, materialsByShip });
+    } catch (cause) {
+      return cause;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('names the missing fuel for a third or fourth console', () => {
+    expect(refusal(fiveTargets.slice(0, 3))).toMatchObject({ reason: 'shuttle-not-fuelled' });
+    expect(refusal(fiveTargets.slice(0, 4))).toBeInstanceOf(ShuttleUseRefusal);
+  });
+
+  it('does not name fuel for a request fuel could not allow', () => {
+    const beyond = refusal(fiveTargets);
+    expect(beyond).toBeInstanceOf(Error);
+    expect(beyond).not.toBeInstanceOf(ShuttleUseRefusal);
   });
 });

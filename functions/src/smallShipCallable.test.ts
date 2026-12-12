@@ -1152,7 +1152,7 @@ describe('small-craft Captain consoles in a split fleet (#647)', () => {
     mock.get.mockImplementation(async (path: string) =>
       path === wolfAttackStatePath('s1') ? snapshot(attack) : base(path));
   };
-  const phaseRefusal = 'transfer is only available during Coordination Phase.';
+  const phaseRefusal = 'Transfer is only available during Coordination Phase.';
 
   it('runs Vulcan Additional Labour in the part a Wolf attack spares, and not in the attacked part (#651)', async () => {
     vulcanSession();
@@ -1355,7 +1355,7 @@ it('refuses a Captain\'s late small-craft maintenance start after the Team deadl
     mock.replacementRoleId = 'gorgoneion-captain';
     await expect(runSmallShipMaintenance.run(request({
       ...maintenanceBase, instanceId: undefined, requestId: 'craft-captain-late',
-    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'maintenance is only available during Team Phase.' });
+    }))).rejects.toMatchObject({ code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.' });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
   } finally {
@@ -1407,7 +1407,7 @@ describe('runVulcanAdditionalLabour closes a player order with the Coordination 
   ])('refuses a Captain order that arrives %s without any write', async (_label, instant) => {
     clockAt(instant);
     await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'late-labour' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Transfer is only available during Coordination Phase.',
     });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
@@ -1457,7 +1457,7 @@ describe('runVulcanAdditionalLabour closes a player order with the Coordination 
     clockAt('2026-09-06T12:10:00.000Z');
     mock.session.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
     await expect(runVulcanAdditionalLabour.run(request({ ...labour, requestId: 'clockless-labour' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Transfer is only available during Coordination Phase.',
     });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();

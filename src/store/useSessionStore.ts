@@ -384,6 +384,11 @@ export interface CommunicationError {
   readonly queuedAfterChange?: true;
   /** When the reselect instruction was raised. */
   readonly issuedAt?: string;
+  /**
+   * A rate-limited resume's retry time, in epoch milliseconds (#692): its wait line counts down to it, and it is up
+   * until then, when the app sends the reclaiming resume.
+   */
+  readonly retryAt?: number;
 }
 
 /**

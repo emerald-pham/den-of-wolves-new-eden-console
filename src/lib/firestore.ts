@@ -2056,36 +2056,60 @@ function wolfDecisionSummaryWithRangeNote(
 }
 
 const WOLF_RANGE_SUPPORT_ROLE_IDS: readonly WolfRangeSupportRoleId[] = ['icebreaker-miner', 'capybara-recycler',
-  'refinery-124-pdf-colonel', 'dione-engineer'];
+  'refinery-124-pdf-colonel', 'dione-engineer', 'gorgoneion-captain'];
+const WOLF_RANGE_LAUNCH_SOURCE_IDS = ['fighter-wing-alpha', 'fighter-wing-bravo', 'pdf-escort-fighter-wing',
+  'maliades'] as const;
+const WOLF_RANGE_CHOICE_SOURCE_IDS = ['highwall', 'gorgoneion-missile-array', 'boa'] as const;
 const WOLF_RANGE_HELD_STATE_IDS: readonly WolfRangeHeldStateId[] = ['maliades', 'pdf-escort-fighter-wing',
   'aegis-fighter-wings'];
 
 /**
- * #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): what holds the summary's pending range, from the server's
- * note. It is read beside any operator reason the summary gives, so the facilitator learns both. A note for
- * another range, for a range that is no longer pending, or with a cause or holder that does not read, holds nothing.
+ * #596 (0.6.2, the 0.6.1 review's N3, B4 and R2-N2): what holds the summary's pending range, or (0.6.3) locked dice
+ * an escape record holds, from the server's note. It is read beside any operator reason the summary gives, so the
+ * facilitator learns both. A note for another range, for a range that is no longer pending (but for those locked
+ * dice), or with a cause or holder that does not read, holds nothing.
  */
 function wolfRangeHold(summary: WolfAttackDecisionSummary | null | undefined, rawNote: unknown): WolfRangeHold | undefined {
   const range = summary?.range;
   const note = recordValue(rawNote);
-  if (!range || !note || note.range !== range.range || range.status !== 'pending') return undefined;
-  if (note.reason === 'support-record-unreadable' || note.reason === 'aegis-maintenance-unreadable') {
+  // Lane risk review N1 (0.6.3): an escape record that does not read also holds locked dice, since their release reads it.
+  if (!range || !note || note.range !== range.range || (range.status !== 'pending' &&
+      !(range.status === 'targets-required' && note.reason === 'escape-record-unreadable'))) return undefined;
+  if (note.reason === 'support-record-unreadable' || note.reason === 'aegis-maintenance-unreadable' ||
+      note.reason === 'aegis-damage-unreadable' || note.reason === 'aegis-upgrades-unreadable') {
     return { range: range.range, reason: note.reason };
+  }
+  // 0.6.3 (#596 item 4): a cause a range collector names by its source.
+  if (note.reason === 'support-launch-unrecorded') {
+    const sourceId = WOLF_RANGE_LAUNCH_SOURCE_IDS.find((id) => id === note.sourceId);
+    return sourceId ? { range: range.range, reason: note.reason, sourceId } : undefined;
+  }
+  if (note.reason === 'support-custody-missing') {
+    return note.sourceId === 'maliades' ? { range: range.range, reason: note.reason, sourceId: 'maliades' } : undefined;
+  }
+  if (note.reason === 'support-choice-mismatch') {
+    const sourceId = WOLF_RANGE_CHOICE_SOURCE_IDS.find((id) => id === note.sourceId);
+    return sourceId ? { range: range.range, reason: note.reason, sourceId } : undefined;
   }
   if (note.reason === 'support-state-unreadable') {
     return WOLF_RANGE_HELD_STATE_IDS.includes(note.sourceId as WolfRangeHeldStateId)
       ? { range: range.range, reason: note.reason, sourceId: note.sourceId as WolfRangeHeldStateId } : undefined;
   }
-  if (note.reason !== 'support-holder-ambiguous' ||
-      !WOLF_RANGE_SUPPORT_ROLE_IDS.includes(note.roleId as WolfRangeSupportRoleId) ||
-      !Array.isArray(note.holders) || note.holders.length < 2) return undefined;
+  // 0.6.3 (release security review N1): each player whose escape record does not read, at least one.
+  const escape = note.reason === 'escape-record-unreadable';
+  if ((!escape && (note.reason !== 'support-holder-ambiguous' ||
+      !WOLF_RANGE_SUPPORT_ROLE_IDS.includes(note.roleId as WolfRangeSupportRoleId))) ||
+      !Array.isArray(note.holders) || note.holders.length < (escape ? 1 : 2)) return undefined;
   const holders = note.holders.map((holder) => {
     const entry = recordValue(holder);
     return entry && typeof entry.uid === 'string' && entry.uid.length > 0 && typeof entry.connected === 'boolean'
       ? { uid: entry.uid, connected: entry.connected } : null;
   });
   if (holders.some((holder) => holder === null)) return undefined;
-  return { range: range.range, reason: note.reason, roleId: note.roleId as WolfRangeSupportRoleId,
+  if (escape) {
+    return { range: range.range, reason: 'escape-record-unreadable', holders: holders as { uid: string; connected: boolean }[] };
+  }
+  return { range: range.range, reason: 'support-holder-ambiguous', roleId: note.roleId as WolfRangeSupportRoleId,
     holders: holders as { uid: string; connected: boolean }[] };
 }
 

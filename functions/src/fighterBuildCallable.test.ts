@@ -561,7 +561,7 @@ it('refuses a player fighter build after the Team deadline without writing, and 
       airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
     };
     await expect(buildFighter.run(request({ ...base, requestId: 'build-late' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'maintenance is only available during Team Phase.',
+      code: 'failed-precondition', message: 'Maintenance is only available during Team Phase.',
     });
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();

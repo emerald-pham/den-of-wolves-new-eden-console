@@ -271,3 +271,26 @@ it('reads the captain amnesty offer again, without an alert, when a read comes b
   expect(mocks.get).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+
+// #672 (0.6.1 typography review N8): when the private read fails, the panel could not tell whether an offer
+// exists, so it says only that the record could not be read, never that there is no offer or nothing to rule on.
+it.each([
+  ['captain', () => { setCaptain(); render(<WolfAmnestyCaptainPanel shipId="dione" />); },
+    /No private offer is addressed to this ship/],
+  ['facilitator', () => { setGm(); render(<GmWolfAmnestyPanel />); },
+    /No current amnesty offer needs a ruling/],
+] as const)('shows the %s only the reconnect alert, not a "no offer" line, when the private read fails', async (_who, show, noOffer) => {
+  mocks.get.mockRejectedValue(new ClientGuardError('Reconnect before reading the private amnesty record.'));
+  show();
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Reconnect before reading the private amnesty record.');
+  expect(screen.queryByText(noOffer)).not.toBeInTheDocument();
+});
+
+it('still tells the captain no offer is addressed to the ship when the read succeeds with none', async () => {
+  setCaptain();
+  render(<WolfAmnestyCaptainPanel shipId="dione" />);
+
+  expect(await screen.findByText('No private offer is addressed to this ship.')).toBeVisible();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});

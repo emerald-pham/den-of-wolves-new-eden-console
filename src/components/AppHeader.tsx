@@ -218,6 +218,22 @@ function useConnectionStatusGrace(
   return status;
 }
 
+const STATUS_OFFSET = '--app-header-status-offset';
+
+/**
+ * Publishes the header's height and, on a facilitator's header, how far down it the primary status starts. At 200%
+ * text in phone landscape the header is taller than the screen, and the corner notice region stops above the status
+ * there instead of lying over its labels (#617, #692; index.css).
+ */
+function publishHeaderMetrics(element: HTMLElement): void {
+  const root = document.documentElement.style;
+  const box = element.getBoundingClientRect();
+  root.setProperty('--app-header-height', `${box.height}px`);
+  const status = element.querySelector('.primary-status');
+  if (status) root.setProperty(STATUS_OFFSET, `${status.getBoundingClientRect().top - box.top}px`);
+  else root.removeProperty(STATUS_OFFSET);
+}
+
 export default function AppHeader() {
   const navigate = useNavigate();
   const header = useRef<HTMLElement>(null);
@@ -225,9 +241,7 @@ export default function AppHeader() {
   useLayoutEffect(() => {
     const element = header.current;
     if (!element) return;
-    const measure = () => document.documentElement.style.setProperty(
-      '--app-header-height', `${element.getBoundingClientRect().height}px`,
-    );
+    const measure = () => publishHeaderMetrics(element);
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(element);
@@ -237,6 +251,7 @@ export default function AppHeader() {
       observer?.disconnect();
       mutationObserver?.disconnect();
       document.documentElement.style.removeProperty('--app-header-height');
+      document.documentElement.style.removeProperty(STATUS_OFFSET);
     };
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -303,9 +318,7 @@ export default function AppHeader() {
   useLayoutEffect(() => {
     const element = header.current;
     if (!element) return;
-    document.documentElement.style.setProperty(
-      '--app-header-height', `${element.getBoundingClientRect().height}px`,
-    );
+    publishHeaderMetrics(element);
   }, [hasStaleSessionSnapshot, persistedSessionSnapshot, serviceWorkerUpdate.activated, serviceWorkerUpdate.available]);
   const connection = useSessionStore((state) => state.connection);
   const sessionId = useSessionStore((state) => state.session?.id);

@@ -12,19 +12,58 @@ function posix(file) {
   return file.replaceAll(path.sep, '/');
 }
 
-function productionFiles(root, sourceRoots) {
+function productionFiles(root, sourceRoots, developerOnlyDirectories = new Set()) {
   const files = [];
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const absolute = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(absolute);
+      if (entry.isDirectory()) {
+        if (!developerOnlyDirectories.has(posix(path.relative(root, absolute)))) visit(absolute);
+      }
       else if (/\.(?:ts|tsx)$/.test(entry.name) &&
         !/\.(?:test|spec)\.(?:ts|tsx)$/.test(entry.name) &&
         !entry.name.endsWith('.d.ts')) files.push(absolute);
     }
   };
-  for (const sourceRoot of sourceRoots) visit(path.join(root, sourceRoot));
+  // A fixture tree may hold only some roots (a scratch tree with no Functions source, for example).
+  for (const sourceRoot of sourceRoots) {
+    if (fs.existsSync(path.join(root, sourceRoot))) visit(path.join(root, sourceRoot));
+  }
   return files;
+}
+
+/**
+ * #681 (0.6.3): the server's own text. A player reads verbatim only what the server stores in documents
+ * players can read (notices, ticker lines, summaries). A thrown refusal reaches a player only as the
+ * client's fixed line, and logs reach no player, so literals under a throw, an error builder or a log
+ * call are outside the guard; how far it should reach over refusal lines is the owner's call.
+ */
+function compileServerRefusals(config) {
+  if (!config) return undefined;
+  return {
+    roots: (config.roots ?? []).map((root) => `${root.replace(/\/$/, '')}/`),
+    builders: new Set(config.errorBuilders ?? []),
+    loggers: new Set(config.loggers ?? []),
+  };
+}
+
+function calleeName(expression) {
+  if (ts.isIdentifier(expression)) return { name: expression.text };
+  if (ts.isPropertyAccessExpression(expression)) {
+    return { name: expression.name.text, owner: ts.isIdentifier(expression.expression) ? expression.expression.text : undefined };
+  }
+  return {};
+}
+
+function insideServerRefusalOrLog(serverRefusals, relative, ancestors) {
+  if (!serverRefusals?.roots.some((root) => relative.startsWith(root))) return false;
+  return ancestors.some((node) => {
+    if (ts.isThrowStatement(node)) return true;
+    if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return false;
+    const { name, owner } = calleeName(node.expression);
+    return (name !== undefined && serverRefusals.builders.has(name)) ||
+      (owner !== undefined && serverRefusals.loggers.has(owner));
+  });
 }
 
 function attributeName(ancestors) {
@@ -96,7 +135,7 @@ function facilitatorWordingViolation(wording, relative, text, ancestors) {
   return !(relative === wording.changelogFile && insideShippedChangelogEntry(ancestors));
 }
 
-function sourceViolations(root, absolute, rules, developerOnlyFiles, facilitatorWording) {
+function sourceViolations(root, absolute, rules, developerOnlyFiles, facilitatorWording, serverRefusals) {
   const relative = posix(path.relative(root, absolute));
   if (developerOnlyFiles.has(relative)) return [];
   const source = fs.readFileSync(absolute, 'utf8');
@@ -110,7 +149,8 @@ function sourceViolations(root, absolute, rules, developerOnlyFiles, facilitator
   const violations = [];
   const visit = (node, ancestors) => {
     const text = literalText(node);
-    if (text !== undefined && text.trim() && !technicalLiteral(node, ancestors)) {
+    if (text !== undefined && text.trim() && !technicalLiteral(node, ancestors) &&
+        !insideServerRefusalOrLog(serverRefusals, relative, ancestors)) {
       for (const rule of rules) {
         if (rule.regex.test(text)) {
           const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
@@ -156,9 +196,11 @@ export function scanPlayerCopyContract({
   }));
   const developerOnlyFiles = new Set(contract.developerOnlyFiles);
   const facilitatorWording = compileFacilitatorWording(contract.facilitatorWording);
+  const serverRefusals = compileServerRefusals(contract.serverRefusals);
+  const developerOnlyDirectories = new Set(contract.developerOnlyDirectories ?? []);
   return [
-    ...productionFiles(root, contract.sourceRoots).flatMap((file) =>
-      sourceViolations(root, file, rules, developerOnlyFiles, facilitatorWording)),
+    ...productionFiles(root, contract.sourceRoots, developerOnlyDirectories).flatMap((file) =>
+      sourceViolations(root, file, rules, developerOnlyFiles, facilitatorWording, serverRefusals)),
     ...contract.staticFiles.flatMap((file) => staticViolations(root, file, rules)),
   ].sort((left, right) => left.file.localeCompare(right.file) || left.line - right.line ||
     left.ruleId.localeCompare(right.ruleId));

@@ -146,4 +146,28 @@ describe('emulator command process lifecycle', () => {
     await expect(task).rejects.toThrow(signal);
     expect(released).toEqual([{ id: 'lease-1', filePath: '/tmp/coordination.json' }]);
   });
+
+  // #530 review N-6: a closed terminal (SIGHUP) stops the emulator command like SIGINT and SIGTERM
+  // do, so the emulators it started in their own process group do not outlive the wrapper.
+  it('forwards SIGHUP only to the spawned process tree, cleans its handler and releases the lease', async () => {
+    const child = childProcess();
+    const signals = new EventEmitter();
+    const terminateProcessTree = vi.fn();
+    const released: string[] = [];
+    const task = wrapper.runWithReservation({
+      slot: 4, kind: 'emulators', command: 'npm run emulators', ports: [5001], args: ['fake-command'],
+      filePath: '/tmp/coordination.json',
+      reserve: async () => ({ id: 'lease-1' }),
+      release: async (reservation) => { released.push(reservation.id); },
+      runner: () => wrapper.runCommand('npx', ['fake-command'], { spawnProcess: () => child, signalSource: signals, terminateProcessTree }),
+    });
+    await Promise.resolve();
+    signals.emit('SIGHUP');
+    expect(terminateProcessTree).toHaveBeenCalledWith(child, 'SIGHUP');
+    child.emit('exit', null, 'SIGHUP');
+    await expect(task).rejects.toThrow('SIGHUP');
+    expect(signals.listenerCount('SIGHUP')).toBe(0);
+    expect(signals.listenerCount('SIGINT')).toBe(0);
+    expect(released).toEqual(['lease-1']);
+  });
 });

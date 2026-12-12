@@ -1217,7 +1217,7 @@ describe('attemptNebulaJump closes an ordinary player attempt with the Coordinat
     clockAt(instant);
     const before = structuredClone(session());
     await expect(attempt('admiral-1')).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'jump is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Jump is only available during Coordination Phase.',
     });
     expect(mock.randomInt).not.toHaveBeenCalled();
     expect(session()).toEqual(before);

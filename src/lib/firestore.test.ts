@@ -9,6 +9,9 @@ import { MAINTENANCE_EVENT_ACTIONS as CLIENT_MAINTENANCE_EVENT_ACTIONS, MAINTENA
 import { MAINTENANCE_EVENT_ACTIONS as SERVER_MAINTENANCE_EVENT_ACTIONS, MAINTENANCE_EVENT_RESULT_STEPS as SERVER_MAINTENANCE_EVENT_RESULT_STEPS } from '../../functions/src/maintenanceEvent';
 import { firstTurnWolfAttackComposition } from '../../functions/src/wolfAttackComposition';
 import { resolveWolfTargeting } from '../../functions/src/wolfCombatMath';
+import { cycleOneShuttleFuelled } from '../../functions/src/shuttleFuel';
+import { initialShuttleDockingsForRoles } from '../../functions/src/shuttlecraft';
+import { recommendedRoleIds as serverRecommendedRoleIds } from '../../functions/src/roleConfiguration';
 
 vi.mock('firebase/firestore', () => ({
   collection: vi.fn(),
@@ -7795,11 +7798,43 @@ describe('#596 range notes keep the reasons they are not for', () => {
     [{ range: 'short-range', reason: 'support-state-unreadable', sourceId: 'aegis-fighter-wings' }, general],
     [{ range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'capybara-recycler',
       holders: [{ uid: 'recycler-1', connected: true }, { uid: 'recycler-2', connected: false }] }, general],
+    // 0.6.3 (#596 item 3): two Gorgoneion Captains are named now; the row that read no hold for them is replaced.
+    [{ range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'gorgoneion-captain',
+      holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: false }] }, general],
+    // 0.6.3 (release security review N1; #596 item 4). The 0.6.2 client keeps the attack and its summary for each.
+    [{ range: 'short-range', reason: 'escape-record-unreadable', holders: [{ uid: 'a', connected: false }] }, general],
+    [{ range: 'short-range', reason: 'support-launch-unrecorded', sourceId: 'maliades' }, general],
+    [{ range: 'short-range', reason: 'support-launch-unrecorded', sourceId: 'fighter-wing-bravo' }, general],
+    [{ range: 'short-range', reason: 'support-custody-missing', sourceId: 'maliades' }, general],
+    [{ range: 'short-range', reason: 'support-choice-mismatch', sourceId: 'boa' }, general],
+    [{ range: 'short-range', reason: 'aegis-damage-unreadable' }, pendingNoReason],
+    [{ range: 'short-range', reason: 'aegis-upgrades-unreadable' }, pendingNoReason],
   ] as const)('reads the range hold %j and names it on the range', (note, summary) => {
     const { onState, deliver } = listen();
     deliver(summary, note);
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'declared', rangeHold: note,
       decisionSummary: { ...summary, range: { ...summary.range, reason: note.reason } } }));
+  });
+
+  // 0.6.3 lane risk review N1: locked dice wait on the escape record the release reads, so the escape note is read for a
+  // range whose dice are locked too. It relabels a locked range with no reason and stands beside an operator reason.
+  it('reads an escape record that holds locked dice and names it on the range', () => {
+    const { onState, deliver } = listen();
+    const locked = { ...base, range: { range: 'short-range', status: 'targets-required', actors: [],
+      actionCount: 1, selectedActionCount: 1 } };
+    const note = { range: 'short-range', reason: 'escape-record-unreadable', holders: [{ uid: 'xo-1', connected: true }] };
+    deliver(locked, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ rangeHold: note,
+      decisionSummary: { ...locked, range: { ...locked.range, reason: 'escape-record-unreadable' } } }));
+  });
+
+  it('keeps an absent lock holder\'s reason beside an escape record that holds locked dice', () => {
+    const { onState, deliver } = listen();
+    const away = { ...base, range: { range: 'short-range', status: 'targets-required',
+      actors: [{ uid: 'xo-2', connected: false }], actionCount: 1, selectedActionCount: 1, reason: 'lock-holder-away' } };
+    const note = { range: 'short-range', reason: 'escape-record-unreadable', holders: [{ uid: 'xo-1', connected: true }] };
+    deliver(away, note);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ rangeHold: note, decisionSummary: away }));
   });
 
   it.each(['no-current-executive-officer', 'lock-holder-away'])(
@@ -7820,9 +7855,14 @@ describe('#596 range notes keep the reasons they are not for', () => {
     ['an unknown support state', general, { range: 'short-range', reason: 'support-state-unreadable', sourceId: 'ram' }],
     ['an unknown shared role', general, { range: 'short-range', reason: 'support-holder-ambiguous', roleId: 'admiral',
       holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
-    // The Gorgoneion Captain is a replacement role, so the replacement-role remedy does not settle it (0.6.2).
-    ['a shared Gorgoneion Captain role', general, { range: 'short-range', reason: 'support-holder-ambiguous',
-      roleId: 'gorgoneion-captain', holders: [{ uid: 'a', connected: true }, { uid: 'b', connected: true }] }],
+    // 0.6.3 (#596 item 3): the 0.6.2 row for a shared Gorgoneion Captain role read no hold; it is named now, above.
+    ['an escape record with no holder', general, { range: 'short-range', reason: 'escape-record-unreadable', holders: [] }],
+    ['a launch choice for an unknown source', general, { range: 'short-range', reason: 'support-launch-unrecorded',
+      sourceId: 'highwall' }],
+    ['custody for a source with none', general, { range: 'short-range', reason: 'support-custody-missing',
+      sourceId: 'pdf-escort-fighter-wing' }],
+    ['a choice for a source with none', general, { range: 'short-range', reason: 'support-choice-mismatch',
+      sourceId: 'maliades' }],
     ['a shared role with one holder', general, { range: 'short-range', reason: 'support-holder-ambiguous',
       roleId: 'capybara-recycler', holders: [{ uid: 'a', connected: true }] }],
     ['a shared role with a holder that does not read', general, { range: 'short-range',
@@ -7833,4 +7873,13 @@ describe('#596 range notes keep the reasons they are not for', () => {
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
     expect(onState.mock.lastCall?.[0]).not.toHaveProperty('rangeHold');
   });
+});
+
+// 0.6.3 (#691 item 1): the start now stores the fuel record with every docked shuttle unfuelled. This
+// client parser is unchanged since 0.6.2, so a 0.6.2 client keeps every seeded entry and reads each
+// shuttle as unfuelled, exactly as it read the missing record before.
+it('keeps every entry of the cycle-1 fuel seed, each unfuelled (#691)', () => {
+  const seed = cycleOneShuttleFuelled(initialShuttleDockingsForRoles(serverRecommendedRoleIds(20)), undefined);
+  expect(seed && Object.keys(seed).length).toBeGreaterThan(0);
+  expect(sessionFrom('seeded-fuel', { ...sessionData(20), shuttleFuelled: seed }).shuttleFuelled).toEqual(seed);
 });

@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { boundedTeardown } from './proof-teardown.mjs';
-import { deleteTreeInPasses, teardownProblem } from './native-runner-checks.mjs';
+import { deleteSessionTree, settleTeardown } from './pc10-3-casting-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 
 const script = 'node scripts/test-pc10-3-reconnect.emulator.mjs';
@@ -83,6 +83,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-reconnect' })) {
     });
 
     after(async () => {
+      let teardownFailure = null;
       try {
         for (const member of [explorer, miner]) {
           await member?.page.screenshot({ path: join(evidenceDirectory, `final-${member.label}.png`), fullPage: true }).catch(() => {});
@@ -109,22 +110,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-reconnect' })) {
           { name: 'session cleanup', timeoutMs: 120_000, run: async () => {
             if (!f) return;
             await f.stopHeartbeats();
-            evidence.teardownDelete = await deleteTreeInPasses(f.db, f.session);
+            evidence.teardownDelete = await deleteSessionTree(f.db, f.session);
           } },
           { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
           { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
         ], { log: console.log });
+        // node:test (Node 22) reports a failed describe-level after hook as "not ok" but still exits 0, so
+        // the exit code is set here, inside the finally, where an evidence-write error cannot skip it
+        // (#530 item 9); a stalled step can leave a handle open, so the run is also made to end, failed.
+        teardownFailure = settleTeardown(evidence.teardown);
         await writeFile(join(evidenceDirectory, 'teardown.json'), `${JSON.stringify({ steps: evidence.teardown,
           sessionDelete: evidence.teardownDelete ?? null }, null, 2)}\n`).catch(() => {});
       }
-      const problem = teardownProblem(evidence.teardown);
-      if (problem) {
-        // node:test (Node 22) reports a failed describe-level after hook as "not ok" but still exits 0, so
-        // the exit code is set here. A stalled step can leave a handle open; the run must still end, failed.
-        process.exitCode = 1;
-        setTimeout(() => process.exit(1), 10_000).unref();
-        assert.fail(problem);
-      }
+      if (teardownFailure) assert.fail(teardownFailure);
     });
 
     it('L1.3 #241: the shuttle holder sees the current shuttle and its resolved cargo action after reconnect and reload', async () => {

@@ -509,7 +509,7 @@ describe('transferShuttleCargoCommand closes with the Coordination deadline (#67
   ])('refuses a transfer that arrives %s without any write', async (_label, instant) => {
     clockAt(instant);
     await expect(transferShuttleCargoCommand.run(request({ ...command, requestId: 'late-cargo' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Transfer is only available during Coordination Phase.',
     });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
@@ -545,7 +545,7 @@ describe('transferShuttleCargoCommand closes with the Coordination deadline (#67
   it('refuses a transfer when the stored phase has no readable clock, writing nothing', async () => {
     mock.documents.get('sessions/s1')!.turnPhase = { turn: 1, airspace: { state: 'lifted' } };
     await expect(transferShuttleCargoCommand.run(request({ ...command, requestId: 'clockless-cargo' }))).rejects.toMatchObject({
-      code: 'failed-precondition', message: 'transfer is only available during Coordination Phase.',
+      code: 'failed-precondition', message: 'Transfer is only available during Coordination Phase.',
     });
     expect(mock.set).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();

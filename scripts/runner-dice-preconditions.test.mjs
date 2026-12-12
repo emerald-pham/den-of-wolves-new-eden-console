@@ -321,3 +321,28 @@ test('any other launch refusal, or a stale refusal the attack revision does not 
   assert.equal(decide({ reply: { status: 403, error: { status: 'PERMISSION_DENIED', message: 'The active AEGIS Wing Commander console is required.' } } }),
     false, 'A denial is never a stale view.');
 });
+
+// #530 review N10, moved here from native-runner-checks.test.mjs with its predicate (0.6.3, review
+// N-9): P.D.F. Short Range destroys a fighter only on a die of 1 or 2, so four fighters all rolling 3
+// or more is a legal 0-loss outcome (about one run in five). That is a dice miss for the runner,
+// which needs losses for its durable-loss claim; zero losses with a destroying die is not.
+const pdfShortReceipt = rolls => ({ range: 'short-range', dice: [
+  ...rolls.map((roll, index) => ({ actionId: `pdf-escort-wing-short-${index}`, sourceId: 'pdf-escort-wing',
+    range: 'short-range', rolls: [roll], successes: roll >= 3 ? 1 : 0, damage: roll >= 3 ? 1 : 0 })),
+  { actionId: 'aegis-missile-launchers-short', sourceId: 'aegis-missile-launchers', range: 'short-range', rolls: [1, 2],
+    successes: 0, damage: 0 },
+] });
+
+test('zero P.D.F. losses is a dice miss only when every P.D.F. Short die spared its fighter', () => {
+  const { pdfShortDiceSparedEveryFighter } = preconditions;
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([3, 4, 6, 5]) }), true);
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([3, 2, 6, 5]) }), false,
+    'A destroying die with no recorded loss is a failure, not a miss.');
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 1, shortReceipt: pdfShortReceipt([3, 2, 6, 5]) }), false);
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: pdfShortReceipt([]) }), false,
+    'No P.D.F. Short die at all is a failure, not a miss.');
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 0, shortReceipt: undefined }), false);
+  // Review N-8 (a): a recorded loss is never a miss, even when every die read 3 or more.
+  assert.equal(pdfShortDiceSparedEveryFighter({ losses: 1, shortReceipt: pdfShortReceipt([3, 4, 6, 5]) }), false,
+    'A recorded loss is not a dice miss, whatever the dice read.');
+});

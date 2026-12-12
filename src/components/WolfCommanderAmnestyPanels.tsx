@@ -270,7 +270,8 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
         <div><p className="eyebrow">Private ship authority</p><h2 id="wolf-amnesty-captain-title">Wolf amnesty offer</h2></div>
       </header>
       {loading && <p role="status">Checking for a private offer to {vesselName(shipId)}…</p>}
-      {!loading && !offer && <p className="wolf-amnesty__status" role="status">No private offer is addressed to this ship.</p>}
+      {/* A failed read shows only its alert: the panel cannot tell whether an offer exists (#672). */}
+      {!loading && !offer && !error && <p className="wolf-amnesty__status" role="status">No private offer is addressed to this ship.</p>}
       {offer && <>
         <p className="wolf-amnesty__copy">The Wolf Commander has made this explicit offer. Your answer records your response only; accepting does not decide the ship's fate.</p>
         <OfferDetails offer={offer} />
@@ -343,7 +344,7 @@ export function GmWolfAmnestyPanel() {
         <div><p className="eyebrow">Private facilitator record</p><h2 id="wolf-amnesty-gm-title">Facilitator amnesty ruling</h2></div>
       </header>
       {loading && <p role="status">Loading private amnesty record…</p>}
-      {!loading && !offer && <p className="wolf-amnesty__status" role="status">No current amnesty offer needs a ruling.</p>}
+      {!loading && !offer && !error && <p className="wolf-amnesty__status" role="status">No current amnesty offer needs a ruling.</p>}
       {offer && <>
         <OfferDetails offer={offer} />
         {offer.status === 'offered' && !unansweredExpired && <p className="wolf-amnesty__status" role="status">
