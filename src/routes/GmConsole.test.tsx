@@ -2194,6 +2194,23 @@ describe('the kicked-player refusal names the player chosen, whatever the roster
   });
 });
 
+describe('the stale-station refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const stale = { commandError: 'unavailable-service', reason: 'station-pointer-stale' };
+  it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
+    const panel = await refuseAfterRosterChange(stale, { change, when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari is ' +
+      'connected, but their station record names a seat they no longer hold. Reloading the app repairs it; then ' +
+      'assign the role again.');
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(stale, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player is connected, but their station record names a seat they no longer hold. Reloading the app repairs it; ' +
+      'then assign the role again.');
+  });
+});
+
 // #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
 it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
   useSessionStore.getState().setSession({
