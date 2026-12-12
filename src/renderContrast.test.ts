@@ -158,14 +158,23 @@ describe('a render check\'s page measurement (#686)', () => {
   it('refuses a view that measured no text unless it declares itself textless on purpose (review N10)', () => {
     // A view whose text selectors matched nothing used to score Infinity and pass.
     expect(() => withLowestContrast({ problems: [], contrastSamples: [] })).toThrow(/no text/i);
-    expect(withLowestContrast({ problems: [], textless: true, contrastSamples: [] }))
-      .toEqual({ problems: [], textless: true, minContrast: Infinity });
-    expect(() => withLowestContrast({ problems: [], textless: true, contrastSamples: [
+    // 0.6.3 (#686 item 6): the declaration now carries the reason the view has no text.
+    expect(withLowestContrast({ problems: [], textless: true, textlessReason: 'a picture only', contrastSamples: [] }))
+      .toEqual({ problems: [], textless: true, textlessReason: 'a picture only', minContrast: Infinity });
+    expect(() => withLowestContrast({ problems: [], textless: true, textlessReason: 'a picture only', contrastSamples: [
       { color: 'rgb(255, 255, 255)', grounds: ['rgb(0, 0, 0)'] },
     ] })).toThrow(/textless/i);
   });
 
   it('passes a missing view through, for the check to report it as missing', () => {
     expect(withLowestContrast({ missing: true })).toEqual({ missing: true });
+  });
+});
+
+describe('textless views carry their reason (#686 item 6)', () => {
+  it('refuses a textless declaration with no reason, and keeps the reason in the result', () => {
+    expect(() => withLowestContrast({ problems: [], textless: true, contrastSamples: [] })).toThrow(/textlessReason/);
+    expect(withLowestContrast({ problems: [], textless: true, textlessReason: 'the hold shows only a picture', contrastSamples: [] }))
+      .toEqual({ problems: [], textless: true, textlessReason: 'the hold shows only a picture', minContrast: Infinity });
   });
 });

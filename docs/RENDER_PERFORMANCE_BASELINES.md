@@ -572,3 +572,11 @@ a gzip library for local parity (#530). If CI still fails on gzip, the next
 calibration takes the CI-host figure from the failing assertion, plus 1,500.
 The largest chunk, startup, render-update and mobile-frame budgets are
 unchanged.
+
+The CI host gap has grown. For version 32's tree, GitHub Actions measured
+510,512 gzip bytes against the local 510,005: a 507-byte gap, not the 473 that
+versions 25 to 32 assume (0.6.2 release record, "Findings"). Version 32's
+511,978-byte limit still holds 1,466 bytes of margin, so it stays. The next
+calibration uses the local casting figure plus 507 bytes for the CI host plus
+1,500, or, better, the CI host's own figure from the `render-performance-p637`
+artifact plus 1,500 (#530).
