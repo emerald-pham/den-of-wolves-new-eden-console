@@ -409,6 +409,24 @@ test('a script named inside a nested command string that is missing exits 127 be
   assert.match(lines.join('\n'), new RegExp(`not a test result.*${missing.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 's'));
 });
 
+// 0.6.4 (#530, 0.6.3 lesson): the missing-file check split every argument on whitespace, so a script
+// whose own path holds a space was reported missing and the run exited 127 with no slot taken. Each
+// argument is checked whole before it is split into the words of a nested command.
+test('a script whose path contains a space runs, and is not reported missing', async () => {
+  const { dir, slotsDir } = fixture();
+  const folder = join(dir, 'Minimal Viable Product');
+  mkdirSync(folder);
+  const script = join(folder, 'runner.mjs');
+  const ran = join(dir, 'ran');
+  writeFileSync(script, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(ran)}, 'ran');\n`);
+  const lines = [];
+  const code = await runHeavy({ command: process.execPath, args: [script], slotsDir, slots: 2, maxLoad: 8, pollMs: 20,
+    label: 'lane-space', readLoad: () => 1, log: line => lines.push(line) });
+  assert.equal(code, 0, `The run started; it logged: ${lines.join(' | ')}`);
+  assert.equal(readFileSync(ran, 'utf8'), 'ran');
+  assert.doesNotMatch(lines.join('\n'), /not a test result/);
+});
+
 test('a file given with --requires that is missing exits 127 before taking a slot; present files run', async () => {
   const { dir, slotsDir } = fixture();
   const present = join(dir, 'present.sh');
