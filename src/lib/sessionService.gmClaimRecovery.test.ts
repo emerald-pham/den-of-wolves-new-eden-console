@@ -585,6 +585,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own9 = { ...session, id: 's-h1-dropped-offline-reconnect' };
   const own10 = { ...session, id: 's-r2e-relogin-mid-claim' };
   const own11 = { ...session, id: 's-672-reload-before-commit' };
+  const own12 = { ...session, id: 's-694-b3-one-watch' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -652,6 +653,70 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     expect(lists).toBe(0);
     expect(state().gmInstance).toBeNull();
     expect(state().gmClaimInFlight).toEqual({ sessionId: own2.id, uid: 'u1', instanceId: claimedId });
+  });
+
+  // Pin (#694 B3, the reviewer's mutant R4-CALLBACK-ONLY-NO-ROLE): while the member reads as a player on a live link,
+  // the watch on a dropped claim stays the one watch it was through later store changes, and confirms once when the
+  // member reads GM. A watch that fired on a live link alone, bypassing the shared check, used to subscribe again
+  // inside the same notification forever and hang the worker; with the confirm moved out of the notification it
+  // would subscribe again on every store change instead, which this pin counts and fails at once.
+  it('keeps one watch on a dropped claim through store changes while the member reads as a player (#694 B3)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own12, { ...player, sessionId: own12.id });
+    acceptCallableSessionAuthority(own12, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own12.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const subscribe = useSessionStore.subscribe;
+    let made = 0;
+    let open = 0;
+    vi.spyOn(useSessionStore, 'subscribe').mockImplementation(((listener: never) => {
+      const stop = subscribe(listener);
+      if (!String(listener).includes('droppedGmClaim')) return stop;
+      made += 1;
+      open += 1;
+      if (made > 20) throw new Error('the dropped-claim watch keeps subscribing again');
+      let stopped = false;
+      return () => { if (!stopped) { stopped = true; open -= 1; } stop(); };
+    }) as never);
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const later = { ...own12, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own12.id });
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own12.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect({ made, open, lists }).toEqual({ made: 1, open: 1, lists: 0 });
+
+    // Store changes on the live link while the member is still a player.
+    for (const step of [1, 2, 3]) {
+      state().setConnection('live');
+      state().setSessionSnapshotFreshness('server');
+      state().setMe({ ...player, sessionId: own12.id, connectionGeneration: 1 + step });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect({ made, open, lists, pointer: state().gmClaimInFlight?.instanceId })
+      .toEqual({ made: 1, open: 1, lists: 0, pointer: claimedId });
+
+    state().setMe({ ...player, sessionId: own12.id, role: 'gm', connectionGeneration: 5 });
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+    expect({ made, open, lists }).toEqual({ made: 1, open: 0, lists: 1 });
   });
 
   // N1 of the #694 risk review (probe Q5a), red first: a reply dropped while the member does not yet read GM is
