@@ -2179,6 +2179,21 @@ describe('the escape-record refusal names the player chosen, whatever the roster
   });
 });
 
+describe('the kicked-player refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const kicked = { commandError: 'conflict', reason: 'replacement-target-kicked' };
+  it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
+    const panel = await refuseAfterRosterChange(kicked, { change, when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari was ' +
+      'kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(kicked, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player was kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+});
+
 // #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
 it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
   useSessionStore.getState().setSession({
