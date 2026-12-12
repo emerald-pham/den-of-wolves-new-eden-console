@@ -904,3 +904,29 @@ test('the first push Deploy after the split reuses the pull request run of the s
     });
   }
 });
+
+test('a Deploy verification of the split workflow counts as the next verification baseline only when every job passed', async (t) => {
+  const step = determineSteps().find((candidate) => candidate.id === 'verification-baseline');
+  const job = (name, conclusion) => ({ name, status: 'completed', conclusion, steps: [] });
+  const split = (overrides = {}) => ['verify / verify', ...VERIFICATION_JOB_NAMES.map((name) => `verify / ${name}`),
+    'verify / exact-sha-browser-gates', 'verify / exact-sha-render-gate']
+    .map((name) => job(name, overrides[name] ?? (name.includes('exact-sha') ? 'skipped' : 'success')));
+  const baseline = (newest) => {
+    const { output } = runStep(step, {
+      env: { REPOSITORY: 'owner/console', GH_TOKEN: 'token', MANUAL_DEPLOY: 'false' },
+      responses: {
+        'repos/owner/console/actions/workflows/deploy.yml/runs': { workflow_runs: [
+          { id: 2, head_sha: 'b'.repeat(40), status: 'completed', conclusion: 'failure' },
+          { id: 1, head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success' },
+        ] },
+        'repos/owner/console/actions/runs/2/jobs': { jobs: [job('determine-targets', 'success'), ...newest, job('deploy', 'success')] },
+        'repos/owner/console/actions/runs/1/jobs': { jobs: [job('determine-targets', 'success'), job('verify / verify', 'success'), job('deploy', 'success')] },
+      },
+    });
+    return /^base_sha=(.*)$/m.exec(output)?.[1];
+  };
+  await t.test('every job passed', () => assert.equal(baseline(split()), 'b'.repeat(40)));
+  for (const name of VERIFICATION_JOB_NAMES) {
+    await t.test(`${name} failed`, () => assert.equal(baseline(split({ [`verify / ${name}`]: 'failure', 'verify / verify': 'failure' })), 'a'.repeat(40)));
+  }
+});
