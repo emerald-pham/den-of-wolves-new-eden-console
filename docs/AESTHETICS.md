@@ -471,8 +471,10 @@ the bottom-up `--cic-notice-clearance` that `CicNotice` publishes on the root
 for pages that reserve room under a standing notice; keep the two names apart.
 Add a new corner notice through `CicNotice`, not its own fixed position.
 A corner notice reads at the console's 0.875rem floor at default text. At
-enlarged text it stops where the screen allows, at 7.2vw across (0.6.2's
-23.04px on a 320px phone) and 4vh down, never under 14px, and the region's
+enlarged text it stops where the screen allows, at 10vw less 14px across
+(18px on a 320px phone, 23.5px at 375px, past 0.6.2's 23.04px) and 4vh down,
+never under 14px, the most at which a phone's region below the header still
+holds the whole resume wait line, and the region's
 insets, the notice's insets and gap and the dismiss control's offset stop at
 their default-text size, so the screen goes to words. On a phone with 200% text
 the header takes most of the screen, so the region starts below it (or, where
