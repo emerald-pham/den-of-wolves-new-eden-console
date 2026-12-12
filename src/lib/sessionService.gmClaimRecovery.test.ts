@@ -314,6 +314,52 @@ describe('GM claim recovery after a reload', () => {
     expect(state().pendingCommands).toEqual([]);
   });
 
+  // #672 B8 (0.6.3 review R2-1, probes Q6 and Q8): records that only a hand edit of the device's storage can make must
+  // not stop a sign-out. The callable refuses what the server's request guard refuses.
+  const guardedLogout = (sent: unknown[]) => vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+    ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+      sent.push(data);
+      const canonical = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+      const given = (value: unknown) => value !== null && value !== undefined;
+      if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
+        || given(data.sessionId) !== given(data.instanceId)) {
+        throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
+      }
+      return { data: { authenticated: false } };
+    }), { stream: vi.fn() })
+    : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  // Q6: an installed instance restored with a malformed id was named as is, so every sign-out was refused and GM
+  // access stayed. It now signs out naming nothing, and the instance the server could never have made is dropped.
+  it('an installed instance with a malformed id does not stop the sign-out, and is dropped', async () => {
+    seed({ claim: null as never });
+    state().setGmInstance(instance({ id: 'claim x' }) as never);
+    const sent: unknown[] = [];
+    guardedLogout(sent);
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, access: state().gmAccessAuthenticatedAt, installed: state().gmInstance })
+      .toEqual({ sent: [{ sessionId: null, instanceId: null }], access: null, installed: null });
+  });
+
+  // Q8: a queued claim with no payload, restored from storage, threw before anything was sent or discarded, so every
+  // sign-out failed while it stayed. It is dropped, and a well-formed remembered claim is still named.
+  it('a queued claim with no payload does not stop the sign-out, and is dropped', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().enqueueCommand({ id: 'cmd-bare-claim', kind: 'claimGmInstance', createdAt: '2026-01-01T00:00:00.000Z' } as never);
+    const sent: unknown[] = [];
+    guardedLogout(sent);
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, queued: state().pendingCommands }).toEqual({ sent: [{ sessionId: null, instanceId: null }], queued: [] });
+
+    seed({ role: 'player' });
+    state().enqueueCommand({ id: 'cmd-bare-claim', kind: 'claimGmInstance', createdAt: '2026-01-01T00:00:00.000Z' } as never);
+    sent.length = 0;
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, queued: state().pendingCommands })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: 'claim-x' }], queued: [] });
+  });
+
   it('a refused claim clears its pointer, and storage holds only the three pointer fields', async () => {
     seed({ claim: null as never, role: 'player' });
     let release!: (value: unknown) => void;
