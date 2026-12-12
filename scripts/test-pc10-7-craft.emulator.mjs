@@ -42,6 +42,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const script = 'node scripts/test-pc10-7-craft.emulator.mjs';
 // functions/src/shipDamage.ts: Dione's printed deck has eight cards and none recycles.
@@ -113,7 +114,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-craft' })) {
     } finally {
       evidence.results['611'] = record;
       console.log(JSON.stringify({ '611': record }));
-      await f.cleanup().catch(() => {});
+      // 0.6.4 (#530): bounded, and a stalled or lost delete is CLEANUP_INCOMPLETE, exit 1, not swallowed.
+      await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
     }
   }
 
@@ -198,7 +200,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-craft' })) {
       } finally {
         evidence.results['606'].push(record);
         console.log(JSON.stringify({ '606': record }));
-        await f.cleanup().catch(() => {});
+        // 0.6.4 (#530): bounded, and a stalled or lost delete is CLEANUP_INCOMPLETE, exit 1, not swallowed.
+        await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
       }
     }
     if (!passed && failures.length === 0) failures.push(`#606: no boarding in ${attempts} attempts`);

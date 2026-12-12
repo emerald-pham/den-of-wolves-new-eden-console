@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = 'node scripts/test-pc10-1-scientist-proof.emulator.mjs';
@@ -203,7 +204,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       await assertFails(getDoc(clientDoc(client(scientist), `sessions/${id}/commandReceipts/ecm-1`)));
       await assertFails(setDoc(clientDoc(client(scientist), eventPath('forged')),
         { type: 'endeavour-ecm-device-used', sessionId: id, groupId: 'fleet-1', pursuitBefore: 5, pursuitAfter: 2 }));
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('#193 a detector test runs once, survives retry unchanged, and only the testing Scientist can read it', async () => {
@@ -277,7 +278,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       await assertFails(getDoc(clientDoc(client(scientist), reportPath)));
       await session.update({ 'shuttleControl.endeavour.holderUid': scientist });
       await assertSucceeds(getDoc(clientDoc(client(scientist), reportPath)));
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('#195 an Endeavour scan docked away from Shepherd stays bound to its receiving ship and reaches only its audience', async () => {
@@ -361,7 +362,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         await resumeSession.run(call(uid, { sessionId: id }));
         assert.deepEqual(await reads(), first, `after ${uid} resumed`);
       }
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('#196 the Scientist\'s mission choices commit once, the Endeavour science bonus decides the result, and it stays private across reconnect', async () => {
@@ -512,6 +513,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         { cardId: '10♦', status: 'assigned', opportunityId: 'D-1' },
       ]);
       assert.deepEqual(handBeforeAssign.cards.map(card => card.id), ['4♥', '9♣', '10♦']);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }

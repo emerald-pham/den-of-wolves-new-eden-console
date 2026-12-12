@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { writeFile } from 'node:fs/promises';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 // PC10.3 Q1/Q2 (#264-#268): normal local Auth tokens, HTTP callables and Firestore
 // REST reads under the real rules. Loyalty comes from the facilitator's normal
@@ -198,5 +199,6 @@ try {
   }
   console.log(JSON.stringify(evidence, null, 2));
 } finally {
-  await f.cleanup();
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
 }

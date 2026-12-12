@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 // Real-Firestore evidence for PC10.2 C2: one pre-deal Boa reclamation choice is
 // bound at the deal, halves only that task's difficulty (odd halves round up),
@@ -162,7 +163,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.equal(receipt.boaScrapAwarded, 1);
       assert.deepEqual(receipt.boaScrapCargo, { scrap: 3 });
       assert.equal((await missionRef.get()).get('status'), 'complete');
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('a Boa choice whose Recycler is not dealt in lapses and stays visible to that Recycler', async () => {
@@ -185,6 +186,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual(workspace.lapsedChoices.map(({ missionOpportunityId, taskOpportunityId, reason }) =>
         ({ missionOpportunityId, taskOpportunityId, reason })),
       [{ missionOpportunityId: opportunityId, taskOpportunityId: 'D-1', reason: 'recycler-not-on-mission' }]);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }

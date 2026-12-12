@@ -29,6 +29,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const script = 'node scripts/test-pc10-6-ring-v1.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
@@ -106,9 +107,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-6-ring-v1.json'), `${JSON.stringify(evidence, null, 2)}\n`);
       } finally {
-        await browser?.close();
-        if (f) { await f.cleanup(); await f.db.terminate(); }
-        await app?.stop();
+        // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+        await settleCleanup([
+          { name: 'browser close', timeoutMs: 30_000, run: () => browser?.close() },
+          { name: 'session cleanup', timeoutMs: 120_000, run: () => f?.cleanup() },
+          { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
+          { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
+        ]);
       }
     });
 

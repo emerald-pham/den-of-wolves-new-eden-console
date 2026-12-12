@@ -54,6 +54,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const script = 'node scripts/test-pc10-7-base-sparse.emulator.mjs';
 const CONFIRMED_PLAYERS = 8;
@@ -1218,10 +1219,18 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-base-sparse' })) {
     evidence.browserErrors = Object.fromEntries(Object.entries(members).map(([name, member]) => [name, member.errors]));
     await writeFile(join(evidenceDirectory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     console.log(`[sparse] evidence: ${join(evidenceDirectory, 'evidence.json')} (${evidence.result})`);
-    for (const table of [sparse, zero]) await table?.stopHeartbeat?.().catch(() => {});
-    for (const member of Object.values(members)) await member.close().catch(() => {});
-    if (browser) await browser.close().catch(() => {});
-    if (app) await app.stop().catch(() => {});
-    await db.terminate().catch(() => {});
+    // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+    await settleCleanup([
+      // Browser and heartbeat closes stay best effort, as before; each is now bounded.
+      { name: 'stop heartbeats', timeoutMs: 15_000, run: async () => {
+        for (const table of [sparse, zero]) await table?.stopHeartbeat?.().catch(() => {});
+      } },
+      { name: 'members close', timeoutMs: 30_000, run: async () => {
+        for (const member of Object.values(members)) await member.close().catch(() => {});
+      } },
+      { name: 'browser close', timeoutMs: 30_000, run: () => browser?.close().catch(() => {}) },
+      { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop().catch(() => {}) },
+      { name: 'firestore terminate', timeoutMs: 30_000, run: () => db.terminate() },
+    ]);
   }
 }

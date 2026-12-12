@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 // Real-Firestore evidence for PC10.6 N1/N2/Y2: the compiled Deep Nebula
 // handlers run against the Firestore emulator with the real server die. The
@@ -178,6 +179,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       assert.deepEqual(recovered.ships.map(ship => [ship.shipId, ship.status, ship.canAttempt]),
         [['aegis', 'lost', false], ['dione', 'reached', false]]);
       assert.doesNotMatch(JSON.stringify(recovered), PRIVATE);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }
