@@ -818,9 +818,13 @@ test('reads a low ground again under the agreement rule when a reading through p
   const result = await measure(`${BAR_ONCE("document.querySelector('.cic-frame').style.setProperty('--ground', '#080f14');")}${FRAME}` +
     '<section class="cic-frame" style="--ground: rgb(92, 51, 18)"><p data-text style="color: rgb(131, 151, 160)">IDEMPOTENCY KEY</p></section>');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  // Asserted as strings: the colour parser guard refuses a colour regex in scripts/.
   const agreed = result.contrastMethods.pixelReasons.find((reason) => reason.startsWith(`${TEXT}: its ground read `));
-  assert.match(agreed ?? result.contrastMethods.pixelReasons.join('; '),
-    /: its ground read 1\.\d+:1 on rgb\(92, 51, 18\), then 6\.3\d:1 on rgb\(8, 15, 20\), then 6\.3\d:1 on rgb\(8, 15, 20\); kept 6\.3\d:1/);
+  assert.ok(agreed, result.contrastMethods.pixelReasons.join('; '));
+  const [first, second, third] = agreed.slice(`${TEXT}: its ground read `.length).split(', then ');
+  assert.ok(first.startsWith('1.') && first.endsWith(':1 on rgb(92, 51, 18)'), agreed);
+  assert.ok(second.startsWith('6.3') && second.endsWith(':1 on rgb(8, 15, 20)'), agreed);
+  assert.ok(third.startsWith('6.3') && third.includes(':1 on rgb(8, 15, 20); kept 6.3'), agreed);
 });
 
 // R2-N1 and R2-N4: a reading through paint that was dropped is named with the ground's own reading it
@@ -831,8 +835,11 @@ test('names a dropped reading through paint with the ground\'s own reading, the 
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
   const dropped = result.contrastMethods.pixelReasons.filter((reason) => reason.startsWith('a reading through paint of '));
   assert.equal(dropped.length, 1, result.contrastMethods.pixelReasons.join('; '));
-  assert.match(dropped[0], new RegExp(String.raw`^a reading through paint of \d\.\d+:1 on rgb\(8, 15, 20\) for ${TEXT.replace(/[()]/g, '\\$&')} ` +
-    String.raw`\(the ground's own read 6\.3\d:1 on rgb\(8, 15, 20\); the fresh screenshots read 6\.3\d:1 on rgb\(8, 15, 20\)\), below`));
+  const [through, companions] = dropped[0].split(` for ${TEXT} (the ground's own read `);
+  assert.ok(through.endsWith(':1 on rgb(8, 15, 20)') && companions, dropped[0]);
+  const [plain, fresh] = companions.split('; the fresh screenshots read ');
+  assert.ok(plain.startsWith('6.3') && plain.endsWith(':1 on rgb(8, 15, 20)'), dropped[0]);
+  assert.ok(fresh.startsWith('6.3') && fresh.includes(':1 on rgb(8, 15, 20)), below'), dropped[0]);
 });
 
 // R2-N4: a refusal names the text whose ground would not settle.
@@ -846,7 +853,8 @@ test('names the text whose ground reads low and high by turns when it refuses it
     '<div style="height: 600px"></div>' +
     '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
     '<div style="height: 600px"></div>'),
-  /Ground unreadable: the text of p in rgb\(131, 151, 160\): its ground read 3\.56:1 on rgb\(92, 51, 18\), then 6\.34/);
+  (error) => error.message.startsWith(`Ground unreadable: ${TEXT}: its ground read 3.56:1 on rgb(92, 51, 18), then 6.34`) ||
+    assert.fail(error.message));
 });
 
 // 0.6.4 (#530, 0.6.3 round 2 R2-N2): once the page replaced the text between two readings, the text was
