@@ -4722,6 +4722,14 @@ body {
 }
 
 .unrest-alert p { color: var(--cic-ink); font: 0.8rem/1.7 var(--cic-mono); text-transform: uppercase; }
+/* Ticket 617 (0.6.3 typography review N1): in short landscape with 200% text the title runs to four lines (253px at
+   800x360), and the panel's 5vw inset with the eyebrow's margins put it 153px down, past the foot of the screen. There
+   the panel keeps a default-size inset and the eyebrow sits tight on the title, so the alert opens with the whole title
+   on screen and Dismiss a scroll below. */
+@media (max-height: 32rem) {
+  .unrest-alert__panel { padding-block: min(1rem, 16px); }
+  .unrest-alert__panel > p:first-child { margin-block: 0 0.25em; }
+}
 .unrest-alert button {
   min-height: 44px;
   border: 1px solid var(--cic-scream);
