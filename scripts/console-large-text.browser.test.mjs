@@ -8930,6 +8930,34 @@ const contrastWithin = (page, within) => measureContrast(page, () => page.evalua
   return {contrastSamples};
 }, within));
 
+// A corner notice's lowest text contrast. On a 320px phone with 200% text the region starts below the header and shows
+// a few lines of a paragraph at rest (617-A4), so no text element lies wholly in view for contrastWithin to read. Only
+// then is it read with the region let out to its notices' full height, with the same colours on the same panel, and the
+// report says so; where it reads at rest it is read at rest.
+async function noticeContrast(page) {
+  try {
+    return {...await contrastWithin(page, '.cic-notice-region'), opened: false};
+  } catch (error) {
+    if (!/No text measured/.test(String(error?.message))) throw error;
+  }
+  const saved = await page.evaluate(() => {
+    const region = document.querySelector('.cic-notice-region');
+    const before = region.getAttribute('style');
+    region.style.maxHeight = 'none';
+    return before;
+  });
+  await settle(page);
+  try {
+    return {...await contrastWithin(page, '.cic-notice-region'), opened: true};
+  } finally {
+    await page.evaluate((before) => {
+      const region = document.querySelector('.cic-notice-region');
+      if (before === null) region.removeAttribute('style'); else region.setAttribute('style', before);
+    }, saved);
+    await settle(page);
+  }
+}
+
 // Item 4 (#672, 0.6.1 typography review N8): offline, the private amnesty read fails. The captain's panel and the
 // facilitator's then say the record could not be read, and never that no offer is addressed to the ship, or that
 // none needs a ruling, since the panel could not tell.
@@ -9118,8 +9146,8 @@ for (const engineName of ['chromium', 'webkit']) {
               for (const {text, size} of facts.sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
               if (facts.sideways) problems.push(`${at}: the notice runs past the screen's side`);
               problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
-              const reading = await contrastWithin(page, '.cic-notice-region');
-              report.push(`${at}: notice ${facts.sizes[0]?.size}px, lowest contrast ${reading.minContrast}:1, region ${facts.clientHeight}/${facts.scrollHeight}px`);
+              const reading = await noticeContrast(page);
+              report.push(`${at}: notice ${facts.sizes[0]?.size}px, lowest contrast ${reading.minContrast}:1${reading.opened ? ' (region opened)' : ''}, region ${facts.clientHeight}/${facts.scrollHeight}px`);
               if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
               if (facts.scrolls) {
                 if (facts.tabIndex !== 0 || facts.role !== 'region' || !facts.label) {
@@ -9158,8 +9186,8 @@ for (const engineName of ['chromium', 'webkit']) {
             .map((element) => ({text: element.textContent.trim().slice(0, 28), size: parseFloat(getComputedStyle(element).fontSize)})));
           for (const {text, size} of sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
-          const reading = await contrastWithin(page, '.cic-notice-region');
-          report.push(`${at}: station-loss notice lowest contrast ${reading.minContrast}:1`);
+          const reading = await noticeContrast(page);
+          report.push(`${at}: station-loss notice lowest contrast ${reading.minContrast}:1${reading.opened ? ' (region opened)' : ''}`);
           if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
         }, {rootFontSize, engine: engineFor(engineName)});
       }
