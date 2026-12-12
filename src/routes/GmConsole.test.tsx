@@ -2116,6 +2116,101 @@ describe('#596 the replacement panel says why it refused', () => {
   });
 });
 
+// 0.6.3 round 4 (#681, #596): the facilitator feed empties its roster while it re-verifies authority after the
+// page's live link drops (#502), and the selected player stays selected. A refusal for that player still names them
+// as they were last named on the roster (the 691 render saw "Player's escape record…" in WebKit); a player with no
+// name on record reads "This player", never "Player".
+type RosterChange = 'empty' | 'without-target';
+const refuseAfterRosterChange = async (
+  details: Record<string, unknown>,
+  { displayName = 'Ari', change, when }: { displayName?: string; change: RosterChange; when: 'before-assign' | 'during-call' },
+) => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+    activeRoleIds: ['admiral'], expansion: 'base',
+  });
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  const target = { uid: 'u2', sessionId: 's1', displayName, role: 'player' as const, seatId: 'admiral',
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: true, joinedAt: '2026-01-01T00:01:00.000Z' };
+  const other = { ...target, uid: 'u3', displayName: 'Bo', seatId: null, assignedRoleId: null, activeConsoleRoleId: null };
+  let deliverPlayers: (players: never[]) => void = () => undefined;
+  const changeRoster = () => deliverPlayers((change === 'empty' ? [] : [other]) as never[]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    deliverPlayers = onPlayers as (players: never[]) => void;
+    onPlayers([target, other]);
+    return vi.fn();
+  });
+  vi.mocked(setReplacementEligibility).mockResolvedValue({
+    status: 'committed', sessionId: 's1', targetUid: 'u2', revision: 1, setupRevision: 5,
+    actorUid: 'u1', recordedAt: '2026-09-20T17:00:00.000Z',
+  });
+  vi.mocked(assignReplacementRole).mockImplementation(async () => {
+    if (when === 'during-call') act(changeRoster);
+    throw Object.assign(new Error('refused'), { code: 'functions/failed-precondition', details });
+  });
+  renderConsole();
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+  await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+  await waitFor(() => expect(setReplacementEligibility).toHaveBeenCalled());
+  if (when === 'before-assign') act(changeRoster);
+  await user.click(within(panel).getByRole('button', { name: 'Assign replacement role' }));
+  await waitFor(() => expect(assignReplacementRole).toHaveBeenCalledWith('u2', expect.anything(), 1, 5));
+  return panel;
+};
+
+describe('the escape-record refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const unreadable = { commandError: 'malformed-input', reason: 'escape-record-unreadable' };
+  it.each([
+    ['empty', 'before-assign'], ['without-target', 'before-assign'], ['empty', 'during-call'],
+  ] as const)('names them when the roster is %s %s', async (change, when) => {
+    const panel = await refuseAfterRosterChange(unreadable, { change, when });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
+      'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+    expect(panel).not.toHaveTextContent("Player's escape record");
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(unreadable, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player\'s escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+  });
+});
+
+describe('the kicked-player refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const kicked = { commandError: 'conflict', reason: 'replacement-target-kicked' };
+  it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
+    const panel = await refuseAfterRosterChange(kicked, { change, when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari was ' +
+      'kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(kicked, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player was kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+});
+
+describe('the stale-station refusal names the player chosen, whatever the roster shows when it arrives', () => {
+  const stale = { commandError: 'unavailable-service', reason: 'station-pointer-stale' };
+  it.each(['empty', 'without-target'] as const)('names them when the roster is %s before the assignment', async (change) => {
+    const panel = await refuseAfterRosterChange(stale, { change, when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari is ' +
+      'connected, but their station record names a seat they no longer hold. Reloading the app repairs it; then ' +
+      'assign the role again.');
+  });
+
+  it('reads "This player" when the player has no name on record', async () => {
+    const panel = await refuseAfterRosterChange(stale, { displayName: '', change: 'empty', when: 'before-assign' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
+      'player is connected, but their station record names a seat they no longer hold. Reloading the app repairs it; ' +
+      'then assign the role again.');
+  });
+});
+
 // #645 round 3: a replacement choice reads "role // ship", so the printed role reads with a comma.
 it('offers the base small-ship Capybara Captain replacement without repeating the separator', async () => {
   useSessionStore.getState().setSession({

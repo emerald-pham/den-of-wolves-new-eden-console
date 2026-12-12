@@ -49,6 +49,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { viewReturnAllowanceMs, viewReturned } from './prompt-691-view-return.mjs';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
@@ -92,6 +93,41 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     evidence.checks[name] = ok;
     if (!ok) evidence.missedChecks.push({ name, detail });
     return ok;
+  };
+  /** What a page shows when a check misses or a view goes: its route, its alerts and statuses, its headings. */
+  const pageState = (page) => page.evaluate(() => {
+    const texts = (selector) => [...document.querySelectorAll(selector)]
+      .map((element) => element.textContent.replace(/\s+/g, ' ').trim().slice(0, 160)).filter(Boolean).slice(0, 24);
+    return { hash: window.location.hash, alerts: texts('[role="alert"]'), statuses: texts('[role="status"]'),
+      headings: texts('h1, h2'), buttons: [...document.querySelectorAll('button')].filter((button) =>
+        /riot|replacement|join/i.test(button.textContent)).map((button) =>
+        `${button.textContent.trim().slice(0, 60)}${button.disabled ? ' (disabled)' : ''}`).slice(0, 8) };
+  }).catch((error) => ({ unreadable: String(error?.message ?? error).slice(0, 200) }));
+  /**
+   * Round 3: a page just opened with `goto` can still be laying out while Playwright clicks, so a click lands
+   * where the control was (seen in WebKit: the riot click reached the step's list item 120 px above the moved
+   * button, and no request was sent). Wait until the control holds still, click, and confirm the control itself
+   * received the click; a click that reached another element is recorded and made once more.
+   */
+  const clickSettled = async (page, control, { view, engine }) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await control.scrollIntoViewIfNeeded();
+      let previous = null;
+      for (let poll = 0; poll < 40; poll += 1) {
+        const box = await control.boundingBox();
+        if (box && previous && box.x === previous.x && box.y === previous.y) break;
+        previous = box;
+        await delay(250);
+      }
+      await control.evaluate((element) => {
+        element.render691Clicked = false;
+        element.addEventListener('click', () => { element.render691Clicked = true; }, { once: true });
+      });
+      await control.click();
+      if (await control.evaluate((element) => element.render691Clicked).catch(() => true)) return;
+      evidence.notices.push({ view, engine, clickMissedControl: attempt + 1,
+        clicks: await page.evaluate(() => window.render691Clicks ?? null).catch(() => null) });
+    }
   };
   const soonOnPage = async (ready, timeout = 60_000) => {
     const deadline = Date.now() + timeout;
@@ -209,8 +245,21 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         let result;
         for (let pass = 0; pass < 120; pass += 1) {
           // A live snapshot can remount the view, dropping its tag: tag it again (its lines are then read again).
-          if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor)) {
-            throw new Error(`${view}: the view left the page while it was read`);
+          // Round 3 and 4: the GM console empties its facilitator feed while it re-verifies authority after the
+          // page's live link drops (WebKit's Firestore emulator channel did, run27 and final), so the GM replacement
+          // view alone may go for a moment: it has 30 s for its search phrase to return, and each gap is recorded.
+          // A player view that leaves the page fails at once (scripts/prompt-691-view-return.mjs).
+          if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor) &&
+              viewReturnAllowanceMs(view) > 0) {
+            const went = { view, engine, viewport: viewport.name, text: text.name, pass, viewWent: await pageState(page) };
+            evidence.notices.push(went);
+            went.returned = await viewReturned(view, async () => tagTarget(page, lineText, ancestor), soonOnPage);
+          }
+          if (!await page.locator(TARGET).count()) {
+            const file = `left-${view}-${engine}-${viewport.name}-${text.name}.png`;
+            await page.screenshot({ path: join(directory, file) }).catch(() => {});
+            throw new Error(`${view}: the view left the page while it was read (${viewport.name}, ${text.name}, ` +
+              `pass ${pass}; ${file}): ${JSON.stringify(await pageState(page))}`);
           }
           const next = await page.evaluate((selector) => {
             const target = document.querySelector(selector);
@@ -420,14 +469,14 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   // ---- 2 to 4. A started game: the seed, the riot's escape-record line, a fuel refusal and the GM panel. ----
   const gameLeg = async (engine) => {
     let member;
-    const join = async (code) => {
+    const joinBrowserMember = async (code) => {
       member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label: `icebreaker-engineer-${engine}` });
       members.push(member);
       return member.join(code);
     };
     // Nine is the smallest printed roster with its own Icebreaker Engineer.
     const f = await createPc07AuthenticatedSession(`#691 refusals render ${engine}`, 9, { keepAlive: true,
-      serializeFixtureCalls: true, joinBrowserPlayers: { 'icebreaker-engineer': join } });
+      serializeFixtureCalls: true, joinBrowserPlayers: { 'icebreaker-engineer': joinBrowserMember } });
     sessions.push(f);
     const holder = f.byRole('icebreaker-engineer');
     const players = (id) => f.db.doc(`sessions/${f.sessionId}/players/${id}`);
@@ -454,9 +503,24 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     await member.page.goto(`${app.url}/#/ships/icebreaker/roles/icebreaker-engineer`);
     const riot = member.page.getByRole('button', { name: 'Run riot check' });
     await soonOnPage(async () => riot.isEnabled());
-    await riot.click();
-    if (check(`riotEscapeLineShown-${engine}`, await soonOnPage(async () =>
-      (await member.page.getByRole('alert').filter({ hasText: 'can’t be lost with them aboard' }).count()) > 0))) {
+    // Diagnosis (round 3): which element each click reaches, and whether the page sends the riot request.
+    const riotRequests = [];
+    const onRequest = (request) => { if (request.url().includes('runMaintenance')) riotRequests.push(request.method()); };
+    member.page.on('request', onRequest);
+    await member.page.evaluate(() => {
+      window.render691Clicks = [];
+      document.addEventListener('click', (event) => window.render691Clicks.push({
+        target: `${event.target.tagName} ${String(event.target.textContent).trim().slice(0, 40)}`,
+        x: Math.round(event.clientX), y: Math.round(event.clientY) }), { capture: true });
+    });
+    const riotBoxBefore = await riot.boundingBox();
+    await clickSettled(member.page, riot, { view: 'riot-escape-line', engine });
+    const riotShown = await soonOnPage(async () =>
+      (await member.page.getByRole('alert').filter({ hasText: 'can’t be lost with them aboard' }).count()) > 0);
+    member.page.off('request', onRequest);
+    if (check(`riotEscapeLineShown-${engine}`, riotShown, riotShown ? undefined : { ...await pageState(member.page),
+      riotRequests, riotBoxBefore, riotBoxAfter: await riot.boundingBox().catch(() => null),
+      clicks: await member.page.evaluate(() => window.render691Clicks).catch(() => null) })) {
       check(`riotEscapeLineText-${engine}`, (await member.page.getByRole('alert')
         .filter({ hasText: 'can’t be lost with them aboard' }).first().innerText()).includes(LINES.riot));
       await sweep(member.page, { engine, view: 'riot-escape-line', text: 'can’t be lost with them aboard', ancestor: 'p' });
@@ -528,10 +592,17 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     await assign.click();
     const expected = `ASSIGNMENT REJECTED // ${admiralName}'s escape record cannot be read. Use Repair escape record ` +
       'in this panel, then assign the role again.';
-    if (check(`gmEscapeLineShown-${engine}`, await soonOnPage(async () =>
-      (await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).count()) > 0))) {
-      check(`gmEscapeLineText-${engine}`, (await gmPanel.getByRole('status')
-        .filter({ hasText: 'escape record cannot be read' }).first().innerText()).includes(expected), expected);
+    const gmShown = await soonOnPage(async () =>
+      (await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).count()) > 0);
+    if (check(`gmEscapeLineShown-${engine}`, gmShown, gmShown ? undefined : await pageState(gmMember.page))) {
+      const gmLine = await gmPanel.getByRole('status').filter({ hasText: 'escape record cannot be read' }).first().innerText();
+      check(`gmEscapeLineText-${engine}`, gmLine.includes(expected), gmLine.includes(expected) ? expected : {
+        expected, actual: gmLine, targetUid: admiral.localId, ...await gmPanel.evaluate((panel, uid) => {
+          const select = panel.querySelector('#replacement-target');
+          return { selected: select?.value, targetOption: [...(select?.options ?? [])].find((option) => option.value === uid)
+            ?.textContent ?? null, options: [...(select?.options ?? [])].map((option) => option.textContent).slice(0, 14) };
+        }, admiral.localId).catch((error) => ({ unreadable: String(error?.message ?? error) })),
+        page: await pageState(gmMember.page) });
       await sweep(gmMember.page, { engine, view: 'gm-replacement-escape', text: 'ASSIGNMENT REJECTED', ancestor: PANEL });
     } else {
       await gmMember.page.screenshot({ path: join(directory, `missed-gm-replacement-escape-${engine}.png`) });
@@ -543,13 +614,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
   // ---- 5. The Macaw dismantling gate names the missing fuel. ----
   const macawLeg = async (engine) => {
     let member;
-    const join = async (code) => {
+    const joinBrowserMember = async (code) => {
       member = await openReconnectMember(browsers[engine], { uiUrl: app.url, label: `capybara-captain-${engine}` });
       members.push(member);
       return member.join(code);
     };
     const f = await createPc07AuthenticatedSession(`#691 Macaw gate render ${engine}`, 20, { keepAlive: true,
-      serializeFixtureCalls: true, expansion: 'capybara', joinBrowserPlayers: { 'capybara-captain': join } });
+      serializeFixtureCalls: true, expansion: 'capybara', joinBrowserPlayers: { 'capybara-captain': joinBrowserMember } });
     sessions.push(f);
     const stored = (await f.session.get()).data();
     const host = (stored.shuttleDockings ?? []).find(({ shuttleId }) => shuttleId === 'macaw')?.shipId;
@@ -595,6 +666,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;
   } finally {
     evidence.completedAt = new Date().toISOString();
+    // A pass that used an allowance says so in the summary, not only in the notices.
+    evidence.allowances = {
+      viewWent: evidence.notices.filter((notice) => 'viewWent' in notice).length,
+      clickMissedControl: evidence.notices.filter((notice) => 'clickMissedControl' in notice).length,
+    };
     await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     evidence.teardown = await boundedTeardown([
       ...members.map((member, i) => ({ name: `member ${i} close`, timeoutMs: 15_000, run: () => member.close() })),
@@ -603,8 +679,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       ...sessions.map((s, i) => ({ name: `session ${i} cleanup`, timeoutMs: 60_000, run: () => s.cleanup() })),
       { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
     ], { log: console.log });
-    console.log(JSON.stringify({ result: evidence.result, problems: evidence.problems, missedChecks: evidence.missedChecks,
-      checks: evidence.checks }, null, 2));
+    console.log(JSON.stringify({ result: evidence.result, allowances: evidence.allowances, problems: evidence.problems,
+      missedChecks: evidence.missedChecks, checks: evidence.checks }, null, 2));
+    console.log(`RESULT: ${String(evidence.result).split('\n')[0]} (allowances used: viewWent ` +
+      `${evidence.allowances.viewWent}, clickMissedControl ${evidence.allowances.clickMissedControl})`);
     console.log(`Evidence: ${directory}`);
   }
   assert.equal(evidence.result, 'pass', evidence.result);
