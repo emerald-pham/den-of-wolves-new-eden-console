@@ -69,9 +69,31 @@ function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null |
   const pageControls = [...document.querySelectorAll<HTMLElement>(
     'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"])',
   )].filter(isFocusable);
+  if (!keepPlace) {
+    pageControls[0]?.focus(options);
+    return;
+  }
   // Keeping the reader's place, focus lands on the first control already on screen, not the page's first control.
-  const pageControl = keepPlace ? pageControls.find(isOnScreen) ?? pageControls[0] : pageControls[0];
-  pageControl?.focus(options);
+  // Where no control is on screen (a stretch of readouts), it lands on the section in the middle of the screen, so the
+  // next Tab moves on from there.
+  const onScreen = pageControls.find(isOnScreen);
+  if (onScreen) {
+    onScreen.focus(options);
+    return;
+  }
+  // jsdom has no layout, and no elementFromPoint.
+  const middle = typeof document.elementFromPoint === 'function'
+    ? document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2) : null;
+  const area = middle?.closest<HTMLElement>('main section, main article, main');
+  if (!area || isInert(area)) {
+    pageControls[0]?.focus(options);
+    return;
+  }
+  if (!area.hasAttribute('tabindex')) {
+    area.setAttribute('tabindex', '-1');
+    area.addEventListener('blur', () => area.removeAttribute('tabindex'), { once: true });
+  }
+  area.focus(options);
 }
 
 /**
