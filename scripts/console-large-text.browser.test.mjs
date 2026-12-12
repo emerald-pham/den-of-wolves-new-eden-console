@@ -10043,3 +10043,35 @@ for (const engineName of ['chromium', 'webkit']) {
       assert.deepEqual(problems, [], problems.join('\n'));
     });
 }
+
+// 0.6.3 lane 691-681 follow-up 5: three labels read under the console's 0.75rem label floor (docs/AESTHETICS.md, System
+// reference readability) at default text: a shuttle console's section eyebrows (BLACKSMITH // ENGINEER) at 8.96px, the
+// Macaw's dismantling request button at 11.52px and the facilitator replacement panel's eyebrow at 10.88px. Each reads
+// at least 12px at default text on a wide desktop, in short landscape and on a 320 px phone, in both engines.
+const BLACKSMITH_DOCKED = {name: 'blacksmith-docked', route: '/shuttles/blacksmith', ready: '.console-workspace',
+  state: preparedSession('icebreaker-engineer', {
+    shuttleControl: {blacksmith: {shuttleId: 'blacksmith', ownerRoleId: 'icebreaker-engineer', ownerUid: UID, holderUid: UID, revision: 1}},
+    shuttleDockings: [{shuttleId: 'blacksmith', shipId: 'icebreaker', dockedAt: STAMP}]})};
+const LABEL_FLOOR_PX = 12;
+const SMALL_LABELS = [[BLACKSMITH_DOCKED, '.shuttle-console__workspace .console-workspace__eyebrow', 'shuttle eyebrow'],
+  [MACAW_DOCKED, '.permissioned-dismantling .cic-action-button', 'dismantling request'],
+  [GM_CONSOLE, `${GM_REPLACEMENT} .eyebrow`, 'replacement eyebrow']];
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at default text, the shuttle eyebrows, the Macaw dismantling request and the replacement panel eyebrow read at least 0.75rem (#617)`,
+    async () => {
+      const problems = [];
+      for (const [scene, selector, name] of SMALL_LABELS) {
+        for (const viewport of [DESKTOP, SHORT_LANDSCAPE, NARROW_PHONE]) {
+          const at = `${name} ${atCase(viewport, '16px')}`;
+          await withConsolePage(scene, viewport, async (page) => {
+            await settle(page);
+            const sizes = await page.locator(selector).evaluateAll((labels) => labels
+              .map((label) => ({text: label.textContent.trim().slice(0, 32), size: parseFloat(getComputedStyle(label).fontSize)})));
+            if (!sizes.length) problems.push(`${at}: no ${selector} to measure`);
+            for (const {text, size} of sizes) if (size < LABEL_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" reads ${size}px, under ${LABEL_FLOOR_PX}px`);
+          }, {rootFontSize: '16px', engine: engineFor(engineName)});
+        }
+      }
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
