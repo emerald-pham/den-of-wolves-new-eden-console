@@ -31,7 +31,15 @@ export interface UseDialogFocusOptions {
   readonly onEscape?: () => void;
   /** Rebind and refocus when a modal is replaced without closing first. */
   readonly dialogKey?: string | number | boolean | null;
+  /**
+   * Move focus without scrolling: the dialog opens at the top of its overlay with its title on screen, and on close
+   * focus returns to a page control on screen, so the page stays where the reader left it. An alert that arrives
+   * unasked uses it (0.6.3 typography review N1, N8; ticket 617).
+   */
+  readonly keepPlace?: boolean;
 }
+
+const KEEP_PLACE: FocusOptions = { preventScroll: true };
 
 /** Inert content (the console under a held cycle briefing) is out of focus and keyboard reach. */
 function isInert(element: Element): boolean {
@@ -43,19 +51,27 @@ function isFocusable(element: HTMLElement | null | undefined): element is HTMLEl
     element.isConnected && !element.hasAttribute('disabled') && !isInert(element));
 }
 
-function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null | undefined): void {
+function isOnScreen(element: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  return box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth;
+}
+
+function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null | undefined, keepPlace = false): void {
+  const options = keepPlace ? KEEP_PLACE : undefined;
   if (isFocusable(target)) {
-    target.focus();
+    target.focus(options);
     return;
   }
   if (isFocusable(fallback)) {
-    fallback.focus();
+    fallback.focus(options);
     return;
   }
-  const pageControl = [...document.querySelectorAll<HTMLElement>(
+  const pageControls = [...document.querySelectorAll<HTMLElement>(
     'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"])',
-  )].find(isFocusable);
-  pageControl?.focus();
+  )].filter(isFocusable);
+  // Keeping the reader's place, focus lands on the first control already on screen, not the page's first control.
+  const pageControl = keepPlace ? pageControls.find(isOnScreen) ?? pageControls[0] : pageControls[0];
+  pageControl?.focus(options);
 }
 
 /**
@@ -70,6 +86,7 @@ export function useDialogFocus({
   initialFocusRef,
   onEscape,
   dialogKey,
+  keepPlace = false,
 }: UseDialogFocusOptions): void {
   const previouslyFocused = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
@@ -77,6 +94,8 @@ export function useDialogFocus({
   const onEscapeRef = useRef(onEscape);
   const restoreRefRef = useRef(restoreRef);
   const initialFocusRefRef = useRef(initialFocusRef);
+  const keepPlaceRef = useRef(keepPlace);
+  keepPlaceRef.current = keepPlace;
   onEscapeRef.current = onEscape;
   restoreRefRef.current = restoreRef;
   initialFocusRefRef.current = initialFocusRef;
@@ -90,7 +109,7 @@ export function useDialogFocus({
       // Wait until removal and parent inert-state updates finish. A StrictMode
       // effect replay remounts immediately and must not restore behind a modal.
       queueMicrotask(() => {
-        if (!mounted.current && wasOpen.current) restoreFocus(target, fallback);
+        if (!mounted.current && wasOpen.current) restoreFocus(target, fallback, keepPlaceRef.current);
       });
     };
   }, []);
@@ -100,7 +119,7 @@ export function useDialogFocus({
       if (wasOpen.current) {
         const restoreTarget = previouslyFocused.current;
         previouslyFocused.current = null;
-        restoreFocus(restoreTarget, restoreRefRef.current?.current);
+        restoreFocus(restoreTarget, restoreRefRef.current?.current, keepPlaceRef.current);
       }
       wasOpen.current = false;
       return undefined;
@@ -128,18 +147,19 @@ export function useDialogFocus({
       return modals.at(-1) === dialog;
     };
     const focusFirst = (): void => {
+      const options = keepPlaceRef.current ? KEEP_PLACE : undefined;
       const requested = initialFocusRefRef.current?.current;
       if (requested && dialog.contains(requested) && isFocusable(requested)) {
-        requested.focus();
+        requested.focus(options);
         return;
       }
       const first = getFocusable()[0];
       if (first) {
-        first.focus();
+        first.focus(options);
         return;
       }
       if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
-      dialog.focus();
+      dialog.focus(options);
     };
     const onFocusIn = (event: FocusEvent): void => {
       if (!isTopmost() || dialog.contains(event.target as Node)) return;
