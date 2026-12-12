@@ -4843,8 +4843,9 @@ const SIGN_IN_FACTS = `(() => {
 // and Settings panels are .cic-frame panels, whose gradient and corner brackets a walk of
 // background colours cannot read (#686 review N10). Gives the ring pixel the border contrasts
 // least with. The field is first centred in the window and in every panel that scrolls it, so the
-// whole ring is painted; a field still cut off by the screen or a clipping panel fails, and the
-// scroll positions are put back afterwards (round 5, C1 C2).
+// whole ring is painted; a field still cut off by the screen or a clipping panel (overflow, a clip
+// path, a mask or paint containment) fails, and the scroll positions are put back afterwards (round 5,
+// C1 C2; #686).
 async function panelBesideField(page, fieldSelector, border) {
   await page.evaluate(CONTRAST_SAMPLER_SOURCE);
   const cut = await page.evaluate(async (selector) => {
@@ -4861,12 +4862,20 @@ async function panelBesideField(page, fieldSelector, border) {
     for (const node of ancestors) {
       if (node === document.body || node === document.documentElement) continue;
       const style = getComputedStyle(node);
-      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const name = node.tagName.toLowerCase() + [...node.classList].slice(0, 1).map((name) => `.${name}`).join('');
+      // A clip path or a mask cuts what lies outside the ancestor's border box, or more (#686 handback follow-up 1).
+      const masks = [style.maskImage, style.webkitMaskImage].some((mask) => mask && mask !== 'none');
+      if ((style.clipPath && style.clipPath !== 'none') || masks) {
+        const outer = node.getBoundingClientRect();
+        boxes.push({left: outer.left, top: outer.top, right: outer.right, bottom: outer.bottom, name});
+      }
+      // Paint containment clips as overflow does, at the padding box.
+      const paints = /\b(paint|content|strict)\b/.test(style.contain);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible' && !paints) continue;
       const outer = node.getBoundingClientRect();
       const left = outer.left + node.clientLeft;
       const top = outer.top + node.clientTop;
-      boxes.push({left, top, right: left + node.clientWidth, bottom: top + node.clientHeight,
-        name: node.tagName.toLowerCase() + [...node.classList].slice(0, 1).map((name) => `.${name}`).join('')});
+      boxes.push({left, top, right: left + node.clientWidth, bottom: top + node.clientHeight, name});
     }
     return boxes.filter((box) => ring.left < box.left || ring.top < box.top || ring.right > box.right || ring.bottom > box.bottom)
       .map((box) => box.name);
