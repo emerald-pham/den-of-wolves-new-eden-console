@@ -1312,6 +1312,12 @@ it('lets no verification job, and no step in one, continue after a failure (#530
   for (const name of VERIFICATION_JOBS) expect(checkoutRef(name), name).toBe(checkoutRef('verify'));
 });
 
+// verify only reads git and its jobs' results, so its checkout leaves no token
+// in .git/config (0.6.4 lane 6 risk review N4).
+it('leaves no Git credentials in the checkout of the job that records the tested tree (#530)', () => {
+  expect(ciJobs.verify!.steps![0]!.with?.['persist-credentials']).toBe(false);
+});
+
 // Every step the single 0.6.3 verify job ran, and the job that runs it now.
 const VERIFY_STEP_MAP: Array<[string, string]> = [
   ['Attach exact-SHA verification branch', 'verify-core'],
