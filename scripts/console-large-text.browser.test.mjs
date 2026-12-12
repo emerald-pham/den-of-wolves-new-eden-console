@@ -9924,7 +9924,7 @@ for (const engineName of ['chromium', 'webkit']) {
 // 0.6.4 S1 (617-A3; 0.6.3 typography review S1): at 200% text on 320 to 390 px phones, 0.6.3 held the corner notice at
 // 14.08 to 17.16 px, the Settle fields at 14.4 to 16.9 px and the Wolf receipt history under its default-text size (14.94
 // against 15.72 px at 320 px), where 0.6.2 read 23.04 px. With 200% text on each phone, in both engines, every corner
-// notice line and the Settle fields read at least 0.6.2's 23.04 px, each Wolf receipt value and history line reads at
+// notice line reads at least S1_NOTICE_FLOOR_PX (below), the Settle fields at least 0.6.2's 23.04 px, each Wolf receipt value and history line reads at
 // least S1_RECEIPT_FLOOR_PX (the most that keeps a time whole, below) and no less than with default text on the same
 // phone, and the receipt panels show a value to measure at every size; the other checks keep their words whole and the
 // wait line in view.
@@ -9933,8 +9933,13 @@ const S1_062_PX = 23.04;
 // A receipt value stops where its 16-character time still fits its cell at 0.64em a character, 19.8px in a 320px phone's
 // 203px cell; 0.6.2's 32px split the time. A history line, inside its entry's inset, can reach 17.5px there.
 const S1_RECEIPT_FLOOR_PX = 17;
+// The corner notice also keeps 0.6.3's gain: its whole wait line in view at rest in the region below the header (617-A4).
+// On a 320px phone with 200% text the facilitator's region is 144px tall below the session rows, and the live wait line
+// fills it at 19.84px (6.2vw, 142px in both engines), so there the notice reads at least 5.6vw, 17.92px (129px, 27% above
+// 0.6.3's 14.08px); at 375 and 390px the regions (211px and more) hold it at 0.6.2's 23.04px.
+const S1_NOTICE_FLOOR_PX = (viewport) => (viewport.width <= 320 ? 17.92 : S1_062_PX);
 for (const engineName of ['chromium', 'webkit']) {
-  engineTest(engineName, `in ${engineName} on 320, 375 and 390 px phones with 200% text, the corner notice, the Settle fields and the Wolf receipts read at least 0.6.2's sizes where words stay whole, never under default text (#617)`,
+  engineTest(engineName, `in ${engineName} on 320, 375 and 390 px phones with 200% text, the corner notice, the Settle fields and the Wolf receipts read at least 0.6.2's sizes where words stay whole and the wait line stays in view, never under default text (#617)`,
     async () => {
       const problems = [];
       const report = [];
@@ -9947,7 +9952,8 @@ for (const engineName of ['chromium', 'webkit']) {
             if (!sizes.length) problems.push(`${at}: the notice shows no line to measure`);
             const smallest = Math.min(...sizes.map(({size}) => size));
             report.push(`${at}: notice lines at least ${smallest}px`);
-            for (const {text, size} of sizes) if (size < S1_062_PX - 0.05) problems.push(`${at}: notice "${text}" reads ${size}px, under 0.6.2's ${S1_062_PX}px`);
+            const floor = S1_NOTICE_FLOOR_PX(viewport);
+            for (const {text, size} of sizes) if (size < floor - 0.05) problems.push(`${at}: notice "${text}" reads ${size}px, under ${floor}px`);
           }, {rootFontSize: '32px', engine: engineFor(engineName)});
         }
       });
