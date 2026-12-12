@@ -64,8 +64,9 @@ describe('repository guidance', () => {
   it('keeps the private source locators and routing rules in their one home', () => {
     const routing = readGuidance('docs/PRODUCT_MILESTONE_ASSUMPTIONS.md').replace(/\s+/g, ' ');
     for (const required of [
-      '/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md',
-      '/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/',
+      // 0.6.4 (#698): the repository is public, so the locators start at `~` instead of the owner's home folder.
+      '~/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md',
+      '~/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/',
       'These paths are recorded as locators',
       'routed source leaves a gap',
     ]) {
