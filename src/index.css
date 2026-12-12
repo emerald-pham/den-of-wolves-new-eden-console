@@ -9170,4 +9170,7 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
 .gm-console .gm-casting-board--replacement .eyebrow { font-size: 0.75rem; }
 @media (max-width: 42rem) {
   .gm-console .gm-casting-board--replacement .eyebrow { font-size: min(0.75rem, max(12px, 4.6vw)); }
+  /* The panel's own phone rule (PermissionedDismantlingPanel.css) caps its actions at 0.72rem; the element selector
+     outranks it, so the request reads 12px at default text and keeps the panel's 6vw cap with 200% text. */
+  .permissioned-dismantling button.cic-action-button { font-size: min(0.75rem, max(12px, 6vw)); }
 }
