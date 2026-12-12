@@ -467,3 +467,15 @@ test('every PC10.3 browser runner fails the run when its after hook cannot write
   }
   assert.deepEqual(problems, []);
 });
+
+// 0.6.4 (#530, #596 lane follow-up 5): PC10.7 Battle Sheet Admiral read the facilitator summary once,
+// right after the launches, and once found it still null (a race with the summary trigger). It waits
+// for the summary to name the Battle Sheet operator, then asserts that it is the Admiral.
+test('the PC10.7 Battle Sheet runner waits for the facilitator summary before it asserts the operator', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('./test-pc10-7-battlesheet-admiral.emulator.mjs', import.meta.url), 'utf8');
+  const waited = source.search(/await driver\.until\(\s*s\s*=>\s*s\?\.decisionSummary\?\.battleSheetOperator/);
+  const asserted = source.indexOf("'The facilitator summary names the Admiral.'");
+  assert.ok(waited > 0, 'The runner waits for the summary to name an operator.');
+  assert.ok(asserted > waited, 'The operator is asserted after the wait.');
+});
