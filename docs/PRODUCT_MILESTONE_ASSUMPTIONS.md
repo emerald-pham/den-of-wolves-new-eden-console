@@ -27,9 +27,9 @@ the original assumption; append the resolution so the decision is traceable.
 
 Consult the authorized private source library outside this repository and the
 source it routes to for the affected mechanic. Start with the local-only source index at
-`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md`;
+`~/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md`;
 its authorized Markdown summaries are under
-`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/`.
+`~/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/`.
 These paths are recorded as locators for this single-machine workflow only.
 [CLAUDE.md](../CLAUDE.md#private-source-boundary) owns the rule that keeps
 private content out of the repository. Printed component sheets control their
@@ -39,7 +39,7 @@ passage in an entry below, choose the best reading, and continue. If a routed
 source leaves a gap or is unavailable, report it and work independently; stop
 only when no useful progress remains.
 The owner-only archive is outside Git at
-`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/`;
+`~/.codex/private-reference/den-of-wolves-new-eden-console/`;
 do not touch it in routine repository work.
 
 ## Entries
