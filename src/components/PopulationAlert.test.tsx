@@ -82,7 +82,8 @@ it('returns focus, without scrolling, to a control on screen when it closes afte
   vi.spyOn(back, 'getBoundingClientRect').mockReturnValue(rectAt(-600));
   vi.spyOn(onScreen, 'getBoundingClientRect').mockReturnValue(rectAt(200));
   const focus = vi.spyOn(HTMLElement.prototype, 'focus');
-  const { populationAlerts: _closed, ...session } = useSessionStore.getState().session!;
+  const session = { ...useSessionStore.getState().session! };
+  delete session.populationAlerts;
   act(() => useSessionStore.getState().setSession(session));
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByRole('alertdialog')).toBeNull();
