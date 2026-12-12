@@ -754,3 +754,37 @@ test('refuses a ground that reads low and high by turns, not keeping whichever r
   /no two readings in a row agreed/);
   assert.equal(await page.evaluate(() => window.turns), 3);
 });
+
+// Round 2, review B1 and N1: a reading the module did not keep left no trace, so a render's evidence
+// could not show whether a pass rested on dropping a low reading. Every reading taken is named with
+// the one kept, in the reasons the view was read from pixels.
+test('names every pixel reading taken and the one kept when a low reading is read again', async () => {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const result = await measure('<script>window.turns = 0; { const page = Symbol(); window.page = page; ' +
+    'const turn = () => { if (window.page !== page) return removeEventListener(\'scroll\', turn); if (scrollY === 0) return; ' +
+    "window.turns += 1; document.querySelector('.ground').style.backgroundColor = window.turns === 1 ? 'rgb(92, 51, 18)' : ''; }; " +
+    "addEventListener('scroll', turn); }</script>" +
+    '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
+    '<div style="height: 600px"></div><div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
+    '<div style="height: 600px"></div>');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  assert.match(result.contrastMethods.pixelReasons.join('; '),
+    /read 3\.56:1 on rgb\(92, 51, 18\), then 6\.34:1 on rgb\(8, 15, 20\), then 6\.34:1 on rgb\(8, 15, 20\); kept 6\.34:1/);
+});
+
+test('names a reading through paint that was read again because it came out below the ground\'s own', async () => {
+  const result = await measure(`<script>window.covers = 0; { ${ONE_PAGE}` +
+    "const text = document.querySelector('[data-text]'); const mode = text?.getAttribute('data-render-contrast-glyphs'); " +
+    "if (window.covers === 0 && mode === 'text') { window.covers = 1; const bar = document.createElement('div'); bar.id = 'bar'; " +
+    "bar.style.cssText = 'position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgb(4, 7, 10)'; document.body.append(bar); } " +
+    "else if (window.covers === 1 && !mode) { window.covers = 2; document.getElementById('bar')?.remove(); } }); " +
+    "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>" +
+    '<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+    'background: linear-gradient(#22120522, transparent 120px), #080f14; } .cic-frame::before { content: ""; position: absolute; ' +
+    'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+    'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>' +
+    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">IDEMPOTENCY KEY</p></section>');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  assert.match(result.contrastMethods.pixelReasons.join('; '),
+    /a reading through paint of [\d.]+:1 on rgb\(\d+, \d+, \d+\), below the ground's own, was read again from fresh screenshots/);
+});
