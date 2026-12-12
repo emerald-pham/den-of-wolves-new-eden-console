@@ -6527,6 +6527,53 @@ it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadab
   ]);
 });
 
+// 0.6.4 round 2 (lane risk review M1): a kicked record still counts as crew of its ship on the server, so an
+// unreadable escape record on it holds every loss of that ship. The panel holds the only repair, so it keeps
+// offering a kicked record that has a record to repair, marked as kicked; a kicked record with nothing to repair
+// stays off the list ("does not offer a kicked player record").
+it('#596 offers a kicked record with an unreadable escape record for repair only, marked as kicked', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: true } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+        assignedRoleId: 'dione-captain', activeConsoleRoleId: null, connected: false, kicked: true,
+        joinedAt: '2026-01-01T00:01:00.000Z', escapeStateMalformed: true },
+      { uid: 'u7', sessionId: 's1', displayName: 'Gone', role: 'player', seatId: null,
+        assignedRoleId: 'dione-captain', activeConsoleRoleId: null, connected: false, kicked: true,
+        joinedAt: '2026-01-01T00:01:00.000Z' },
+    ] as never);
+    return vi.fn();
+  });
+  commandTransport.handle((callable, payload) => {
+    if (callable !== 'repairCrewEscapeRecord') throw new Error(`No in-memory reply for ${callable}.`);
+    return { status: 'committed', sessionId: 's1', requestId: payload.requestId, targetUid: 'u5', outcome: 'restored',
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+      replaced: '{"status":"pending","revision":"two"}' };
+  });
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const target = within(panel).getByRole('combobox', { name: 'Player record' });
+  expect(within(target).getByRole('option', { name: /^Reporter/ })).toHaveTextContent(
+    'Reporter // ESCAPE RECORD UNREADABLE // kicked');
+  expect(within(target).queryByRole('option', { name: /Gone/ })).toBeNull();
+
+  await user.selectOptions(target, 'u5');
+  await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+  await user.click(within(panel).getByRole('button', {
+    name: 'ARE YOU SURE? // Return Reporter to the escape choice for the Dione' }));
+  expect(await within(panel).findByText(/Escape record repaired \/\/ Reporter/)).toBeVisible();
+  expect(repairCalls()).toEqual([
+    { sessionId: 's1', instanceId: 'local-1', requestId: expect.any(String), targetUid: 'u5' },
+  ]);
+});
+
 describe('#620 review 8: the escape record repair preview and record', () => {
   const showPlayer = (player: Record<string, unknown>, shipDamage: Record<string, unknown>) => {
     const activeSession = useSessionStore.getState().session;
