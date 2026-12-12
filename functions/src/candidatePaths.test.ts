@@ -334,3 +334,19 @@ describe('#589 the candidate workspace lists only Ring (N) paths', () => {
     expect(candidateWorkspace(a, empty()).paths.map(path => [path.code, path.coordinate])).toEqual([['N', '6798']]);
   });
 });
+
+// Risk review 589-669 N5 (mutant S9): a stored site whose code differs from the
+// discovered candidate at its coordinate is never read or rewritten as that
+// candidate. Without the guard a Ring command would build on a stored Deep
+// Nebula (O) site and store Ring replies under code O, which no parser accepts,
+// so the session's whole candidate path would stop loading.
+describe('#589 a stored site of another code is never taken for the Ring', () => {
+  it('refuses a Ring action and the workspace read when the stored site at the Ring coordinate is not a Ring', () => {
+    const a = authority();
+    const state = parseCandidateState({ revision: 2, sites: { 'fleet-1:6798': { code: 'O', coordinate: '6798',
+      groupId: 'fleet-1', materials: 0, researchIds: [], ships: {}, reactors: {} } } });
+    expect(() => resolveCandidateAction(a, state, command('contribute-materials',
+      { expectedRevision: 2, shipId: 'aegis', amount: 1 }))).toThrow('This candidate authority changed.');
+    expect(() => candidateWorkspace(a, state)).toThrow('This candidate authority changed.');
+  });
+});
