@@ -46,14 +46,15 @@ const APPROVED_ADDITIVE_EVIDENCE_CONTRACT_V1 = Object.freeze({
 /**
  * 0.6.4 (#698): the one reviewed change to the catalog's locked fields since the crosswalk was cut. The
  * repository is public, and E-321-SCOUT-ENTITLEMENTS's evidence source named two rulebook files by
- * their absolute path under the owner's home folder; the reviewed catalog edit writes that folder as
- * `<home>/` and changes nothing else. The crosswalk is immutable, so the structure it locked is
+ * their absolute path under the owner's home folder; the reviewed catalog edit names each file by a
+ * plain description in place of its path (the file names match private-source text) and changes
+ * nothing else. The crosswalk is immutable, so the structure it locked is
  * accepted after that edit only: the catalog's structure hash with it, and no other.
  */
 const APPROVED_PATH_REDACTION_CONTRACT_V1 = Object.freeze({
   version: 1,
   sourceStructureSha256: '2376f987ad78ef8f4a6b521295dd9af6620f07446945989d794fb841136d005e',
-  redactedStructureSha256: 'f719345003ae1e92dbdce99f3a21db6804f9c0cbddb6d7924124eb572dc3b54c',
+  redactedStructureSha256: 'b52232e90ec83301e7170f7e148b889138ce669a02b7bce915aac83aa19ff518',
   evidenceId: 'E-321-SCOUT-ENTITLEMENTS',
 });
 const OWNED_FIELDS = new Set([
