@@ -178,6 +178,34 @@ describe('GM claim recovery after a reload', () => {
     expect(state().gmClaimInFlight).toBeNull();
   });
 
+  // #672 B1 (0.6.3 review F2, probe P10r): the server's own rate-limit refusal of the confirm list is not an answer
+  // about the claim. Forgetting the pointer then left the committed claim on the server with nothing to adopt it or
+  // name it at sign-out. The pointer is kept, nothing is listed while the list is held, and the list is tried again
+  // once the server's retry time passes, adopting the committed claim.
+  it('keeps the pointer when the confirm list is rate-limited, and adopts the claim once the hold ends', async () => {
+    seed();
+    let refuse = true;
+    serve({ list: () => {
+      if (refuse) {
+        refuse = false;
+        throw Object.assign(new Error('slow down'), { code: 'functions/resource-exhausted',
+          details: { commandError: 'rate-limited', retryAfterSeconds: 1 } });
+      }
+      return { data: { instances: [instance()] } };
+    } });
+    await connect();
+    expect({ installed: state().gmInstance, pointer: state().gmClaimInFlight, lists: listCalls })
+      .toEqual({ installed: null, pointer, lists: 1 });
+
+    // Within the hold a reconnect lists nothing and keeps the pointer.
+    await connect();
+    expect({ pointer: state().gmClaimInFlight, lists: listCalls }).toEqual({ pointer, lists: 1 });
+
+    // After the hold the list is tried again without another reconnect, and the committed claim is adopted.
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe('claim-x'), { timeout: 3_000 });
+    expect({ pointer: state().gmClaimInFlight, lists: listCalls }).toEqual({ pointer: null, lists: 2 });
+  });
+
   it('an identity rehydration while listing fences the adoption', async () => {
     seed();
     serve({ list: () => { state().setIdentity(session, { ...player, role: 'gm' }); return { data: { instances: [instance()] } }; } });
