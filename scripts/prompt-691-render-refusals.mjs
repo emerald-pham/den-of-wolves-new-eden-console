@@ -49,7 +49,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { viewReturned } from './prompt-691-view-return.mjs';
+import { viewReturnAllowanceMs, viewReturned } from './prompt-691-view-return.mjs';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
@@ -245,10 +245,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
         let result;
         for (let pass = 0; pass < 120; pass += 1) {
           // A live snapshot can remount the view, dropping its tag: tag it again (its lines are then read again).
-          // Round 3: the GM console empties its facilitator feed while it re-verifies authority after the page's
-          // live link drops (WebKit's Firestore emulator channel did, run27 and final), so a view can go for a
-          // moment. Wait up to 30 s for the same text to return before calling the view gone; record it either way.
-          if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor)) {
+          // Round 3 and 4: the GM console empties its facilitator feed while it re-verifies authority after the
+          // page's live link drops (WebKit's Firestore emulator channel did, run27 and final), so the GM replacement
+          // view alone may go for a moment: it has 30 s for its search phrase to return, and each gap is recorded.
+          // A player view that leaves the page fails at once (scripts/prompt-691-view-return.mjs).
+          if (!await page.locator(TARGET).count() && !await tagTarget(page, lineText, ancestor) &&
+              viewReturnAllowanceMs(view) > 0) {
             const went = { view, engine, viewport: viewport.name, text: text.name, pass, viewWent: await pageState(page) };
             evidence.notices.push(went);
             went.returned = await viewReturned(view, async () => tagTarget(page, lineText, ancestor), soonOnPage);
@@ -664,6 +666,11 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
     evidence.result = `fail: ${error instanceof Error ? error.stack : String(error)}`;
   } finally {
     evidence.completedAt = new Date().toISOString();
+    // A pass that used an allowance says so in the summary, not only in the notices.
+    evidence.allowances = {
+      viewWent: evidence.notices.filter((notice) => 'viewWent' in notice).length,
+      clickMissedControl: evidence.notices.filter((notice) => 'clickMissedControl' in notice).length,
+    };
     await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
     evidence.teardown = await boundedTeardown([
       ...members.map((member, i) => ({ name: `member ${i} close`, timeoutMs: 15_000, run: () => member.close() })),
@@ -672,8 +679,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-691-render-refusals' })) {
       ...sessions.map((s, i) => ({ name: `session ${i} cleanup`, timeoutMs: 60_000, run: () => s.cleanup() })),
       { name: 'stop dev server', timeoutMs: 15_000, run: () => app?.stop() },
     ], { log: console.log });
-    console.log(JSON.stringify({ result: evidence.result, problems: evidence.problems, missedChecks: evidence.missedChecks,
-      checks: evidence.checks }, null, 2));
+    console.log(JSON.stringify({ result: evidence.result, allowances: evidence.allowances, problems: evidence.problems,
+      missedChecks: evidence.missedChecks, checks: evidence.checks }, null, 2));
+    console.log(`RESULT: ${String(evidence.result).split('\n')[0]} (allowances used: viewWent ` +
+      `${evidence.allowances.viewWent}, clickMissedControl ${evidence.allowances.clickMissedControl})`);
     console.log(`Evidence: ${directory}`);
   }
   assert.equal(evidence.result, 'pass', evidence.result);
