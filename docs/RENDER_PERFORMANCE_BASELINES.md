@@ -10,8 +10,8 @@ The versioned budgets live in
 
 | Surface | Budget |
 | --- | ---: |
-| Complete application JavaScript, raw | 1,870,557 bytes |
-| Complete application JavaScript, gzip | 511,978 bytes |
+| Complete application JavaScript, raw | 1,877,938 bytes |
+| Complete application JavaScript, gzip | 514,410 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
 | Role Select startup from a cached session, p95 of five cold contexts | 2,500 ms |
@@ -580,3 +580,25 @@ versions 25 to 32 assume (0.6.2 release record, "Findings"). Version 32's
 calibration uses the local casting figure plus 507 bytes for the CI host plus
 1,500, or, better, the CI host's own figure from the `render-performance-p637`
 artifact plus 1,500 (#530).
+
+Baseline version 33 raises the landing gzip JavaScript ceiling from 511,978 to
+514,410 bytes and the raw ceiling from 1,870,557 to 1,877,938 bytes, for the
+0.6.3 release. The 0.6.3 candidate (`fe5d5a6d0`) measured 1,876,438 raw and
+512,910 gzip bytes on the CI host (run 48963223918, `render-performance-p637`
+artifact) across 37 landing chunks (largest chunk 354,254 bytes), and failed
+version 32 on raw bytes by 5,881. The release head's web build (`fb7c0849c`,
+built locally with `VITE_CASTING_ENABLED=1` as CI builds, Node 22.12 on macOS)
+measures the same 1,876,438 raw bytes and 512,394 gzip bytes, so the CI host's
+gzip gap is now 516 bytes. The final 0.6.2 build (CI's `web-dist` artifact from
+run 48773577087, the same 37 landing chunks) measures 1,869,057 raw bytes, so
+the growth is 7,381 raw bytes, with no landing chunk added or removed. It is
+the 0.6.3 lanes' own client code: `index` grows 4,693 bytes (the app shell,
+where 0.6.3 changes `src/App.tsx`, `AppHeader`, `CicNotice`,
+`CommunicationError` and `src/lib/commandErrors.ts`), `session-firestore` 1,518
+(#596's range-hold causes in `src/lib/firestore.ts`), `session-runtime` 1,146
+(`src/lib/sessionService.ts`: the #692, #694 and #672 recovery) and
+`SessionWaiver` 24; no other landing chunk changes, and the changelog entry is
+a separate JSON asset, not landing JavaScript. As version 32's note asks, the
+new gzip ceiling is the CI host's own figure plus the usual 1,500-byte margin;
+the raw ceiling is the figure plus the same 1,500 bytes. The largest chunk,
+startup, render-update and mobile-frame budgets are unchanged.
