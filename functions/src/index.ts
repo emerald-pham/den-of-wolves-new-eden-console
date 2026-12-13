@@ -22254,10 +22254,11 @@ export const loginGmAccess = onCall<{ password?: string }>(async (request) => {
 /**
  * Revoke persistent GM access and release the caller's GM instances in the named session: the named instance, or with
  * `instanceId: null` every instance the caller's uid holds there (#672 F4). Only the caller's own instances are read
- * and released, in one transaction; a named release also takes the caller's records there that are no longer live.
+ * and released, in one transaction; a named release also takes the caller's records there that are no longer live, and
+ * a named instance the caller does not hold there counts as nothing named (every instance the caller holds there goes).
  * When the caller keeps no live instance in the session, a connected member returns to player and the uid leaves the
  * Wolf assignment's audience, which the claim added; one that keeps a live instance keeps both (672-A3). A session
- * where the caller holds no instance, or does not hold the named one, is left as it is.
+ * where the caller holds no instance is left as it is.
  */
 export const logoutGmAccess = onCall<{
   sessionId?: string | null;
@@ -22278,10 +22279,14 @@ export const logoutGmAccess = onCall<{
         tx.get(wolfSecretRef),
       ]);
       const owned = ownedInstances.docs.filter((candidate) => candidate.get('uid') === uid);
-      if (!logout.releaseEveryOwnedInstance && !owned.some((candidate) => candidate.id === logoutInstanceId)) return;
+      // A named instance the caller does not hold here (another facilitator released it, or a forged id) counts as
+      // nothing named: every instance the caller holds in the session goes, as with the null form. Only the caller's
+      // own records are ever read or released (risk review R2C-N1).
+      const releaseEvery = logout.releaseEveryOwnedInstance ||
+        !owned.some((candidate) => candidate.id === logoutInstanceId);
       // A named sign-out also takes the caller's records that are no longer live (an expired record kept for a
       // resume, a lapsed lease): only a live instance keeps the role and the audience (risk review R2-S1).
-      const released = logout.releaseEveryOwnedInstance
+      const released = releaseEvery
         ? owned
         : owned.filter((candidate) => candidate.id === logoutInstanceId || !isLiveGmInstance(candidate, player, uid));
       if (released.length === 0) return;
