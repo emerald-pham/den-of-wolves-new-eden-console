@@ -76,8 +76,9 @@ test('the named proof preflight runs only its maintained source contracts', () =
   // #530 (0.6.1): the native runner checks and the shared heavy-run command join it too.
   // #691 (0.6.4, risk review R3-N3): the 691 render's source checks join it, so CI runs them.
   // #692 (0.6.4 lane 3, risk review R2-N3): so do the 692 render's coverage and reload-noise checks.
+  // #530 (0.6.4 lane 5, review F1): so do the shared runner-cleanup rule and the reconnect harness's receipt stamp.
   assert.equal(packageJson.scripts['test:proof-preflight'],
-    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs scripts/native-runner-checks.test.mjs scripts/heavy-run.test.mjs scripts/prompt-691-render-refusals.test.mjs scripts/prompt-692-render-coverage.test.mjs');
+    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs scripts/native-runner-checks.test.mjs scripts/heavy-run.test.mjs scripts/prompt-691-render-refusals.test.mjs scripts/prompt-692-render-coverage.test.mjs scripts/proof-teardown.test.mjs scripts/pc10-3-reconnect-harness.test.mjs');
 });
 
 test('tooling and shared UI selector risks use the existing unit gate and bounded browser smoke', () => {
@@ -119,8 +120,9 @@ test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run
     'node --test scripts/test-pc10-mutiny-recovery-contract.mjs scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs');
   // The mounted PT2B population-alert and PT2C endgame Continue consumers share
   // the PT2A browser step, so the workflow needs no new step.
+  // #530 (0.6.4 lane 5, review F1): the render alert helper's browser checks share it too.
   assert.equal(packageJson.scripts['test:pc10-base-proofs:browser'],
-    'node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs scripts/pc10-endgame-continue-consumer.browser.test.mjs');
+    'node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs scripts/pc10-endgame-continue-consumer.browser.test.mjs scripts/render-alerts.browser.test.mjs');
 
   const workflow = load(ci);
   const steps = workflow.jobs['verify-core'].steps;
