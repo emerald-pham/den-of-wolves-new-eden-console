@@ -15,7 +15,8 @@ vi.mock('./firebase', () => ({
   functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 
-const { connectAutomatically, disconnectFromSession, setSessionCommandTransport } = await import('./sessionService');
+const { connectAutomatically, disconnectFromSession, forgetConnectRateLimitHoldsForTests, setSessionCommandTransport } =
+  await import('./sessionService');
 
 const memberSession = (readAt: string) => ({
   id: 's1', name: 'Table', joinCode: '', phase: 'active', currentTurn: 2, updatedAt: readAt,
@@ -183,4 +184,36 @@ it('reports neither accepted nor unresolved for an answered resume whose reply i
   answer({ session: memberSession('2026-12-04T12:01:00.000Z'), player: crew });
   await second.attempt;
   expect(second.seen).toMatchObject({ accepted: 0, unresolved: 0 });
+});
+
+// #692 N8 (692-A2): the resume hold's retry time lives in the store, so a view that is not live can show the seconds
+// left under the reselect instruction. A refused resume records the hold there, for this session and member, with the
+// server's retry time.
+it('records a rate-limited resume\'s hold in the store with the server\'s retry time', async () => {
+  const { seen } = startTabReturn();
+  await vi.advanceTimersByTimeAsync(0);
+  const refusedAt = Date.now();
+  fail(Object.assign(new Error('private limiter detail'), {
+    code: 'functions/resource-exhausted', details: { commandError: 'rate-limited', retryAfterSeconds: 40 },
+  }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seen.settled).toBe(true);
+  expect(useSessionStore.getState().resumeRateLimitHold)
+    .toMatchObject({ sessionId: 's1', uid: 'crew-1', retryAtMs: refusedAt + 40_000 });
+});
+
+// #692 N8: the store's hold is the one the session service obeys. A hold the store already holds for this session and
+// member keeps every automatic resume back until its retry time, and the next one after it is sent.
+it('holds automatic resumes back while the store holds a rate limit for this session and member', async () => {
+  forgetConnectRateLimitHoldsForTests();
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'crew-1', retryAtMs: Date.now() + 10_000,
+    requestGeneration: 0 } } as never);
+  void connectAutomatically();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(transport.calls.filter(({ callable }) => callable === 'resumeSession')).toHaveLength(0);
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  void connectAutomatically();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(transport.calls.filter(({ callable }) => callable === 'resumeSession')).toHaveLength(1);
 });
