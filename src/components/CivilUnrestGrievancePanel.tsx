@@ -97,7 +97,9 @@ export default function CivilUnrestGrievancePanel({
       ? subscribeCivilUnrestPublicShips(sessionId, crisisId, JSON.parse(partKey) as string[], onPublic)
       : subscribeCivilUnrestPublic(sessionId, onPublic)];
     if (crisisAcceptingGrievances) {
-      readShipIds.forEach((teamShipId) => {
+      // Keyed on the ships' ids, not the list: a snapshot that brings the same ships as a new list keeps the listener
+      // and the grievance it already heard (#530 lane-1 follow-up 5).
+      (readShipKey ? readShipKey.split('|') : []).forEach((teamShipId) => {
         unsubscribers.push(subscribeCivilUnrestGrievance(sessionId, teamShipId, (grievance) => {
           if (current) setTeamGrievances((previous) => ({ ...previous, [teamShipId]: grievance }));
         }));
@@ -105,8 +107,7 @@ export default function CivilUnrestGrievancePanel({
     }
     setTeamGrievances({});
     return () => { current = false; unsubscribers.forEach((unsubscribe) => unsubscribe()); };
-  }, [sessionId, me?.uid, identity, crisisId, crisisAcceptingGrievances, readShipIds, readShipKey,
-    listenerGeneration, partKey]);
+  }, [sessionId, me?.uid, identity, crisisId, crisisAcceptingGrievances, readShipKey, listenerGeneration, partKey]);
 
   useEffect(() => {
     if (!ships.includes(shipId)) setShipId(ships[0] ?? '');

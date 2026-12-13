@@ -401,6 +401,24 @@ it('shows normalised copy instead of the server text when the Macaw repair is re
   expect(within(repair).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
 
+// 0.6.4 (#691 follow-up 1): the server's Macaw repair allowance refusals carry shuttle-allowance-used. The
+// client (0.6.3 as shipped, so also a tab open during the deploy window) shows the allowance line for it.
+it('shows the allowance line when the server refuses a Macaw repair for a used allowance (#691)', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('Macaw may repair at most two ships each cycle.'), {
+      code: 'functions/failed-precondition', details: { commandError: 'conflict', reason: 'shuttle-allowance-used' },
+    });
+  });
+  renderMacaw();
+  const repair = screen.getByRole('region', { name: 'Macaw console repair' });
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(repair).findByRole('alert')).toHaveTextContent(
+    'This shuttle has already used its allowance for that console, that ship or this cycle. It resets next cycle.');
+  expect(within(repair).queryByText(/at most two ships/)).not.toBeInTheDocument();
+});
+
 it('offers no exact retry after the server clearly refuses the Macaw repair, so the next choice starts fresh', async () => {
   transport.handle(() => {
     throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });

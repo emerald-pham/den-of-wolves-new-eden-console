@@ -4453,9 +4453,12 @@ function shuttleRuleRejected(cause: unknown, fallback: string): HttpsError {
     cause instanceof ShuttleUseRefusal ? cause.reason : undefined);
 }
 
-/** Where the facilitator repairs an unreadable escape record (#620). */
+/**
+ * Where the facilitator repairs an unreadable escape record (#620). 0.6.4 (security review N9): the panel's name
+ * as the facilitator sees it, the one every client line uses.
+ */
 const ESCAPE_RECORD_REPAIR_REMEDY =
-  'A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console.';
+  'A facilitator can fix it with Repair escape record in Facilitator replacement roles.';
 
 function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeState | undefined {
   const raw = player.get('escapeState');
@@ -8118,17 +8121,21 @@ function requireShipDestructionReady(
   requireCrewEscapeRecordsReadable(players, shipId);
 }
 
-/** #630: a malformed escape record would refuse a loss; name its player before any roll. */
+/**
+ * #630: a malformed escape record would refuse a loss; refuse before any roll. 0.6.4 (security review N6): the
+ * raw text names no crew member and no ship; the reason code carries the refusal. The players read here include
+ * kicked records (`playerHoldsDestroyedShip` has no kick filter), so Facilitator replacement roles flags every
+ * unreadable record, a kicked one included and marked as kicked, beside its Repair escape record control
+ * (0.6.4 lane risk review M1).
+ */
 function requireCrewEscapeRecordsReadable(players: readonly DocumentSnapshot[], shipId: string): void {
-  const shipName = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId;
   for (const player of players) {
     if (!playerHoldsDestroyedShip(player, shipId)) continue;
     const raw = player.get('escapeState');
     if (raw === undefined || raw === null || parsePlayerEscapeState(raw)) continue;
-    const name = cleanName(player.get('displayName'), 'A crew member', 40);
     throw commandError(
       'failed-precondition',
-      `${name}'s escape record cannot be read, so ${shipName} cannot be lost with them aboard. ` +
+      'A crew member\'s escape record cannot be read, so their ship cannot be lost with them aboard. ' +
         `${ESCAPE_RECORD_REPAIR_REMEDY.slice(0, -1)}; nothing was rolled.`,
       'conflict',
       // 0.6.3 (#681): the client shows its own line for a loss an escape record holds back.
@@ -14129,20 +14136,48 @@ function replacementVesselIds(session: DocumentSnapshot): readonly string[] {
   return [...persisted] as string[];
 }
 
+/** Another player's replacement role that conflicts with `role`: the same role, or one on the same ship. */
+function holdsConflictingReplacementRole(
+  player: DocumentSnapshot,
+  targetUid: string,
+  role: ReplacementRoleDefinition,
+): boolean {
+  if (player.id === targetUid) return false;
+  const assignedRoleId = player.get('replacementRoleId');
+  if (assignedRoleId === role.id) return true;
+  const assigned = typeof assignedRoleId === 'string'
+    ? replacementRoleFor(assignedRoleId)
+    : undefined;
+  return role.vesselId !== undefined && assigned?.vesselId === role.vesselId;
+}
+
+/**
+ * 0.6.4 (#596 X2, 596-A16): a kicked record has left the game, so a role it still holds does not occupy the role.
+ * The assignment releases it from the kicked record (`kickedReplacementHolders`) in the same transaction.
+ */
 function replacementRoleIsOccupied(
   players: readonly DocumentSnapshot[],
   targetUid: string,
   role: ReplacementRoleDefinition,
 ): boolean {
-  return players.some((player) => {
-    if (player.id === targetUid) return false;
-    const assignedRoleId = player.get('replacementRoleId');
-    if (assignedRoleId === role.id) return true;
-    const assigned = typeof assignedRoleId === 'string'
-      ? replacementRoleFor(assignedRoleId)
-      : undefined;
-    return role.vesselId !== undefined && assigned?.vesselId === role.vesselId;
-  });
+  return players.some((player) => !isKickedRecord(player) && holdsConflictingReplacementRole(player, targetUid, role));
+}
+
+/** 0.6.4 (#596 X2, 596-A16): the kicked records whose conflicting role the assignment releases. */
+function kickedReplacementHolders(
+  players: readonly DocumentSnapshot[],
+  targetUid: string,
+  role: ReplacementRoleDefinition,
+): readonly DocumentSnapshot[] {
+  return players.filter((player) => isKickedRecord(player) && holdsConflictingReplacementRole(player, targetUid, role));
+}
+
+/** 0.6.4 (#596 X2, 596-A16): a kicked record has left the game and is never eligible for a replacement role. */
+function requireReplacementTargetNotKicked(target: DocumentSnapshot): void {
+  if (isKickedRecord(target)) {
+    throw commandError('failed-precondition', 'A kicked player cannot receive a replacement role.', 'conflict',
+      'replacement-target-kicked');
+  }
 }
 
 /** Record the facilitator's explicit live eligibility decision. */
@@ -14191,6 +14226,7 @@ export const setReplacementEligibility = onCall<{
           if (!target.exists || target.get('role') !== 'player') {
             throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
           }
+          requireReplacementTargetNotKicked(target);
         },
         revision: {
           current: currentRevision, stale,
@@ -14259,6 +14295,10 @@ function requireReplacementCandidate(
   if (!target.exists || target.get('role') !== 'player') {
     throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
   }
+  // 0.6.4 (#596 X2, 0.6.3 lane risk review N2): a kick cannot be repaired, so it is refused before the escape record,
+  // whose repair would otherwise be a wasted step. The full order: role, player record, kick, escape record, existing
+  // role, eligibility, fleet part, occupied role, station pointer.
+  requireReplacementTargetNotKicked(target);
   const existingReplacementRoleId = target.get('replacementRoleId');
   const existingEscapeState = playerEscapeState(target);
   const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
@@ -14404,6 +14444,7 @@ export const assignReplacementRole = onCall<{
         if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
           throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
         }
+        const releasedKickedHolders = kickedReplacementHolders(players.docs, assignment.targetUid, role);
         const storedSeatId = target.get('seatId');
         const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
           ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
@@ -14414,12 +14455,9 @@ export const assignReplacementRole = onCall<{
         // another player may then take. A player who is not connected keeps no seat through a stale pointer, so the
         // replacement ends their claim: it clears the pointer and leaves the seat, which is not theirs, untouched.
         // A connected player's stale pointer is still refused, with a reason the facilitator console names.
-        // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, and a kicked record never rejoins, so a role
-        // given to it would stay occupied for good. The replacement never ends a kicked player's claim.
-        if (targetSeatRef && !holdsTargetSeat && isKickedRecord(target)) {
-          throw commandError('failed-precondition', 'A kicked player cannot receive a replacement role.', 'conflict',
-            'replacement-target-kicked');
-        }
+        // 0.6.3 risk review B1: Kick opens the seat and keeps the pointer, and a kicked record never rejoins. 0.6.4
+        // (596-A16): `requireReplacementCandidate` refuses every kicked target, with or without a pointer, so the
+        // replacement never ends a kicked player's claim.
         const stalePointerCleared = targetSeatRef !== undefined && !holdsTargetSeat && !isActiveSessionMember(target);
         if (targetSeatRef && !holdsTargetSeat && !stalePointerCleared) {
           throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.',
@@ -14525,6 +14563,8 @@ export const assignReplacementRole = onCall<{
           ...(placement ? { fleetGroupId: placement.to.id } : {}),
         });
         if (targetSeatRef && holdsTargetSeat) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        // 0.6.4 (596-A16): the role, or its ship, passes from a kicked record to a player still at the table.
+        for (const holder of releasedKickedHolders) writes.update(holder.ref, { replacementRoleId: null });
         writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
         writes.set(eligibilityRef, {
           ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
@@ -14537,6 +14577,8 @@ export const assignReplacementRole = onCall<{
           replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
           previousSeatId: storedSeatId ?? null, seatReleased: holdsTargetSeat,
           ...(stalePointerCleared ? { stalePointerCleared: true } : {}),
+          ...(releasedKickedHolders.length > 0
+            ? { kickedHoldersReleased: releasedKickedHolders.map((holder) => holder.id) } : {}),
           loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
           revision: result.revision, setupRevision: result.setupRevision,
           recordedAt: result.recordedAt,
@@ -22714,15 +22756,30 @@ export const kickPlayer = onCall(async (request) => {
         kickedAt: FieldValue.serverTimestamp(),
         lastSeenAt: FieldValue.serverTimestamp(),
       });
+      // 0.6.4 (lane risk review S1, 596-A17): Kick dissolves the kicked player's complete Friend pair, as Leave does,
+      // so the remaining Friend's card never names whoever later takes the kicked player's role or seat.
+      const secretDocuments = secrets.docs ?? [];
+      const kickedLoyalty = secretDocuments.find((secret) => secret.id === `loyalty-${action.targetUid}`);
+      const kickedFriendUid = privateFriendPartnerUid(kickedLoyalty, action.targetUid);
+      const kickedFriendSecret = kickedFriendUid
+        ? secretDocuments.find((secret) => secret.id === `loyalty-${kickedFriendUid}`)
+        : undefined;
+      const removedLoyalty = new Map<string, LoyaltyCensusEntry | null>([[action.targetUid, null]]);
+      if (kickedFriendUid !== null &&
+          privateFriendPartnerUid(kickedFriendSecret, kickedFriendUid) === action.targetUid) {
+        writes.delete(db.doc(`sessions/${action.sessionId}/secrets/loyalty-${action.targetUid}`));
+        writes.delete(db.doc(`sessions/${action.sessionId}/secrets/loyalty-${kickedFriendUid}`));
+        removedLoyalty.set(kickedFriendUid, null);
+      }
       if (census.exists) {
         setLoyaltyCensusFromSecrets(
           writes,
           action.sessionId,
           setupRevision(session),
-          secrets.docs ?? [],
+          secretDocuments,
           playersSnapshot.docs,
           configuredRoleIds(session),
-          new Map([[action.targetUid, null]]),
+          removedLoyalty,
           census,
         );
       }

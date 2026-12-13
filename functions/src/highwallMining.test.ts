@@ -4,6 +4,7 @@ import {
   resolveHighwallMining,
   resolveHighwallMiningStaleCas,
 } from './highwallMining';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 const base = {
   state: { cycle: 2, revision: 0, operations: [] }, currentCycle: 2,
@@ -138,5 +139,35 @@ describe('Highwall mining', () => {
       cycle: 2, revision: 2,
       operations: [state.operations[0], state.operations[0]],
     })).toBeNull();
+  });
+});
+
+// 0.6.4 (#691, 691-A2, 0.6.3 risk review N4): a fuelled Highwall stops at three operations too, so an
+// unfuelled Highwall's refusal at three or more names no fuel; only the third operation does.
+describe('the Highwall fuel refusal names fuel only where fuel would allow the request (#691)', () => {
+  const operations = [
+    { requestId: 'one', resource: 'materials' as const, rolls: [2], amount: 2 },
+    { requestId: 'two', resource: 'ore' as const, rolls: [1, 2, 3], amount: 6 },
+    { requestId: 'three', resource: 'materials' as const, rolls: [4], amount: 4 },
+  ];
+  const refusal = (count: number) => {
+    try {
+      resolveHighwallMining({ ...base, expectedRevision: count,
+        state: { cycle: 2, revision: count, operations: operations.slice(0, count) } });
+    } catch (cause) {
+      return cause;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('names the missing fuel for a third operation', () => {
+    expect(refusal(2)).toBeInstanceOf(ShuttleUseRefusal);
+    expect(refusal(2)).toMatchObject({ reason: 'shuttle-not-fuelled' });
+  });
+
+  it('does not name fuel for a fourth operation, which a fuelled Highwall is refused too', () => {
+    const beyond = refusal(3);
+    expect(beyond).toBeInstanceOf(Error);
+    expect(beyond).not.toBeInstanceOf(ShuttleUseRefusal);
   });
 });

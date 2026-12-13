@@ -2123,7 +2123,8 @@ describe('#596 the replacement panel says why it refused', () => {
 type RosterChange = 'empty' | 'without-target';
 const refuseAfterRosterChange = async (
   details: Record<string, unknown>,
-  { displayName = 'Ari', change, when }: { displayName?: string; change: RosterChange; when: 'before-assign' | 'during-call' },
+  { displayName = 'Ari', change, when, returnsRenamed }: { displayName?: string; change: RosterChange;
+    when: 'before-assign' | 'during-call'; returnsRenamed?: string },
 ) => {
   const user = userEvent.setup();
   useSessionStore.getState().setSession({
@@ -2148,6 +2149,7 @@ const refuseAfterRosterChange = async (
   });
   vi.mocked(assignReplacementRole).mockImplementation(async () => {
     if (when === 'during-call') act(changeRoster);
+    if (returnsRenamed) act(() => deliverPlayers([{ ...target, displayName: returnsRenamed }, other] as never[]));
     throw Object.assign(new Error('refused'), { code: 'functions/failed-precondition', details });
   });
   renderConsole();
@@ -2172,6 +2174,16 @@ describe('the escape-record refusal names the player chosen, whatever the roster
     expect(panel).not.toHaveTextContent("Player's escape record");
   });
 
+  // 0.6.4 (0.6.3 lane risk review R4-N2, pin): a rename made while the roster is blank reaches this console only
+  // when the roster returns. The line keeps the name the facilitator chose by, as designed.
+  it('names them by the name the facilitator chose by when they were renamed while the roster was blank', async () => {
+    const panel = await refuseAfterRosterChange(unreadable, { change: 'empty', when: 'before-assign',
+      returnsRenamed: 'Ariadne' });
+    expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // Ari\'s ' +
+      'escape record cannot be read. Use Repair escape record in this panel, then assign the role again.');
+    expect(panel).not.toHaveTextContent("Ariadne's escape record");
+  });
+
   it('reads "This player" when the player has no name on record', async () => {
     const panel = await refuseAfterRosterChange(unreadable, { displayName: '', change: 'empty', when: 'before-assign' });
     expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
@@ -2191,6 +2203,71 @@ describe('the kicked-player refusal names the player chosen, whatever the roster
     const panel = await refuseAfterRosterChange(kicked, { displayName: '', change: 'empty', when: 'before-assign' });
     expect(await within(panel).findByText(/ASSIGNMENT REJECTED/)).toHaveTextContent('ASSIGNMENT REJECTED // This ' +
       'player was kicked from this session, so they cannot take a replacement role. Choose another player record.');
+  });
+});
+
+// 0.6.4 (#596 X2, release 0.6.3 security review N3): a kicked record is never eligible and never offered.
+// 0.6.4 (0.6.3 lane risk review N3.2, security review N9): the panel shows one name, the one every line uses.
+describe('#596 the replacement panel offers only players who can take a role, under one name', () => {
+  const renderPanel = async () => {
+    useSessionStore.getState().setSession({
+      ...useSessionStore.getState().session!, phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
+      activeRoleIds: ['admiral'], expansion: 'base',
+    });
+    useSessionStore.getState().setGmInstance(local);
+    streamInstances([local]);
+    vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+      onPlayers([
+        { uid: 'u2', sessionId: 's1', displayName: 'Ari', role: 'player', seatId: 'admiral',
+          assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', connected: true,
+          joinedAt: '2026-01-01T00:01:00.000Z' },
+        { uid: 'u3', sessionId: 's1', displayName: 'Kit', role: 'player', seatId: null,
+          assignedRoleId: null, activeConsoleRoleId: null, connected: false, kicked: true,
+          joinedAt: '2026-01-01T00:02:00.000Z' },
+      ] as never[]);
+      return vi.fn();
+    });
+    renderConsole();
+    return screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  };
+
+  it('shows its accessible name, Facilitator replacement roles, as its visible heading', async () => {
+    const panel = await renderPanel();
+    expect(within(panel).getByRole('heading', { name: 'Facilitator replacement roles' })).toBeVisible();
+    expect(within(panel).queryByRole('heading', { name: 'Assign replacement role' })).toBeNull();
+  });
+
+  it('does not offer a kicked player record', async () => {
+    const panel = await renderPanel();
+    const select = within(panel).getByLabelText('Player record');
+    expect(within(select).getByRole('option', { name: 'Ari' })).toBeInTheDocument();
+    expect(within(select).queryByRole('option', { name: /Kit/ })).toBeNull();
+    expect(panel).toHaveTextContent('1 player records');
+  });
+
+  // A player kicked after the facilitator chose them: the eligibility refusal names the kick, not GM authority.
+  it('names the kick when the server refuses eligibility for a player kicked after they were chosen', async () => {
+    const user = userEvent.setup();
+    vi.mocked(setReplacementEligibility).mockRejectedValue(Object.assign(new Error('refused'), {
+      code: 'functions/failed-precondition', details: { commandError: 'conflict', reason: 'replacement-target-kicked' },
+    }));
+    const panel = await renderPanel();
+    await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+    await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+    expect(await within(panel).findByText(/ELIGIBILITY REJECTED/)).toHaveTextContent('ELIGIBILITY REJECTED // Ari ' +
+      'was kicked from this session, so they cannot take a replacement role. Choose another player record.');
+    expect(panel).not.toHaveTextContent('active GM authority required');
+  });
+
+  it('keeps the authority line for an eligibility refusal with no reason', async () => {
+    const user = userEvent.setup();
+    vi.mocked(setReplacementEligibility).mockRejectedValue(Object.assign(new Error('refused'),
+      { code: 'functions/permission-denied' }));
+    const panel = await renderPanel();
+    await user.selectOptions(within(panel).getByLabelText('Player record'), 'u2');
+    await user.click(within(panel).getByRole('button', { name: 'Record eligibility' }));
+    expect(await within(panel).findByText(/ELIGIBILITY REJECTED/)).toHaveTextContent(
+      'ELIGIBILITY REJECTED // active GM authority required');
   });
 });
 
@@ -6397,6 +6474,35 @@ it('#630 names the role-reassignment remedy for a craft retained by crew of a lo
     'Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.');
 });
 
+// 0.6.4 round 2 (lane risk review N7): a kicked holder cannot take a replacement role, so the console does not
+// suggest one for their craft; it says why instead, and keeps the remedy for any holder who can still take one.
+it('#596 does not suggest a replacement role for a craft held by a kicked crew member', async () => {
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    retainedShuttles: { 'snn-press-shuttle': { status: 'retained', shuttleId: 'snn-press-shuttle',
+      ownerRoleId: 'press-officer', holderUid: 'u5', destroyedHostShipId: 'dione', controlRevision: 1,
+      retainedAt: '2026-09-24T19:00:00.000Z' } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([{
+      uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+      assignedRoleId: 'press-officer', activeConsoleRoleId: null, connected: false, kicked: true,
+      joinedAt: '2026-01-01T00:01:00.000Z',
+      escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'nebula-loss-1', revision: 1 },
+    }] as never);
+    return vi.fn();
+  });
+  renderConsole();
+
+  const retained = await screen.findByRole('region', { name: 'Craft held by crew of lost ships' });
+  expect(within(retained).getByRole('listitem')).toHaveTextContent(
+    "SNN Press Shuttle // held by Reporter, whose console Dione's loss closed. Reporter was kicked from this " +
+    'session, so a replacement role cannot bring this craft back.');
+  expect(retained).not.toHaveTextContent('Give that player a replacement role');
+});
+
 // #620 (from batch C #630/#624): a crew member's escape record that no longer
 // reads refuses every action that reads it, replacement roles included. The
 // facilitator repairs it from the replacement panel through the server.
@@ -6445,6 +6551,53 @@ it('#620 offers the facilitator a confirmed repair for a crew member\'s unreadab
   expect(await within(panel).findByText(
     'Escape record repaired // Reporter returns to the escape choice for the Dione. ' +
     'If a Wolf attack was held on this record, it rechecks now; if it stays held, use Re-check attack.')).toBeVisible();
+  expect(repairCalls()).toEqual([
+    { sessionId: 's1', instanceId: 'local-1', requestId: expect.any(String), targetUid: 'u5' },
+  ]);
+});
+
+// 0.6.4 round 2 (lane risk review M1): a kicked record still counts as crew of its ship on the server, so an
+// unreadable escape record on it holds every loss of that ship. The panel holds the only repair, so it keeps
+// offering a kicked record that has a record to repair, marked as kicked; a kicked record with nothing to repair
+// stays off the list ("does not offer a kicked player record").
+it('#596 offers a kicked record with an unreadable escape record for repair only, marked as kicked', async () => {
+  const user = userEvent.setup();
+  const activeSession = useSessionStore.getState().session;
+  if (!activeSession) throw new Error('Expected the test session.');
+  useSessionStore.getState().setSession({ ...activeSession, phase: 'active', currentTurn: 2,
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: true } } } as never);
+  useSessionStore.getState().setGmInstance(local);
+  streamInstances([local]);
+  vi.mocked(subscribeSessionPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([
+      { uid: 'u5', sessionId: 's1', displayName: 'Reporter', role: 'player', seatId: null,
+        assignedRoleId: 'dione-captain', activeConsoleRoleId: null, connected: false, kicked: true,
+        joinedAt: '2026-01-01T00:01:00.000Z', escapeStateMalformed: true },
+      { uid: 'u7', sessionId: 's1', displayName: 'Gone', role: 'player', seatId: null,
+        assignedRoleId: 'dione-captain', activeConsoleRoleId: null, connected: false, kicked: true,
+        joinedAt: '2026-01-01T00:01:00.000Z' },
+    ] as never);
+    return vi.fn();
+  });
+  commandTransport.handle((callable, payload) => {
+    if (callable !== 'repairCrewEscapeRecord') throw new Error(`No in-memory reply for ${callable}.`);
+    return { status: 'committed', sessionId: 's1', requestId: payload.requestId, targetUid: 'u5', outcome: 'restored',
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'riot-9', revision: 1 },
+      replaced: '{"status":"pending","revision":"two"}' };
+  });
+  renderConsole();
+
+  const panel = await screen.findByRole('region', { name: 'Facilitator replacement roles' });
+  const target = within(panel).getByRole('combobox', { name: 'Player record' });
+  expect(within(target).getByRole('option', { name: /^Reporter/ })).toHaveTextContent(
+    'Reporter // ESCAPE RECORD UNREADABLE // kicked');
+  expect(within(target).queryByRole('option', { name: /Gone/ })).toBeNull();
+
+  await user.selectOptions(target, 'u5');
+  await user.click(within(panel).getByRole('button', { name: 'Repair escape record' }));
+  await user.click(within(panel).getByRole('button', {
+    name: 'ARE YOU SURE? // Return Reporter to the escape choice for the Dione' }));
+  expect(await within(panel).findByText(/Escape record repaired \/\/ Reporter/)).toBeVisible();
   expect(repairCalls()).toEqual([
     { sessionId: 's1', instanceId: 'local-1', requestId: expect.any(String), targetUid: 'u5' },
   ]);
