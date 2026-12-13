@@ -69,7 +69,8 @@ test('the range-wait render dismisses a facilitator alert before each GM reading
   const source = await readFile(new URL('./prompt-596-range-wait-render.mjs', import.meta.url), 'utf8');
   const sweep = source.slice(source.indexOf('const sweep = async'), source.indexOf('const openFacilitator = async'));
   assert.match(sweep, /view\.startsWith\('gm-'\)[^]*?await dismissOpenAlerts\(page\)/, 'GM views dismiss an open alert first.');
-  assert.match(sweep, /await alertsCovering\(page, selector\)/, 'Every view checks for an alertdialog over its target.');
+  // Review F1: the check for an alertdialog over the target is now the guarded reader's.
+  assert.match(sweep, /await readUnlessCovered\(page, selector, /, 'Every view checks for an alertdialog over its target.');
   assert.match(sweep, /sweepProblems\(result, selector\)/, 'A missing target is a view problem.');
   // Spelled as a pattern, so the contrast guard does not read this test as a render measuring contrast itself.
   assert.ok(sweep.indexOf('dismissOpenAlerts(page)') < sweep.search(/measure[C]ontrast\(/), 'The alert is dismissed before the reading.');
