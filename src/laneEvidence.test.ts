@@ -3,8 +3,10 @@ import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as laneEvidenceModule from '../scripts/lane-evidence.mjs';
 import { laneEvidence } from '../scripts/lane-evidence.mjs';
 
 // #685: `npm run lane:evidence -- <base>` prints a lane's mechanical evidence as one block and
@@ -254,5 +256,98 @@ describe('lane:evidence (#685)', () => {
     await commit(root, 'feat: wake twice (#1)', { 'src/twice.ts': 'export const twice = () => 2;   \n' });
     const run = execFileAsync('node', [CLI, 'base'], { cwd: root, env: { ...process.env, DOW_PRIVATE_SOURCE_LIBRARY: '' } });
     await expect(run).rejects.toMatchObject({ code: 1, stdout: expect.stringMatching(/RESULT: FAIL/) });
+  });
+});
+
+// #701: the private-source section above reads only a lane's added lines, so older material in the
+// tree never comes up. `--whole-tree` reads every tracked file, prints counts and locations only, and
+// fails on a run with no recorded reason or on a line that names a rulebook file. The library and its
+// file names here are invented by the test.
+describe('lane:evidence --whole-tree (#701)', () => {
+  type Evidence = { ok: boolean; text: string; sections: { name: string; status: string; lines: string[] }[] };
+  const wholeTree = (options: { root: string; library?: string; env?: Record<string, string> }) =>
+    (laneEvidenceModule as unknown as { wholeTreeEvidence?: (o: typeof options) => Promise<Evidence> })
+      .wholeTreeEvidence?.(options) ?? Promise.reject(new Error('lane-evidence.mjs has no wholeTreeEvidence'));
+  const RECORD = 'config/private-source-reviewed-runs.json';
+  const runHash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+  it('says the lane check reads only added lines and commit messages', async () => {
+    const root = await fixture();
+    const lib = await library();
+    await commit(root, 'feat: wake twice (#1)', { 'src/twice.ts': 'export const twice = () => 2;\n' });
+    const result = await laneEvidence({ root, base: 'base', library: lib, env: {} });
+    expect(section(result, 'private source 7-word runs')?.lines.join('\n'))
+      .toMatch(/reads only the lane's added lines and commit messages; `--whole-tree` reads every tracked file/);
+  });
+
+  it('finds a run that predates the lane, which the lane check passes, and never prints its words', async () => {
+    const root = await fixture();
+    const lib = await library();
+    await git(root, 'switch', '-q', 'base');
+    await commit(root, 'docs: old notes', { 'docs/old.md': `# Old\n\n${INVENTED}\n` });
+    await git(root, 'switch', '-q', 'lane');
+    await git(root, 'rebase', '-q', 'base');
+    await commit(root, 'feat: wake twice (#1)', { 'src/twice.ts': 'export const twice = () => 2;\n' });
+    expect(section(await laneEvidence({ root, base: 'base', library: lib, env: {} }), 'private source 7-word runs')?.status).toBe('PASS');
+    const result = await wholeTree({ root, library: lib, env: {} });
+    expect(result.ok).toBe(false);
+    const text = result.text;
+    expect(text).toMatch(/== private source, whole tree: FAIL/);
+    expect(text).toMatch(/1 run of 7\+ words: 0 with a recorded reason, 1 without/);
+    expect(text).toMatch(/docs\/old\.md:3-3 \(15 words\)/);
+    expect(text).not.toMatch(/copper gulls/i);
+  });
+
+  it('passes a run recorded with a reason for its file, and not one recorded for another file', async () => {
+    const root = await fixture();
+    const lib = await library();
+    const words = 'the lantern keeper counts nine copper gulls along the harbour wall every grey dawn';
+    const record = (path: string) => JSON.stringify({ runs: [{ path, sha256: runHash(words), words: 15,
+      reason: 'Invented fixture vocabulary kept for the test.' }] }, null, 2);
+    await commit(root, 'docs: notes (#1)', { 'docs/old.md': `${INVENTED}\n`, [RECORD]: record('docs/other.md') });
+    const wrong = await wholeTree({ root, library: lib, env: {} });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.text).toMatch(/1 recorded run no longer found: docs\/other\.md [0-9a-f]{12}/);
+    await commit(root, 'docs: record the run (#1)', { [RECORD]: record('docs/old.md') });
+    const right = await wholeTree({ root, library: lib, env: {} });
+    expect(right.ok).toBe(true);
+    expect(right.text).toMatch(/1 run of 7\+ words: 1 with a recorded reason, 0 without/);
+    expect(right.text).toMatch(/0 lines name a rulebook file/);
+  });
+
+  it('fails on a line that names a rulebook file, its title with its version or its edition, and passes a plain description', async () => {
+    const root = await fixture();
+    const lib = await library();
+    // pdftotext cannot read this invented file, so it also counts as unread; its name still makes the patterns.
+    await put(lib, 'books/gullwatch-tide-pressing-a4-single-sided-v2.pdf', 'not a portable document\n');
+    await commit(root, 'docs: cite the books (#1)', {
+      'docs/cite.md': [
+        '# Sources',
+        'From gullwatch-tide-pressing-a4-single-sided-v2.pdf, page 3.',
+        'See the Tide Pressing A4 Single-Sided v2, page 4.',
+        'The tide pressing edition differs.',
+        'From the private source library\'s v2 A4 single-sided print PDF, page 5.',
+        '',
+      ].join('\n'),
+    });
+    const result = await wholeTree({ root, library: lib, env: {} });
+    expect(result.ok).toBe(false);
+    expect(result.text).toMatch(/3 lines name a rulebook file/);
+    expect(result.text).toMatch(/docs\/cite\.md:2 names a rulebook file/);
+    expect(result.text).toMatch(/docs\/cite\.md:3 names a rulebook file/);
+    expect(result.text).toMatch(/docs\/cite\.md:4 names a rulebook file/);
+    expect(result.text).not.toMatch(/docs\/cite\.md:5/);
+    expect(result.text).not.toMatch(/gullwatch|tide pressing/i);
+  });
+
+  it('is skipped without a library, and runs from the command line with --whole-tree', async () => {
+    const root = await fixture();
+    const lib = await library();
+    await commit(root, 'docs: notes (#1)', { 'docs/old.md': `${INVENTED}\n` });
+    expect((await wholeTree({ root, env: {} })).text).toMatch(/== private source, whole tree: SKIPPED/);
+    const env = { ...process.env, DOW_PRIVATE_SOURCE_LIBRARY: '' };
+    await expect(execFileAsync('node', [CLI, '--whole-tree', '--library', lib], { cwd: root, env })).rejects.toMatchObject({
+      code: 1, stdout: expect.stringMatching(/docs\/old\.md:1-1 \(15 words\)[\s\S]*RESULT: FAIL/),
+    });
   });
 });
