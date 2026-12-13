@@ -56,14 +56,30 @@ function isOnScreen(element: HTMLElement): boolean {
   return box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth;
 }
 
+/**
+ * Keeping the reader's place, focus moves without scrolling, but a control off screen (an opener scrolled away, or the
+ * page's first control) is then brought into view the least distance, so focus never sits out of sight (ticket 617,
+ * 0.6.4 lane 1 not-a-weakening review P4). jsdom has no scrollIntoView.
+ */
+function focusKeepingPlace(element: HTMLElement, keepPlace: boolean): void {
+  if (!keepPlace) {
+    element.focus();
+    return;
+  }
+  element.focus(KEEP_PLACE);
+  if (!isOnScreen(element) && typeof element.scrollIntoView === 'function') {
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
 function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null | undefined, keepPlace = false): void {
   const options = keepPlace ? KEEP_PLACE : undefined;
   if (isFocusable(target)) {
-    target.focus(options);
+    focusKeepingPlace(target, keepPlace);
     return;
   }
   if (isFocusable(fallback)) {
-    fallback.focus(options);
+    focusKeepingPlace(fallback, keepPlace);
     return;
   }
   const pageControls = [...document.querySelectorAll<HTMLElement>(
@@ -86,7 +102,7 @@ function restoreFocus(target: HTMLElement | null, fallback: HTMLElement | null |
     ? document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2) : null;
   const area = middle?.closest<HTMLElement>('main section, main article, main');
   if (!area || isInert(area)) {
-    pageControls[0]?.focus(options);
+    if (pageControls[0]) focusKeepingPlace(pageControls[0], keepPlace);
     return;
   }
   if (!area.hasAttribute('tabindex')) {
