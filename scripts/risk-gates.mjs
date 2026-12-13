@@ -116,14 +116,17 @@ export function isVersionMetadataOnlyPackageChange({
 export function classifyRiskGates(files, { manual = false, versionMetadataOnly = false } = {}) {
   const changedFiles = normalize(files);
   if (manual || changedFiles.includes('__unknown_diff__')) {
+    // Every gate an ordinary profile names (#625, CI risk review S1).
     return {
       documentationOnly: false,
       roadmapChanged: true,
+      trackerChanged: true,
       rootInstall: true,
       functionsInstall: true,
       lint: true,
       unit: true,
       functions: true,
+      pc10Native: true,
       firestore: true,
       webBuild: true,
       ticker: true,
