@@ -356,3 +356,43 @@ it('a remounted panel whose pending press was refused clears that alert when the
   expect(screen.queryByRole('alert')).toBeNull();
   expect(storedTexts()).toEqual([NEWS]);
 });
+
+// Pins (0.6.3 security review N8, mutants M10 and M11): the stored attempt's key already binds session, member and part,
+// so only a value planted under this member's key reaches the checks below. A planted value is restored only if it names
+// this member as its actor and carries a fleet group request id; otherwise the restored draft goes out as new news under
+// a fresh id, never under the planted one.
+function tamperStoredAttempt(change: (value: Record<string, unknown>) => void) {
+  const [key] = attemptKeys();
+  expect(key).toBeDefined();
+  const value = JSON.parse(sessionStorage.getItem(key!)!) as Record<string, unknown>;
+  change(value);
+  sessionStorage.setItem(key!, JSON.stringify(value));
+}
+
+it('does not restore a stored attempt whose actor is another member, even under this member\'s key (M10)', async () => {
+  const view = await relay(NEWS);
+  await lose(0);
+  view.unmount();
+  tamperStoredAttempt((value) => { value.actorUid = 'colonel-2'; });
+  newPage();
+  render(panel());
+
+  expect(box().value).toBe(NEWS);
+  expect(screen.queryByText(/^Your last news may not have been relayed/)).toBeNull();
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe(replies[0]!.requestId);
+});
+
+it('does not restore a stored attempt whose request id is not a fleet group request id (M11)', async () => {
+  const view = await relay(NEWS);
+  await lose(0);
+  view.unmount();
+  tamperStoredAttempt((value) => { value.requestId = 'planted-request'; });
+  newPage();
+  render(panel());
+
+  expect(screen.queryByText(/^Your last news may not have been relayed/)).toBeNull();
+  await pressRelay(2);
+  expect(replies[1]!.requestId).not.toBe('planted-request');
+  expect(replies[1]!.requestId).toMatch(/^group-[\w-]{1,120}$/);
+});

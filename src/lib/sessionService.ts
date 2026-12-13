@@ -8,7 +8,7 @@ import { callableCommandTransport, type CommandTransport } from './callableComma
 import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
-import type { PendingCommand } from '@/store/useSessionStore';
+import type { PendingCommand, ResumeRateLimitHold } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
 import { deliberateStationChoicePending } from './stationReselect';
 import { beginStationEntry, stationEntryIsCurrent, supersedeStationEntry } from './stationEntryGeneration';
@@ -184,16 +184,12 @@ const TRANSIENT_COMMAND_ERRORS = new Set([
 ]);
 export const CONNECT_RETRY_INTERVAL_MS = 2_000;
 
-interface ResumeRateLimitHold {
-  readonly sessionId: string;
-  readonly uid: string;
-  readonly retryAtMs: number;
-  readonly requestGeneration: number;
-}
-
 let latestConnectAttemptGeneration = 0;
-/** A refused `resumeSession`: the session's resume waits until its retry time (#692). */
-let resumeRateLimitHold: ResumeRateLimitHold | null = null;
+/**
+ * A refused `resumeSession`: the session's resume waits until its retry time (#692). The hold is the store's
+ * `resumeRateLimitHold`, so the reselect instruction can count the wait down on a view that is not live (N8).
+ */
+const resumeRateLimitHold = (): ResumeRateLimitHold | null => useSessionStore.getState().resumeRateLimitHold;
 /**
  * A refused `listGmInstances` (#692 review N3). The limiter keeps one budget per callable, so this holds only the GM
  * reconcile's list, never the resume: until its retry time the GM console stays held for recovery without listing.
@@ -201,11 +197,11 @@ let resumeRateLimitHold: ResumeRateLimitHold | null = null;
 let gmListRateLimitHold: Omit<ResumeRateLimitHold, 'requestGeneration'> | null = null;
 
 /**
- * Test isolation only (#692 review N6): the hold is module state, so a test case that aborts mid-wait would leave it set
- * for the next case. Nothing in the app calls this; the hold ends at its retry time or after an accepted resume.
+ * Test isolation only (#692 review N6): the list hold is module state and the resume hold outlives a store change that
+ * is not a reset, so a test case that aborts mid-wait would leave them set for the next case. Nothing in the app calls this; the hold ends at its retry time or after an accepted resume.
  */
 export function forgetConnectRateLimitHoldsForTests(): void {
-  resumeRateLimitHold = null;
+  useSessionStore.getState().setResumeRateLimitHold(null);
   gmListRateLimitHold = null;
 }
 
@@ -226,17 +222,17 @@ function rememberConnectRateLimit(
     !sessionId || !uid || state.session?.id !== sessionId || authenticatedUid !== uid
   ) return false;
   const retryAfterSeconds = normalizeCommandError(cause).retryAfterSeconds ?? 60;
-  resumeRateLimitHold = {
+  state.setResumeRateLimitHold({
     sessionId,
     uid,
     retryAtMs: Date.now() + retryAfterSeconds * 1_000,
     requestGeneration,
-  };
+  });
   return true;
 }
 
 function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, requestGeneration: number): void {
-  const hold = resumeRateLimitHold;
+  const hold = resumeRateLimitHold();
   const state = useSessionStore.getState();
   if (
     requestGeneration === latestConnectAttemptGeneration &&
@@ -244,7 +240,7 @@ function clearConnectRateLimitAfterAuthority(sessionId: string, uid: string, req
     state.sessionSnapshotFreshness === 'server' && auth().currentUser?.uid === uid
   ) {
     if (hold && rateLimitHoldMatches(hold, sessionId, uid) && hold.requestGeneration < requestGeneration) {
-      resumeRateLimitHold = null;
+      state.setResumeRateLimitHold(null);
     }
     if (state.communicationError?.kind === 'rate-limited') state.setCommunicationError(null);
   }
@@ -933,7 +929,12 @@ function confirmDroppedGmClaim(instanceId: string): void {
       if (droppedGmClaim?.instanceId !== instanceId) return;
       // The device forgot this claim (a leave, kick, sign-out or newer claim): close the watch (#694 R23-b).
       if (state.gmClaimInFlight?.instanceId !== instanceId) forgetDroppedGmClaim();
-      else if (canConfirmDroppedGmClaim(state)) confirmDroppedGmClaim(instanceId);
+      // The confirm runs after this notification, never inside it, and once per watch. A confirm that watches again
+      // (were the shared check above ever bypassed) then waits for the next store change instead of being called in
+      // this same notification forever, so it cannot hang the page or a test worker (#694 B3).
+      else if (canConfirmDroppedGmClaim(state)) {
+        queueMicrotask(() => { if (droppedGmClaim?.stop === stop) confirmDroppedGmClaim(instanceId); });
+      }
     });
     droppedGmClaim = { instanceId, stop };
     return;
@@ -1788,10 +1789,14 @@ export async function connectAutomatically({
   onResumeUnresolved,
   onRateLimitHold,
 }: ConnectAttemptOptions = {}): Promise<void> {
+  // Closed history the server already returned owes no resume. The App's retry tick skips it; a return to the tab, an
+  // `online` event and the version monitor start attempts outside that tick, so the same check is made here (B7).
+  const shown = useSessionStore.getState();
+  if (shown.session?.phase === 'closed' && shown.sessionSnapshotFreshness === 'server') return;
   const outcome = await connectWithRetryPolicy(true);
   if (outcome === 'accepted') onResumeAccepted?.();
   else if (outcome === 'failed' || outcome === 'unanswered') onResumeUnresolved?.(outcome);
-  const hold = resumeRateLimitHold;
+  const hold = resumeRateLimitHold();
   const sessionId = useSessionStore.getState().session?.id;
   const uid = auth().currentUser?.uid;
   if (outcome === 'failed' && hold && sessionId && uid && rateLimitHoldMatches(hold, sessionId, uid) &&
@@ -1816,7 +1821,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     const store = useSessionStore.getState();
     attemptedSessionId = store.session?.id;
     attemptedUid = auth().currentUser?.uid;
-    const hold = resumeRateLimitHold;
+    const hold = resumeRateLimitHold();
     if (
       respectRateLimitWait && attemptedSessionId && attemptedUid && hold &&
       rateLimitHoldMatches(hold, attemptedSessionId, attemptedUid) && Date.now() < hold.retryAtMs
@@ -1914,10 +1919,14 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<Co
     if (!(markedConnecting && selectHasLiveServerSnapshot(store))) store.setConnection('offline');
     if (
       resumeRefused && isRateLimitedCommandError(cause) &&
-      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) && resumeRateLimitHold &&
+      rememberConnectRateLimit(attemptedSessionId, attemptedUid, requestGeneration, cause) &&
       // The hold is recorded either way; the reselect instruction, which never clears by itself, stays (review N9).
+      // On a view that is not live, the instruction counts the wait down from the store's hold instead (N8).
       store.communicationError?.kind !== 'station-selection-required'
-    ) store.setCommunicationError(resumeWaitNotice(cause, resumeRateLimitHold.retryAtMs));
+    ) {
+      const recorded = resumeRateLimitHold();
+      if (recorded) store.setCommunicationError(resumeWaitNotice(cause, recorded.retryAtMs));
+    }
     if (attemptedSessionId === undefined) return 'ended';
     return cause instanceof ResumeUnansweredError ? 'unanswered' : 'failed';
   }
@@ -3426,10 +3435,14 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   // Only a well-formed claim is named, the remembered one first. A record that edited or corrupted storage left
   // malformed would be refused by the server's request guard before it clears GM access, so the sign-out goes
   // without it; it is discarded below (0.6.3 review N3).
+  // A queued claim restored from hand-edited storage may have no payload at all; it names nothing and is dropped below
+  // with the others (0.6.3 review R2-1, Q8).
+  const queuedPayload: Partial<{ sessionId: unknown; instanceId: unknown }> | undefined =
+    queuedClaim?.kind === 'claimGmInstance' && typeof queuedClaim.payload === 'object' ? queuedClaim.payload ?? undefined
+      : undefined;
   const claimed = [
     remembered && { sessionId: remembered.sessionId, instanceId: remembered.instanceId },
-    queuedClaim?.kind === 'claimGmInstance'
-      && { sessionId: queuedClaim.payload.sessionId, instanceId: queuedClaim.payload.instanceId },
+    queuedPayload && { sessionId: queuedPayload.sessionId, instanceId: queuedPayload.instanceId },
   ].find((named): named is { sessionId: string; instanceId: string } => !!named
     && isCanonicalId(named.sessionId) && isCanonicalId(named.instanceId)) ?? null;
   // A claim remembered across a reload needs GM access to be adopted, so signing out forgets it now (#672 review N4).
@@ -3439,12 +3452,22 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   for (const queued of store.pendingCommands) {
     if (queued.kind === 'claimGmInstance') store.removeCommand(queued.id);
   }
-  const instanceId = store.gmInstance?.id ?? null;
+  // The installed instance is named only when the server's request guard would accept it, as for the claim above. One
+  // with a malformed id, which only edited storage can make, is one the server never made: it is dropped here, and the
+  // sign-out goes without it (0.6.3 review R2-1, Q6).
+  const installedSessionId = store.session?.id;
+  const installed = store.gmInstance;
+  if (installed && !(isCanonicalId(installed.id) && isCanonicalId(installedSessionId))) {
+    store.setGmInstance(null);
+    store.setMode(null);
+    store.setLastRoute('/roles');
+  }
+  const instanceId = installed && isCanonicalId(installed.id) && isCanonicalId(installedSessionId) ? installed.id : null;
   const command: PendingCommand = {
     id: commandId(),
     kind: 'logoutGmAccess',
     payload: instanceId
-      ? { sessionId: store.session?.id ?? null, instanceId }
+      ? { sessionId: installedSessionId ?? null, instanceId }
       : { sessionId: claimed?.sessionId ?? null, instanceId: claimed?.instanceId ?? null },
     createdAt: new Date().toISOString(),
   };
@@ -3498,6 +3521,17 @@ export async function claimGmInstance(name: string): Promise<CommandDisposition>
  * claim, and an id the server does not list is simply forgotten. A transient failure keeps the id for
  * the next reconnect.
  */
+/** One retry of a rate-limited claim confirm list, at the list hold's retry time (#672 B1). */
+let gmClaimListRetry: ReturnType<typeof setTimeout> | undefined;
+function retryGmClaimListAt(retryAtMs: number): void {
+  clearTimeout(gmClaimListRetry);
+  gmClaimListRetry = setTimeout(() => {
+    gmClaimListRetry = undefined;
+    // The recovery checks again that the claim is still this page's and member's, with GM access, before it lists.
+    void recoverGmClaimInFlight();
+  }, Math.max(0, retryAtMs - Date.now()));
+}
+
 async function recoverGmClaimInFlight(): Promise<void> {
   const before = useSessionStore.getState();
   const claim = before.gmClaimInFlight;
@@ -3534,11 +3568,24 @@ async function recoverGmClaimInFlight(): Promise<void> {
     if (useSessionStore.getState().gmClaimInFlight === claim) useSessionStore.getState().setGmClaimInFlight(null);
     return;
   }
+  // While the list is rate-limited for this member and session, nothing is listed and the claim stays remembered; the
+  // list is tried again once the server's retry time passes (#672 B1).
+  const listHold = gmListRateLimitHold;
+  if (listHold && listHold.sessionId === claim.sessionId && listHold.uid === claim.uid && Date.now() < listHold.retryAtMs) {
+    retryGmClaimListAt(listHold.retryAtMs);
+    return;
+  }
   let instances: readonly GmInstance[];
   try {
     instances = await listGmInstances();
   } catch (cause) {
-    if (!isTransientCommandError(cause) && useSessionStore.getState().gmClaimInFlight === claim) {
+    if (isRateLimitedCommandError(cause)) {
+      // The server's limiter answered, not the claim: a committed claim forgotten here could never be adopted, nor
+      // named at sign-out (#672 B1, 0.6.3 review F2). Keep it and list again after the server's retry time.
+      gmListRateLimitHold = { sessionId: claim.sessionId, uid: claim.uid,
+        retryAtMs: Date.now() + (normalizeCommandError(cause).retryAfterSeconds ?? 60) * 1_000 };
+      retryGmClaimListAt(gmListRateLimitHold.retryAtMs);
+    } else if (!isTransientCommandError(cause) && useSessionStore.getState().gmClaimInFlight === claim) {
       useSessionStore.getState().setGmClaimInFlight(null);
     }
     return;
