@@ -487,3 +487,14 @@ test('a noise entry tied to a request carries the request id, and the render sav
   assert.match(source, /record\.tiedRequests = requestLog\.filter\(/);
   assert.match(source, /id: requestLog\.length \+ 1/);
 });
+
+// N-e (mutants NE-IMPORT-FALLTHROUGH, ND-REPLACED-NO-ISSUE-BOUND): two guards the rows above did not reach alone.
+test('with its document known and not replaced, an import failure inside the cutting window is still a browser error', () => {
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: IMPORT, at: 1_020, documentStartedAt: 1_004 }],
+    requests: [cutScript], reloads: cutReload }).map(({ noise }) => noise), [false]);
+});
+test('a replaced document\'s request with no failure event is not noise for an error received before the issue', () => {
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('readCandidateWorkspace'), at: 999 }],
+    reloads: cutReload, requests: [{ url: `${HOST}readCandidateWorkspace`, startedAt: 950, finishedAt: null, failedAt: null,
+      startedInPage: true, documentStartedAt: 100 }] }).map(({ noise }) => noise), [false]);
+});
