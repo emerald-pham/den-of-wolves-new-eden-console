@@ -2058,6 +2058,22 @@ describe('logoutGmAccess releases the caller\'s own GM instances in the named se
     expect(read(WOLF)).toMatchObject({ visibleToUids: ['u1'] });
   });
 
+  it('releases a removed member\'s instances without writing to its player record', async () => {
+    session();
+    player('u1', { role: 'gm', kickedAt: '2026-01-01T00:00:00.000Z' });
+    instance('bridge', 'u1');
+    wolfSecret(WOLF, ['u1']);
+    await login();
+    const removedRecord = JSON.stringify(read('sessions/s1/players/u1'));
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: null })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(JSON.stringify(read('sessions/s1/players/u1'))).toBe(removedRecord);
+    expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
+  });
+
   it('leaves an unreadable Wolf audience as it is', async () => {
     session();
     player('u1', { role: 'gm' });
