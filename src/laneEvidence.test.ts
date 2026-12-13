@@ -315,6 +315,44 @@ describe('lane:evidence --whole-tree (#701)', () => {
     expect(right.text).toMatch(/0 lines name a rulebook file/);
   });
 
+  // Review R2-N1: an entry covers as many copies of its run in its file as its count says (one when
+  // it gives none), so a pasted second copy fails; and an entry whose run is gone, or whose count no
+  // longer matches, fails rather than passing with a notice.
+  it('counts each copy of a recorded run, so a second copy in the same file fails until the record counts it', async () => {
+    const root = await fixture();
+    const lib = await library();
+    const words = 'the lantern keeper counts nine copper gulls along the harbour wall every grey dawn';
+    const record = (count?: number) => JSON.stringify({ runs: [{ path: 'docs/old.md', sha256: runHash(words), words: 14,
+      ...(count === undefined ? {} : { count }), reason: 'Invented fixture vocabulary kept for the test.' }] }, null, 2);
+    await commit(root, 'docs: notes (#1)', { 'docs/old.md': `${INVENTED}\n\nAgain.\n\n${INVENTED}\n`, [RECORD]: record() });
+    const once = await wholeTree({ root, library: lib, env: {} });
+    expect(once.ok).toBe(false);
+    expect(once.text).toMatch(/2 runs of 7\+ words: 1 with a recorded reason, 1 without/);
+    expect(once.text).toMatch(/docs\/old\.md:5-5 \(14 words\)/);
+    await commit(root, 'docs: count both copies (#1)', { [RECORD]: record(2) });
+    const twice = await wholeTree({ root, library: lib, env: {} });
+    expect(twice.ok).toBe(true);
+    expect(twice.text).toMatch(/2 runs of 7\+ words: 2 with a recorded reason, 0 without/);
+  });
+
+  it('fails on a recorded run that is gone or found fewer times than its count', async () => {
+    const root = await fixture();
+    const lib = await library();
+    const words = 'the lantern keeper counts nine copper gulls along the harbour wall every grey dawn';
+    const entry = (path: string, count: number) => ({ path, sha256: runHash(words), words: 14, count,
+      reason: 'Invented fixture vocabulary kept for the test.' });
+    await commit(root, 'docs: notes (#1)', { 'docs/old.md': `${INVENTED}\n`,
+      [RECORD]: JSON.stringify({ runs: [entry('docs/old.md', 1), entry('docs/gone.md', 1)] }, null, 2) });
+    const gone = await wholeTree({ root, library: lib, env: {} });
+    expect(gone.ok).toBe(false);
+    expect(gone.text).toMatch(/== private source, whole tree: FAIL/);
+    expect(gone.text).toMatch(/docs\/gone\.md [0-9a-f]{12} recorded 1, found 0/);
+    await commit(root, 'docs: overcount (#1)', { [RECORD]: JSON.stringify({ runs: [entry('docs/old.md', 2)] }, null, 2) });
+    const over = await wholeTree({ root, library: lib, env: {} });
+    expect(over.ok).toBe(false);
+    expect(over.text).toMatch(/docs\/old\.md [0-9a-f]{12} recorded 2, found 1/);
+  });
+
   it('fails on a line that names a rulebook file, its title with its version or its edition, and passes a plain description', async () => {
     const root = await fixture();
     const lib = await library();
