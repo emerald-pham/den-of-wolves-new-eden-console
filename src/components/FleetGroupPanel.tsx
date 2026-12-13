@@ -84,13 +84,16 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
     reveal();
     // The page above can still grow or shrink after the notice appears (a tab return's resume re-renders the panels
     // above the fleet workspace by hundreds of pixels, #666 F11), carrying the notice off screen. Until the member
-    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back: one the
-    // root's box shows, or one that comes with a scroll (the page moving itself as it grows, 267 to 502px when the cycle
-    // transmission cleared in the #666 render, where the root's box did not change). Any other scroll of the page, or of
+    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back: one a box
+    // around the notice or the screen's size shows, or one that comes with a scroll (the page moving itself as it
+    // grows, 267 to 502px when the cycle transmission cleared in the #666 render). Any other scroll of the page, or of
     // a scroller around the notice, that the hold did not cause ends it: a screen reader moving through the page or find
     // in page reports none of that input, and was pulled back (#617, 0.6.4 lane 1 not-a-weakening review P3).
     if (typeof ResizeObserver === 'undefined') return undefined;
+    // The root keeps the screen's height (html, body and #root are 100% tall), so its box changes only with the
+    // screen; the boxes around the notice change as the page above it grows or shrinks.
     const observer = new ResizeObserver(reveal);
+    for (let box = noteNotice.current?.parentElement; box && box !== document.body; box = box.parentElement) observer.observe(box);
     const scrolled = (event: Event): void => {
       const scroller = event.target === document ? document.scrollingElement ?? document.documentElement : event.target;
       if (!(scroller instanceof Element) || !place.has(scroller) || place.get(scroller) === at(scroller)) return;
