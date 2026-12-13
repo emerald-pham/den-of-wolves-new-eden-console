@@ -340,3 +340,14 @@ test('the 692 render records page-started requests and the raising document of e
   assert.match(source, /XMLHttpRequest\.prototype\.send = function/);
   assert.match(source, /window\.fetch = function/);
 });
+
+// N-d (render-692-webkit-nd3): the listen-channel requests WebKit fails start in the page a few milliseconds after the
+// render issues its reload. Whether they start before the browser's navigation began, or during the replaced
+// document's teardown, is read from two more records: each reload's navigation start on the page's clock (the new
+// document's time origin) and when each document's pagehide fired.
+test('the 692 render records each reload navigation start and each document pagehide on the page clock', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /navigationStartedAt = await page\.evaluate\(\(\) => performance\.timeOrigin\)/);
+  assert.match(source, /window\.addEventListener\('pagehide', \(\) => report\(\{ kind: 'pagehide' \}\)\)/);
+  assert.match(source, /record\.documentEnds = documentEnds;/);
+});
