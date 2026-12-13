@@ -163,6 +163,7 @@ jobs:
             echo "lint=true" >> "$GITHUB_OUTPUT"
             echo "unit=$run_unit" >> "$GITHUB_OUTPUT"
             echo "functions=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "pc10_native=$has_functions" >> "$GITHUB_OUTPUT"
             echo "firestore=$has_firestore" >> "$GITHUB_OUTPUT"
             echo "web_build=$run_web_build" >> "$GITHUB_OUTPUT"
             echo "ticker=$TICKER_REQUIRED" >> "$GITHUB_OUTPUT"
@@ -224,7 +225,7 @@ jobs:
         run: npm run security:threat-model
 
       - uses: actions/setup-java@v5
-        if: steps.change_scope.outputs.firestore == 'true' || steps.change_scope.outputs.functions == 'true'
+        if: steps.change_scope.outputs.firestore == 'true' || steps.change_scope.outputs.functions == 'true' || steps.change_scope.outputs.pc10_native == 'true'
         with:
           distribution: temurin
           java-version: 21
@@ -339,14 +340,15 @@ jobs:
         run: node scripts/check-bundle-size.mjs
 
       - name: Build functions
-        if: steps.change_scope.outputs.functions == 'true'
+        if: steps.change_scope.outputs.functions == 'true' || steps.change_scope.outputs.pc10_native == 'true'
         run: npm run build --prefix functions
 
       # PC10.1 native proofs: compiled Scientist and discovery callables
       # against the Firestore emulator. Each fails on a broken replay, charge,
-      # actor or reconnect assertion. They run one at a time on one claimed row.
+      # actor or reconnect assertion. They run one at a time on one claimed row,
+      # on any Functions change and on a change to the runners or what they run on (#625).
       - name: PC10.1 native emulator proofs
-        if: steps.change_scope.outputs.functions == 'true'
+        if: steps.change_scope.outputs.pc10_native == 'true'
         run: npm run test:pc10-1:emulator
 
       - name: Upload web build artifact
@@ -449,6 +451,7 @@ jobs:
             echo "lint=true" >> "$GITHUB_OUTPUT"
             echo "unit=$run_unit" >> "$GITHUB_OUTPUT"
             echo "functions=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "pc10_native=$has_functions" >> "$GITHUB_OUTPUT"
             echo "firestore=$has_firestore" >> "$GITHUB_OUTPUT"
             echo "web_build=$run_web_build" >> "$GITHUB_OUTPUT"
             echo "ticker=$TICKER_REQUIRED" >> "$GITHUB_OUTPUT"
@@ -577,6 +580,7 @@ jobs:
             echo "lint=true" >> "$GITHUB_OUTPUT"
             echo "unit=$run_unit" >> "$GITHUB_OUTPUT"
             echo "functions=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "pc10_native=$has_functions" >> "$GITHUB_OUTPUT"
             echo "firestore=$has_firestore" >> "$GITHUB_OUTPUT"
             echo "web_build=$run_web_build" >> "$GITHUB_OUTPUT"
             echo "ticker=$TICKER_REQUIRED" >> "$GITHUB_OUTPUT"
