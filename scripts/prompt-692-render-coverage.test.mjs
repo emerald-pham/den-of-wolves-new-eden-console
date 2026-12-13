@@ -72,3 +72,26 @@ test('the 692 render waits again for missing pairs and tolerates only the known 
   assert.match(source, /pairsToMeasure\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\]\)/);
   assert.match(source, /if \(toleratesTimingGap\(engine, who\)\) \{/);
 });
+
+// 0.6.4 lane 3 round 2: WebKit reports a fetch that a page reload aborts as an access-control failure. With the extra
+// waits (review N9) the facilitator's GM console is reloaded mid-read more often, and its read callables showed up as
+// browser errors (render-692-webkit-r3). Only those named reads, the member session read and the Firestore listen
+// channel count as reload noise, and only in WebKit; any other access-control failure is still a browser error.
+test('only named WebKit reload aborts count as reload noise', () => {
+  const aborted = (path) => `http://127.0.0.1:5051/demo/us-central1/${path} due to access control checks.`;
+  for (const read of ['getCurrentMemberSession', 'readFleetGroupMessages', 'readCandidateWorkspace', 'readFleetGroupNavigation']) {
+    assert.equal(coverage.isReloadNoise('webkit', aborted(read)), true, read);
+    assert.equal(coverage.isReloadNoise('chromium', aborted(read)), false, read);
+  }
+  assert.equal(coverage.isReloadNoise('webkit', aborted('resumeSession')), false);
+  assert.equal(coverage.isReloadNoise('webkit', aborted('claimGmInstance')), false);
+  assert.equal(coverage.isReloadNoise('webkit',
+    '/127.0.0.1:8130/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc due to access control checks.'), true);
+  assert.equal(coverage.isReloadNoise('webkit', 'Importing a module script failed.'), true);
+  assert.equal(coverage.isReloadNoise('webkit', 'TypeError: undefined is not an object'), false);
+});
+
+test('the 692 render takes its reload noise rule from the coverage module', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /const reloadNoise = isReloadNoise;/);
+});
