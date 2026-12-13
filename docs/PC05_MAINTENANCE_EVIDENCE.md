@@ -17,8 +17,7 @@ authorized gameplay evidence.
   ration level spends its vessel-table amount, while each level contributes
   0/3/6/9 to the 2d6 unrest total. This resolves the stale owner hold by
   primary printed evidence under the owner's decide/log/continue instruction.
-- P118/P184: the owner-supplied `Deluxe Components/DoWNE - A4 Paper Duplex
-  v1.1.pdf` (SHA-256
+- P118/P184: the owner-supplied component-pack PDF (SHA-256
   `b1a5cd99516acb2d8784fdc0669937cfe4abb1f63a71750cc71abe6433561359`)
   supplies the replacement ration cards on physical PDF pages 41–44. Fronts
   are pages 41 and 43; their duplex backs, pages 42 and 44, reverse left/right

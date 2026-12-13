@@ -17,7 +17,7 @@ const CAPYBARA_RATION_SCHEDULES: Readonly<Record<'15001-20000' | '5001-15000' | 
   '1-5000': { food: [0, 3, 5, 8], water: [0, 2, 3, 6], populationBand: '1-5000' },
 };
 
-// Mirror the authoritative Deluxe A4 Paper Duplex replacement cards in
+// Mirror the authoritative component-pack replacement cards in
 // functions/src/shipPopulation.ts for the player-facing reference.
 const BASE_RATION_SCHEDULES: readonly (RationSchedule & { readonly max: number })[] = [
   { max: 5_000, populationBand: '1-5000', food: [0, 3, 5, 8], water: [0, 2, 3, 6] },
