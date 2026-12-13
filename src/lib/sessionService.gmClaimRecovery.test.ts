@@ -1334,3 +1334,28 @@ describe('GM access sign-out when the 0.6.3 fallback is itself refused (#672 R2-
     expect(state().pendingCommands).toEqual([]);
   });
 });
+
+// 0.6.4 round 2c (risk review R2-N5): a queued sign-out with no payload (only edited storage makes one) goes as the
+// sign-out that names nothing, so GM access is still revoked, instead of throwing before it is sent.
+describe('a queued GM access sign-out with no payload (#672 R2-N5)', () => {
+  beforeEach(() => { localStorage.clear(); forgetConnectRateLimitHoldsForTests(); });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is sent naming nothing on reconnect and leaves the queue', async () => {
+    seed({ claim: null as never });
+    state().setConnection('offline');
+    state().enqueueCommand({ id: 'logout-bare', kind: 'logoutGmAccess', createdAt: new Date().toISOString() } as never);
+    const sent: unknown[] = [];
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: unknown) => { sent.push(data); return { data: { authenticated: false } }; }),
+        { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+    await connect();
+
+    expect({ sent, queued: state().pendingCommands, notice: state().communicationError })
+      .toEqual({ sent: [{ sessionId: null, instanceId: null }], queued: [], notice: null });
+  });
+});
