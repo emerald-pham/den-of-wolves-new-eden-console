@@ -322,15 +322,18 @@ test('with no failure event, the error ties to the latest matching unfinished re
 // document that raised it: noise only when that document is the one a render reload replaced and the error came after
 // that reload began. The new document's own import failure, or one with no later render reload, is a browser error.
 test('a WebKit module import failure is noise only when raised by the document a render reload replaced, after it began', () => {
+  // N-e (review ND-N2): each window names the documents its pagehide showed it replaced.
+  const replacing = [{ id: 1, startedAt: 1_000, replacedDocuments: [400], closedAt: 1_030 },
+    { id: 2, startedAt: 5_000, replacedDocuments: [1_001], closedAt: 5_030 }];
   const failed = (documentStartedAt, at = 1_020) => coverage.classifyBrowserErrors({ engine: 'webkit',
-    errors: [{ message: 'Importing a module script failed.', at, documentStartedAt }], requests: [], reloads })
+    errors: [{ message: 'Importing a module script failed.', at, documentStartedAt }], requests: [], reloads: replacing })
     .map(({ noise, reloadId }) => [noise, reloadId])[0];
   assert.deepEqual(failed(400), [true, 1]);
   assert.deepEqual(failed(1_001), [false, null]);
   assert.deepEqual(failed(400, 990), [false, null]);
   assert.deepEqual(failed(5_100, 6_000), [false, null]);
   assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'chromium',
-    errors: [{ message: 'Importing a module script failed.', at: 1_020, documentStartedAt: 400 }], requests: [], reloads })
+    errors: [{ message: 'Importing a module script failed.', at: 1_020, documentStartedAt: 400 }], requests: [], reloads: replacing })
     .map(({ noise }) => noise), [false]);
 });
 
