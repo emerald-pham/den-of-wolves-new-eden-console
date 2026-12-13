@@ -9820,6 +9820,10 @@ for (const engineName of ['chromium', 'webkit']) {
             const count = await page.locator('.cic-action-button:disabled').count();
             const labels = await page.locator('.cic-action-button:disabled').evaluateAll((buttons) => buttons.map((button) => button.textContent.trim()));
             if (!labels.some((label) => known.test(label))) problems.push(`${at}: no disabled action button matches ${known} (${labels.join(', ')})`);
+            // 0.6.4 lane 1 not-a-weakening review N1: a button that is in the page but not shown is skipped below, so a
+            // change that hid every unavailable action would leave nothing measured. Each scene and size measures at
+            // least one, and one it measures is the scene's known label.
+            const measured = [];
             for (let index = 0; index < count; index += 1) {
               const button = page.locator('.cic-action-button:disabled').nth(index);
               if (!(await button.isVisible())) continue;
@@ -9841,8 +9845,12 @@ for (const engineName of ['chromium', 'webkit']) {
                 continue;
               }
               report.push(`${at}: disabled "${label}" ${reading.minContrast}:1`);
+              measured.push(label);
               if (!(reading.minContrast >= DISABLED_LABEL_FLOOR)) problems.push(`${at}: disabled "${label}" reads ${reading.minContrast}:1, under ${DISABLED_LABEL_FLOOR}:1`);
             }
+            report.push(`${at}: ${measured.length} disabled label${measured.length === 1 ? '' : 's'} measured`);
+            if (!measured.length) problems.push(`${at}: no disabled action button is shown to measure (${labels.join(', ')})`);
+            else if (!measured.some((label) => known.test(label))) problems.push(`${at}: no measured disabled label matches ${known} (${measured.join(', ')})`);
           }, {rootFontSize, engine: engineFor(engineName)});
         }
       }
