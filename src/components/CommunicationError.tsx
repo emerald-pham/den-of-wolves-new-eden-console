@@ -23,9 +23,21 @@ export default function CommunicationError() {
   const liveView = useSessionStore(selectHasLiveServerSnapshot);
   // A resume wait carries the server's retry time (#692): its line counts down to it each second.
   const retryAt = error && commandErrorForDisplay(error).reconnectsAutomatically ? error.retryAt : undefined;
+  // The reselect instruction stays up through a resume wait, so on a view that is not live it says how long the wait
+  // has left, from the store's hold for this session and member (N8, 692-A2). Closed history the server returned owes
+  // no resume (review N10).
+  const reselectRetryAt = useSessionStore((state) => {
+    const hold = state.resumeRateLimitHold;
+    return state.communicationError?.kind === 'station-selection-required' && !selectHasLiveServerSnapshot(state) &&
+      hold !== null && hold.sessionId === state.session?.id && hold.uid === state.me?.uid &&
+      !(state.session?.phase === 'closed' && state.sessionSnapshotFreshness === 'server')
+      ? hold.retryAtMs : undefined;
+  });
+  const countdownTo = retryAt ?? reselectRetryAt;
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    const retryAt = countdownTo;
     if (retryAt === undefined) return;
     setNow(Date.now());
     let timer = 0;
@@ -37,7 +49,7 @@ export default function CommunicationError() {
     };
     timer = window.setTimeout(tick, (retryAt - Date.now()) % 1_000 || 1_000);
     return () => window.clearTimeout(timer);
-  }, [retryAt]);
+  }, [countdownTo]);
 
   useEffect(() => {
     if (!error || error.kind === 'station-selection-required') return;
@@ -48,7 +60,10 @@ export default function CommunicationError() {
     const life = !display.reconnectsAutomatically ? NOTICE_MS
       : error.retryAt !== undefined ? error.retryAt - Date.now()
         : Math.max(NOTICE_MS, (display.retryAfterSeconds ?? 0) * 1_000);
-    const timer = window.setTimeout(() => clear(null), life);
+    // Only this notice: a newer one raised before this effect's cleanup runs stays up (review B5).
+    const timer = window.setTimeout(() => {
+      if (useSessionStore.getState().communicationError === error) clear(null);
+    }, life);
     return () => window.clearTimeout(timer);
   }, [clear, error]);
 
@@ -68,6 +83,9 @@ export default function CommunicationError() {
       reserveSpace={error.kind === 'station-selection-required'}
     >
       <span>{display.message}</span>
+      {reselectRetryAt !== undefined && reselectRetryAt > now && (
+        <span>Reconnecting in about {seconds(Math.max(1, Math.ceil((reselectRetryAt - now) / 1_000)))}.</span>
+      )}
       {error.queuedCommandNotCompleted && (
         <span>{error.queuedAfterChange ? QUEUED_COMMAND_AFTER_CHANGE_NOT_COMPLETED : QUEUED_COMMAND_NOT_COMPLETED}</span>
       )}

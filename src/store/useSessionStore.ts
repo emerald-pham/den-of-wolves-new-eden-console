@@ -404,6 +404,20 @@ export interface GmClaimInFlight {
 }
 
 /**
+ * A `resumeSession` the server refused for its rate limit: this session's automatic resumes wait until the retry time
+ * (#692). Kept here rather than in the session service, so a view can say how long the wait has left (N8). Never
+ * persisted: a reload asks the server again.
+ */
+export interface ResumeRateLimitHold {
+  readonly sessionId: string;
+  readonly uid: string;
+  /** The server's retry time, in epoch milliseconds. */
+  readonly retryAtMs: number;
+  /** The connect attempt that recorded it; only a later accepted resume ends it early. */
+  readonly requestGeneration: number;
+}
+
+/**
  * Local (per-browser) view state only.
  *
  * Authoritative state lives in Firestore and is mutated through callable
@@ -445,6 +459,7 @@ interface SessionState {
   commissarPurgeAuthority: CommissarPurgeAuthority | null;
   pendingCommands: readonly PendingCommand[];
   communicationError: CommunicationError | null;
+  resumeRateLimitHold: ResumeRateLimitHold | null;
   mode: ConsoleMode | null;
   lastRoute: string | null;
   connection: 'idle' | 'connecting' | 'live' | 'offline';
@@ -494,6 +509,7 @@ interface SessionState {
   enqueueCommand: (command: PendingCommand) => void;
   removeCommand: (id: string) => void;
   setCommunicationError: (error: CommunicationError | null) => void;
+  setResumeRateLimitHold: (hold: ResumeRateLimitHold | null) => void;
   /**
    * Record that a queued action was not completed on the reselect instruction
    * without replacing it. Returns false when no reselect instruction is up, so
@@ -546,6 +562,7 @@ const initial = {
   commissarPurgeAuthority: null,
   pendingCommands: [] as readonly PendingCommand[],
   communicationError: null,
+  resumeRateLimitHold: null,
   mode: null,
   lastRoute: null,
   connection: 'idle',
@@ -557,7 +574,7 @@ const initial = {
 } satisfies Pick<
   SessionState,
   'session' | 'seats' | 'me' | 'gmInstance' | 'gmClaimInFlight' | 'gmRecoveryPending' | 'gmRecoveryMemberRevision' | 'gmAccessAuthenticatedAt' | 'turnStartReplay' | 'pendingCommands' |
-  'privateLoyalty' | 'roleBrief' | 'roleBriefLoading' | 'awayMissionHandPointer' | 'awayMissionHand' | 'awayMissionHandPointers' | 'awayMissionHands' | 'gmAwayMissionHandPointers' | 'gmLoyaltyCensus' | 'wolfCultIntelligence' | 'gmWolfCultIntelligence' | 'arbourVision' | 'gmArbourVision' | 'facilitatorRuleCall' | 'gmFacilitatorRuleCall' | 'gmCrisisState' | 'gmZealotryResponse' | 'gmCivilUnrestResolution' | 'gmSetupReceipt' | 'commissarPurgeAuthority' | 'communicationError' | 'mode' | 'lastRoute' | 'connection' |
+  'privateLoyalty' | 'roleBrief' | 'roleBriefLoading' | 'awayMissionHandPointer' | 'awayMissionHand' | 'awayMissionHandPointers' | 'awayMissionHands' | 'gmAwayMissionHandPointers' | 'gmLoyaltyCensus' | 'wolfCultIntelligence' | 'gmWolfCultIntelligence' | 'arbourVision' | 'gmArbourVision' | 'facilitatorRuleCall' | 'gmFacilitatorRuleCall' | 'gmCrisisState' | 'gmZealotryResponse' | 'gmCivilUnrestResolution' | 'gmSetupReceipt' | 'commissarPurgeAuthority' | 'communicationError' | 'resumeRateLimitHold' | 'mode' | 'lastRoute' | 'connection' |
   'sessionSnapshotFreshness' | 'resumingLiveView' | 'voyage33MovementProjectionFresh' |
   'persistedSessionSnapshot' | 'identityHydrationRevision'
 >;
@@ -728,6 +745,7 @@ export const useSessionStore = create<SessionState>()(
           pendingCommands: state.pendingCommands.filter((command) => command.id !== id),
         })),
       setCommunicationError: (communicationError) => set({ communicationError }),
+      setResumeRateLimitHold: (resumeRateLimitHold) => set({ resumeRateLimitHold }),
       markQueuedCommandNotCompleted: (queuedAt) => {
         const notice = get().communicationError;
         if (notice?.kind !== 'station-selection-required') return false;
