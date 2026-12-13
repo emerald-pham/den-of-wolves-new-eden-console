@@ -241,7 +241,8 @@ describe('a player reads the facilitator, never "GM", in candidate refusals (#68
 
 // Risk review 589-669 N6: the server sends the facilitator every candidate calculation
 // audit of the group, whatever its code. Only Ring (N) audits are shown; a stored Deep
-// Nebula (O) or Station (P) audit, which only a build before 0.5.89 could have written,
+// Nebula (O) or Station (P) audit, which no released build wrote (only development or
+// hand-edited data can hold one; risk review 589 N1),
 // is left out instead of failing the whole facilitator workspace closed.
 describe('the facilitator workspace and a stored Deep Nebula or Station calculation audit (#589)', () => {
   const audit = (requestId: string, code: string) => ({ type: 'candidate-calculation-audit', sessionId: 's1',

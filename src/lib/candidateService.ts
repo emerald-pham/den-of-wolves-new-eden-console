@@ -166,8 +166,8 @@ function workspaceProjection(value: unknown, c: ReturnType<typeof context>, expe
     paths: paths as CandidatePathView[] };
   if (c.role === 'gm' && value.privateCalculations !== undefined) {
     if (!Array.isArray(value.privateCalculations)) throw invalid();
-    // The server sends every audit of the group. A Deep Nebula (O) or Station (P) audit, which only a build
-    // before 0.5.89 could store, belongs to no candidate path shown here, so it is left out rather than
+    // The server sends every audit of the group. A Deep Nebula (O) or Station (P) audit (no released build
+    // wrote one; only development or hand-edited data can hold one) belongs to no candidate path shown here, so it is left out rather than
     // failing the whole facilitator workspace (#589, risk review 589-669 N6).
     projected.privateCalculations = value.privateCalculations.filter(audit =>
       !(record(audit) && (audit.code === 'O' || audit.code === 'P'))).map(audit => {

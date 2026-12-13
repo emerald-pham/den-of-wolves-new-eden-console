@@ -361,8 +361,8 @@ describe('#589 a stored site of another code is never taken for the Ring', () =>
 // Risk review 589-669 N7: each stored-state check the #589 stored-session test
 // in candidatePathsCallable.test.ts makes at once has its own row here (mutants
 // S4, S6, S7 and S8), so a failure names the one record that was lost. Stored
-// Deep Nebula (O) and Station (P) sites come only from builds before 0.5.89;
-// a parse failure would stop the session's whole candidate path.
+// Deep Nebula (O) and Station (P) sites were written by no released build; only
+// development or hand-edited data can hold one (risk review 589 N1). A parse failure would stop the session's whole candidate path.
 describe('#589 stored Deep Nebula (O) and Station (P) sites survive, one check per row', () => {
   const storedStation = { code: 'P', coordinate: '4888', groupId: 'fleet-1', materials: 0, researchIds: [],
     ships: {}, reactors: { aegis: 5, shepherd: 4 }, liberatedSourceId: 'wolf-attack-1',

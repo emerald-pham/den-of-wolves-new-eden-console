@@ -10,7 +10,8 @@ export type CandidateCode = 'N' | 'O' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
 /**
  * A stored candidate reply's action. `nebula-jump` is only ever stored: a
- * Deep Nebula (O) site written before 0.5.89 may hold one (#589 F2).
+ * Deep Nebula (O) site could hold one. No released build wrote one; only development
+ * or hand-edited data can (#589 F2, risk review 589 N1).
  */
 export type CandidateActionName = CandidateCommandName | 'nebula-jump';
 /** The actions the candidate path takes: Ring (N) work only (#589 F2). */
@@ -389,8 +390,9 @@ export function memberCandidateSiteView(site: CandidateSiteState, vesselIds: rea
  * The N/O rules edition locks once Ring work begins in any fleet group, or a
  * Deep Nebula long jump is committed on its own path (`nebulaStarted`, from
  * serverState/nebulaJumps). The workspace shows, and edition selection
- * enforces, this one rule. A stored Deep Nebula candidate site (only builds
- * before 0.5.89 wrote one) no longer counts: the long jump record does (#589 F2).
+ * enforces, this one rule. A stored Deep Nebula candidate site (no released build
+ * wrote one; only development or hand-edited data can hold one) no longer counts:
+ * the long jump record does (#589 F2, risk review 589 N1).
  */
 export function candidateEditionLocked(state: CandidateState, nebulaStarted: boolean): boolean {
   return nebulaStarted || Object.values(state.sites).some(site => site.code === 'N');
