@@ -351,3 +351,62 @@ test('the 692 render records each reload navigation start and each document page
   assert.match(source, /window\.addEventListener\('pagehide', \(\) => report\(\{ kind: 'pagehide' \}\)\)/);
   assert.match(source, /record\.documentEnds = documentEnds;/);
 });
+
+// N-d (2) (coordinator decision on render-692-webkit-nd4): a render-issued navigation (each reload and each page.goto,
+// the harness's join included) opens a teardown window from when it is issued to the replaced document's pagehide.
+// Inside it, a WebKit access-control failure is noise when its request was started by the replaced document (traced on
+// the page clock), or when it is a Listen-channel error with no request of its own. Callables stay request-tied. The
+// new document's requests, anything outside a window and every Chromium error stay browser errors.
+const OLD_DOC = 100;
+const NEW_DOC = 1_003;
+const windowed = [{ id: 1, kind: 'reload', startedAt: 1_000, replacedDocuments: [OLD_DOC], closedAt: 1_030 },
+  { id: 2, kind: 'reload', startedAt: 5_000, replacedDocuments: [NEW_DOC], closedAt: 5_030 }];
+const LISTEN_URL = 'http://127.0.0.1:8090/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc&SID=b&AID=2&zx=q&t=1';
+const LISTEN_CUT = '/127.0.0.1:8090/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc&SID=b&AID=2&zx=q&t=1 due to access control checks.';
+const pageRequest = (url, startedAt, documentStartedAt) => ({ url, startedAt, finishedAt: null, failedAt: startedAt + 1,
+  startedInPage: true, documentStartedAt });
+const teardown = (engine, message, at, requests, reloads = windowed) =>
+  coverage.classifyBrowserErrors({ engine, errors: [{ message, at }], requests, reloads })
+    .map(({ noise, reloadId, window }) => [noise, reloadId, window])[0];
+
+test('a failure of a request the replaced document started inside the teardown window is noise, callables included', () => {
+  assert.deepEqual(teardown('webkit', cut('readCandidateWorkspace'), 1_012, [pageRequest(`${HOST}readCandidateWorkspace`, 1_008, OLD_DOC)]),
+    [true, 1, 'replaced-document']);
+  assert.deepEqual(teardown('webkit', LISTEN_CUT, 1_012, [pageRequest(LISTEN_URL, 1_008, OLD_DOC)]), [true, 1, 'replaced-document']);
+  assert.deepEqual(teardown('chromium', cut('readCandidateWorkspace'), 1_012,
+    [pageRequest(`${HOST}readCandidateWorkspace`, 1_008, OLD_DOC)]), [false, null, null]);
+});
+
+test('a request the new document started fails, a callable started after the window opened included', () => {
+  assert.deepEqual(teardown('webkit', cut('readCandidateWorkspace'), 1_012, [pageRequest(`${HOST}readCandidateWorkspace`, 1_008, NEW_DOC)]),
+    [false, null, null]);
+  assert.deepEqual(teardown('webkit', LISTEN_CUT, 1_012, [pageRequest(LISTEN_URL, 1_008, NEW_DOC)]), [false, null, null]);
+});
+
+test('a Listen-channel error with no request is noise inside a closed teardown window and fails outside any window', () => {
+  assert.deepEqual(teardown('webkit', LISTEN_CUT, 1_020, []), [true, 1, 'listen-channel']);
+  assert.deepEqual(teardown('webkit', LISTEN_CUT, 1_031, []), [false, null, null]);
+  assert.deepEqual(teardown('webkit', LISTEN_CUT, 999, []), [false, null, null]);
+  assert.deepEqual(teardown('webkit', LISTEN_CUT, 1_020, [], [{ id: 1, kind: 'reload', startedAt: 1_000, replacedDocuments: [], closedAt: null }]),
+    [false, null, null]);
+  assert.deepEqual(teardown('chromium', LISTEN_CUT, 1_020, []), [false, null, null]);
+  // A callable with no request of its own is never noise by its name.
+  assert.deepEqual(teardown('webkit', cut('readCandidateWorkspace'), 1_020, []), [false, null, null]);
+});
+
+test('a teardown window closes at the pagehide received before its navigation returned, and stays open without one', () => {
+  const windows = [{ id: 1, kind: 'reload', startedAt: 1_000, returnedAt: 1_400 }, { id: 2, kind: 'goto', startedAt: 2_000, returnedAt: 2_050 },
+    { id: 3, kind: 'goto', startedAt: 3_000, returnedAt: 3_100 }];
+  const ends = [{ documentStartedAt: 100, pagehideAt: 1_010, pagehideReceivedAt: 1_012 },
+    { documentStartedAt: 150, pagehideAt: 1_011, pagehideReceivedAt: 1_013 },
+    { documentStartedAt: 1_005, pagehideAt: 2_090, pagehideReceivedAt: 2_092 }];
+  assert.deepEqual(coverage.closeTeardownWindows(windows, ends).map(({ id, replacedDocuments, closedAt }) => [id, replacedDocuments, closedAt]),
+    [[1, [100, 150], 1_013], [2, [], null], [3, [], null]]);
+});
+
+test('the 692 render opens a teardown window for each page.goto and closes the windows before it classifies', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /page\.goto = async \(/);
+  assert.match(source, /pagehideReceivedAt: stamp\(\)/);
+  assert.match(source, /closeTeardownWindows\(reloadLog, documentEnds\);\n\s+record\.browserErrors = classifyBrowserErrors/);
+});
