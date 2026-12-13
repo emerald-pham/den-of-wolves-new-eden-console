@@ -749,6 +749,9 @@ describe('the hold that brings a note\'s notice back', () => {
     return noteNotice;
   }
   const pageResizes = () => act(() => { for (const resize of resized) resize(); });
+  const frames = () => act(async () => {
+    await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  });
   const revealsOf = (element: Element) => reveals.filter((revealed) => revealed === element).length;
 
   it('keeps bringing the notice back after its own scroll, and stops once the page is scrolled another way', async () => {
@@ -757,10 +760,27 @@ describe('the hold that brings a note\'s notice back', () => {
     pageResizes();
     expect(revealsOf(noteNotice)).toBe(2);
     fireEvent.scroll(document);
+    // The page has been still for two frames when it is scrolled another way.
+    await frames();
     pageScroll = 1500;
     fireEvent.scroll(document);
+    await frames();
     pageResizes();
     expect(revealsOf(noteNotice)).toBe(2);
+  });
+
+  // The #666 render in WebKit: as a tab return's resume re-rendered the page, the page itself moved 267px with no
+  // reveal of the hold's (the engine keeping its place as the height changed). A scroll that comes with a change in the
+  // page's height is the page's own, and the hold goes on to bring the notice back.
+  it('keeps bringing the notice back through a scroll that comes with a change in the page\'s height', async () => {
+    const noteNotice = await showOwnNoteNotice();
+    pageScroll = 900;
+    fireEvent.scroll(document);
+    pageResizes();
+    await frames();
+    expect(revealsOf(noteNotice)).toBe(2);
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(3);
   });
 
   it.each(['pointerdown', 'wheel', 'touchstart', 'keydown'])('stops bringing the notice back after a %s', async (type) => {
