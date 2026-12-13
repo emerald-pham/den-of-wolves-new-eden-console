@@ -345,6 +345,7 @@ describe('risk-based CI gates', () => {
       expect(classifyRiskGates(files), files.join(',')).toMatchObject({
         rootInstall: true,
         functionsInstall: true,
+        pc10Native: true,
         lint: true,
         unit: true,
         functions: true,
@@ -359,6 +360,17 @@ describe('risk-based CI gates', () => {
     }
   });
 
+  // CI risk review S1 (#625): the fixed profile for a manual release or an unresolved range runs every
+  // gate an ordinary profile can name, so a gate added later cannot be left out of it.
+  it('turns on every gate an ordinary profile names for a manual release or an unresolved range', () => {
+    const keys = Object.keys(classifyRiskGates(['src/App.tsx'])).filter((key) => key !== 'documentationOnly').sort();
+    for (const profile of [classifyRiskGates([], { manual: true }), classifyRiskGates(['__unknown_diff__'])]) {
+      expect(Object.keys(profile).filter((key) => key !== 'documentationOnly').sort()).toEqual(keys);
+      expect(keys.filter((key) => profile[key as keyof typeof profile] !== true)).toEqual([]);
+      expect(profile.documentationOnly).toBe(false);
+    }
+  });
+
   it('fails closed for unknown paths and manual releases', () => {
     for (const profile of [
       classifyRiskGates(['unexpected.production']),
@@ -369,10 +381,12 @@ describe('risk-based CI gates', () => {
       classifyRiskGates(['docs/PC07_ROADMAP_GANTT.js']),
       classifyRiskGates(['docs/other-roadmap.json']),
       classifyRiskGates([], { manual: true }),
+      classifyRiskGates(['__unknown_diff__']),
     ]) {
       expect(profile).toMatchObject({
         unit: true,
         functions: true,
+        pc10Native: true,
         firestore: true,
         ticker: true,
         font: true,
