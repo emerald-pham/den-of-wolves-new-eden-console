@@ -10,7 +10,7 @@ The versioned budgets live in
 
 | Surface | Budget |
 | --- | ---: |
-| Complete application JavaScript, raw | 1,877,938 bytes |
+| Complete application JavaScript, raw | 1,880,773 bytes |
 | Complete application JavaScript, gzip | 514,410 bytes |
 | Largest JavaScript chunk | 512,000 bytes |
 | Landing startup, p95 of five cold contexts | 2,500 ms |
@@ -602,3 +602,26 @@ a separate JSON asset, not landing JavaScript. As version 32's note asks, the
 new gzip ceiling is the CI host's own figure plus the usual 1,500-byte margin;
 the raw ceiling is the figure plus the same 1,500 bytes. The largest chunk,
 startup, render-update and mobile-frame budgets are unchanged.
+
+Baseline version 34 raises the landing raw JavaScript ceiling from 1,877,938
+to 1,880,773 bytes, for the 0.6.4 release, and keeps the gzip ceiling at
+514,410 bytes. The release head's web build (`da5a95347`, built locally with
+`VITE_CASTING_ENABLED=1` as CI builds, Node 22.12 on macOS) measures 1,879,273
+raw and 513,232 gzip bytes across 37 landing chunks (largest chunk 354,578
+bytes), and failed version 33 on raw bytes by 1,335. The 0.6.3 tree
+(`b0365a4ec`), built the same way on the same host, gives the 0.6.3 figure of
+1,876,438 raw bytes, so the growth is 2,835 raw bytes with no landing chunk
+added or removed. It is the 0.6.4 lanes' own client code: `session-runtime`
+grows 1,042 bytes (`src/lib/sessionService.ts`: #672's facilitator sign-out
+form and its fallback), `SessionWaiver` 841 (`src/hooks/useDialogFocus.ts`:
+#617's alerts take focus without scrolling and return it to a control on
+screen), `index` 596 (the app shell, where the reconnect-limit countdown in
+`CommunicationError` and the notice region in `CicNotice` live),
+`session-firestore` 324 and `WolfAttackDradis` 32; the changelog entry is a
+separate JSON asset, not landing JavaScript. The candidate's integration CI run (49082093837) stopped before the
+render-performance step, so no CI host figure exists for it; the raw ceiling
+is the local figure plus the usual 1,500 bytes, since the CI host's raw bytes
+matched the local build's exactly for 0.6.3 (version 33). The gzip
+figure stays under its ceiling: with 0.6.3's CI host gap of 516 bytes it would
+read about 513,748 there, 662 bytes of headroom. The largest chunk, startup,
+render-update and mobile-frame budgets are unchanged.
