@@ -700,6 +700,7 @@ it('does not bring a notes load failure into view when the panel opens', async (
 // and the member's own input or the minute, end it as before.
 describe('the hold that brings a note\'s notice back', () => {
   let pageScroll = 0;
+  let pageHeight = 30_000;
   let resized: Array<() => void> = [];
   let reveals: Element[] = [];
   const original = Element.prototype.scrollIntoView;
@@ -710,6 +711,8 @@ describe('the hold that brings a note\'s notice back', () => {
     resized = [];
     reveals = [];
     Object.defineProperty(root, 'scrollTop', { configurable: true, get: () => pageScroll, set: (value: number) => { pageScroll = value; } });
+    pageHeight = 30_000;
+    Object.defineProperty(root, 'scrollHeight', { configurable: true, get: () => pageHeight });
     vi.stubGlobal('ResizeObserver', class {
       readonly callback: () => void;
       observing = false;
@@ -732,6 +735,7 @@ describe('the hold that brings a note\'s notice back', () => {
     Element.prototype.scrollIntoView = original;
     vi.unstubAllGlobals();
     delete (root as { scrollTop?: number }).scrollTop;
+    delete (root as { scrollHeight?: number }).scrollHeight;
   });
 
   async function showOwnNoteNotice(): Promise<HTMLElement> {
@@ -769,15 +773,14 @@ describe('the hold that brings a note\'s notice back', () => {
     expect(revealsOf(noteNotice)).toBe(2);
   });
 
-  // The #666 render in WebKit: as a tab return's resume re-rendered the page, the page itself moved 267px with no
-  // reveal of the hold's (the engine keeping its place as the height changed). A scroll that comes with a change in the
-  // page's height is the page's own, and the hold goes on to bring the notice back.
-  it('keeps bringing the notice back through a scroll that comes with a change in the page\'s height', async () => {
+  // The #666 render in both engines: when the cycle transmission cleared after a tab return, the page grew by 1,700px
+  // and moved itself 267 to 502px, with no change in the root's own box for the hold's observer to see. A scroll that
+  // comes with a change in the page's scroll height is the page's own: the hold brings the notice back then, and goes on.
+  it('brings the notice back on a scroll that comes with a change in the page\'s height, and goes on', async () => {
     const noteNotice = await showOwnNoteNotice();
+    pageHeight += 1700;
     pageScroll = 900;
     fireEvent.scroll(document);
-    pageResizes();
-    await frames();
     expect(revealsOf(noteNotice)).toBe(2);
     pageResizes();
     expect(revealsOf(noteNotice)).toBe(3);
