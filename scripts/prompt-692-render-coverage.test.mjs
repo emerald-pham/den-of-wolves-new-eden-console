@@ -441,3 +441,49 @@ test('the 692 render fails the run on every browser error that is not reload noi
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
   assert.match(source, /const pageErrors = record\.browserErrors\.filter\(\(entry\) => !entry\.noise\)\.map\(\(entry\) => entry\.message\);\n\s+if \(pageErrors\.length\) problem\(\{\}, `browser errors: \$\{pageErrors\.join\(' \| '\)\}`\);/);
 });
+
+// N-e (review ND-S1, probes P1 and P2): a module import failure names no request. When its raising document is known,
+// the document rule decides alone; otherwise a cut module request counts only inside the window of the reload that
+// cut it (up to its close, or its return).
+const IMPORT = 'Importing a module script failed.';
+const cutReload = [{ id: 1, kind: 'reload', startedAt: 1_000, returnedAt: 1_300, replacedDocuments: [100], closedAt: 1_030 }];
+const cutScript = { url: 'http://127.0.0.1:5173/src/components/GmConsole.tsx', resourceType: 'script', startedAt: 990,
+  finishedAt: null, failedAt: 1_010 };
+test('the current document\'s own import failure a minute later is a browser error, with a cut module request left over', () => {
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: IMPORT, at: 61_000, documentStartedAt: 1_004 }],
+    requests: [cutScript], reloads: cutReload }).map(({ noise }) => noise), [false]);
+});
+test('an import failure with its document unknown, a minute after the cutting reload closed, is a browser error', () => {
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: IMPORT, at: 61_000 }],
+    requests: [cutScript], reloads: cutReload }).map(({ noise }) => noise), [false]);
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: IMPORT, at: 1_020 }],
+    requests: [cutScript], reloads: cutReload }).map(({ noise, window }) => [noise, window]), [[true, 'in-flight']]);
+});
+
+// N-e (review ND-N1, probe P4): a replaced document's request that failed before the navigation was issued is not
+// noise, even when its error is received after the issue. A few milliseconds of tolerance cover the two clocks.
+test('a replaced document\'s failure before the issue is a browser error, beyond the clock tolerance', () => {
+  const failedAt = (at) => coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('readCandidateWorkspace'), at: 1_001 }],
+    reloads: cutReload, requests: [{ url: `${HOST}readCandidateWorkspace`, startedAt: 950, finishedAt: null, failedAt: at,
+      startedInPage: true, documentStartedAt: 100 }] }).map(({ noise }) => noise)[0];
+  assert.equal(failedAt(960), false);
+  assert.equal(failedAt(998), true);
+});
+
+// N-e (review ND-N2): the import rule reads which documents a window replaced from its pagehide, never from comparing
+// the render's issue time with the page's time origin. A document whose origin reads just before the reload that
+// created it (a page clock behind the render's) is the new document, so its import failure is a browser error.
+test('an import failure from the document a reload created is a browser error, even with its origin before the issue', () => {
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: IMPORT, at: 1_020, documentStartedAt: 999 }],
+    requests: [], reloads: cutReload }).map(({ noise }) => noise), [false]);
+});
+
+// N-e (review ND-N3): each noise entry tied to a request names that request's id, so the evidence can be re-checked.
+test('a noise entry tied to a request carries the request id, and the render saves the tied requests', async () => {
+  const [entry] = coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('resumeSession'), at: 1_020 }],
+    requests: [{ id: 7, url: `${HOST}resumeSession`, startedAt: 900, finishedAt: null, failedAt: 1_010 }], reloads });
+  assert.equal(entry.requestId, 7);
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /record\.tiedRequests = requestLog\.filter\(/);
+  assert.match(source, /id: requestLog\.length \+ 1/);
+});
