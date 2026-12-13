@@ -34,6 +34,7 @@ describe('risk-based CI gates', () => {
       lint: false,
       unit: false,
       functions: false,
+      pc10Native: false,
       firestore: false,
       webBuild: false,
       ticker: false,
@@ -66,6 +67,7 @@ describe('risk-based CI gates', () => {
       lint: false,
       unit: false,
       functions: false,
+      pc10Native: false,
       firestore: false,
       webBuild: false,
       ticker: false,
@@ -272,6 +274,7 @@ describe('risk-based CI gates', () => {
       render: true,
       bundle: true,
       functions: false,
+      pc10Native: false,
       firestore: false,
     });
   });
@@ -323,6 +326,7 @@ describe('risk-based CI gates', () => {
         lint: false,
         unit: false,
         functions: false,
+        pc10Native: false,
         firestore: false,
         webBuild: false,
         ticker: false,
