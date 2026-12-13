@@ -4242,6 +4242,8 @@ function playerFrom(
         ? { escapeStateMalformed: true as const, ...(malformedShipId ? { escapeStateMalformedShipId: malformedShipId } : {}) }
         : {}),
     ...(escapeRepair ? { escapeRepair } : {}),
+    // 0.6.4 (#596 X2): the server's own reading of a kick (`isKickedRecord`): any stored kickedAt that is not null.
+    ...(data.kickedAt != null ? { kicked: true as const } : {}),
     ...(candidateDispositionFrom(data.candidateDisposition) ?? {}),
     ...(typeof data.connected === 'boolean' ? { connected: data.connected } : {}),
     ...(includeLastSeenAt && lastSeenAtPresent

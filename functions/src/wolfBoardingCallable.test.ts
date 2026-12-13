@@ -442,6 +442,9 @@ it.each([
   ['a non-boolean Chepu entry', { pallas: true, chepu: 'yes' }],
   ['text', 'fuelled'],
   ['Chepu unfuelled', { pallas: true, chepu: false }],
+  // 0.6.4 (0.6.3 lane risk review N5.1): the one input whose reading the shared reader changed. A missing record
+  // reads as nothing fuelled, so the relocation stage never opened and the craft stays where it is.
+  ['missing', undefined],
 ])('still refuses a Chepu relocation when the fuel record is %s, changing nothing (#691)', async (_label, stored) => {
   await colonelChepuRelocationFixture();
   patch(sessionPath, { shuttleFuelled: stored });

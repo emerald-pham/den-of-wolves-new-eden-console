@@ -269,9 +269,11 @@ describe('normalizeCommandError names fuel, allowance and escape-record refusals
       'This shuttle isn’t fuelled this cycle. This action needs the fuel it gets in Team Phase maintenance.'],
     ['shuttle-allowance-used', 'conflict',
       'This shuttle has already used its allowance for that console, that ship or this cycle. It resets next cycle.'],
+    // 0.6.4 (0.6.3 lane risk review N3.1): the command was refused, not held, so the line says it can't go ahead and
+    // to try again after the repair.
     ['escape-record-unreadable', 'malformed-input',
-      'A crew escape record can’t be read, so this action is held. The facilitator can fix it with Repair ' +
-      'escape record in Facilitator replacement roles.'],
+      'A crew escape record can’t be read, so this action can’t go ahead. The facilitator can fix it with Repair ' +
+      'escape record in Facilitator replacement roles. Then try again.'],
     ['escape-record-blocks-loss', 'conflict',
       'A crew member’s escape record can’t be read, so this ship can’t be lost with them aboard. Nothing was ' +
       'rolled. The facilitator can fix it with Repair escape record in Facilitator replacement roles.'],

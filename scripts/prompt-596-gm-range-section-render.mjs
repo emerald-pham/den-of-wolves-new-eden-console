@@ -16,6 +16,9 @@
 //      damage and upgrade records), with the longest craft name each takes.
 //   4. #596 (0.6.3): the replacement panel's refusal for a connected player whose
 //      station record names a seat they do not hold.
+//   5. #596 (0.6.4): the panel's heading is its name, Facilitator replacement
+//      roles; a kicked record is not offered; and a player kicked after the
+//      facilitator chose them is refused eligibility with a line naming the kick.
 //
 // Each view is checked at narrow phone (320x740), wide desktop (1440x900) and
 // short landscape (844x390), each at default and 200% root text, for words
@@ -396,20 +399,26 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-gm-range-section-render'
     }
     check('replacementRefusalText', (evidence.views.find((view) => view.view === 'gm-replacement-refusal')?.text ?? '')
       .includes(refusal), refusal);
-    // Round 2 (lane risk review B1): a kicked player record is refused and the panel names the kick.
-    // Disclosed shortcut: `kickedAt` is set with the Admin SDK on the Admiral, whose stale pointer stays as Kick leaves
-    // it; the refusal itself is the production callable's, through the panel.
+    // 0.6.4 (#596 X2, 596-A16): the panel shows its name as its heading, never offers a kicked record, and names the
+    // kick when the server refuses eligibility for a player kicked after the facilitator chose them.
+    // Disclosed shortcut: `kickedAt` is set with the Admin SDK on the Admiral after each facilitator has chosen them
+    // (Kick needs a connected player and closes their tab); the refusal itself is the production callable's, through
+    // the panel.
+    for (const engine of ['chromium', 'webkit']) {
+      const panel = gms[engine].page.locator(PANEL).first();
+      check(`replacementPanelHeading-${engine}`,
+        (await panel.getByRole('heading', { name: 'Facilitator replacement roles', exact: true }).count()) === 1);
+      await panel.locator('#replacement-target').selectOption(admiral.localId);
+    }
     await f.db.doc(`sessions/${f.sessionId}/players/${admiral.localId}`).update({ kickedAt: new Date() });
-    const kickedRefusal = `ASSIGNMENT REJECTED // ${admiralName} was kicked from this session, so they cannot take a ` +
+    const kickedRefusal = `ELIGIBILITY REJECTED // ${admiralName} was kicked from this session, so they cannot take a ` +
       'replacement role. Choose another player record.';
     for (const engine of ['chromium', 'webkit']) {
       const page = gms[engine].page;
       const panel = page.locator(PANEL).first();
-      await panel.locator('#replacement-target').selectOption(admiral.localId);
+      check(`replacementKickedNotOffered-${engine}`, await soonOnPage(async () =>
+        (await panel.locator(`#replacement-target option[value="${admiral.localId}"]`).count()) === 0));
       await panel.getByRole('button', { name: 'Record eligibility' }).click();
-      const assign = panel.getByRole('button', { name: 'Assign replacement role' });
-      await soonOnPage(async () => assign.isEnabled());
-      await assign.click();
       if (check(`replacementKickedShown-${engine}`, await soonOnPage(async () =>
         (await panel.getByRole('status').filter({ hasText: 'was kicked from this session' }).count()) > 0))) {
         await sweep(page, { engine, view: 'gm-replacement-kicked', selector: PANEL });

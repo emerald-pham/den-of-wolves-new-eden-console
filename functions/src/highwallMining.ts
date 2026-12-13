@@ -159,8 +159,11 @@ export function resolveHighwallMining(input: Readonly<{
   if (current.revision !== input.expectedRevision) throw new Error('Highwall mining changed; refresh before operating.');
   const limit = input.fuelled ? 3 : 2;
   if (current.operations.length >= limit) {
-    if (input.fuelled) throw new Error('Highwall has completed all three mining operations this cycle.');
-    // 0.6.3 (#691): fuel would allow the third, so the refusal names the missing fuel.
+    // 0.6.3 (#691): fuel would allow the third, so the refusal names the missing fuel. 0.6.4 (691-A2, risk
+    // review N4): at three or more a fuelled Highwall is refused too, so that refusal names no fuel.
+    if (input.fuelled || current.operations.length >= 3) {
+      throw new Error('Highwall has completed all three mining operations this cycle.');
+    }
     throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Highwall has completed two operations; fuel it to conduct a third this cycle.');
   }
   const rollCount = input.resource === 'materials' ? 1 : 3;
