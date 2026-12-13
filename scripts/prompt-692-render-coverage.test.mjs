@@ -95,3 +95,17 @@ test('the 692 render takes its reload noise rule from the coverage module', asyn
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
   assert.match(source, /const reloadNoise = isReloadNoise;/);
 });
+
+// Round 2c (risk review R2-N3): the rule matches the whole access-control suffix on a named read, never a read's name
+// elsewhere in a message, so a real WebKit error naming one of those reads still fails the run.
+test('a message that names a listed read without the reload-abort suffix is never reload noise', () => {
+  for (const message of [
+    'FirebaseError: readCandidateWorkspace failed: internal',
+    'http://127.0.0.1:5051/demo/us-central1/readCandidateWorkspace failed: internal',
+    'http://127.0.0.1:5051/demo/us-central1/readCandidateWorkspaceDraft due to access control checks.',
+    'readFleetGroupMessages due to access control checks.',
+  ]) {
+    assert.equal(coverage.isReloadNoise('webkit', message), false, message);
+    assert.equal(coverage.isReloadNoise('chromium', message), false, message);
+  }
+});
