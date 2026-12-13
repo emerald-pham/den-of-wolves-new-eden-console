@@ -9824,27 +9824,31 @@ const MACAW_DOCKED = {name: 'macaw-docked', route: '/shuttles/macaw', ready: '.p
     state.session.activeVesselIds = ['aegis'];
     return state;
   })()};
-const DISABLED_LABEL_SCENES = [[HUMMINGBIRD_CLOSED, /^(LOAD|UNLOAD) SHUTTLE$/i], [MACAW_DOCKED, /permission/i]];
+// The fleet group workspace's own buttons take the same ink and dashed edge (FleetGroupWorkspace.css); with no draft,
+// Send note is unavailable (0.6.4 lane 1 not-a-weakening review N8).
+const DISABLED_LABEL_SCENES = [[HUMMINGBIRD_CLOSED, /^(LOAD|UNLOAD) SHUTTLE$/i], [MACAW_DOCKED, /permission/i],
+  [GM_FLEET_GROUP, /^Send note$/, '.fleet-group-workspace button:disabled']];
 for (const engineName of ['chromium', 'webkit']) {
   engineTest(engineName, `in ${engineName} at every size, a disabled action button's label reads at least 3:1 on its ground and is marked unavailable without colour (#617)`,
     async () => {
       const problems = [];
       const report = [];
-      for (const [scene, known] of DISABLED_LABEL_SCENES) {
+      for (const [scene, known, disabled = '.cic-action-button:disabled'] of DISABLED_LABEL_SCENES) {
         for (const [viewport, rootFontSize] of [[NARROW_PHONE, '32px'], [DESKTOP, '16px'], [SHORT_LANDSCAPE, '16px']]) {
           const at = `${scene.name} ${atCase(viewport, rootFontSize)}`;
           await withConsolePage(scene, viewport, async (page) => {
             if (scene.live) await applyLiveState(page, scene.live);
+            await page.locator(disabled).first().waitFor({state: 'attached', timeout: 10_000}).catch(() => {});
             await settle(page);
-            const count = await page.locator('.cic-action-button:disabled').count();
-            const labels = await page.locator('.cic-action-button:disabled').evaluateAll((buttons) => buttons.map((button) => button.textContent.trim()));
+            const count = await page.locator(disabled).count();
+            const labels = await page.locator(disabled).evaluateAll((buttons) => buttons.map((button) => button.textContent.trim()));
             if (!labels.some((label) => known.test(label))) problems.push(`${at}: no disabled action button matches ${known} (${labels.join(', ')})`);
             // 0.6.4 lane 1 not-a-weakening review N1: a button that is in the page but not shown is skipped below, so a
             // change that hid every unavailable action would leave nothing measured. Each scene and size measures at
             // least one, and one it measures is the scene's known label.
             const measured = [];
             for (let index = 0; index < count; index += 1) {
-              const button = page.locator('.cic-action-button:disabled').nth(index);
+              const button = page.locator(disabled).nth(index);
               if (!(await button.isVisible())) continue;
               await button.evaluate((element) => element.scrollIntoView({block: 'center', behavior: 'instant'}));
               await settle(page);
