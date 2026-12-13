@@ -97,6 +97,7 @@ const PAGE_TRACE_SOURCE = () => {
   };
   window.addEventListener('unhandledrejection', (event) => report({ kind: 'error', message: event.reason?.message ?? String(event.reason) }));
   window.addEventListener('error', (event) => report({ kind: 'error', message: event.error?.message ?? event.message }));
+  window.addEventListener('pagehide', () => report({ kind: 'pagehide' }));
 };
 
 /**
@@ -110,6 +111,7 @@ const trackPage = async (member) => {
   const requestLog = [];
   const reloadLog = [];
   const pageErrors = [];
+  const documentEnds = [];
   const entries = new WeakMap();
   const pageEntries = new Map();
   page.on('pageerror', (error) => errorLog.push({ message: error.message, at: stamp() }));
@@ -133,7 +135,8 @@ const trackPage = async (member) => {
     } else if (trace.kind === 'finished' || trace.kind === 'failed') {
       const entry = pageEntries.get(key);
       if (entry) entry[trace.kind === 'finished' ? 'finishedAt' : 'failedAt'] = trace.at;
-    } else if (trace.kind === 'error') pageErrors.push({ message: trace.message, at: trace.at, documentStartedAt: trace.documentStartedAt });
+    } else if (trace.kind === 'pagehide') documentEnds.push({ documentStartedAt: trace.documentStartedAt, pagehideAt: trace.at });
+    else if (trace.kind === 'error') pageErrors.push({ message: trace.message, at: trace.at, documentStartedAt: trace.documentStartedAt });
   });
   await page.addInitScript(PAGE_TRACE_SOURCE);
   /** Ties each page error to the document that raised it: the same message reported in the page, nearest in time. */
@@ -149,7 +152,7 @@ const trackPage = async (member) => {
       if (own) { tied.add(own); error.documentStartedAt = own.documentStartedAt; }
     }
   };
-  member.tracking = { errorLog, requestLog, reloadLog, tieDocuments };
+  member.tracking = { errorLog, requestLog, reloadLog, tieDocuments, documentEnds };
   return member;
 };
 
@@ -235,7 +238,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    */
   const burstAndWatch = async (who, member, route, live) => {
     const { page } = member;
-    const { errorLog, requestLog, reloadLog, tieDocuments } = member.tracking;
+    const { errorLog, requestLog, reloadLog, tieDocuments, documentEnds } = member.tracking;
     const record = { reloads: 0, timeline: [], layout: [], largeText: [] };
     evidence.participants[who] = record;
     const problem = (where, text) => { evidence.problems.push({ who, ...where, problem: text }); };
@@ -256,6 +259,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       const before = resumeReplies().length;
       reloadLog.push({ id: reloadLog.length + 1, startedAt: Date.now() });
       await page.reload();
+      reloadLog.at(-1).navigationStartedAt = await page.evaluate(() => performance.timeOrigin);
       wait.reloads = reload;
       const deadline = Date.now() + 30_000;
       while (resumeReplies().length === before && Date.now() < deadline) await delay(100);
@@ -407,6 +411,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     tieDocuments();
     record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
     record.renderReloads = reloadLog;
+    record.documentEnds = documentEnds;
     // Diagnostic: the recorded requests whose URL a browser error (not noise) names, so its classification can be read.
     record.browserErrorRequests = record.browserErrors.filter((entry) => !entry.noise).map((entry) => ({ message: entry.message,
       documentStartedAt: errorLog.find((error) => error.message === entry.message && error.at === entry.at)?.documentStartedAt ?? null,
@@ -440,6 +445,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     const claimRepliesBefore = member.callableResponses.filter((reply) => reply.name === 'claimGmInstance').length;
     member.tracking.reloadLog.push({ id: member.tracking.reloadLog.length + 1, startedAt: Date.now() });
     await member.page.reload();
+    member.tracking.reloadLog.at(-1).navigationStartedAt = await member.page.evaluate(() => performance.timeOrigin);
     const reloadClaim = { beforeReload, claimRepliedBeforeReload: claimRepliesBefore > 0 };
     evidence.reloadRightAfterClaim = reloadClaim;
     await member.until('browser facilitator live after the reload', (s) => s.connection === 'live', 90_000);
