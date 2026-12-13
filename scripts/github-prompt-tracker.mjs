@@ -44,18 +44,20 @@ const APPROVED_ADDITIVE_EVIDENCE_CONTRACT_V1 = Object.freeze({
   }),
 });
 /**
- * 0.6.4 (#698): the one reviewed change to the catalog's locked fields since the crosswalk was cut. The
- * repository is public, and E-321-SCOUT-ENTITLEMENTS's evidence source named two rulebook files by
- * their absolute path under the owner's home folder; the reviewed catalog edit names each file by a
- * plain description in place of its path (the file names match private-source text) and changes
- * nothing else. The crosswalk is immutable, so the structure it locked is
- * accepted after that edit only: the catalog's structure hash with it, and no other.
+ * 0.6.4 (#698, #701): the reviewed changes to the catalog's locked fields since the crosswalk was cut.
+ * The repository is public. E-321-SCOUT-ENTITLEMENTS's evidence source named two rulebook files by
+ * their absolute path under the owner's home folder (#698); E-AUDIT-272 and E-AUDIT-273 named a
+ * rulebook file, E-299, E-312 and E-313 named private summary files, and E-299 and E-418 followed
+ * library wording (#701). The reviewed catalog edits describe each file in plain words and reword
+ * those phrases, and change nothing else. The crosswalk is immutable, so the structure it locked is
+ * accepted after those edits only: the catalog's structure hash with them, and no other.
  */
 const APPROVED_PATH_REDACTION_CONTRACT_V1 = Object.freeze({
   version: 1,
   sourceStructureSha256: '2376f987ad78ef8f4a6b521295dd9af6620f07446945989d794fb841136d005e',
-  redactedStructureSha256: 'b52232e90ec83301e7170f7e148b889138ce669a02b7bce915aac83aa19ff518',
-  evidenceId: 'E-321-SCOUT-ENTITLEMENTS',
+  redactedStructureSha256: 'e4325913c45d5a2c209fc2e8cdceb0a14462c3f01d42c4adc7bc31ef5dbae51c',
+  evidenceIds: Object.freeze(['E-321-SCOUT-ENTITLEMENTS', 'E-AUDIT-272', 'E-AUDIT-273', 'E-299-FAILED-JUMP-DAMAGE-OWNER',
+    'E-312-ARRIVAL-PRESSURE', 'E-313-HISTORY-PERSISTENCE', 'E-418-SOURCE-VERIFIED']),
 });
 const OWNED_FIELDS = new Set([
   'Prompt status',
