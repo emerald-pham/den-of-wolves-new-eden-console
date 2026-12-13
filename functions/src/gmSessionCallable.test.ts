@@ -2274,6 +2274,36 @@ describe('logoutGmAccess releases only the caller\'s own non-live records, in it
 describe('logoutGmAccess treats an unheld named instance as nothing named (#672 R2C-N1)', () => {
   const WOLF = 'sessions/s1/secrets/wolf-assignment';
 
+  // Round 2d re-read (R2D-N1): the unheld-name path writes only inside the sign-out's one transaction, like both forms.
+  it('an unheld named sign-out releases the caller\'s records and grants inside its one transaction', async () => {
+    session();
+    player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
+    instance('bridge', 'u1');
+    instance('old', 'u1', { connected: false, expirationCause: 'presence-expired', responsibilities: [],
+      lastSeenAt: new Date(Date.now() - 600_000).toISOString() });
+    for (const id of ['bridge', 'old']) {
+      put(`sessions/s1/gmInstances/${id}/private/shipConsoleWriteGrant`, { type: 'gm-ship-console-write-grant',
+        sessionId: 's1', instanceId: id, uid: 'u1', shipId: 'aegis', grantedAt: new Date().toISOString() });
+    }
+    put(WOLF, { visibleToUids: ['u1'], payload: { type: 'wolf-assignment', roleIds: ['press-officer'] } });
+    await login();
+    const transactions = vi.spyOn(mock.db, 'runTransaction');
+    mock.update.mockClear(); mock.remove.mockClear(); mock.directUpdate.mockClear();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'gone' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(transactions).toHaveBeenCalledTimes(1);
+    transactions.mockRestore();
+    expect(mock.directUpdate).not.toHaveBeenCalled();
+    expect(mock.remove.mock.calls.map(([target]) => (target as { path: string }).path).sort()).toEqual([
+      'sessions/s1/gmInstances/bridge', 'sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant',
+      'sessions/s1/gmInstances/old', 'sessions/s1/gmInstances/old/private/shipConsoleWriteGrant',
+    ]);
+    expect(mock.update.mock.calls.map(([target]) => (target as { path: string }).path).sort())
+      .toEqual(['sessions/s1/players/u1', WOLF]);
+  });
+
   it('after another facilitator kicks the named instance, the sign-out releases the caller\'s expired record and demotes', async () => {
     session();
     player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
