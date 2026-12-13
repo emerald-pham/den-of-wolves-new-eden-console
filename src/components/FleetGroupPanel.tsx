@@ -70,20 +70,35 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
   const noteNotice = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (!notice || !noticeAfterNotes || !revealNotice) return undefined;
-    const reveal = (): void => noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
+    // Where the page and each scroller around the notice stood after the hold's last look: the scroll positions it
+    // produced itself, or found when the page's height changed (a browser's scroll anchoring moves the page then).
+    const place = new Map<Element, string>();
+    const at = (scroller: Element): string => `${scroller.scrollLeft},${scroller.scrollTop}`;
+    const reveal = (): void => {
+      noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
+      for (let scroller = noteNotice.current?.parentElement; scroller; scroller = scroller.parentElement) place.set(scroller, at(scroller));
+    };
     reveal();
     // The page above can still grow or shrink after the notice appears (a tab return's resume re-renders the panels
     // above the fleet workspace by hundreds of pixels, #666 F11), carrying the notice off screen. Until the member
-    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back.
+    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back. A scroll of
+    // the page, or of a scroller around the notice, that the hold did not cause also ends it: a screen reader moving
+    // through the page or find in page reports none of that input, and was pulled back (#617, 0.6.4 lane 1 P3).
     if (typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(reveal);
+    const scrolled = (event: Event): void => {
+      const scroller = event.target === document ? document.scrollingElement ?? document.documentElement : event.target;
+      if (scroller instanceof Element && place.has(scroller) && place.get(scroller) !== at(scroller)) stop();
+    };
     const stop = (): void => {
       observer.disconnect();
       window.clearTimeout(timeout);
       for (const type of NOTICE_HOLD_ENDS) window.removeEventListener(type, stop, true);
+      window.removeEventListener('scroll', scrolled, true);
     };
     const timeout = window.setTimeout(stop, 60_000);
     for (const type of NOTICE_HOLD_ENDS) window.addEventListener(type, stop, true);
+    window.addEventListener('scroll', scrolled, true);
     observer.observe(document.documentElement);
     return stop;
   }, [notice, noticeAfterNotes, revealNotice]);
