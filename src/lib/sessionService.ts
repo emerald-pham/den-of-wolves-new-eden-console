@@ -881,11 +881,17 @@ const gmClaimPointersAwaitingReply = new WeakSet<object>();
 
 /** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
-  if (command.kind === 'logoutGmAccess' && command.payload.sessionId !== null && command.payload.instanceId === null) {
+  if (command.kind === 'logoutGmAccess') {
+    // A queued sign-out with no payload (only edited storage makes one) goes as the sign-out that names nothing, so GM
+    // access is still revoked (risk review R2-N5).
+    const payload = command.payload ?? { sessionId: null, instanceId: null };
+    if (payload.sessionId === null || payload.instanceId !== null) {
+      return await sessionCommandTransport.call(command.kind, payload);
+    }
     // A 0.6.3 server's request guard refuses a session named with no instance (a rollback). The sign-out then goes
     // the old way, naming nothing, so GM access is still revoked (#672 F4).
     try {
-      return await sessionCommandTransport.call(command.kind, command.payload);
+      return await sessionCommandTransport.call(command.kind, payload);
     } catch (cause) {
       if (normalizeCommandError(cause).code !== 'invalid-argument') throw cause;
       return await sessionCommandTransport.call(command.kind, { sessionId: null, instanceId: null });
@@ -978,7 +984,9 @@ function applyCommandResult(
   ) return;
   if (command.kind === 'logoutGmAccess') {
     store.clearGmAccess();
-    if (store.gmInstance?.id === command.payload.instanceId) {
+    // A queued sign-out with no payload names no instance (risk review R2-N5).
+    const releasedInstanceId = command.payload?.instanceId ?? null;
+    if (releasedInstanceId !== null && store.gmInstance?.id === releasedInstanceId) {
       store.setGmInstance(null);
       store.setMode(null);
       store.setLastRoute('/roles');
