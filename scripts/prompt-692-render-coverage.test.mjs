@@ -410,3 +410,11 @@ test('the 692 render opens a teardown window for each page.goto and closes the w
   assert.match(source, /pagehideReceivedAt: stamp\(\)/);
   assert.match(source, /closeTeardownWindows\(reloadLog, documentEnds\);\n\s+record\.browserErrors = classifyBrowserErrors/);
 });
+
+// N-d (2): to say which navigation tore down a document outside every render-issued window (the facilitator's two
+// listen errors before its first reload in render-692-webkit-nd4), the render records each main-frame navigation.
+test('the 692 render records each main-frame navigation with its time', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /page\.on\('framenavigated', \(frame\) => \{/);
+  assert.match(source, /record\.mainFrameNavigations = mainFrameNavigations;/);
+});
