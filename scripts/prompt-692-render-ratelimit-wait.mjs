@@ -245,6 +245,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         await page.setViewportSize({ width: view.width, height: view.height });
         await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root ?? '');
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
+        await page.evaluate(() => window.scrollTo(0, 0));
         await delay(300);
         const where = { view: view.name, motion };
         let result;
