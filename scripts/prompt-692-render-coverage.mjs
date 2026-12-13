@@ -98,14 +98,17 @@ const MODULE_IMPORT_FAILED = 'Importing a module script failed.';
  * - in-flight: its own request started before the navigation was issued, had not finished or failed before it, and
  *   the error came after it;
  * - replaced-document: its own request was started (traced on the page clock) by a document that navigation replaced,
- *   and the error came after the navigation was issued;
+ *   did not fail before the navigation was issued (a few ms of clock tolerance), and the error came after the issue;
  * - listen-channel: a Firestore Listen-channel failure with no page-traced request of its own, between the navigation's
  *   issue and the replaced document's pagehide;
- * - replaced-document-import: a module import failure raised by the document a navigation replaced, after it was issued.
+ * - replaced-document-import: a module import failure raised by a document a navigation replaced (by its pagehide),
+ *   after it was issued; with its document known this decides alone, and otherwise a cut module request counts only
+ *   inside the window of the reload that cut it.
  * Each error is tied to its own request (page-traced requests first): the matching request whose failure is nearest
  * the error, or with none, the latest matching unfinished request started before the error. A request the new
  * document started, resumeSession included, is a browser error; so is every Chromium error, every other message and
- * every error outside these windows. Each entry is returned, with the reload id and window kind for noise.
+ * every error outside these windows. Each entry is returned, with the reload id and window kind for noise, and the
+ * tied request's id when it has one.
  *
  * @param {{ engine: string, errors: { message: string, at: number | null, documentStartedAt?: number }[],
  *   requests: { url: string, startedAt: number, finishedAt?: number | null, failedAt?: number | null,
@@ -119,12 +122,14 @@ export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
   return errors.map(({ message, at, documentStartedAt }) => {
     const entry = { message, at, noise: false, reloadId: null, window: null };
     if (engine !== 'webkit' || typeof at !== 'number') return entry;
-    const noise = (window, kind) => ({ ...entry, noise: true, reloadId: window.id, window: kind });
-    // A cut module import names no request: it is noise when the document that raised it is the one a render reload
-    // replaced and the error came after that reload began.
+    const noise = (window, kind, request) =>
+      ({ ...entry, noise: true, reloadId: window.id, window: kind, ...(request?.id !== undefined ? { requestId: request.id } : {}) });
+    // A cut module import names no request. With its raising document known, it is noise only when that document is
+    // one a render-issued navigation replaced (by its pagehide), after the navigation was issued (N-e, ND-S1, ND-N2).
     if (message === MODULE_IMPORT_FAILED && typeof documentStartedAt === 'number') {
-      const replacedBy = ordered.find((candidate) => candidate.startedAt > documentStartedAt);
-      if (replacedBy && replacedBy.startedAt <= at) return noise(replacedBy, 'replaced-document-import');
+      const replacedBy = ordered.find((candidate) => candidate.startedAt <= at &&
+        (candidate.replacedDocuments ?? []).includes(documentStartedAt));
+      return replacedBy ? noise(replacedBy, 'replaced-document-import') : entry;
     }
     let matches;
     const accessControl = message.endsWith(ACCESS_CONTROL_SUFFIX);
@@ -141,12 +146,18 @@ export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
       // In flight when a render-issued navigation began.
       const reload = ordered.find((candidate) => candidate.startedAt > own.startedAt);
       if (reload && reload.startedAt <= at && !(typeof own.failedAt === 'number' && own.failedAt < reload.startedAt) &&
-        !(typeof own.finishedAt === 'number' && own.finishedAt < reload.startedAt)) return noise(reload, 'in-flight');
+        !(typeof own.finishedAt === 'number' && own.finishedAt < reload.startedAt) &&
+        // N-e (ND-S1): an import failure counts through a cut module request only inside the cutting reload's window.
+        !(message === MODULE_IMPORT_FAILED && at > (reload.closedAt ?? reload.returnedAt ?? Infinity))) {
+        return noise(reload, 'in-flight', own);
+      }
       // N-d (2): started by the document a render-issued navigation replaced, failing after its teardown window opened.
       if (own.startedInPage) {
         const window = ordered.find((candidate) => candidate.startedAt <= at &&
+          // N-e (ND-N1): a request that failed before the issue was not cut by it (a few ms for the two clocks).
+          !(typeof own.failedAt === 'number' && own.failedAt < candidate.startedAt - CLOCK_TOLERANCE_MS) &&
           (candidate.replacedDocuments ?? []).includes(own.documentStartedAt));
-        return window && accessControl ? noise(window, 'replaced-document') : entry;
+        return window && accessControl ? noise(window, 'replaced-document', own) : entry;
       }
     }
     // N-d (2): a Listen-channel failure with no request of its own, inside a closed teardown window.
@@ -158,6 +169,9 @@ export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
     return entry;
   });
 }
+
+/** The render's clock (navigation issue) and the page's clock (request failure) may differ by a few milliseconds. */
+const CLOCK_TOLERANCE_MS = 5;
 
 const LISTEN_CHANNEL = /^\/[^/\s]+\/google\.firestore\.v1\.Firestore\/Listen\/channel\?\S* due to access control checks\.$/;
 

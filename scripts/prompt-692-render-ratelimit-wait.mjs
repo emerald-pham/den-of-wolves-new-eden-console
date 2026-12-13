@@ -121,7 +121,7 @@ const trackPage = async (member) => {
     if (frame === page.mainFrame()) mainFrameNavigations.push({ url: frame.url(), at: stamp() });
   });
   page.on('request', (request) => {
-    const entry = { url: request.url(), resourceType: request.resourceType(), startedAt: stamp(), finishedAt: null, failedAt: null };
+    const entry = { id: requestLog.length + 1, url: request.url(), resourceType: request.resourceType(), startedAt: stamp(), finishedAt: null, failedAt: null };
     entries.set(request, entry);
     requestLog.push(entry);
   });
@@ -133,7 +133,7 @@ const trackPage = async (member) => {
   await page.exposeBinding('__dow692Trace', (_source, trace) => {
     const key = `${trace.documentStartedAt}:${trace.id}`;
     if (trace.kind === 'request') {
-      const entry = { url: trace.url, resourceType: trace.resourceType, startedAt: trace.at, finishedAt: null, failedAt: null,
+      const entry = { id: requestLog.length + 1, url: trace.url, resourceType: trace.resourceType, startedAt: trace.at, finishedAt: null, failedAt: null,
         startedInPage: true, documentStartedAt: trace.documentStartedAt };
       pageEntries.set(key, entry);
       requestLog.push(entry);
@@ -425,6 +425,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     closeTeardownWindows(reloadLog, documentEnds);
     record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
     record.renderReloads = reloadLog;
+    // N-e (ND-N3): the requests the noise entries name, so each tie can be re-checked from the evidence.
+    const tiedIds = new Set(record.browserErrors.map((entry) => entry.requestId).filter((id) => id !== undefined));
+    record.tiedRequests = requestLog.filter((request) => tiedIds.has(request.id));
     record.documentEnds = documentEnds;
     record.mainFrameNavigations = mainFrameNavigations;
     // Diagnostic: the recorded requests whose URL a browser error (not noise) names, so its classification can be read.
