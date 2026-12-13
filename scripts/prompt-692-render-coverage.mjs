@@ -96,7 +96,7 @@ const MODULE_IMPORT_FAILED = 'Importing a module script failed.';
  * own request was in flight when a reload the render itself issued began: the request started before that reload,
  * had not finished before it, and failed after it began, and the error came after it began. Each error is tied to its
  * own request: of the matching failed requests not yet tied to another error, the one whose failure is nearest the
- * error (for an access-control message, the request whose URL the message names; for a module import, a script
+ * error, or with none, the latest matching unfinished request started before the error (for an access-control message, the request whose URL the message names; for a module import, a script
  * request). resumeSession follows the same rule as every other request. Every Chromium error, every other message and
  * every error without such a request stays a browser error. Each entry is returned, with the reload id for noise.
  *
@@ -122,10 +122,20 @@ export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
       if (tied.has(request) || typeof request.failedAt !== 'number' || !matches(request)) continue;
       if (!own || Math.abs(request.failedAt - at) < Math.abs(own.failedAt - at)) own = request;
     }
+    // A reload can drop the old page's requests with no failure event; the error is then its request's failure report,
+    // and its own request is the latest matching one started before it and not finished.
+    if (!own) {
+      for (const request of requests) {
+        if (tied.has(request) || typeof request.failedAt === 'number' || !matches(request) || request.startedAt > at) continue;
+        if (typeof request.finishedAt === 'number' && request.finishedAt <= at) continue;
+        if (!own || request.startedAt > own.startedAt) own = request;
+      }
+    }
     if (!own) return entry;
     tied.add(own);
     const reload = ordered.find((candidate) => candidate.startedAt > own.startedAt);
-    if (!reload || reload.startedAt > at || own.failedAt < reload.startedAt) return entry;
+    if (!reload || reload.startedAt > at) return entry;
+    if (typeof own.failedAt === 'number' && own.failedAt < reload.startedAt) return entry;
     if (typeof own.finishedAt === 'number' && own.finishedAt < reload.startedAt) return entry;
     return { ...entry, noise: true, reloadId: reload.id };
   });

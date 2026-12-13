@@ -348,6 +348,9 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
     record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
     record.renderReloads = reloadLog;
+    // Diagnostic: the recorded requests whose URL a browser error (not noise) names, so its classification can be read.
+    record.browserErrorRequests = record.browserErrors.filter((entry) => !entry.noise).map((entry) => ({ message: entry.message,
+      requests: requestLog.filter((request) => entry.message.startsWith(`${request.url.replace(/^[a-z]+:\//, '')} `)) }));
     record.reloadNoise = record.browserErrors.filter((entry) => entry.noise).length;
     const pageErrors = record.browserErrors.filter((entry) => !entry.noise).map((entry) => entry.message);
     if (pageErrors.length) problem({}, `browser errors: ${pageErrors.join(' | ')}`);
