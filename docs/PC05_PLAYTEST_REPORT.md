@@ -3,7 +3,7 @@
 New source-backed decisions: **PC05-A1** uses the printed full-die option for an
 explicit GM failed-jump adjudication; **PC05-A2** spends the available fuel on
 that exception when fuel is insufficient. The latter is a documented product
-inference. Both cite Facilitator Guide v1.1, printed p. 16. **PC05-A3** records
+inference. Both cite the v1.1 facilitator guide, printed p. 16. **PC05-A3** records
 a private acting-captain appointment when the confirmed roster has no Captain
 seat, preserving its existing station and craft entitlements (printed p. 17).
 **PC05-A4** uses actual replacement-role transfer for base small-craft captains

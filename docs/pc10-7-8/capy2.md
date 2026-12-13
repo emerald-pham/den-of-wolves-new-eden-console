@@ -397,8 +397,9 @@ Capybara's printed 20,000 survivors. `fleetShipSurvivorPopulation` in
   expansion Capybara isolation > opens a base session with its own fleet
   survivors, never the expansion Capybara population". It was observed failing
   with 142542 where 122542 was expected. The expected value comes from the
-  printed values: AEGIS 2,500 + Icebreaker 40,000 + Shepherd 30,000 + Quellon
-  30,000 + Refinery 124 20,000 = 122,500, plus the fixed 42 for a round total.
+  printed starting populations, largest first: 40,000 on Icebreaker, 30,000
+  each on Shepherd and Quellon, 20,000 on Refinery 124 and 2,500 on AEGIS, which
+  total 122,500, plus the fixed 42 for a round total.
 - Fix (`2ab772695`): ships outside the session's stored `activeVesselIds` are
   skipped. A legacy session with no stored roster keeps its earlier
   printed-fleet total, so `maintenanceCallable.test.ts`, "commits one

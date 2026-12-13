@@ -173,11 +173,9 @@ pp. 13–17; base A3 ship sheets pp. 3–6; base A4 small-craft sheets pp. 23,
 25, and 27; base A4 engineering-shuttle sheets pp. 73, 75, 79, and 83; base
 A4 single-sided ship sheet PDF p. 38 (Voyage 33-0); and both complementary
 Capybara expansion files. The routed
-derivatives are `REFERENCE_ONLY_CORE_RULES.md`,
-`REFERENCE_ONLY_SHIPS.md`, `REFERENCE_ONLY_SHUTTLES.md`,
-`REFERENCE_ONLY_FACILITATION.md`,
-`REFERENCE_ONLY_EXPLORATION_AND_AWAY_MISSIONS.md`, and
-`REFERENCE_ONLY_CAPYBARA_EXPANSION.md`. PC06's blind-jump behavior and digital
+derivatives are the private library's summaries of the core rules, ships,
+shuttles, facilitation, exploration and away missions, and the Capybara
+expansion. PC06's blind-jump behavior and digital
 mission receipts are product extensions specified by their assigned prompt
 acceptance, not printed rules. The source material stays in the private
 reference archive and is not copied into the repository.

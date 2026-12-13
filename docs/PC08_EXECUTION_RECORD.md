@@ -84,7 +84,7 @@ cooldown. The current PC08 authorization is the latest reviewed message.
 PC08–PC10 retain fixed membership/targets; P605a remains separately deferred.
 
 The seven archived v1.1 PDF artifacts were inventoried and their checksums
-match SOURCE_PROVENANCE. Both Capybara files are complementary. Workers inspect
+match the private source index. Both Capybara files are complementary. Workers inspect
 their routed derivatives and visually check the relevant primary sheets; all
 private source files/renderings stay outside Git. Printed component sheets
 control their named craft/mechanic. Source gaps and deliberate extensions are
