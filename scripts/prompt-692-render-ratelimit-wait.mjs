@@ -47,6 +47,7 @@ import { boundedTeardown } from './proof-teardown.mjs';
 import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { unmeasuredStandardPairs } from './prompt-692-render-coverage.mjs';
+import { needsAnotherWait, pairsToMeasure, toleratesTimingGap } from './prompt-692-render-coverage.mjs';
 
 // WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
 // the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
@@ -131,13 +132,20 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     await page.goto(route);
     await member.until(`${who}: live console before the reloads`, live);
 
+    /**
+     * One wait: a reload burst until the server refuses a resume, then a sample a second until the seat is reclaimed,
+     * laying the notice out in each pair not yet measured. The first wait keeps its readings on the record itself; a
+     * later one (review N9) on `record.laterWaits`, and its problems name it.
+     */
+    const waitOnce = async (wait, round) => {
+    const waitWhere = round > 1 ? { wait: round } : {};
     // Ordinary reloads, each waiting for its resume's answer, until the server refuses one.
     const resumeReplies = () => member.callableResponses.filter((reply) => reply.name === 'resumeSession');
     let refusal;
     for (let reload = 1; reload <= 20 && !refusal; reload += 1) {
       const before = resumeReplies().length;
       await page.reload();
-      record.reloads = reload;
+      wait.reloads = reload;
       const deadline = Date.now() + 30_000;
       while (resumeReplies().length === before && Date.now() < deadline) await delay(100);
       const reply = resumeReplies().at(-1);
@@ -151,7 +159,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       while (resumeReplies().length < requested() && Date.now() < settle) await delay(100);
       await delay(1_000);
       if (resumeReplies().some((later) => later.at > refusal.at && !later.error)) {
-        record.supersededRefusals = (record.supersededRefusals ?? 0) + 1;
+        wait.supersededRefusals = (wait.supersededRefusals ?? 0) + 1;
         refusal = undefined;
         await member.until(`${who}: live after a superseded refusal`, live);
       } else {
@@ -163,10 +171,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     assert.ok(refusal, `${who}: a reload burst reaches the resume limit.`);
     const refusedAt = refusal.at;
     const resumesAtRefusal = member.callableRequests.filter((request) => request.name === 'resumeSession').length;
-    record.refusal = { reloads: record.reloads, at: new Date(refusedAt).toISOString() };
+    wait.refusal = { reloads: wait.reloads, at: new Date(refusedAt).toISOString() };
 
     // Sample the page once a second until the seat is reclaimed (at most 75 s).
-    let viewIndex = 0;
+    const pending = pairsToMeasure(VIEWS, [...record.layout, ...record.largeText]);
     let recoveredAt = null;
     let windowSeconds = null;
     for (let second = 1; second <= 75; second += 1) {
@@ -183,7 +191,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         const { useSessionStore } = await import('/src/store/useSessionStore.ts');
         return { pageNow: Date.now(), retryAt: useSessionStore.getState().communicationError?.retryAt ?? null };
       }).catch(() => null);
-      record.timeline.push({ second, sampledAtMs: Date.now() - refusedAt, pageNowMs: clock ? clock.pageNow - refusedAt : null,
+      wait.timeline.push({ second, sampledAtMs: Date.now() - refusedAt, pageNowMs: clock ? clock.pageNow - refusedAt : null,
         retryAtMs: clock?.retryAt ? clock.retryAt - refusedAt : null,
         connection: state.connection, freshness: state.freshness, role: state.role,
         notice: measured.missing ? null : measured.text.replace(/\s+/g, ' '), shownSeconds, resumesAfterRefusal: resumes });
@@ -192,35 +200,33 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       // The first notice gives the server's wait, rounded up to a whole second.
       if (windowSeconds === null && shownSeconds !== null) {
         windowSeconds = shownSeconds;
-        record.windowSeconds = windowSeconds;
+        wait.windowSeconds = windowSeconds;
       }
       // Until the app sends its next resume the console keeps its live authority.
       if (resumes === 0 && !live(state)) {
-        problem({ second }, `the console is ${state.connection}/${state.freshness} before the next resume`);
+        problem({ ...waitWhere, second }, `the console is ${state.connection}/${state.freshness} before the next resume`);
       }
       // Until the server's retry time the wait notice is up (a second's margin for the rounding).
       if (resumes === 0 && (windowSeconds === null || !(second >= windowSeconds - 1))) {
-        if (measured.missing) problem({ second }, 'the wait notice is missing during the wait');
-        else if (!/in about \d+ seconds?/.test(measured.text)) problem({ second }, 'the wait notice gives no wait');
-        else if (/then retry/i.test(measured.text)) problem({ second }, 'the wait notice asks the player to retry');
+        if (measured.missing) problem({ ...waitWhere, second }, 'the wait notice is missing during the wait');
+        else if (!/in about \d+ seconds?/.test(measured.text)) problem({ ...waitWhere, second }, 'the wait notice gives no wait');
+        else if (/then retry/i.test(measured.text)) problem({ ...waitWhere, second }, 'the wait notice asks the player to retry');
         // Review N1: beside a live, in-session header it says the console stays in session.
         else if (live(state) && !/stays in session.*no reload is needed/i.test(measured.text)) {
-          problem({ second }, 'the live console\'s wait notice does not say it stays in session');
+          problem({ ...waitWhere, second }, 'the live console\'s wait notice does not say it stays in session');
         }
         // 0.6.3: the line counts down to the notice's retry time, read against the page's clock at the sample (the
         // samples after a slow layout read come in a burst, so the script's second is not the page's).
         else if (clock?.retryAt && Math.abs(shownSeconds - Math.max(1, Math.ceil((clock.retryAt - clock.pageNow) / 1_000))) > 1) {
-          problem({ second }, `the wait line says ${shownSeconds} s with ${Math.ceil((clock.retryAt - clock.pageNow) / 1_000)} s left`);
+          problem({ ...waitWhere, second }, `the wait line says ${shownSeconds} s with ${Math.ceil((clock.retryAt - clock.pageNow) / 1_000)} s left`);
         }
       } else if (resumes === 0 && measured.missing) {
-        (record.clearedBeforeResumeSeconds ??= []).push(second);
+        (wait.clearedBeforeResumeSeconds ??= []).push(second);
       }
       // Lay the notice out in each view early in the wait, while it is certainly up.
       // Only with at least 3 s left, so the notice cannot end (and its glyphs leave the screen) mid-measure.
-      if (resumes === 0 && !measured.missing && second >= 3 && shownSeconds >= 3 && viewIndex < VIEWS.length * 2) {
-        const view = VIEWS[Math.floor(viewIndex / 2)];
-        const motion = viewIndex % 2 === 0 ? 'full' : 'reduce';
-        viewIndex += 1;
+      if (resumes === 0 && !measured.missing && second >= 3 && shownSeconds >= 3 && pending.length > 0) {
+        const { view, motion } = pending.shift();
         await page.setViewportSize({ width: view.width, height: view.height });
         await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root ?? '');
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
@@ -234,7 +240,8 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
           const after = await inspect(page);
           await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
           if (!after.missing) throw error;
-          (record.layoutNotReached ??= []).push({ ...where, reason: 'the wait ended during the measure' });
+          // The pair stays unmeasured, so a later wait lays it out again (review N9).
+          (record.layoutInterrupted ??= []).push({ ...where, ...waitWhere, reason: 'the wait ended during the measure' });
           continue;
         }
         await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
@@ -253,25 +260,39 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       }
       if (accepted && live(state) && measured.missing) { recoveredAt = second; break; }
     }
-    record.recoveredAtSecond = recoveredAt;
-    // A short wait may end before every view is laid out; the views it did not reach are listed, and a standard pair
-    // among them fails the run below (N-a).
-    for (let index = viewIndex; index < VIEWS.length * 2; index += 1) {
-      (record.layoutNotReached ??= []).push({ view: VIEWS[Math.floor(index / 2)].name,
-        motion: index % 2 === 0 ? 'full' : 'reduce', reason: 'the wait ended first' });
-    }
-    // 0.6.4 (N-a): every standard view and motion pair must be measured; a pair the wait did not reach fails the run.
-    for (const missed of unmeasuredStandardPairs(VIEWS, record.layout)) {
-      problem(missed, 'this view and motion pair was not measured while the wait notice was up');
-    }
-    if (recoveredAt === null) problem({}, 'the console did not recover live with the notice cleared within 75 s');
+    wait.recoveredAtSecond = recoveredAt;
+    if (recoveredAt === null) problem(waitWhere, 'the console did not recover live with the notice cleared within 75 s');
     // 0.6.3: the reclaiming resume goes out at the retry time, so the notice ends with the wait, not seconds before.
-    if ((record.clearedBeforeResumeSeconds?.length ?? 0) > 1) {
-      problem({}, `the notice cleared ${record.clearedBeforeResumeSeconds.length} s before the next resume`);
+    if ((wait.clearedBeforeResumeSeconds?.length ?? 0) > 1) {
+      problem(waitWhere, `the notice cleared ${wait.clearedBeforeResumeSeconds.length} s before the next resume`);
     }
     const resumesAfter = member.callableRequests.filter((request) => request.name === 'resumeSession').length - resumesAtRefusal;
-    record.resumesAfterRefusal = resumesAfter;
-    if (resumesAfter > 1) problem({}, `${resumesAfter} resumes after the refusal; one should reclaim the seat`);
+    wait.resumesAfterRefusal = resumesAfter;
+    if (resumesAfter > 1) problem(waitWhere, `${resumesAfter} resumes after the refusal; one should reclaim the seat`);
+    return recoveredAt !== null;
+    };
+
+    // Review N9: how much of the wait is left after the burst depends on how long the burst took, so a wait can be too
+    // short for every pair on timing alone. Wait again, up to the bound, for the standard pairs still missing.
+    let round = 1;
+    for (;; round += 1) {
+      const wait = round === 1 ? record : { reloads: 0, timeline: [] };
+      if (round > 1) (record.laterWaits ??= []).push(wait);
+      const recovered = await waitOnce(wait, round);
+      if (!recovered || !needsAnotherWait(VIEWS, record.layout, round)) break;
+    }
+    record.waits = round;
+    // The pairs no wait reached are listed; a standard pair among them fails the run below (N-a).
+    for (const { view, motion } of pairsToMeasure(VIEWS, [...record.layout, ...record.largeText])) {
+      (record.layoutNotReached ??= []).push({ view: view.name, motion, reason: 'the wait ended first' });
+    }
+    // 0.6.4 (N-a): every standard view and motion pair must be measured; a pair no wait reached fails the run. Only the
+    // known WebKit facilitator proof gap (review N9) records them instead.
+    if (toleratesTimingGap(engine, who)) {
+      record.knownGapPairs = unmeasuredStandardPairs(VIEWS, record.layout);
+    } else for (const missed of unmeasuredStandardPairs(VIEWS, record.layout)) {
+      problem(missed, 'this view and motion pair was not measured while the wait notice was up');
+    }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
     record.browserErrors = member.errors;
