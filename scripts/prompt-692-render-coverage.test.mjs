@@ -37,3 +37,38 @@ test('the 692 render fails its run on any unmeasured standard pair', async () =>
   assert.match(source, /import \{ unmeasuredStandardPairs \} from '\.\/prompt-692-render-coverage\.mjs';/);
   assert.match(source, /for \(const missed of unmeasuredStandardPairs\(VIEWS, record\.layout\)\) \{\n\s+problem\(missed,/);
 });
+
+// 0.6.4 lane 3 round 2 (risk review N9). How much of the wait is left after the reload burst depends on how long the
+// burst took, so one wait can be too short for every pair on timing alone (a loaded machine left the member 9 s). The
+// render waits again, up to a bound, and measures only the pairs still missing. Only the known WebKit facilitator proof
+// gap (0.6.3 typography review) may end with pairs missing on timing alone; they are recorded, not failed.
+const coverage = await import('./prompt-692-render-coverage.mjs');
+
+test('the pairs still to measure keep view order and include the 200% text view', () => {
+  const measured = [pair('narrow-phone', 'full'), pair('wide-desktop', 'reduce')];
+  assert.deepEqual(coverage.pairsToMeasure(VIEWS, measured).map(({ view, motion }) => `${view.name}|${motion}`), [
+    'narrow-phone|reduce', 'narrow-phone-200-text|full', 'narrow-phone-200-text|reduce', 'wide-desktop|full',
+    'short-landscape|full', 'short-landscape|reduce',
+  ]);
+});
+
+test('another wait is needed only while a standard pair is missing and the bound is not reached', () => {
+  const all = ['narrow-phone', 'wide-desktop', 'short-landscape'].flatMap((view) => [pair(view, 'full'), pair(view, 'reduce')]);
+  assert.equal(coverage.needsAnotherWait(VIEWS, all, 1), false);
+  assert.equal(coverage.needsAnotherWait(VIEWS, all.slice(1), 1), true);
+  assert.equal(coverage.needsAnotherWait(VIEWS, all.slice(1), coverage.MAX_WAIT_ROUNDS - 1), true);
+  assert.equal(coverage.needsAnotherWait(VIEWS, all.slice(1), coverage.MAX_WAIT_ROUNDS), false);
+});
+
+test('only the WebKit facilitator tolerates pairs missing on timing alone', () => {
+  assert.equal(coverage.toleratesTimingGap('webkit', 'facilitator'), true);
+  assert.equal(coverage.toleratesTimingGap('webkit', 'member'), false);
+  assert.equal(coverage.toleratesTimingGap('chromium', 'facilitator'), false);
+});
+
+test('the 692 render waits again for missing pairs and tolerates only the known gap', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /needsAnotherWait\(VIEWS, record\.layout, round\)/);
+  assert.match(source, /pairsToMeasure\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\]\)/);
+  assert.match(source, /if \(toleratesTimingGap\(engine, who\)\) \{/);
+});
