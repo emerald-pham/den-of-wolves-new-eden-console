@@ -186,3 +186,41 @@ test('the Blacksmith, 681, range-wait and attack-stalls renders settle their tea
   }
   assert.deepEqual(problems, []);
 });
+
+// 0.6.4 (#530, review F2): the list above named four renders, so seven more could still run
+// boundedTeardown, drop its report and exit 0 after a lost cleanup. This rule reads every render and
+// geometry harness: none calls boundedTeardown itself, and each one that settles its teardown does it
+// before the result, rewrites evidence.json after it and asserts the result after it, so a lost
+// teardown step turns a pass into CLEANUP_INCOMPLETE and the render exits non-zero.
+// The 692 rate-limit render is converted after lane 3's #692 change to that file merges (0.6.4 plan).
+const AWAITING_CALL_SITE = ['prompt-692-render-ratelimit-wait.mjs'];
+test('every render that tears down through proof-teardown settles it before the result, so a lost step fails the render', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const names = (await readdir(new URL('.', import.meta.url)))
+    .filter((name) => /^prompt-.*(?:render|geometry).*\.mjs$/.test(name) && !/\.test\.mjs$/.test(name)).sort();
+  assert.ok(names.length > 30, 'the rule reads the render and geometry harnesses');
+  const problems = [];
+  const settling = [];
+  for (const name of names) {
+    const source = await readFile(new URL(name, import.meta.url), 'utf8');
+    if (/\bboundedTeardown\(/.test(source) && !AWAITING_CALL_SITE.includes(name)) {
+      problems.push(`${name}: calls boundedTeardown and keeps only its report; settle it with settleRenderCleanup`);
+    }
+    if (!/\bsettleRenderCleanup\(/.test(source)) continue;
+    settling.push(name);
+    const tail = source.slice(source.lastIndexOf('} finally {'));
+    const settled = tail.indexOf('await settleRenderCleanup(evidence,');
+    if (settled < 0) { problems.push(`${name}: the teardown is not settled into the evidence in the last finally`); continue; }
+    if (!/writeFile\(join\(directory, 'evidence\.json'\)/.test(tail.slice(settled))) {
+      problems.push(`${name}: evidence.json is not written after the teardown`);
+    }
+    const asserted = tail.indexOf("assert.equal(evidence.result, 'pass'");
+    if (asserted < settled) problems.push(`${name}: the result is not asserted after the teardown`);
+  }
+  assert.deepEqual(problems, []);
+  for (const name of ['prompt-596-boarding-lapse-render.mjs', 'prompt-596-boarding-settlement-render.mjs',
+    'prompt-596-docked-craft-panel-render.mjs', 'prompt-596-gm-range-section-render.mjs', 'prompt-666-render-note-relay.mjs',
+    'prompt-691-render-refusals.mjs']) {
+    assert.ok(settling.includes(name), `${name} settles its teardown`);
+  }
+});
