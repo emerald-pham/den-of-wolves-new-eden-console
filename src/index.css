@@ -3183,13 +3183,18 @@ body {
    scrolling in what room is left (CicNotice opens it on its closing line); where the facilitator's header is taller than
    the screen, it starts below the header's session rows, over the status readouts the header carries below the fold.
    The room never falls under min(25dvh, 2rem): a member's header that is not live (it adds the saved-view line) leaves
-   about 80px on a 320px phone, and a larger floor would lie over Settings at its foot. At default text and on wider
-   screens the header is short, and the half-screen cap still wins (617-A4). */
+   about 80px on a 320px phone, and a larger floor would lie over Settings at its foot. Nor does it fall under the newest
+   notice's closing line (CicNotice publishes its height as --cic-notice-closing-line), up to half the screen: on a phone
+   shorter than the header leaves room for it (360x640 with 200% text, where the header ends at 612px), the region
+   reaches up over the header's foot so the ticket 692 wait line stays whole in view at rest, as 0.6.2 showed it (0.6.4
+   lane 1 not-a-weakening review P1). At default text and on wider screens the header is short, and the half-screen cap
+   still wins (617-A4). */
 .cic-notice-region {
   --cic-notice-below-header: calc(max(0.75rem, env(safe-area-inset-top))
     + min(var(--app-header-height, 0px), var(--app-header-status-offset, var(--app-header-height, 0px))) + min(0.5rem, 8px));
   max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh,
-    max(min(25dvh, 2rem), calc(100dvh - max(min(1rem, 16px), env(safe-area-inset-bottom)) - var(--cic-notice-below-header))));
+    max(min(25dvh, 2rem), var(--cic-notice-closing-line, 0px),
+      calc(100dvh - max(min(1rem, 16px), env(safe-area-inset-bottom)) - var(--cic-notice-below-header))));
 }
 /* On a short screen (844x390 and 932x430 landscape) the region is wider, so the ticket 692 resume notice takes one line
    for its heading and its wait line: it keeps that line inside its half-screen height at rest, and is short enough to
@@ -3255,6 +3260,13 @@ body {
   color: var(--cic-ink);
   font: max(14px, min(0.875rem, calc(10vw - 14px), 4vh))/1.5 var(--cic-mono);
   pointer-events: auto;
+}
+/* On a phone shorter than 812px with 200% text the header leaves the region less room (104px at 360x740), so the notice
+   also stops at 11vh less 65.5px, never under 16px, above 0.6.2's 15.84px there: the live wait line then takes 72px and
+   stays in view below the header, off Settings, at 360x740. On 812px and taller phones (375x812, 390x844, 320x844) this
+   does not bind, and at default text 0.875rem does (0.6.4 lane 1 not-a-weakening review P1, 617-A3). */
+@media (max-width: 30rem) {
+  .cic-notice { font-size: max(14px, min(0.875rem, calc(10vw - 14px), 4vh, max(16px, calc(11vh - 65.5px)))); }
 }
 
 .cic-notice > strong { color: var(--cic-amber); }
