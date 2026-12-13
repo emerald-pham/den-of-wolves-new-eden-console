@@ -167,7 +167,9 @@ export function classifyRiskGates(files, { manual = false, versionMetadataOnly =
   const unrecognizedRenderHarness = nonDocumentation.some((file) =>
     UNRECOGNIZED_RENDER_HARNESS_PATTERN.test(file) && !UI_RENDER_HARNESS_PATTERN.test(file));
   const failClosed = unknown || firebaseConfig || unrecognizedRenderHarness;
-  // A version-only package bump names no proof input, so it does not run them.
+  // Only a caller that passes versionMetadataOnly (deploy selection) leaves a version-only package bump out
+  // here. CI's classifier and the local handoff never pass it, so for them a package.json or lockfile change
+  // always runs the PC10.1 proofs (CI risk review N1).
   const pc10Native = functionsGate || failClosed || nonDocumentation.some((file) => PC10_1_NATIVE_FILES.includes(file) &&
     !(versionMetadataOnly && (file === 'package.json' || file === 'package-lock.json')));
   const ticker = riskProductionFiles.some((file) => TICKER_PATTERN.test(file)) || failClosed;
