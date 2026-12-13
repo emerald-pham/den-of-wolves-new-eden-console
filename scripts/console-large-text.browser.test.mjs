@@ -9194,8 +9194,23 @@ for (const engineName of ['chromium', 'webkit']) {
             .map((element) => ({text: element.textContent.trim().slice(0, 28), size: parseFloat(getComputedStyle(element).fontSize)})));
           for (const {text, size} of sizes) if (size < NOTICE_FLOOR_PX - 0.05) problems.push(`${at}: "${text}" is ${size}px, under ${NOTICE_FLOOR_PX}px`);
           problems.push(...unhyphenatedSplits(await measureWordBreaks(page, 'strong, span', '.cic-notice-region')).map((split) => `${at}: ${shownSplit(split)}`));
+          // 0.6.4 lane 1 not-a-weakening review N3: before the contrast read could open the region, it failed wherever no
+          // notice line lay wholly in view at rest. That guarantee stays: some whole line of the notice (its heading, a
+          // sentence or the queued line, all of its line boxes) shows inside the region at rest.
+          const wholeLines = await page.evaluate(() => {
+            const region = document.querySelector('.cic-notice-region').getBoundingClientRect();
+            const range = document.createRange();
+            return [...document.querySelectorAll('.cic-notice-region aside.cic-notice > :is(strong, span, p)')].filter((line) => {
+              range.selectNodeContents(line);
+              const rects = [...range.getClientRects()].filter((rect) => rect.width > 0);
+              return rects.length > 0 && rects.every((rect) => rect.top >= Math.max(region.top, 0) - 0.5
+                && rect.bottom <= Math.min(region.bottom, innerHeight) + 0.5);
+            }).map((line) => line.textContent.trim().slice(0, 28));
+          });
+          if (!wholeLines.length) problems.push(`${at}: no whole line of the station-loss notice shows inside its region at rest`);
           const reading = await noticeContrast(page);
-          report.push(`${at}: station-loss notice lowest contrast ${reading.minContrast}:1${reading.opened ? ' (region opened)' : ''}`);
+          report.push(`${at}: station-loss notice lowest contrast ${reading.minContrast}:1${reading.opened ? ' (region opened)' : ''}, `
+            + `${wholeLines.length} whole line${wholeLines.length === 1 ? '' : 's'} at rest ("${wholeLines[0] ?? ''}")`);
           if (reading.minContrast < MIN_TEXT_CONTRAST) problems.push(`${at}: notice text reaches only ${reading.minContrast}:1`);
         }, {rootFontSize, engine: engineFor(engineName)});
       }
