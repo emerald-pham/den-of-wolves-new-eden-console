@@ -91,59 +91,106 @@ const ACCESS_CONTROL_SUFFIX = ' due to access control checks.';
 const MODULE_IMPORT_FAILED = 'Importing a module script failed.';
 
 /**
- * N-d (coordinator decision): WebKit reports a request that a page reload cuts off as "<url> due to access control
- * checks." (a cut module import as "Importing a module script failed."). Such an error is reload noise only when its
- * own request was in flight when a reload the render itself issued began: the request started before that reload,
- * had not finished before it, and failed after it began, and the error came after it began. Each error is tied to its
- * own request: of the matching failed requests not yet tied to another error, the one whose failure is nearest the
- * error, or with none, the latest matching unfinished request started before the error (for an access-control message, the request whose URL the message names; for a module import, a script
- * request; failing that, a module import raised by the document a render reload replaced, after that reload began).
- * resumeSession follows the same rule as every other request. Every Chromium error, every other message and
- * every error without such a request stays a browser error. Each entry is returned, with the reload id for noise.
+ * N-d and N-d (2) (coordinator decisions): WebKit reports a request that a page navigation cuts off as "<url> due to
+ * access control checks." and a cut module import as "Importing a module script failed.". In WebKit only, such an
+ * error is reload noise in one of four windows of a render-issued navigation (each reload, and each page.goto whose
+ * document was replaced), and the entry names which:
+ * - in-flight: its own request started before the navigation was issued, had not finished or failed before it, and
+ *   the error came after it;
+ * - replaced-document: its own request was started (traced on the page clock) by a document that navigation replaced,
+ *   and the error came after the navigation was issued;
+ * - listen-channel: a Firestore Listen-channel failure with no page-traced request of its own, between the navigation's
+ *   issue and the replaced document's pagehide;
+ * - replaced-document-import: a module import failure raised by the document a navigation replaced, after it was issued.
+ * Each error is tied to its own request (page-traced requests first): the matching request whose failure is nearest
+ * the error, or with none, the latest matching unfinished request started before the error. A request the new
+ * document started, resumeSession included, is a browser error; so is every Chromium error, every other message and
+ * every error outside these windows. Each entry is returned, with the reload id and window kind for noise.
  *
- * @param {{ engine: string, errors: { message: string, at: number | null }[],
+ * @param {{ engine: string, errors: { message: string, at: number | null, documentStartedAt?: number }[],
  *   requests: { url: string, startedAt: number, finishedAt?: number | null, failedAt?: number | null,
  *     resourceType?: string }[], reloads: { id: number, startedAt: number }[] }} input
  */
 export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
-  const ordered = [...reloads].sort((a, b) => a.startedAt - b.startedAt);
+  // A reload always replaces its document; a page.goto opens a window only when a document's pagehide closed it.
+  const ordered = reloads.filter((window) => (window.kind ?? 'reload') === 'reload' || (window.replacedDocuments?.length ?? 0) > 0)
+    .sort((a, b) => a.startedAt - b.startedAt);
   const tied = new Set();
   return errors.map(({ message, at, documentStartedAt }) => {
-    const entry = { message, at, noise: false, reloadId: null };
+    const entry = { message, at, noise: false, reloadId: null, window: null };
     if (engine !== 'webkit' || typeof at !== 'number') return entry;
+    const noise = (window, kind) => ({ ...entry, noise: true, reloadId: window.id, window: kind });
     // A cut module import names no request: it is noise when the document that raised it is the one a render reload
     // replaced and the error came after that reload began.
     if (message === MODULE_IMPORT_FAILED && typeof documentStartedAt === 'number') {
       const replacedBy = ordered.find((candidate) => candidate.startedAt > documentStartedAt);
-      if (replacedBy && replacedBy.startedAt <= at) return { ...entry, noise: true, reloadId: replacedBy.id };
+      if (replacedBy && replacedBy.startedAt <= at) return noise(replacedBy, 'replaced-document-import');
     }
     let matches;
-    if (message.endsWith(ACCESS_CONTROL_SUFFIX)) {
+    const accessControl = message.endsWith(ACCESS_CONTROL_SUFFIX);
+    if (accessControl) {
       const target = message.slice(0, -ACCESS_CONTROL_SUFFIX.length);
       matches = (request) => target.startsWith('/') && request.url.replace(/^[a-z]+:\//, '') === target;
     } else if (message === MODULE_IMPORT_FAILED) {
       matches = (request) => request.resourceType === 'script';
     } else return entry;
-    let own = null;
-    for (const request of requests) {
-      if (tied.has(request) || typeof request.failedAt !== 'number' || !matches(request)) continue;
-      if (!own || Math.abs(request.failedAt - at) < Math.abs(own.failedAt - at)) own = request;
-    }
-    // A reload can drop the old page's requests with no failure event; the error is then its request's failure report,
-    // and its own request is the latest matching one started before it and not finished.
-    if (!own) {
-      for (const request of requests) {
-        if (tied.has(request) || typeof request.failedAt === 'number' || !matches(request) || request.startedAt > at) continue;
-        if (typeof request.finishedAt === 'number' && request.finishedAt <= at) continue;
-        if (!own || request.startedAt > own.startedAt) own = request;
+    const own = ownRequest(requests.filter((request) => request.startedInPage && !tied.has(request) && matches(request)), at) ??
+      ownRequest(requests.filter((request) => !request.startedInPage && !tied.has(request) && matches(request)), at);
+    if (own) {
+      tied.add(own);
+      // In flight when a render-issued navigation began.
+      const reload = ordered.find((candidate) => candidate.startedAt > own.startedAt);
+      if (reload && reload.startedAt <= at && !(typeof own.failedAt === 'number' && own.failedAt < reload.startedAt) &&
+        !(typeof own.finishedAt === 'number' && own.finishedAt < reload.startedAt)) return noise(reload, 'in-flight');
+      // N-d (2): started by the document a render-issued navigation replaced, failing after its teardown window opened.
+      if (own.startedInPage) {
+        const window = ordered.find((candidate) => candidate.startedAt <= at &&
+          (candidate.replacedDocuments ?? []).includes(own.documentStartedAt));
+        return window && accessControl ? noise(window, 'replaced-document') : entry;
       }
     }
-    if (!own) return entry;
-    tied.add(own);
-    const reload = ordered.find((candidate) => candidate.startedAt > own.startedAt);
-    if (!reload || reload.startedAt > at) return entry;
-    if (typeof own.failedAt === 'number' && own.failedAt < reload.startedAt) return entry;
-    if (typeof own.finishedAt === 'number' && own.finishedAt < reload.startedAt) return entry;
-    return { ...entry, noise: true, reloadId: reload.id };
+    // N-d (2): a Listen-channel failure with no request of its own, inside a closed teardown window.
+    if (accessControl && LISTEN_CHANNEL.test(message)) {
+      const window = ordered.find((candidate) => typeof candidate.closedAt === 'number' && candidate.startedAt <= at &&
+        at <= candidate.closedAt);
+      if (window) return noise(window, 'listen-channel');
+    }
+    return entry;
   });
+}
+
+const LISTEN_CHANNEL = /^\/[^/\s]+\/google\.firestore\.v1\.Firestore\/Listen\/channel\?\S* due to access control checks\.$/;
+
+/**
+ * An error's own request among matching candidates: the one whose failure is nearest the error; failing that (a reload
+ * can drop the old page's requests with no failure event), the latest started before the error and not finished.
+ */
+function ownRequest(candidates, at) {
+  let own = null;
+  for (const request of candidates) {
+    if (typeof request.failedAt !== 'number') continue;
+    if (!own || Math.abs(request.failedAt - at) < Math.abs(own.failedAt - at)) own = request;
+  }
+  if (own) return own;
+  for (const request of candidates) {
+    if (typeof request.failedAt === 'number' || request.startedAt > at) continue;
+    if (typeof request.finishedAt === 'number' && request.finishedAt <= at) continue;
+    if (!own || request.startedAt > own.startedAt) own = request;
+  }
+  return own;
+}
+
+/**
+ * N-d (2): closes each render-issued navigation's teardown window at the pagehide of the documents it replaced: those
+ * whose pagehide was received between the navigation's issue and its return. A navigation with none (a same-document
+ * page.goto, or a pagehide never reported) keeps no replaced documents and no close. Sets the fields in place.
+ */
+export function closeTeardownWindows(windows, documentEnds) {
+  for (const window of windows) {
+    const ends = documentEnds.filter((end) => typeof window.returnedAt === 'number' &&
+      end.pagehideReceivedAt >= window.startedAt && end.pagehideReceivedAt <= window.returnedAt);
+    window.replacedDocuments = ends.map((end) => end.documentStartedAt);
+    window.closedAt = ends.length ? Math.max(...ends.map((end) => end.pagehideReceivedAt)) : null;
+  }
+  return windows;
 }

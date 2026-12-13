@@ -51,12 +51,13 @@ import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs'
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { unmeasuredPairs } from './prompt-692-render-coverage.mjs';
 import { knownTimingGap, minNoticeFontPx, needsAnotherWait, pairsToMeasure, shownNoticeProblems } from './prompt-692-render-coverage.mjs';
-import { classifyBrowserErrors } from './prompt-692-render-coverage.mjs';
+import { classifyBrowserErrors, closeTeardownWindows } from './prompt-692-render-coverage.mjs';
 
-// N-d: WebKit reports a request that a deliberate page reload cuts off as an access-control failure (or a cut module
-// import). Each participant's page records its page errors, its requests (start, finish, failure) and the reloads the
-// render itself issues; an error is reload noise only when its own request was in flight when one of those reloads
-// began (classifyBrowserErrors). Every entry is kept in the evidence; any other page error is a problem.
+// N-d and N-d (2): WebKit reports a request that a deliberate navigation cuts off as an access-control failure (or a
+// cut module import). Each participant's page records its page errors, its requests (network events and the page's own
+// starts), each document's pagehide, and the navigations the render issues (each reload and each page.goto, the
+// harness's join included); classifyBrowserErrors decides noise by those navigations' teardown windows. Every entry is
+// kept in the evidence with its reload id and window; any other page error is a problem.
 
 /** A strictly increasing wall-clock stamp, so events received in one millisecond keep their order. */
 let lastStamp = 0;
@@ -101,8 +102,8 @@ const PAGE_TRACE_SOURCE = () => {
 };
 
 /**
- * Records one participant page's page errors, requests (network events and the page's own starts) and the reloads
- * the render issues on it. Errors the harness saw before this ran are kept with no time, so they always count as
+ * Records one participant page's page errors, requests (network events and the page's own starts), document pagehides
+ * and the navigations the render issues on it. Errors the harness saw before this ran are kept with no time, so they always count as
  * browser errors.
  */
 const trackPage = async (member) => {
@@ -135,10 +136,17 @@ const trackPage = async (member) => {
     } else if (trace.kind === 'finished' || trace.kind === 'failed') {
       const entry = pageEntries.get(key);
       if (entry) entry[trace.kind === 'finished' ? 'finishedAt' : 'failedAt'] = trace.at;
-    } else if (trace.kind === 'pagehide') documentEnds.push({ documentStartedAt: trace.documentStartedAt, pagehideAt: trace.at });
+    } else if (trace.kind === 'pagehide') documentEnds.push({ documentStartedAt: trace.documentStartedAt, pagehideAt: trace.at, pagehideReceivedAt: stamp() });
     else if (trace.kind === 'error') pageErrors.push({ message: trace.message, at: trace.at, documentStartedAt: trace.documentStartedAt });
   });
   await page.addInitScript(PAGE_TRACE_SOURCE);
+  // N-d (2): every page.goto, the harness's join included, is a render-issued navigation and opens a teardown window.
+  const goto = page.goto.bind(page);
+  page.goto = async (url, options) => {
+    const window = { id: reloadLog.length + 1, kind: 'goto', startedAt: Date.now() };
+    reloadLog.push(window);
+    try { return await goto(url, options); } finally { window.returnedAt = stamp(); }
+  };
   /** Ties each page error to the document that raised it: the same message reported in the page, nearest in time. */
   const tieDocuments = () => {
     const tied = new Set();
@@ -259,6 +267,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       const before = resumeReplies().length;
       reloadLog.push({ id: reloadLog.length + 1, startedAt: Date.now() });
       await page.reload();
+      reloadLog.at(-1).returnedAt = stamp();
       reloadLog.at(-1).navigationStartedAt = await page.evaluate(() => performance.timeOrigin);
       wait.reloads = reload;
       const deadline = Date.now() + 30_000;
@@ -409,6 +418,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
     tieDocuments();
+    closeTeardownWindows(reloadLog, documentEnds);
     record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
     record.renderReloads = reloadLog;
     record.documentEnds = documentEnds;
@@ -445,6 +455,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     const claimRepliesBefore = member.callableResponses.filter((reply) => reply.name === 'claimGmInstance').length;
     member.tracking.reloadLog.push({ id: member.tracking.reloadLog.length + 1, startedAt: Date.now() });
     await member.page.reload();
+    member.tracking.reloadLog.at(-1).returnedAt = stamp();
     member.tracking.reloadLog.at(-1).navigationStartedAt = await member.page.evaluate(() => performance.timeOrigin);
     const reloadClaim = { beforeReload, claimRepliedBeforeReload: claimRepliesBefore > 0 };
     evidence.reloadRightAfterClaim = reloadClaim;
