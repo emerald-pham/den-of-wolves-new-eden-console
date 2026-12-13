@@ -421,3 +421,23 @@ test('the 692 render records each main-frame navigation with its time', async ()
   assert.match(source, /page\.on\('framenavigated', \(frame\) => \{/);
   assert.match(source, /record\.mainFrameNavigations = mainFrameNavigations;/);
 });
+
+// N-e (review ND-S2): three rules that held but were unpinned.
+test('a same-document page.goto opens no window, so a request in flight at it that later fails is a browser error', () => {
+  const sameDocument = [{ id: 1, kind: 'goto', startedAt: 2_000, returnedAt: 2_010, replacedDocuments: [], closedAt: null }];
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('resumeSession'), at: 2_500 }],
+    requests: [{ url: `${HOST}resumeSession`, startedAt: 1_900, finishedAt: null, failedAt: 2_490 }], reloads: sameDocument })
+    .map(({ noise }) => noise), [false]);
+});
+
+test('each request absorbs at most one error: a second failure of the same callable is a browser error', () => {
+  const requests = [{ url: `${HOST}resumeSession`, startedAt: 900, finishedAt: null, failedAt: 1_010 }];
+  const errors = [{ message: cut('resumeSession'), at: 1_020 }, { message: cut('resumeSession'), at: 1_040 }];
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors, requests, reloads }).map(({ noise }) => noise),
+    [true, false]);
+});
+
+test('the 692 render fails the run on every browser error that is not reload noise', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /const pageErrors = record\.browserErrors\.filter\(\(entry\) => !entry\.noise\)\.map\(\(entry\) => entry\.message\);\n\s+if \(pageErrors\.length\) problem\(\{\}, `browser errors: \$\{pageErrors\.join\(' \| '\)\}`\);/);
+});
