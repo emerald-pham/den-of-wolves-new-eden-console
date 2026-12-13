@@ -76,8 +76,9 @@ test('the named proof preflight runs only its maintained source contracts', () =
   // #530 (0.6.1): the native runner checks and the shared heavy-run command join it too.
   // #691 (0.6.4, risk review R3-N3): the 691 render's source checks join it, so CI runs them.
   // #692 (0.6.4 lane 3, risk review R2-N3): so do the 692 render's coverage and reload-noise checks.
+  // #530 (0.6.4 lane 5, review F1): so do the shared runner-cleanup rule and the reconnect harness's receipt stamp.
   assert.equal(packageJson.scripts['test:proof-preflight'],
-    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs scripts/native-runner-checks.test.mjs scripts/heavy-run.test.mjs scripts/prompt-691-render-refusals.test.mjs scripts/prompt-692-render-coverage.test.mjs');
+    'node scripts/proof-test-invocation.mjs -- node --experimental-vm-modules --test scripts/qualification/pc11-contract-preflight.test.mjs scripts/proof-tooling-ci.test.mjs scripts/pc10-role-entry-typecheck.test.mjs scripts/proof-tooling-browser-lifecycle.test.mjs scripts/proof-test-invocation.test.mjs scripts/proofs-affected.test.mjs scripts/dev-clock-fixture.test.mjs scripts/pc10-source-population-alert-consumer.test.mjs scripts/test-pc10-combat-choice-readiness.mjs scripts/test-pc10-combat-single-server-reinspection.mjs scripts/dice-precondition-retry.test.mjs scripts/runner-dice-preconditions.test.mjs scripts/pc09-aftermath-proof.test.mjs scripts/native-runner-checks.test.mjs scripts/heavy-run.test.mjs scripts/prompt-691-render-refusals.test.mjs scripts/prompt-692-render-coverage.test.mjs scripts/proof-teardown.test.mjs scripts/pc10-3-reconnect-harness.test.mjs');
 });
 
 test('tooling and shared UI selector risks use the existing unit gate and bounded browser smoke', () => {
@@ -119,8 +120,9 @@ test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run
     'node --test scripts/test-pc10-mutiny-recovery-contract.mjs scripts/test-pc10-election-role-entry-contract.mjs scripts/test-pc10-base-post-combat-runner-contract.mjs scripts/test-pc10-source-alert-original-gm-receipt-contract.mjs');
   // The mounted PT2B population-alert and PT2C endgame Continue consumers share
   // the PT2A browser step, so the workflow needs no new step.
+  // #530 (0.6.4 lane 5, review F1): the render alert helper's browser checks share it too.
   assert.equal(packageJson.scripts['test:pc10-base-proofs:browser'],
-    'node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs scripts/pc10-endgame-continue-consumer.browser.test.mjs');
+    'node --test --test-concurrency=1 scripts/pc10-election-gm-navigation.browser.test.mjs scripts/pc10-base-maintenance-readiness.browser.test.mjs scripts/pc10-base-research-readiness.browser.test.mjs scripts/pc10-source-population-alert-consumer.browser.test.mjs scripts/pc10-endgame-continue-consumer.browser.test.mjs scripts/render-alerts.browser.test.mjs');
 
   const workflow = load(ci);
   const steps = workflow.jobs['verify-core'].steps;
@@ -136,4 +138,67 @@ test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run
   assert.ok(smoke >= 0 && browser > smoke, 'the browser checks follow an available Playwright Chromium installation');
   assert.equal(steps[browser].if, "steps.change_scope.outputs.unit == 'true'");
   assert.equal(steps[browser].run, 'npm run test:pc10-base-proofs:browser');
+});
+
+// #625 (0.6.4 lane 5, review F3): the PC10.1 native proofs ran only when a Functions file changed, so a
+// change to one of their runners, the scripts those import, the emulator helpers, the rules their
+// emulator loads, or the package and workflow files that name them landed without running them.
+test('a change to the PC10.1 runners or anything they run on runs the PC10.1 proofs without a Functions deploy', async () => {
+  const { PC10_1_NATIVE_FILES } = await import('./risk-gates.mjs');
+  const { buildCohort } = await import('./local-ci-handoff.mjs');
+  for (const files of [
+    ['scripts/test-pc10-1-candidate-discovery.emulator.mjs'],
+    ['scripts/test-pc10-scientist-fieldwork.emulator.mjs'],
+    ['scripts/proof-teardown.mjs'],
+    ['scripts/run-emulator-command.mjs', 'scripts/emulator-slots.js'],
+    ['scripts/configure-emulator-slot.mjs'],
+    ['package.json'],
+    ['.github/workflows/ci.yml'],
+    ['firestore.rules'],
+  ]) {
+    const profile = classifyRiskGates(files);
+    assert.equal(profile.pc10Native, true, `${files.join(', ')} runs the PC10.1 proofs`);
+    assert.equal(profile.functions, false, `${files.join(', ')} selects no Functions gate or deploy`);
+    assert.equal(profile.functionsInstall, true, `${files.join(', ')} installs the Functions dependencies the proofs build`);
+    const labels = buildCohort(profile, 'darwin').map(({ label }) => label);
+    assert.ok(labels.includes('Build functions') && labels.includes('PC10.1 native emulator proofs'),
+      `the local cohort for ${files.join(', ')} builds Functions and runs the PC10.1 proofs`);
+  }
+  // CI risk review N6: each non-script entry of the list runs the proofs on its own (a lockfile-only
+  // dependency bump or an index-only change included), and a version-only package bump does not.
+  for (const file of PC10_1_NATIVE_FILES.filter((path) => !path.startsWith('scripts/'))) {
+    assert.equal(classifyRiskGates([file]).pc10Native, true, `${file} alone runs the PC10.1 proofs`);
+  }
+  assert.ok(PC10_1_NATIVE_FILES.includes('package-lock.json') && PC10_1_NATIVE_FILES.includes('firestore.indexes.json'));
+  assert.equal(classifyRiskGates(['package.json', 'package-lock.json'], { versionMetadataOnly: true }).pc10Native, false,
+    'a version-only package bump names no proof input');
+  assert.equal(classifyRiskGates(['README.md']).pc10Native, false);
+  assert.equal(classifyRiskGates(['src/components/FleetAlertControl.tsx']).pc10Native, false);
+  assert.equal(classifyRiskGates(['functions/src/index.ts']).pc10Native, true);
+
+  // The list keeps up with what the three runners import, at any depth, inside scripts/.
+  const { readFileSync, existsSync } = await import('node:fs');
+  const { dirname, join, normalize } = await import('node:path');
+  const seen = new Set();
+  const pending = ['scripts/test-pc10-scientist-fieldwork.emulator.mjs', 'scripts/test-pc10-1-candidate-discovery.emulator.mjs',
+    'scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs'];
+  while (pending.length) {
+    const file = pending.pop();
+    if (seen.has(file) || !existsSync(resolve(root, file))) continue;
+    seen.add(file);
+    for (const [, specifier] of readFileSync(resolve(root, file), 'utf8')
+      .matchAll(/(?:from|import\(|require\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const path = normalize(join(dirname(file), specifier));
+      if (path.startsWith('scripts/')) pending.push(path);
+    }
+  }
+  assert.deepEqual([...seen].filter((file) => !PC10_1_NATIVE_FILES.includes(file)), [],
+    'every script the PC10.1 runners import is in the list');
+
+  const steps = load(ci).jobs['verify-core'].steps;
+  const named = (name) => steps.find((step) => step.name === name);
+  assert.match(named('PC10.1 native emulator proofs').if, /steps\.change_scope\.outputs\.pc10_native == 'true'/);
+  assert.match(named('Build functions').if, /steps\.change_scope\.outputs\.pc10_native == 'true'/);
+  const java = steps.find((step) => String(step.uses ?? '').startsWith('actions/setup-java'));
+  assert.match(java.if, /steps\.change_scope\.outputs\.pc10_native == 'true'/);
 });

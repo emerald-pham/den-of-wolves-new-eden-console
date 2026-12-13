@@ -13,6 +13,7 @@ import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { assertMaliadesMemberRead, pdfShortDiceSparedEveryFighter, recordRunnerFailure } from './native-runner-checks.mjs';
 import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, retryInFreshProcesses,
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidencePath = process.env.PC09_AUDIT_EVIDENCE_PATH;
 const uiUrl = process.env.PC09_AUDIT_UI_URL;
@@ -644,7 +645,10 @@ try {
       memberProjectionForEvidence, browserErrors, sessionStoreModuleUrl }) });
   throw error;
 } finally {
-  const keepCleanupAlive = setInterval(() => {}, 1000);
-  try { await browser.close(); if (f) { await f.cleanup(); await f.db.terminate(); } }
-  finally { clearInterval(keepCleanupAlive); }
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browser close', timeoutMs: 30_000, run: () => browser.close() },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => f?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
+  ]);
 }

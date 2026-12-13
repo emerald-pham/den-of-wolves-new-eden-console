@@ -50,7 +50,7 @@ export const PDF_ESCORT_FIGHTER_WING = {
     requiresUndamagedBay: true,
   },
   combat: {
-    mediumRange: 'Each fighter may shift one Wolf Ship target number by ±1; 0 hits Refinery 124 and 7 hits the AEGIS, or roll one die for 1 damage on 5+.',
+    mediumRange: 'Each fighter may move one Wolf Ship’s target number by ±1 (a result of 0 lands on Refinery 124, a result of 7 on the AEGIS), or roll one die and deal 1 damage on 5+.',
     shortRange: 'Roll up to one die per fighter. Deal 1 damage on 3+.',
     lossRule: 'At Short Range, every 1 or 2 rolled destroys one fighter.',
   },

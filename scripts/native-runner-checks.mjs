@@ -234,3 +234,17 @@ export function memberReadHold({ capMs, setTimer = setTimeout, clearTimer = clea
 // The PC10.3 teardown helpers moved to the casting session (0.6.3, #530 item 8); these names stay
 // for the runners and tests that import them from here.
 export { deleteTreeInPasses, teardownProblem } from './pc10-3-casting-session.mjs';
+
+/**
+ * PC10.8 Capybara sparse (0.6.4, #530; 0.6.3 release F4): the figures of a resumed team window,
+ * recorded before the allowance is asserted. `shiftMs` is how far the window's end moved; the resumed
+ * window runs from the heal to its new end and should be the held remainder plus at most `allowanceMs`;
+ * `overshootMs` is how far past that it ran (0 within it).
+ */
+export function resumedWindowRecord({ teamPhaseEndsAt, resumedTeamPhaseEndsAt, healedAt, remainingMs, allowanceMs }) {
+  const resumedEnd = Date.parse(resumedTeamPhaseEndsAt);
+  const resumedWindowMs = resumedEnd - healedAt;
+  const overshootMs = Math.max(0, resumedWindowMs - (remainingMs + allowanceMs));
+  return { shiftMs: resumedEnd - Date.parse(teamPhaseEndsAt), resumedWindowMs, remainingMs, allowanceMs, overshootMs,
+    withinAllowance: overshootMs === 0, resumedTeamPhaseEndsAt };
+}

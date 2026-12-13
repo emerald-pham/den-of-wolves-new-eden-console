@@ -1,10 +1,10 @@
 /**
  * Deep Nebula (candidate O) long-jump authority.
  *
- * Source: Away Mission booklet v1.1, O — Deep Nebula. Every ship makes a long
+ * Source: the v1.1 away-mission booklet, entry O (Deep Nebula). Every ship makes a long
  * jump and then rolls a die, plus one per scouting mission performed at the
- * Nebula. The Home printing adds one per ship already lost there and reaches
- * New Eden at nine or more; the Deluxe printing adds nothing for earlier losses
+ * Nebula. The A4 print edition adds one per ship already lost there and reaches
+ * New Eden at nine or more; the deluxe boxed edition adds nothing for earlier losses
  * and reaches New Eden at eight or more. Otherwise the ship is lost. The
  * facilitator must not tell players the accrued bonus in advance, so the
  * scouting count, the earlier-loss count and the total stay server-private.

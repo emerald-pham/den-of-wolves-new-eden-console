@@ -20,6 +20,32 @@ export const ROOT_REPOSITORY_METADATA_FILES = Object.freeze([
   '.gitignore',
   '.editorconfig',
 ]);
+// #625 (0.6.4, review F3): the PC10.1 native proofs (`npm run test:pc10-1:emulator`) run on these as well
+// as on any Functions change: the three runners, every script they import, the emulator helpers that
+// start and claim their row, the rules and indexes their emulator loads, and the package and workflow
+// files that name them. They select no Functions gate or deploy; they only build Functions for the proofs.
+export const PC10_1_NATIVE_FILES = Object.freeze([
+  'scripts/test-pc10-scientist-fieldwork.emulator.mjs',
+  'scripts/test-pc10-1-candidate-discovery.emulator.mjs',
+  'scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs',
+  'scripts/automerge-decision.mjs',
+  'scripts/branch-cleanup.mjs',
+  'scripts/coordination-throughput.mjs',
+  'scripts/emulator-resource-registry.mjs',
+  'scripts/emulator-slots.js',
+  'scripts/proof-teardown.mjs',
+  'scripts/risk-gates.mjs',
+  'scripts/run-emulator-command.mjs',
+  'scripts/stalled-automerge.mjs',
+  'scripts/tracker-paths.mjs',
+  'scripts/validation-profile.mjs',
+  'scripts/configure-emulator-slot.mjs',
+  'firestore.rules',
+  'firestore.indexes.json',
+  'package.json',
+  'package-lock.json',
+  '.github/workflows/ci.yml',
+]);
 const TEST_PATTERN = /(?:^|\/)(?:__tests__|tests)(?:\/|$)|(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/i;
 const FIRESTORE_TEST_PATTERN = /^tests\/rules\/.+\.test\.ts$/i;
 const WEB_PATTERN = /^(?:companion\/|casting\/|scripts\/build-casting-companion-core\.mjs$|src\/|public\/|index\.html$|package(?:-lock)?\.json$|tsconfig[^/]*\.json$|vite\.config\.[^/]+$)/i;
@@ -90,14 +116,17 @@ export function isVersionMetadataOnlyPackageChange({
 export function classifyRiskGates(files, { manual = false, versionMetadataOnly = false } = {}) {
   const changedFiles = normalize(files);
   if (manual || changedFiles.includes('__unknown_diff__')) {
+    // Every gate an ordinary profile names (#625, CI risk review S1).
     return {
       documentationOnly: false,
       roadmapChanged: true,
+      trackerChanged: true,
       rootInstall: true,
       functionsInstall: true,
       lint: true,
       unit: true,
       functions: true,
+      pc10Native: true,
       firestore: true,
       webBuild: true,
       ticker: true,
@@ -138,6 +167,11 @@ export function classifyRiskGates(files, { manual = false, versionMetadataOnly =
   const unrecognizedRenderHarness = nonDocumentation.some((file) =>
     UNRECOGNIZED_RENDER_HARNESS_PATTERN.test(file) && !UI_RENDER_HARNESS_PATTERN.test(file));
   const failClosed = unknown || firebaseConfig || unrecognizedRenderHarness;
+  // Only a caller that passes versionMetadataOnly (deploy selection) leaves a version-only package bump out
+  // here. CI's classifier and the local handoff never pass it, so for them a package.json or lockfile change
+  // always runs the PC10.1 proofs (CI risk review N1).
+  const pc10Native = functionsGate || failClosed || nonDocumentation.some((file) => PC10_1_NATIVE_FILES.includes(file) &&
+    !(versionMetadataOnly && (file === 'package.json' || file === 'package-lock.json')));
   const ticker = riskProductionFiles.some((file) => TICKER_PATTERN.test(file)) || failClosed;
   const font = riskProductionFiles.some((file) => FONT_PATTERN.test(file)) || failClosed;
   const render = riskProductionFiles.some((file) => RENDER_PATTERN.test(file)) || failClosed;
@@ -147,10 +181,11 @@ export function classifyRiskGates(files, { manual = false, versionMetadataOnly =
     roadmapChanged: changedFiles.some((file) => ROADMAP_PATTERN.test(file) || GENERATED_ROADMAP_FILES.includes(file)),
     trackerChanged: changedFiles.some(isTrackerPath),
     rootInstall: nonDocumentation.length > 0,
-    functionsInstall: functionsGate || failClosed,
+    functionsInstall: functionsGate || pc10Native,
     lint: nonDocumentation.length > 0,
     unit: riskWeb || tooling || rootTests || failClosed,
     functions: functionsGate || failClosed,
+    pc10Native,
     firestore: firestore || failClosed,
     webBuild: web || render || failClosed,
     ticker,

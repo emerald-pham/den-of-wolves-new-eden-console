@@ -27,6 +27,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enterReconnectRow } from './pc10-3-reconnect-harness.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const script = 'node scripts/test-pc10-7-battlesheet-admiral.emulator.mjs';
 
@@ -74,7 +75,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-battlesheet-admiral' })) {
     assert.equal(refused.status, 403, `Wing Commander C&C read: ${JSON.stringify(refused).slice(0, 300)}`);
     evidence.wingCommanderRefusal = refused.error?.message ?? null;
 
-    const targeting = (await driver.stateRef.get()).data();
+    // 0.6.4 (#530, #596 follow-up 5): the summary trigger can land after the launches, so the runner waits
+    // for the summary to name an operator instead of reading it once.
+    const targeting = await driver.until(s => s?.decisionSummary?.battleSheetOperator, 'facilitator summary names an operator');
     evidence.targetingSummary = targeting.decisionSummary ?? null;
     assert.equal(targeting.decisionSummary?.battleSheetOperator, 'admiral', 'The facilitator summary names the Admiral.');
     await driver.passCommandAndControl(admiral);
@@ -102,7 +105,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-7-battlesheet-admiral' })) {
     evidence.heldAt = { status: state?.status ?? null, currentStep: state?.currentStep ?? null,
       summary: state?.decisionSummary ?? null, hold: state?.attackHold ?? null };
   } finally {
-    await f.cleanup().catch(() => {});
+    // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+    await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
     const path = join(evidenceDirectory, 'evidence.json');
     await writeFile(path, `${JSON.stringify(evidence, null, 2)}\n`);
     console.log(JSON.stringify(evidence, null, 2));

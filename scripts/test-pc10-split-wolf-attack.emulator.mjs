@@ -41,6 +41,7 @@ import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss, 
   spawnScriptAttempt } from './dice-precondition-retry.mjs';
 import { enterReconnectRow, repository } from './pc10-3-reconnect-harness.mjs';
 import { maintenanceDrawDamagingSystem, systemDamagedByMaintenanceDraw } from './runner-dice-preconditions.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const script = 'node scripts/test-pc10-split-wolf-attack.emulator.mjs';
 const OTHER_PART = ['dione', 'refinery-124', 'quellon'];
@@ -385,6 +386,7 @@ if (process.env.FIRESTORE_EMULATOR_HOST && freshProcessAttempt() === null) {
     const path = join(evidenceDirectory, 'evidence.json');
     await writeFile(path, `${JSON.stringify(evidence, null, 2)}\n`);
     console.log(`[split-wolf] evidence: ${path} (${evidence.result})`);
-    await f.cleanup().catch(() => {});
+    // 0.6.4 (#530): bounded, and a stalled or lost delete is CLEANUP_INCOMPLETE, exit 1, not swallowed.
+    await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
   }
 }

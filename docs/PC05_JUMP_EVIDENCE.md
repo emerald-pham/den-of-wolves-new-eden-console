@@ -7,8 +7,8 @@ production jump.
 
 ## Source and bounded assumptions
 
-- The *Facilitator Guide v1.1*, printed page 16 (physical PDF page 18), was
-  visually checked in the original Deluxe Components PDF. It authorizes a
+- The v1.1 *facilitator guide*, printed page 16 (physical PDF page 18), was
+  visually checked in the owner-supplied component-pack PDF. It authorizes a
   facilitator to keep a failed jump stationary or complete it with the full
   common damage draw, and permits an optional emergency jump at pursuit 10 or
   after a jump failure. The emergency is once per ship per game, consumes all

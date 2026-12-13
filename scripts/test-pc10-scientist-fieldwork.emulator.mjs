@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = 'node scripts/test-pc10-scientist-fieldwork.emulator.mjs';
@@ -161,6 +162,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       await assert.rejects(requestScout.run(call(scientist, { ...scout, requestId: 'scout-2', targetCoordinate: '5143' })),
         denied('failed-precondition'));
       assert.equal((await doc('scoutRequests/scout-2').get()).exists, false);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }

@@ -137,6 +137,11 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
         evidence.driverActions = driver?.actions.length;
         evidence.completedAt = new Date().toISOString();
         await writeFile(join(evidenceDirectory, 'pc10-3-attack-reconnect.json'), `${JSON.stringify(evidence, null, 2)}\n`);
+        // 0.6.4 (#530, NAW N6): node:test exits 0 after a throwing describe-level after hook, so a failed
+        // evidence write sets the exit code before it is rethrown.
+      } catch (error) {
+        process.exitCode = 1;
+        throw error;
       } finally {
         // #610: every step is bounded and the dev server is always stopped.
         evidence.teardown = await boundedTeardown([

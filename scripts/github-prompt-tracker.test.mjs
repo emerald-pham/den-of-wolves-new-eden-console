@@ -1239,6 +1239,91 @@ test('BP1 compatibility does not admit evidence under another source identity', 
     /Catalog changes outside source-reviewed definitions/);
 });
 
+// 0.6.4 (#698): the repository is public, and E-321-SCOUT-ENTITLEMENTS's evidence source named two
+// rulebook files by their absolute path under the owner's home folder. Its one reviewed change names
+// each file by a plain description in place of that path (the file names themselves are private-source
+// text); the immutable crosswalk's structure lock accepts that change and no other.
+const E321_PRINT = "the private source library's v1.1 A4 single-sided print PDF";
+const E321_GUIDE = "the private source library's v1.1 facilitator guide PDF";
+/** The catalog with E-321's two rulebook paths written as descriptions, whatever form they take now. */
+function withE321PathRedacted(catalog) {
+  const redacted = structuredClone(catalog);
+  const row = redacted.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS');
+  row.source = row.source.replace(/(?:\/Users\/[^/;]+\/|<home>\/)[^;]*?\.pdf/g,
+    (path) => (/Facilitator/.test(path) ? E321_GUIDE : E321_PRINT));
+  return redacted;
+}
+
+test('the structure lock accepts E-321\'s evidence source with its rulebook paths written as descriptions', async () => {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  assert.doesNotMatch(withE321PathRedacted(sourceCatalog).evidence
+    .find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS').source, /\.pdf/, 'Both paths are described.');
+  // Past the lock, the read reaches the tracker transport, which this test refuses.
+  await assert.rejects(readBeforeTrackerTransport(withE321PathRedacted(sourceCatalog), crosswalk),
+    /Unexpected tracker transport read/);
+});
+
+// The row as it stood before the redaction (review F8), frozen with each rulebook path written as a
+// `<home>/…` placeholder: the folder and file names are private-source text and never appear here.
+const E321_SOURCE_BEFORE = 'functions/src/index.ts requestScout; functions/src/scoutEntitlements.ts; '
+  + 'functions/src/scoutEntitlements.test.ts; functions/src/scoutRequestCallable.test.ts; functions/src/craftOwnership.ts; '
+  + 'functions/src/consoleRolePolicy.ts; functions/src/gameSetup.ts; functions/src/roleConfiguration.ts; '
+  + 'functions/src/replacementRoles.ts; firestore.rules; tests/rules/firestore.rules.test.ts; '
+  + '<home>/<library folder>/<v1.1 A4 single-sided print file>.pdf page 21; '
+  + '<home>/<library folder>/<v1.1 Facilitator guide file>.pdf pages 14 and 19; '
+  + 'authorized routed core and shuttle references; 21 passing scout callable tests; Functions TypeScript build';
+/** The catalog with E-321's evidence source as it stood before the redaction. */
+function withE321SourceBefore(catalog) {
+  const before = structuredClone(catalog);
+  before.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS').source = E321_SOURCE_BEFORE;
+  return before;
+}
+
+test('the reviewed E-321 change turns the row as it stood before into exactly the catalog\'s row', () => {
+  const before = withE321SourceBefore(sourceCatalog);
+  assert.match(before.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS').source, /\.pdf[\s\S]*\.pdf/);
+  assert.deepEqual(withE321PathRedacted(before), sourceCatalog);
+});
+
+test('the structure lock refuses any other change to E-321\'s evidence row, before or after the redaction', async () => {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  for (const catalog of [withE321SourceBefore(sourceCatalog), withE321PathRedacted(withE321SourceBefore(sourceCatalog))]) {
+    for (const field of ['source', 'language', 'direction', 'type']) {
+      const altered = structuredClone(catalog);
+      altered.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS')[field] += ' An extra unreviewed claim.';
+      await assert.rejects(readBeforeTrackerTransport(altered, crosswalk), /Catalog changes outside source-reviewed definitions/);
+    }
+  }
+});
+
+// 0.6.4 (#701): six more evidence rows held a rulebook file name, a private summary file's name or a
+// run of library wording. The reviewed edit describes each file in plain words and rewords each run;
+// the structure lock accepts the catalog with that edit and refuses any further change to those rows.
+const E701_ROWS = ['E-AUDIT-272', 'E-AUDIT-273', 'E-299-FAILED-JUMP-DAMAGE-OWNER', 'E-312-ARRIVAL-PRESSURE',
+  'E-313-HISTORY-PERSISTENCE', 'E-418-SOURCE-VERIFIED'];
+test('the #701 rows name no rulebook or summary file and the structure lock accepts them as reviewed', async () => {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  for (const id of E701_ROWS) {
+    const row = sourceCatalog.evidence.find((entry) => entry.id === id);
+    assert.ok(row, `${id} is in the catalog`);
+    assert.doesNotMatch(`${row.source}\n${row.language}`, /\.pdf\b|home[- ]print|REFERENCE_ONLY_/i, `${id} describes its files in plain words`);
+  }
+  for (const id of ['E-AUDIT-272', 'E-AUDIT-273']) {
+    assert.match(sourceCatalog.evidence.find((entry) => entry.id === id).source,
+      /^Purchased source: the private source library's v1\.1 A4 double-sided print PDF; physical PDF p\. 81/);
+  }
+  // No evidence row names a private summary file either; each is described by its topic.
+  assert.deepEqual(sourceCatalog.evidence.filter((entry) => /REFERENCE_ONLY_/.test(JSON.stringify(entry))).map(({ id }) => id), []);
+  await assert.rejects(readBeforeTrackerTransport(sourceCatalog, crosswalk), /Unexpected tracker transport read/);
+  for (const id of E701_ROWS) {
+    for (const field of ['source', 'language']) {
+      const altered = structuredClone(sourceCatalog);
+      altered.evidence.find((entry) => entry.id === id)[field] += ' An extra unreviewed claim.';
+      await assert.rejects(readBeforeTrackerTransport(altered, crosswalk), /Catalog changes outside source-reviewed definitions/);
+    }
+  }
+});
+
 test('BP1 compatibility rejects a missing evidence row or either required history link', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
   const withoutRow = structuredClone(sourceCatalog);

@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const uiUrl = process.env.PC09_DRADIS_UI_URL;
 const evidencePath = process.env.PC09_DRADIS_EVIDENCE_PATH;
@@ -270,6 +271,10 @@ try {
     checks, diagnostics, renderChecks, identitiesRetained: false }, null, 2)}\n`);
   throw error;
 } finally {
-  await browser.close();
-  if (f) { await f.cleanup(); await f.db.terminate(); }
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([
+    { name: 'browser close', timeoutMs: 30_000, run: () => browser.close() },
+    { name: 'session cleanup', timeoutMs: 120_000, run: () => f?.cleanup() },
+    { name: 'firestore terminate', timeoutMs: 30_000, run: () => f?.db.terminate() },
+  ]);
 }

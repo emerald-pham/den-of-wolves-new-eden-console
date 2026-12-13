@@ -837,10 +837,14 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
   exists (a path, or a program on the `PATH`), every argument that names a
   script file (a word with a `/` ending `.sh`, `.mjs`, `.cjs`, `.js`, `.ts` or
   `.mts`, including words inside a quoted shell string), and every
-  `--requires <file>` (repeatable). A missing one prints "exit 127, not a
-  test result" with the paths and exits 127 without taking a slot. In 0.6.2
-  two release-wrapper runs exited 127 on a script path that did not exist in
-  that checkout, which read like test failures.
+  `--requires <file>` (repeatable). An argument that is an existing file
+  counts whole, so a script path holding a space (such as a checkout under
+  `Minimal Viable Product`) runs; only an argument that is not a file is
+  split into words. A missing one prints "exit 127, not a test result" with
+  the paths and exits 127 without taking a slot. In 0.6.2 two release-wrapper
+  runs exited 127 on a script path that did not exist in that checkout, which
+  read like test failures; before 0.6.4 a script path holding a space did the
+  same.
 - **Waiting in turn.** Waiters are served first in, first out: each waiter
   leaves a `waiting-…` ticket, named after its process, beside the slots and
   takes a slot only when no earlier live waiter is ahead of it. A waiter whose

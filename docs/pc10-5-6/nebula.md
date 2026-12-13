@@ -7,7 +7,7 @@ ending (V2, H2) is out of scope.
 
 ## Shape and source
 
-- Rule: Away Mission booklet v1.1, O — Deep Nebula (Home printing), read
+- Rule: Away Mission booklet v1.1, O — Deep Nebula (print-and-play edition), read
   through the rules skill. Each ship makes a long jump and rolls 1d6, plus one
   per scouting mission at the Nebula, plus one per ship already lost there.
   A total of 9 or more brings the ship to New Eden; anything lower loses it. The facilitator does

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPc07AuthenticatedSession } from './pc07-authenticated-session.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const directory = process.env.PC09_DETECTOR_EVIDENCE_DIRECTORY;
 assert.ok(directory, 'Set an external evidence directory.');
@@ -209,5 +210,6 @@ try {
   await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
   console.log(JSON.stringify({ ...evidence, evidencePath }, null, 2));
 } finally {
-  await f.cleanup();
+  // 0.6.4 (#530): every cleanup step is bounded; a stalled or lost one is CLEANUP_INCOMPLETE, exit 1.
+  await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
 }

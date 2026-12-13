@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = '8d7b6f3f72112a63f727043d79f3c05bd89b7725dbdd89771dec99ba609fc2f1';
+const SUPPORTED_CI_FINGERPRINT = 'dfb98c11f642994103b2ec411b57f9c0bf8bd78d0d9078be0055abe2bb5aa0a4';
 
 function fail(message) {
   throw new Error(message);
@@ -415,9 +415,11 @@ function buildCohort(profile, platform = process.platform) {
   if (profile.ticker) steps.push(step('Browser ticker smoke', 'npm', ['run', 'test:ticker:browser']));
   if (profile.render) steps.push(step('Render-performance baselines', process.execPath, ['scripts/prompt-637-render-performance.mjs']));
   if (profile.bundle) steps.push(step('Check web bundle size', process.execPath, ['scripts/check-bundle-size.mjs']));
-  if (profile.functions) {
+  if (profile.functions || profile.pc10Native) {
     steps.push(step('Build functions', 'npm', ['run', 'build', '--prefix', 'functions']));
-    steps.push(step('PC10.1 native emulator proofs', 'npm', ['run', 'test:pc10-1:emulator']));
+  }
+  if (profile.pc10Native) steps.push(step('PC10.1 native emulator proofs', 'npm', ['run', 'test:pc10-1:emulator']));
+  if (profile.functions) {
     steps.push(step('Verify Functions runtime artifact', process.execPath, ['scripts/verify-functions-artifact.mjs', 'functions']));
   }
   return steps;

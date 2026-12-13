@@ -282,12 +282,17 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
     ]);
   });
   await t.test('Firestore scope', () => {
+    // #625 (0.6.4 review F3): the PC10.1 proofs run on the rules their emulator loads, so a rules change
+    // installs and builds Functions and runs them, with no Functions tests or artifact.
     assert.deepEqual(labels(['firestore.rules']), [
       ...common,
       'Validate runtime threat model',
+      'Install locked Functions dependencies',
       'Lint',
       'Lint scripts',
       'Firestore security-rule tests',
+      'Build functions',
+      'PC10.1 native emulator proofs',
     ]);
   });
   await t.test('typography and web scope', () => {

@@ -45,6 +45,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
+import { resumedWindowRecord } from './native-runner-checks.mjs';
 
 const script = 'node scripts/test-pc10-8-capybara-sparse.emulator.mjs';
 const OCCUPIED = ['capybara-captain', 'capybara-recycler', 'executive-officer', 'shepherd-scientist'];
@@ -218,11 +219,15 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara-sparse' })) {
       const phase = (await sessionData()).turnPhase;
       return phase.timerPause ? null : phase;
     });
-    const shiftMs = Date.parse(resumed.teamPhaseEndsAt) - Date.parse(teamPhaseEndsAt);
+    // 0.6.4 (#530, 0.6.3 release F4): the figures are recorded before the allowance is asserted, so a run
+    // that exceeds it still says by how much. The 2 s allowance itself is unchanged.
+    evidence.resume = resumedWindowRecord({ teamPhaseEndsAt, resumedTeamPhaseEndsAt: resumed.teamPhaseEndsAt, healedAt,
+      remainingMs, allowanceMs: 2_000 });
+    evidence.resume.station = back.activeConsoleRoleId;
+    record('the hold is released', evidence.resume);
     assert.deepEqual((await pauseEvents()).sort(), ['paused', 'resumed']);
-    assert.ok(Date.parse(resumed.teamPhaseEndsAt) - healedAt <= remainingMs + 2_000, 'The resumed window is the held remainder, not a restart.');
+    assert.ok(evidence.resume.withinAllowance, 'The resumed window is the held remainder, not a restart.');
     assert.equal((await seat('capybara-recycler')).holderUid, back.uid, 'The returning Recycler holds its own seat again.');
-    evidence.resume = { shiftMs, resumedTeamPhaseEndsAt: resumed.teamPhaseEndsAt, station: back.activeConsoleRoleId };
     evidence.checks.returningMemberResumesHeldClockAndStation = true;
     // The resolved maintenance and its server dice survive: the exact replay writes nothing.
     const watched = await documentState(f.db, [maintenancePath]);
