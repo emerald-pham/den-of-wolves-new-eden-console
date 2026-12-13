@@ -9105,8 +9105,12 @@ async function regionPointerProblems(page) {
     return {focused: document.activeElement === region, pointer: getComputedStyle(region).pointerEvents};
   });
   await page.evaluate(() => document.activeElement?.blur?.());
-  return after.pointer === 'none' ? []
+  const problems = after.pointer === 'none' ? []
     : [`after a pointer press on a notice line the region takes pointer events (${after.pointer}, focused ${after.focused})`];
+  // 0.6.4 lane 1 not-a-weakening review N2: the check means something only if the press reached the notice and focused
+  // its scrolling region, as it does today in both engines; a layer laid over the region would otherwise pass it.
+  if (!after.focused) problems.push(`a pointer press on a notice line at (${Math.round(point.x)}, ${Math.round(point.y)}) does not focus the scrolling region`);
+  return problems;
 }
 
 async function regionKeyboardProblems(page, engineName) {
