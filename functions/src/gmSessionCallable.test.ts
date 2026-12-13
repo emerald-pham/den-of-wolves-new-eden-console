@@ -1923,3 +1923,48 @@ it('replays a GM instance kick receipt as the previous release (0.5.87) stored i
   expect(mock.directUpdate).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+/**
+ * #672 F4 (the 0.6.2 review's R2-a server half). A GM access sign-out that names no instance but names the session
+ * (`instanceId: null`) releases every GM instance the caller's own uid holds in that session, in one transaction, and
+ * takes the caller off the Wolf assignment's audience, which the claim adds. A named sign-out still releases only the
+ * named instance. A uid that keeps another instance in the session keeps its role and that audience (672-A3).
+ */
+describe('logoutGmAccess releases the caller\'s own GM instances in the named session (#672 F4)', () => {
+  const WOLF = 'sessions/s1/secrets/wolf-assignment';
+  function wolfSecret(path: string, visibleToUids: unknown) {
+    put(path, { visibleToUids, payload: { type: 'wolf-assignment', roleIds: ['press-officer'] } });
+  }
+
+  it('a sign-out that names no session releases nothing and still signs out', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1');
+    wolfSecret(WOLF, ['u1']);
+    await login();
+    const before = JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')));
+
+    await expect(logoutGmAccess.run(request({ sessionId: null, instanceId: null })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')))).toBe(before);
+    expect(read('gmAccess/u1')).toBeUndefined();
+  });
+
+  it('a named release keeps the role and Wolf audience of a caller that holds another instance', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1');
+    instance('tablet', 'u1');
+    wolfSecret(WOLF, ['u1']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ uid: 'u1' });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'gm' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: ['u1'] });
+  });
+});
