@@ -91,3 +91,58 @@ it('returns focus, without scrolling, to a control on screen when it closes afte
   expect(focus.mock.calls.at(-1)?.[0]).toMatchObject({ preventScroll: true });
   focus.mockRestore();
 });
+
+// 0.6.4 lane 1 not-a-weakening review P4 (#617): keeping the facilitator's place, focus returned without scrolling even to
+// an opener scrolled off screen, or to the page's first control where nothing was on screen, so focus sat out of sight.
+// Focus that returns to a control off screen brings that control into view, the least distance; a control on screen
+// stays where it is.
+function withAlertClosed() {
+  const session = { ...useSessionStore.getState().session! };
+  const alerts = session.populationAlerts;
+  delete session.populationAlerts;
+  act(() => useSessionStore.getState().setSession(session));
+  return () => act(() => useSessionStore.getState().setSession({ ...session, populationAlerts: alerts }));
+}
+
+it('brings an opener scrolled off screen into view when focus returns to it', async () => {
+  const reopen = withAlertClosed();
+  render(<><main><button type="button">Opener</button></main><PopulationAlert /></>);
+  const opener = screen.getByText('Opener');
+  const scrollIntoView = vi.fn();
+  opener.scrollIntoView = scrollIntoView;
+  opener.focus();
+  reopen();
+  expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  vi.spyOn(opener, 'getBoundingClientRect').mockReturnValue(rectAt(-600));
+  withAlertClosed();
+  await act(async () => { await Promise.resolve(); });
+  expect(opener).toHaveFocus();
+  expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+});
+
+it('leaves the page where it is when focus returns to an opener on screen', async () => {
+  const reopen = withAlertClosed();
+  render(<><main><button type="button">Opener</button></main><PopulationAlert /></>);
+  const opener = screen.getByText('Opener');
+  const scrollIntoView = vi.fn();
+  opener.scrollIntoView = scrollIntoView;
+  opener.focus();
+  reopen();
+  vi.spyOn(opener, 'getBoundingClientRect').mockReturnValue(rectAt(200));
+  withAlertClosed();
+  await act(async () => { await Promise.resolve(); });
+  expect(opener).toHaveFocus();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+});
+
+it('brings the first page control into view when focus falls back to it off screen', async () => {
+  render(<><main><button type="button">Back to role selection</button></main><PopulationAlert /></>);
+  const back = screen.getByText('Back to role selection');
+  const scrollIntoView = vi.fn();
+  back.scrollIntoView = scrollIntoView;
+  vi.spyOn(back, 'getBoundingClientRect').mockReturnValue(rectAt(-600));
+  withAlertClosed();
+  await act(async () => { await Promise.resolve(); });
+  expect(back).toHaveFocus();
+  expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+});
