@@ -1263,9 +1263,31 @@ test('the structure lock accepts E-321\'s evidence source with its rulebook path
     /Unexpected tracker transport read/);
 });
 
+// The row as it stood before the redaction (review F8), frozen with each rulebook path written as a
+// `<home>/…` placeholder: the folder and file names are private-source text and never appear here.
+const E321_SOURCE_BEFORE = 'functions/src/index.ts requestScout; functions/src/scoutEntitlements.ts; '
+  + 'functions/src/scoutEntitlements.test.ts; functions/src/scoutRequestCallable.test.ts; functions/src/craftOwnership.ts; '
+  + 'functions/src/consoleRolePolicy.ts; functions/src/gameSetup.ts; functions/src/roleConfiguration.ts; '
+  + 'functions/src/replacementRoles.ts; firestore.rules; tests/rules/firestore.rules.test.ts; '
+  + '<home>/<library folder>/<v1.1 A4 single-sided print file>.pdf page 21; '
+  + '<home>/<library folder>/<v1.1 Facilitator guide file>.pdf pages 14 and 19; '
+  + 'authorized routed core and shuttle references; 21 passing scout callable tests; Functions TypeScript build';
+/** The catalog with E-321's evidence source as it stood before the redaction. */
+function withE321SourceBefore(catalog) {
+  const before = structuredClone(catalog);
+  before.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS').source = E321_SOURCE_BEFORE;
+  return before;
+}
+
+test('the reviewed E-321 change turns the row as it stood before into exactly the catalog\'s row', () => {
+  const before = withE321SourceBefore(sourceCatalog);
+  assert.match(before.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS').source, /\.pdf[\s\S]*\.pdf/);
+  assert.deepEqual(withE321PathRedacted(before), sourceCatalog);
+});
+
 test('the structure lock refuses any other change to E-321\'s evidence row, before or after the redaction', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
-  for (const catalog of [sourceCatalog, withE321PathRedacted(sourceCatalog)]) {
+  for (const catalog of [withE321SourceBefore(sourceCatalog), withE321PathRedacted(withE321SourceBefore(sourceCatalog))]) {
     for (const field of ['source', 'language', 'direction', 'type']) {
       const altered = structuredClone(catalog);
       altered.evidence.find(({ id }) => id === 'E-321-SCOUT-ENTITLEMENTS')[field] += ' An extra unreviewed claim.';
