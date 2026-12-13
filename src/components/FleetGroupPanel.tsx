@@ -70,42 +70,34 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
   const noteNotice = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (!notice || !noticeAfterNotes || !revealNotice) return undefined;
-    // Where the page and each scroller around the notice stood after the hold's last look: the scroll positions it
-    // produced itself, or found when the page's height changed (a browser's scroll anchoring moves the page then).
+    // Where the page and each scroller around the notice stood after the hold's last look, and how tall the page was:
+    // the scroll positions it produced itself, or found when the page's height changed.
     const place = new Map<Element, string>();
     const at = (scroller: Element): string => `${scroller.scrollLeft},${scroller.scrollTop}`;
+    const pageHeight = (): number => (document.scrollingElement ?? document.documentElement).scrollHeight;
+    let height = pageHeight();
     const reveal = (): void => {
       noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
       for (let scroller = noteNotice.current?.parentElement; scroller; scroller = scroller.parentElement) place.set(scroller, at(scroller));
+      height = pageHeight();
     };
     reveal();
     // The page above can still grow or shrink after the notice appears (a tab return's resume re-renders the panels
     // above the fleet workspace by hundreds of pixels, #666 F11), carrying the notice off screen. Until the member
-    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back. A scroll of
-    // the page, or of a scroller around the notice, that the hold did not cause also ends it: a screen reader moving
-    // through the page or find in page reports none of that input, and was pulled back (#617, 0.6.4 lane 1 P3).
-    // A page whose height changes can move itself too (an engine keeping the reader's place, as WebKit did 267px in the
-    // #666 render), its scroll event a frame before or after the change: a scroll with a height change in the frame
-    // before it or the two after is the page's own, and the hold goes on from where it stands.
+    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back: one the
+    // root's box shows, or one that comes with a scroll (the page moving itself as it grows, 267 to 502px when the cycle
+    // transmission cleared in the #666 render, where the root's box did not change). Any other scroll of the page, or of
+    // a scroller around the notice, that the hold did not cause ends it: a screen reader moving through the page or find
+    // in page reports none of that input, and was pulled back (#617, 0.6.4 lane 1 not-a-weakening review P3).
     if (typeof ResizeObserver === 'undefined') return undefined;
-    let resizedAt = Number.NEGATIVE_INFINITY;
-    const observer = new ResizeObserver(() => {
-      resizedAt = performance.now();
-      reveal();
-    });
-    let ended = false;
+    const observer = new ResizeObserver(reveal);
     const scrolled = (event: Event): void => {
       const scroller = event.target === document ? document.scrollingElement ?? document.documentElement : event.target;
       if (!(scroller instanceof Element) || !place.has(scroller) || place.get(scroller) === at(scroller)) return;
-      const seen = performance.now();
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (ended) return;
-        if (resizedAt >= seen - 20) place.set(scroller, at(scroller));
-        else stop();
-      }));
+      if (pageHeight() !== height) reveal();
+      else stop();
     };
     const stop = (): void => {
-      ended = true;
       observer.disconnect();
       window.clearTimeout(timeout);
       for (const type of NOTICE_HOLD_ENDS) window.removeEventListener(type, stop, true);
