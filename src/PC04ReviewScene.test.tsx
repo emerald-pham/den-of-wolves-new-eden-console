@@ -106,3 +106,14 @@ it('shows stale and replay recovery without enabling a duplicate procedure', asy
   expect(recovery).toHaveTextContent(/lost acknowledgement.*same request/i);
   expect(within(recovery).getByRole('button', { name: /repeat automated mission start/i })).toBeDisabled();
 });
+
+// #701: the prepared receipt's source row describes the card pack in plain words, as the server's
+// receipts do, and does not name the private rulebook file's edition.
+it('describes the prepared receipt card pack in plain words', async () => {
+  const user = userEvent.setup();
+  render(<PC04ReviewScene />);
+  await user.click(screen.getByRole('button', { name: '3 Follow a mission' }));
+  const log = screen.getByRole('region', { name: 'Mission start receipts' });
+  expect(log).toHaveTextContent('A4 double-sided card pack v1.1');
+  expect(log.textContent ?? '').not.toMatch(/home[- ]print/i);
+});
