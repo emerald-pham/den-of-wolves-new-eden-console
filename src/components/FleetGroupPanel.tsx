@@ -84,13 +84,28 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
     // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back. A scroll of
     // the page, or of a scroller around the notice, that the hold did not cause also ends it: a screen reader moving
     // through the page or find in page reports none of that input, and was pulled back (#617, 0.6.4 lane 1 P3).
+    // A page whose height changes can move itself too (an engine keeping the reader's place, as WebKit did 267px in the
+    // #666 render), its scroll event a frame before or after the change: a scroll with a height change in the frame
+    // before it or the two after is the page's own, and the hold goes on from where it stands.
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(reveal);
+    let resizedAt = Number.NEGATIVE_INFINITY;
+    const observer = new ResizeObserver(() => {
+      resizedAt = performance.now();
+      reveal();
+    });
+    let ended = false;
     const scrolled = (event: Event): void => {
       const scroller = event.target === document ? document.scrollingElement ?? document.documentElement : event.target;
-      if (scroller instanceof Element && place.has(scroller) && place.get(scroller) !== at(scroller)) stop();
+      if (!(scroller instanceof Element) || !place.has(scroller) || place.get(scroller) === at(scroller)) return;
+      const seen = performance.now();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (ended) return;
+        if (resizedAt >= seen - 20) place.set(scroller, at(scroller));
+        else stop();
+      }));
     };
     const stop = (): void => {
+      ended = true;
       observer.disconnect();
       window.clearTimeout(timeout);
       for (const type of NOTICE_HOLD_ENDS) window.removeEventListener(type, stop, true);
