@@ -21,8 +21,11 @@
 // 0.6.3 (#692): the wait line counts down to the server's retry time (each second's figure is the
 // time left, give or take the second's rounding), and the reclaiming resume goes out at that time,
 // so the notice and the wait end together. The narrow phone is also laid out with 200% text
-// (a 32 px root); that layout belongs to the typography lane, so its findings are recorded under
-// `largeText`, not counted as this check's problems. Review N7: the same burst and wait run on a
+// (a 32 px root). 0.6.4 N-b: that view is enforced like the others (its readings stay under
+// `largeText`), and every view is judged by the part of the notice its region shows, since on a
+// phone the region scrolls (617-A4): below the header, or below the session rows where the status
+// starts when the header is taller than the screen, with the whole wait line in view at rest and
+// the text no smaller than 17.92 px with 200% text (617-A3). Review N7: the same burst and wait run on a
 // facilitator's GM console. The facilitator's join also reloads the page right after Join as GM
 // (#672: a GM page reloaded right after claiming GM must keep the claim id), and records whether
 // the reloaded page ends with the GM instance it claimed.
@@ -46,15 +49,124 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
-import { unmeasuredStandardPairs } from './prompt-692-render-coverage.mjs';
-import { needsAnotherWait, pairsToMeasure, toleratesTimingGap } from './prompt-692-render-coverage.mjs';
-import { isReloadNoise } from './prompt-692-render-coverage.mjs';
+import { unmeasuredPairs } from './prompt-692-render-coverage.mjs';
+import { knownTimingGap, minNoticeFontPx, needsAnotherWait, pairsToMeasure, shownNoticeProblems } from './prompt-692-render-coverage.mjs';
+import { classifyBrowserErrors, closeTeardownWindows } from './prompt-692-render-coverage.mjs';
 
-// WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
-// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
-// reload cut, and the member listener's current-member read (getCurrentMemberSession, #596 in 0.6.3) the reload cut
-// in flight. All are kept in the evidence as reload noise; any other page error is a problem.
-const reloadNoise = isReloadNoise;
+// N-d and N-d (2): WebKit reports a request that a deliberate navigation cuts off as an access-control failure (or a
+// cut module import). Each participant's page records its page errors, its requests (network events and the page's own
+// starts), each document's pagehide, and the navigations the render issues (each reload and each page.goto, the
+// harness's join included); classifyBrowserErrors decides noise by those navigations' teardown windows. Every entry is
+// kept in the evidence with its reload id and window; any other page error is a problem.
+
+/** A strictly increasing wall-clock stamp, so events received in one millisecond keep their order. */
+let lastStamp = 0;
+const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
+
+/**
+ * In the page: reports each fetch and XHR when the page starts it and when it settles, and each uncaught error with the
+ * document that raised it, on the page's own clock. WebKit can fail a request the reload cut before it reaches the
+ * network, so no network event records it (render-692-webkit-nd2); these records are those requests.
+ */
+const PAGE_TRACE_SOURCE = () => {
+  const report = (entry) => {
+    try { window.__dow692Trace?.({ ...entry, documentStartedAt: performance.timeOrigin, at: performance.timeOrigin + performance.now() }); }
+    catch { /* the page is going away */ }
+  };
+  const absolute = (url) => { try { return new URL(String(url), location.href).href; } catch { return String(url); } };
+  let next = 0;
+  const nativeFetch = window.fetch;
+  window.fetch = function (input, init) {
+    const id = (next += 1);
+    report({ kind: 'request', id, url: absolute(input instanceof Request ? input.url : input), resourceType: 'fetch' });
+    const result = nativeFetch.call(this, input, init);
+    result.then(() => report({ kind: 'finished', id }), () => report({ kind: 'failed', id }));
+    return result;
+  };
+  const open = XMLHttpRequest.prototype.open;
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__dow692Url = absolute(url);
+    return open.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function (...args) {
+    const id = (next += 1);
+    report({ kind: 'request', id, url: this.__dow692Url, resourceType: 'xhr' });
+    this.addEventListener('load', () => report({ kind: 'finished', id }));
+    for (const type of ['error', 'abort', 'timeout']) this.addEventListener(type, () => report({ kind: 'failed', id }));
+    return send.apply(this, args);
+  };
+  window.addEventListener('unhandledrejection', (event) => report({ kind: 'error', message: event.reason?.message ?? String(event.reason) }));
+  window.addEventListener('error', (event) => report({ kind: 'error', message: event.error?.message ?? event.message }));
+  window.addEventListener('pagehide', () => report({ kind: 'pagehide' }));
+};
+
+/**
+ * Records one participant page's page errors, requests (network events and the page's own starts), document pagehides
+ * and the navigations the render issues on it. Errors the harness saw before this ran are kept with no time, so they always count as
+ * browser errors.
+ */
+const trackPage = async (member) => {
+  const { page } = member;
+  const errorLog = member.errors.map((message) => ({ message, at: null }));
+  const requestLog = [];
+  const reloadLog = [];
+  const pageErrors = [];
+  const documentEnds = [];
+  const mainFrameNavigations = [];
+  const entries = new WeakMap();
+  const pageEntries = new Map();
+  page.on('pageerror', (error) => errorLog.push({ message: error.message, at: stamp() }));
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) mainFrameNavigations.push({ url: frame.url(), at: stamp() });
+  });
+  page.on('request', (request) => {
+    const entry = { id: requestLog.length + 1, url: request.url(), resourceType: request.resourceType(), startedAt: stamp(), finishedAt: null, failedAt: null };
+    entries.set(request, entry);
+    requestLog.push(entry);
+  });
+  page.on('requestfinished', (request) => { const entry = entries.get(request); if (entry) entry.finishedAt = stamp(); });
+  page.on('requestfailed', (request) => {
+    const entry = entries.get(request);
+    if (entry) { entry.failedAt = stamp(); entry.failure = request.failure()?.errorText ?? null; }
+  });
+  await page.exposeBinding('__dow692Trace', (_source, trace) => {
+    const key = `${trace.documentStartedAt}:${trace.id}`;
+    if (trace.kind === 'request') {
+      const entry = { id: requestLog.length + 1, url: trace.url, resourceType: trace.resourceType, startedAt: trace.at, finishedAt: null, failedAt: null,
+        startedInPage: true, documentStartedAt: trace.documentStartedAt };
+      pageEntries.set(key, entry);
+      requestLog.push(entry);
+    } else if (trace.kind === 'finished' || trace.kind === 'failed') {
+      const entry = pageEntries.get(key);
+      if (entry) entry[trace.kind === 'finished' ? 'finishedAt' : 'failedAt'] = trace.at;
+    } else if (trace.kind === 'pagehide') documentEnds.push({ documentStartedAt: trace.documentStartedAt, pagehideAt: trace.at, pagehideReceivedAt: stamp() });
+    else if (trace.kind === 'error') pageErrors.push({ message: trace.message, at: trace.at, documentStartedAt: trace.documentStartedAt });
+  });
+  await page.addInitScript(PAGE_TRACE_SOURCE);
+  // N-d (2): every page.goto, the harness's join included, is a render-issued navigation and opens a teardown window.
+  const goto = page.goto.bind(page);
+  page.goto = async (url, options) => {
+    const window = { id: reloadLog.length + 1, kind: 'goto', startedAt: Date.now() };
+    reloadLog.push(window);
+    try { return await goto(url, options); } finally { window.returnedAt = stamp(); }
+  };
+  /** Ties each page error to the document that raised it: the same message reported in the page, nearest in time. */
+  const tieDocuments = () => {
+    const tied = new Set();
+    for (const error of errorLog) {
+      if (typeof error.at !== 'number') continue;
+      let own = null;
+      for (const candidate of pageErrors) {
+        if (tied.has(candidate) || candidate.message !== error.message || Math.abs(candidate.at - error.at) > 2_000) continue;
+        if (!own || Math.abs(candidate.at - error.at) < Math.abs(own.at - error.at)) own = candidate;
+      }
+      if (own) { tied.add(own); error.documentStartedAt = own.documentStartedAt; }
+    }
+  };
+  member.tracking = { errorLog, requestLog, reloadLog, tieDocuments, documentEnds, mainFrameNavigations };
+  return member;
+};
 
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
 
@@ -85,15 +197,13 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     if (!notice) return { missing: true };
     const box = notice.getBoundingClientRect();
     const header = document.querySelector('header.app-header')?.getBoundingClientRect() ?? null;
+    const regionBox = notice.closest('.cic-notice-region')?.getBoundingClientRect() ?? null;
+    const status = document.querySelector('.primary-status')?.getBoundingClientRect() ?? null;
     const problems = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) {
       problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
     }
     if (box.left < -1 || box.right > innerWidth + 1) problems.push(`notice spans ${Math.round(box.left)}-${Math.round(box.right)}`);
-    if (box.bottom > innerHeight + 1) problems.push(`notice ends at ${Math.round(box.bottom)} below the ${innerHeight}px viewport`);
-    if (header && box.top < header.bottom - 1) {
-      problems.push(`notice top ${Math.round(box.top)} is under the header, which ends at ${Math.round(header.bottom)}`);
-    }
     const contrastSamples = [];
     const fonts = new Set();
     let minFontPx = Infinity;
@@ -108,15 +218,31 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       fonts.add(style.fontFamily.split(',')[0].trim());
       minFontPx = Math.min(minFontPx, parseFloat(style.fontSize));
     }
-    // A notice in the page's flow can be scrolled out of view; the player sees it where it sits now.
-    const topElement = document.elementFromPoint(box.left + box.width / 2, Math.max(0, box.top) + 4);
-    if (!topElement || !notice.contains(topElement)) problems.push('another element covers the notice');
+    // N-b: what the player sees is the part of the notice its region shows (on a phone the region scrolls), so the
+    // hit-test reads the top of that part.
+    const shownTop = Math.max(box.top, regionBox?.top ?? box.top);
+    const topElement = document.elementFromPoint(box.left + box.width / 2, Math.max(0, shownTop) + 4);
+    // The wait line: the innermost element that says how long the wait is.
+    const waitElement = [...notice.querySelectorAll('*')].filter((element) => /in about \d+ seconds?/.test(element.textContent ?? ''))
+      .find((element) => ![...element.children].some((child) => /in about \d+ seconds?/.test(child.textContent ?? '')));
+    const waitBox = waitElement?.getBoundingClientRect() ?? null;
+    const rect = (r) => (r ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right } : null);
+    const geometry = { notice: rect(box), region: rect(regionBox), headerBottom: header?.bottom ?? null,
+      statusTop: status?.top ?? null, viewport: { width: innerWidth, height: innerHeight }, waitLine: rect(waitBox),
+      coveredAtShownTop: !topElement || !notice.contains(topElement) };
     // The cycle-initialization transmission takes no pointer events, so the hit-test above passes through it.
     if (document.querySelector('.intrusion--fleet, .turn-start-announcement__console')) problems.push('the cycle transmission covers the page');
     return { text: notice.innerText, problems, contrastSamples, fonts: [...fonts], minFontPx,
       notice: { top: box.top, bottom: box.bottom, left: box.left, right: box.right },
-      headerBottom: header?.bottom ?? null, viewport: { width: innerWidth, height: innerHeight } };
+      headerBottom: header?.bottom ?? null, viewport: { width: innerWidth, height: innerHeight }, geometry };
   }, WAIT_LINE.source);
+
+  /** As `inspect`, with the placement problems of the notice's shown part (N-b). */
+  const inspectShown = async (page) => {
+    const measured = await inspect(page);
+    if (!measured.missing) measured.problems.push(...shownNoticeProblems(measured.geometry));
+    return measured;
+  };
 
   /**
    * Reloads one participant's page until the server refuses a resume, then samples it once a second
@@ -124,6 +250,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    */
   const burstAndWatch = async (who, member, route, live) => {
     const { page } = member;
+    const { errorLog, requestLog, reloadLog, tieDocuments, documentEnds, mainFrameNavigations } = member.tracking;
     const record = { reloads: 0, timeline: [], layout: [], largeText: [] };
     evidence.participants[who] = record;
     const problem = (where, text) => { evidence.problems.push({ who, ...where, problem: text }); };
@@ -142,7 +269,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     let refusal;
     for (let reload = 1; reload <= 20 && !refusal; reload += 1) {
       const before = resumeReplies().length;
+      reloadLog.push({ id: reloadLog.length + 1, startedAt: Date.now() });
       await page.reload();
+      reloadLog.at(-1).returnedAt = stamp();
+      reloadLog.at(-1).navigationStartedAt = await page.evaluate(() => performance.timeOrigin);
       wait.reloads = reload;
       const deadline = Date.now() + 30_000;
       while (resumeReplies().length === before && Date.now() < deadline) await delay(100);
@@ -228,11 +358,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         await page.setViewportSize({ width: view.width, height: view.height });
         await page.evaluate((root) => { document.documentElement.style.fontSize = root; }, view.root ?? '');
         await page.emulateMedia({ reducedMotion: motion === 'reduce' ? 'reduce' : 'no-preference' });
+        await page.evaluate(() => window.scrollTo(0, 0));
         await delay(300);
         const where = { view: view.name, motion };
         let result;
         try {
-          result = await measureContrast(page, () => inspect(page));
+          result = await measureContrast(page, () => inspectShown(page));
         } catch (error) {
           // A notice that ended during the measure is a wait too short for every view, not a layout fault.
           const after = await inspect(page);
@@ -246,14 +377,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
         if (result.missing) { problem(where, 'the wait notice is missing'); continue; }
         const found = [...result.problems];
         // The shared corner-notice size at the default 16 px root (0.72rem).
-        if (!(result.minFontPx >= (view.largeText ? 23 : 11.5))) found.push(`smallest notice text is ${result.minFontPx}px`);
+        // The shared corner-notice size at the default 16 px root (0.72rem), or 617-A3's floor with 200% text.
+        if (!(result.minFontPx >= minNoticeFontPx(view))) found.push(`smallest notice text is ${result.minFontPx}px`);
         if (result.fonts.some((font) => font !== 'ui-monospace')) found.push(`notice fonts ${result.fonts.join(', ')}`);
         if (!(result.minContrast >= 4.5)) found.push(`text contrast ${result.minContrast}:1 is not at least 4.5:1`);
-        if (view.largeText) record.largeText.push({ ...where, ...result, findings: found });
-        else {
-          record.layout.push({ ...where, ...result });
-          for (const text of found) problem(where, text);
-        }
+        (view.largeText ? record.largeText : record.layout).push({ ...where, ...result, findings: found });
+        for (const text of found) problem(where, text);
         await page.screenshot({ path: join(directory, `${engine}-${who}-wait-notice-${view.name}-${motion}.png`) });
       }
       if (accepted && live(state) && measured.missing) { recoveredAt = second; break; }
@@ -277,25 +406,36 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
       const wait = round === 1 ? record : { reloads: 0, timeline: [] };
       if (round > 1) (record.laterWaits ??= []).push(wait);
       const recovered = await waitOnce(wait, round);
-      if (!recovered || !needsAnotherWait(VIEWS, record.layout, round)) break;
+      if (!recovered || !needsAnotherWait(VIEWS, [...record.layout, ...record.largeText], round)) break;
     }
     record.waits = round;
-    // The pairs no wait reached are listed; a standard pair among them fails the run below (N-a).
+    // The pairs no wait reached are listed; each fails the run below (N-a, and N-b for the 200% text view).
     for (const { view, motion } of pairsToMeasure(VIEWS, [...record.layout, ...record.largeText])) {
       (record.layoutNotReached ??= []).push({ view: view.name, motion, reason: 'the wait ended first' });
     }
-    // 0.6.4 (N-a): every standard view and motion pair must be measured; a pair no wait reached fails the run. Only the
-    // known WebKit facilitator proof gap (review N9) records them instead.
-    if (toleratesTimingGap(engine, who)) {
-      record.knownGapPairs = unmeasuredStandardPairs(VIEWS, record.layout);
-    } else for (const missed of unmeasuredStandardPairs(VIEWS, record.layout)) {
+    // 0.6.4 (N-a, N-b): every view and motion pair, the 200% text view included, must be measured; a pair no wait
+    // reached fails the run. The known WebKit facilitator gap (review N9) is only labelled, never tolerated.
+    if (knownTimingGap(engine, who)) record.knownGapPairs = unmeasuredPairs(VIEWS, [...record.layout, ...record.largeText]);
+    for (const missed of unmeasuredPairs(VIEWS, [...record.layout, ...record.largeText])) {
       problem(missed, 'this view and motion pair was not measured while the wait notice was up');
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
-    record.browserErrors = member.errors;
-    record.reloadNoise = member.errors.filter((message) => reloadNoise(engine, message)).length;
-    const pageErrors = member.errors.filter((message) => !reloadNoise(engine, message));
+    tieDocuments();
+    closeTeardownWindows(reloadLog, documentEnds);
+    record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
+    record.renderReloads = reloadLog;
+    // N-e (ND-N3): the requests the noise entries name, so each tie can be re-checked from the evidence.
+    const tiedIds = new Set(record.browserErrors.map((entry) => entry.requestId).filter((id) => id !== undefined));
+    record.tiedRequests = requestLog.filter((request) => tiedIds.has(request.id));
+    record.documentEnds = documentEnds;
+    record.mainFrameNavigations = mainFrameNavigations;
+    // Diagnostic: the recorded requests whose URL a browser error (not noise) names, so its classification can be read.
+    record.browserErrorRequests = record.browserErrors.filter((entry) => !entry.noise).map((entry) => ({ message: entry.message,
+      documentStartedAt: errorLog.find((error) => error.message === entry.message && error.at === entry.at)?.documentStartedAt ?? null,
+      requests: requestLog.filter((request) => entry.message.startsWith(`${request.url.replace(/^[a-z]+:\//, '')} `)) }));
+    record.reloadNoise = record.browserErrors.filter((entry) => entry.noise).length;
+    const pageErrors = record.browserErrors.filter((entry) => !entry.noise).map((entry) => entry.message);
     if (pageErrors.length) problem({}, `browser errors: ${pageErrors.join(' | ')}`);
   };
 
@@ -305,7 +445,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    * the GM instance the reloaded page ends with.
    */
   const openFacilitator = async (joinCode) => {
-    const member = await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' });
+    const member = await trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' }));
     await member.join(joinCode);
     await member.page.goto(`${app.url}/#/console`);
     await member.page.getByRole('button', { name: /settings/i }).first().click();
@@ -321,7 +461,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     });
     const beforeReload = await stored();
     const claimRepliesBefore = member.callableResponses.filter((reply) => reply.name === 'claimGmInstance').length;
+    member.tracking.reloadLog.push({ id: member.tracking.reloadLog.length + 1, startedAt: Date.now() });
     await member.page.reload();
+    member.tracking.reloadLog.at(-1).returnedAt = stamp();
+    member.tracking.reloadLog.at(-1).navigationStartedAt = await member.page.evaluate(() => performance.timeOrigin);
     const reloadClaim = { beforeReload, claimRepliedBeforeReload: claimRepliesBefore > 0 };
     evidence.reloadRightAfterClaim = reloadClaim;
     await member.until('browser facilitator live after the reload', (s) => s.connection === 'live', 90_000);
@@ -370,7 +513,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     let member;
     f = await createPc07AuthenticatedSession('#692 rate-limit wait render', 13, { keepAlive: true,
       serializeFixtureCalls: true, joinBrowserPlayers: { 'executive-officer': async (code) => {
-        member = await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' });
+        member = await trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' }));
         return member.join(code);
       } } });
     const live = (s) => s.connection === 'live' && s.freshness === 'server' && s.sessionId === f.sessionId;
