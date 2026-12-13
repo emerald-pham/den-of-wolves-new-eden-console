@@ -164,6 +164,14 @@ test('a change to the PC10.1 runners or anything they run on runs the PC10.1 pro
     assert.ok(labels.includes('Build functions') && labels.includes('PC10.1 native emulator proofs'),
       `the local cohort for ${files.join(', ')} builds Functions and runs the PC10.1 proofs`);
   }
+  // CI risk review N6: each non-script entry of the list runs the proofs on its own (a lockfile-only
+  // dependency bump or an index-only change included), and a version-only package bump does not.
+  for (const file of PC10_1_NATIVE_FILES.filter((path) => !path.startsWith('scripts/'))) {
+    assert.equal(classifyRiskGates([file]).pc10Native, true, `${file} alone runs the PC10.1 proofs`);
+  }
+  assert.ok(PC10_1_NATIVE_FILES.includes('package-lock.json') && PC10_1_NATIVE_FILES.includes('firestore.indexes.json'));
+  assert.equal(classifyRiskGates(['package.json', 'package-lock.json'], { versionMetadataOnly: true }).pc10Native, false,
+    'a version-only package bump names no proof input');
   assert.equal(classifyRiskGates(['README.md']).pc10Native, false);
   assert.equal(classifyRiskGates(['src/components/FleetAlertControl.tsx']).pc10Native, false);
   assert.equal(classifyRiskGates(['functions/src/index.ts']).pc10Native, true);
