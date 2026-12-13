@@ -881,6 +881,22 @@ const gmClaimPointersAwaitingReply = new WeakSet<object>();
 
 /** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
+  if (command.kind === 'logoutGmAccess') {
+    // A queued sign-out with no payload (only edited storage makes one) goes as the sign-out that names nothing, so GM
+    // access is still revoked (risk review R2-N5).
+    const payload = command.payload ?? { sessionId: null, instanceId: null };
+    if (payload.sessionId === null || payload.instanceId !== null) {
+      return await sessionCommandTransport.call(command.kind, payload);
+    }
+    // A 0.6.3 server's request guard refuses a session named with no instance (a rollback). The sign-out then goes
+    // the old way, naming nothing, so GM access is still revoked (#672 F4).
+    try {
+      return await sessionCommandTransport.call(command.kind, payload);
+    } catch (cause) {
+      if (normalizeCommandError(cause).code !== 'invalid-argument') throw cause;
+      return await sessionCommandTransport.call(command.kind, { sessionId: null, instanceId: null });
+    }
+  }
   const pointer = useSessionStore.getState().gmClaimInFlight;
   const awaiting = command.kind === 'claimGmInstance' && pointer?.instanceId === command.payload.instanceId
     ? pointer : null;
@@ -968,7 +984,9 @@ function applyCommandResult(
   ) return;
   if (command.kind === 'logoutGmAccess') {
     store.clearGmAccess();
-    if (store.gmInstance?.id === command.payload.instanceId) {
+    // A queued sign-out with no payload names no instance (risk review R2-N5).
+    const releasedInstanceId = command.payload?.instanceId ?? null;
+    if (releasedInstanceId !== null && store.gmInstance?.id === releasedInstanceId) {
       store.setGmInstance(null);
       store.setMode(null);
       store.setLastRoute('/roles');
@@ -3466,9 +3484,11 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   const command: PendingCommand = {
     id: commandId(),
     kind: 'logoutGmAccess',
+    // With no instance id to name, the sign-out names the shown session and a null instance, and the server releases
+    // every GM instance this member holds there (#672 F4).
     payload: instanceId
       ? { sessionId: installedSessionId ?? null, instanceId }
-      : { sessionId: claimed?.sessionId ?? null, instanceId: claimed?.instanceId ?? null },
+      : claimed ?? { sessionId: isCanonicalId(installedSessionId) ? installedSessionId : null, instanceId: null },
     createdAt: new Date().toISOString(),
   };
   const disposition = await sendOrQueue(command);

@@ -528,3 +528,49 @@ it('keeps GM recovery pending local and clears it on identity reset', () => {
   useSessionStore.getState().reset();
   expect(useSessionStore.getState().gmRecoveryPending).toBe(false);
 });
+
+/**
+ * 0.6.4 lane 3 risk review S1 and N6: runtime state is never restored from the stored session. A resume rate-limit
+ * hold written into storage by hand (devtools, an extension) would otherwise hold every automatic resume for that page
+ * life with a year-long countdown, and a null entry in the stored queue would break every sign-out.
+ */
+describe('a reload restores no hand-written runtime state (#692 #672)', () => {
+  async function reloadWith(edit: (stored: { state: Record<string, unknown> }) => void) {
+    useSessionStore.getState().setIdentity(session, player);
+    const stored = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? '{}');
+    edit(stored);
+    const tampered = JSON.stringify(stored);
+    useSessionStore.getState().reset();
+    localStorage.setItem(SESSION_STORAGE_KEY, tampered);
+    await useSessionStore.persist.rehydrate();
+  }
+
+  it('does not restore a resume rate-limit hold', async () => {
+    await reloadWith((stored) => {
+      expect(stored.state.resumeRateLimitHold).toBeUndefined();
+      stored.state.resumeRateLimitHold = { sessionId: 's1', uid: 'u1', retryAtMs: Date.now() + 365 * 86_400_000,
+        requestGeneration: Number.MAX_SAFE_INTEGER };
+    });
+    expect(useSessionStore.getState().resumeRateLimitHold).toBeNull();
+    expect(useSessionStore.getState().session?.id).toBe('s1');
+  });
+
+  it('keeps only object entries of the stored queue', async () => {
+    const queued = { id: 'logout-1', kind: 'logoutGmAccess', payload: { sessionId: null, instanceId: null },
+      createdAt: '2026-01-01T00:00:00.000Z' };
+    await reloadWith((stored) => { stored.state.pendingCommands = [null, 'text', 7, queued]; });
+    expect(useSessionStore.getState().pendingCommands).toEqual([queued]);
+  });
+
+  // Round 2c (risk review R2-S2b): a stored queue that is not an array restores as the runtime queue, and the store
+  // can still be written afterwards (a restored string once broke every later write in partialize).
+  it.each([['a string', 'text'], ['an object', {}], ['a number', 7], ['null', null]])(
+    'restores a stored queue that is %s as the runtime queue, and later writes still persist', async (_, queue) => {
+      await reloadWith((stored) => { stored.state.pendingCommands = queue; });
+      expect(useSessionStore.getState().pendingCommands).toEqual([]);
+      const queued = { id: 'logout-2', kind: 'logoutGmAccess' as const, payload: { sessionId: 's1', instanceId: null },
+        createdAt: '2026-01-01T00:00:00.000Z' };
+      useSessionStore.getState().enqueueCommand(queued as never);
+      expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? '{}').state.pendingCommands).toEqual([queued]);
+    });
+});
