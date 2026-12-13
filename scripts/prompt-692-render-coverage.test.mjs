@@ -243,8 +243,8 @@ test('a WebKit access-control failure of a request in flight when the render rel
   ];
   const errors = [{ message: cut('readCandidateWorkspace'), at: 1_020 }, { message: cut('resumeSession'), at: 5_010 }];
   assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors, requests, reloads }), [
-    { message: cut('readCandidateWorkspace'), at: 1_020, noise: true, reloadId: 1 },
-    { message: cut('resumeSession'), at: 5_010, noise: true, reloadId: 2 },
+    { message: cut('readCandidateWorkspace'), at: 1_020, noise: true, reloadId: 1, window: 'in-flight' },
+    { message: cut('resumeSession'), at: 5_010, noise: true, reloadId: 2, window: 'in-flight' },
   ]);
 });
 
@@ -255,7 +255,7 @@ test('the same message for a request started after the reload, or finished befor
   const earlierCut = [{ url: `${HOST}resumeSession`, startedAt: 900, finishedAt: null, failedAt: 1_005 }, ...after];
   for (const requests of [after, finished, earlierCut]) {
     assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('resumeSession'), at: 1_200 }],
-      requests, reloads }), [{ message: cut('resumeSession'), at: 1_200, noise: false, reloadId: null }]);
+      requests, reloads }), [{ message: cut('resumeSession'), at: 1_200, noise: false, reloadId: null, window: null }]);
   }
 });
 
