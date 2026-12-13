@@ -5,6 +5,9 @@
   --cic-panel: #080f14;
   --cic-ink: #e4ecee;
   --cic-muted: #8397a0;
+  /* An unavailable action's label: muted ink dimmed toward the void, still at least 3:1 on the void, the panels and the
+     confirm ground (about 4.1, 3.9 and 3.6:1), so a player reads what the rules do not allow now (617-A2). */
+  --cic-disabled-ink: color-mix(in srgb, var(--cic-muted) 75%, var(--cic-void));
 
   /* Amber is structure: frames, rules, captions, the edges of things. */
   --cic-amber: #e8892b;
@@ -152,10 +155,13 @@
   outline-color: var(--cic-danger);
 }
 
+/* Unavailable, not by colour alone: a dimmed label that still reads (617-A2), a dashed edge where an enabled button's is
+   solid, and the not-allowed cursor. No opacity: a faded label hides its contrast from the shared measure. */
 .cic-action-button:disabled {
-  color: var(--cic-muted);
+  border-style: dashed;
+  border-color: var(--cic-amber-dim);
+  color: var(--cic-disabled-ink);
   cursor: not-allowed;
-  opacity: 0.4;
 }
 
 /* Bracketed frame -- the CIC's one container.

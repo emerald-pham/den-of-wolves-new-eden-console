@@ -2896,13 +2896,14 @@ body {
 }
 
 /* Ticket 617 (0.6.0 typography review N3): the settlement's number fields and reason box read at the console's
-   0.875rem floor (they were 0.72rem, 11.52px). On a phone at 200% text they stop at 4.5vw, never under 14px, with
-   the reason box's inset at its default-text size, so every typed word fits a line of the narrow box. */
+   0.875rem floor (they were 0.72rem, 11.52px). On a phone at 200% text they stop at 7.2vw (0.6.2's 23.04px on a 320px
+   phone; 0.6.3 stopped them at 4.5vw), never under 14px, with the reason box's inset at its default-text size, so every
+   typed word fits a line of the narrow box (617-A3). */
 .gm-wolf-boarding-settlement :is(input, textarea) { font-size: 0.875rem; }
 @media (max-width: 42rem) {
   .gm-wolf-boarding-settlement :is(input, textarea) {
     padding: min(0.45rem, 7.2px);
-    font-size: min(0.875rem, max(14px, 4.5vw));
+    font-size: min(0.875rem, max(14px, 7.2vw));
   }
 }
 
@@ -3173,9 +3174,28 @@ body {
 
 /* Where its notices outgrow it, the region is a named Tab stop (CicNotice), and shows where the keyboard is. WebKit
    scrolls a focused scroller from the keyboard only if it takes pointer events, so the region takes them while it has
-   focus; otherwise the gaps between its notices let clicks through to the console beneath. */
-.cic-notice-region[tabindex]:focus { pointer-events: auto; }
+   keyboard focus; otherwise, and after a pointer press on a notice focuses it, the gaps between its notices let clicks
+   through to the console beneath (ticket 617, R2-N1). */
+.cic-notice-region[tabindex]:focus-visible { pointer-events: auto; }
 .cic-notice-region:focus-visible { outline: 2px solid var(--cic-amber); outline-offset: -2px; }
+/* With 200% text a phone's header takes most of the screen (a member's ends near 675px of 844), and a notice up to half
+   the screen started under it, over the session code, rank and Settings. A notice starts below the header instead,
+   scrolling in what room is left (CicNotice opens it on its closing line); where the facilitator's header is taller than
+   the screen, it starts below the header's session rows, over the status readouts the header carries below the fold.
+   The room never falls under min(25dvh, 2rem): a member's header that is not live (it adds the saved-view line) leaves
+   about 80px on a 320px phone, and a larger floor would lie over Settings at its foot. Nor does it fall under the newest
+   notice's closing line (CicNotice publishes its height as --cic-notice-closing-line), up to half the screen: on a phone
+   shorter than the header leaves room for it (360x640 with 200% text, where the header ends at 612px), the region
+   reaches up over the header's foot so the ticket 692 wait line stays whole in view at rest, as 0.6.2 showed it (0.6.4
+   lane 1 not-a-weakening review P1). At default text and on wider screens the header is short, and the half-screen cap
+   still wins (617-A4). */
+.cic-notice-region {
+  --cic-notice-below-header: calc(max(0.75rem, env(safe-area-inset-top))
+    + min(var(--app-header-height, 0px), var(--app-header-status-offset, var(--app-header-height, 0px))) + min(0.5rem, 8px));
+  max-height: min(calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))), 50dvh,
+    max(min(25dvh, 2rem), var(--cic-notice-closing-line, 0px),
+      calc(100dvh - max(min(1rem, 16px), env(safe-area-inset-bottom)) - var(--cic-notice-below-header))));
+}
 /* On a short screen (844x390 and 932x430 landscape) the region is wider, so the ticket 692 resume notice takes one line
    for its heading and its wait line: it keeps that line inside its half-screen height at rest, and is short enough to
    start below the facilitator's compact status readouts (primary-status.css). */
@@ -3190,14 +3210,16 @@ body {
      In phone landscape (667x375, 740x360, 800x360) that room is only 60 to 80px at default text, so the floor is no
      more than 3rem. Where the header is taller than the screen (200% text), the region keeps a quarter of the screen
      and stands 0.5rem above where the status starts (AppHeader publishes that offset), over the header's session rows
-     instead: the clamp() turns any shortfall of room below the floor into that whole lift, and none where the status
-     starts below the screen. */
+     instead: the clamp() turns a header that ends below the screen into that whole lift, and none where the status
+     starts below the screen. Where the header fits but leaves less than the floor (740x300, 800x300 and 667x320 at
+     default text), the region keeps the floor at the foot of the screen, over the status's last readouts, and leaves
+     the session code and Settings clear (617-A4). */
   html:has(.primary-status) .cic-notice-region {
     --cic-notice-inset: max(min(1rem, 16px), env(safe-area-inset-bottom));
     --cic-notice-header-top: max(0.75rem, env(safe-area-inset-top));
     --cic-notice-room: calc(100dvh - var(--cic-notice-inset) - var(--cic-notice-header-top) - var(--app-header-height, 0px) - 0.5rem);
     --cic-notice-floor: min(25dvh, 3rem);
-    bottom: calc(var(--cic-notice-inset) + clamp(0px, (var(--cic-notice-floor) - var(--cic-notice-room)) * 1000,
+    bottom: calc(var(--cic-notice-inset) + clamp(0px, (var(--cic-notice-header-top) + var(--app-header-height, 0px) - 100dvh) * 1000,
       max(0px, 100dvh - var(--cic-notice-inset) - var(--cic-notice-header-top) - var(--app-header-status-offset, 100dvh) + 0.5rem)));
     max-height: min(50dvh, max(var(--cic-notice-floor), var(--cic-notice-room)));
   }
@@ -3225,9 +3247,10 @@ body {
 
 /* Ticket 617 (ticket 692 handback item 4; 0.6.2 typography review S1). Every corner notice reads at the console's
    0.875rem floor at default text (it was 0.72rem, 11.52px). At 200% text it stops where the screen allows, never
-   under 14px: at 4.4vw across (a 320px phone) and 4vh down (844x390 short landscape), with its insets at their
-   default-text size, so the ticket 692 resume notice keeps its "no reload is needed ... the wait ends" line inside its
-   half-screen region at rest on 320 and 375px phones and at 844x390. */
+   under 14px: at 10vw less 14px across and 4vh down (844x390 short landscape), with its insets at their default-text
+   size. Below the header on a phone (617-A4) the region is all the room left, and the whole ticket 692 wait line still fits
+   it at rest (CicNotice scrolls the region to that line): 18px on a 320px phone, where the facilitator's region is 144px
+   tall, 23.5px at 375px and 25px at 390px, past 0.6.2's 23.04px. 0.6.3 stopped it at 4.4vw, 14.08px at 320px (617-A3). */
 .cic-notice {
   flex: none;
   display: grid;
@@ -3235,8 +3258,15 @@ body {
   padding: min(1rem, 16px) min(3rem, 48px) min(1rem, 16px) min(1rem, 16px);
   background: var(--cic-panel);
   color: var(--cic-ink);
-  font: max(14px, min(0.875rem, 4.4vw, 4vh))/1.5 var(--cic-mono);
+  font: max(14px, min(0.875rem, calc(10vw - 14px), 4vh))/1.5 var(--cic-mono);
   pointer-events: auto;
+}
+/* On a phone shorter than 812px with 200% text the header leaves the region less room (104px at 360x740), so the notice
+   also stops at 11vh less 65.5px, never under 16px, above 0.6.2's 15.84px there: the live wait line then takes 72px and
+   stays in view below the header, off Settings, at 360x740. On 812px and taller phones (375x812, 390x844, 320x844) this
+   does not bind, and at default text 0.875rem does (0.6.4 lane 1 not-a-weakening review P1, 617-A3). */
+@media (max-width: 30rem) {
+  .cic-notice { font-size: max(14px, min(0.875rem, calc(10vw - 14px), 4vh, max(16px, calc(11vh - 65.5px)))); }
 }
 
 .cic-notice > strong { color: var(--cic-amber); }
@@ -4704,6 +4734,14 @@ body {
 }
 
 .unrest-alert p { color: var(--cic-ink); font: 0.8rem/1.7 var(--cic-mono); text-transform: uppercase; }
+/* Ticket 617 (0.6.3 typography review N1): in short landscape with 200% text the title runs to four lines (253px at
+   800x360), and the panel's 5vw inset with the eyebrow's margins put it 153px down, past the foot of the screen. There
+   the panel keeps a default-size inset and the eyebrow sits tight on the title, so the alert opens with the whole title
+   on screen and Dismiss a scroll below. */
+@media (max-height: 32rem) {
+  .unrest-alert__panel { padding-block: min(1rem, 16px); }
+  .unrest-alert__panel > p:first-child { margin-block: 0 0.25em; }
+}
 .unrest-alert button {
   min-height: 44px;
   border: 1px solid var(--cic-scream);
@@ -8478,7 +8516,9 @@ body {
 
 .gm-wolf-suspicion-history > li {
   min-width: 0;
-  padding: 0.75rem;
+  /* Its inset stops at its default-text size, so 200% text spends the entry's width on its lines, which then never
+     read smaller than with default text (617-A3). */
+  padding: min(0.75rem, 12px);
   border: 1px solid var(--cic-rule);
   background: rgba(0, 0, 0, 0.18);
   overflow-wrap: anywhere;
@@ -9130,4 +9170,19 @@ html:has(.ship-plot[data-aboard='true'][data-expanded='false']) .app-top-flow:no
     font-size: min(0.9rem, 5vw);
     white-space: normal;
   }
+}
+
+/* Ticket 617 (0.6.3 lane 691-681 follow-up 5): three labels under the console's 0.75rem label floor (docs/AESTHETICS.md,
+   System reference readability). A shuttle console's section eyebrows (BLACKSMITH // ENGINEER, CUSTODY // SERVER
+   AUTHORISED) read 0.56rem (8.96px), the Macaw's dismantling request and every other action button 0.72rem (11.52px)
+   inside the dismantling panel, and the facilitator replacement panel's eyebrow 0.68rem (10.88px). Each reads at least
+   0.75rem at default text; on a phone the replacement eyebrow keeps the facilitator console's 4.6vw cap above 12px. */
+.shuttle-console__workspace .console-workspace__eyebrow { font-size: 0.75rem; }
+.permissioned-dismantling .cic-action-button { font-size: 0.75rem; }
+.gm-console .gm-casting-board--replacement .eyebrow { font-size: 0.75rem; }
+@media (max-width: 42rem) {
+  .gm-console .gm-casting-board--replacement .eyebrow { font-size: min(0.75rem, max(12px, 4.6vw)); }
+  /* The panel's own phone rule (PermissionedDismantlingPanel.css) caps its actions at 0.72rem; the element selector
+     outranks it, so the request reads 12px at default text and keeps the panel's 6vw cap with 200% text. */
+  .permissioned-dismantling button.cic-action-button { font-size: min(0.75rem, max(12px, 6vw)); }
 }

@@ -39,10 +39,13 @@ function keepScrollableTabStop(region: HTMLElement): void {
   let scrolled = false;
   let arrived = false;
   let height = -1;
-  const revealClosingLine = () => {
+  const closingLine = (): Element | undefined => {
     const notice = region.lastElementChild;
     const lines = notice ? [...notice.children].filter((part) => !part.matches('button, .cic-notice__reference')) : [];
-    const line = lines.at(-1);
+    return lines.at(-1);
+  };
+  const revealClosingLine = () => {
+    const line = closingLine();
     if (!line) return;
     const view = region.getBoundingClientRect();
     const below = line.getBoundingClientRect().bottom - view.bottom;
@@ -51,6 +54,10 @@ function keepScrollableTabStop(region: HTMLElement): void {
     if (above > 0) region.scrollTop -= above;
   };
   const measure = () => {
+    // The region is never shorter than the newest notice's closing line, so that line can show whole at rest (the
+    // stylesheet's floor reads it). The line's height depends on the region's width, not its height, so this settles.
+    const closing = closingLine()?.getBoundingClientRect().height ?? 0;
+    region.style.setProperty('--cic-notice-closing-line', `${Math.ceil(closing) + 1}px`);
     const scrolls = region.scrollHeight > region.clientHeight + 1;
     if (scrolls) {
       region.tabIndex = 0;
