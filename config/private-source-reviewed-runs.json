@@ -23,7 +23,8 @@
       "path": "docs/IMPLEMENTATION_PROGRESS.md",
       "sha256": "8fba9080e2116b53f1e007bf5e2b21f7335961aae990e3a4d944878578fceb2e",
       "words": 7,
-      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list).",
+      "count": 2
     },
     {
       "path": "docs/IMPLEMENTATION_PROGRESS.md",
@@ -41,7 +42,8 @@
       "path": "docs/IMPLEMENTATION_PROGRESS.md",
       "sha256": "ff043cece8c4e6191dc9c129f412b18195ffa5a18b6d72e606ed519e07d21eda",
       "words": 8,
-      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list).",
+      "count": 3
     },
     {
       "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
@@ -65,7 +67,8 @@
       "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
       "sha256": "7486e2a9d4e02f45568637a84ee32d15a30ed268e799cb0dd54b2456a5597f0f",
       "words": 9,
-      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list).",
+      "count": 2
     },
     {
       "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
@@ -95,7 +98,8 @@
       "path": "docs/implementation-prompts.json",
       "sha256": "7486e2a9d4e02f45568637a84ee32d15a30ed268e799cb0dd54b2456a5597f0f",
       "words": 9,
-      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list).",
+      "count": 2
     },
     {
       "path": "docs/implementation-prompts.json",
@@ -113,7 +117,8 @@
       "path": "docs/implementation-prompts.json",
       "sha256": "8fba9080e2116b53f1e007bf5e2b21f7335961aae990e3a4d944878578fceb2e",
       "words": 7,
-      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list).",
+      "count": 2
     },
     {
       "path": "docs/implementation-prompts.json",
@@ -131,7 +136,8 @@
       "path": "docs/implementation-prompts.json",
       "sha256": "ff043cece8c4e6191dc9c129f412b18195ffa5a18b6d72e606ed519e07d21eda",
       "words": 8,
-      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list).",
+      "count": 4
     },
     {
       "path": "docs/PC07_ROADMAP_GANTT.html",
@@ -191,13 +197,8 @@
       "path": "firestore.rules",
       "sha256": "3c52ce9fef1e47e7f0a19866af42738e6a5b6834958734c598e03d75327a640e",
       "words": 10,
-      "reason": "Code identifiers: role ids in a rules allowlist that the server compares verbatim; not a comment."
-    },
-    {
-      "path": "firestore.rules",
-      "sha256": "3c52ce9fef1e47e7f0a19866af42738e6a5b6834958734c598e03d75327a640e",
-      "words": 10,
-      "reason": "Code identifiers: role ids in a rules allowlist that the server compares verbatim; not a comment."
+      "reason": "Code identifiers: role ids in a rules allowlist that the server compares verbatim; not a comment.",
+      "count": 2
     },
     {
       "path": "functions/src/candidateAvailability.ts",
@@ -221,13 +222,8 @@
       "path": "functions/src/createSessionCallable.test.ts",
       "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
       "words": 37,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/createSessionCallable.test.ts",
-      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
-      "words": 37,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "functions/src/createSessionCallable.test.ts",
@@ -335,13 +331,8 @@
       "path": "functions/src/gameSetup.test.ts",
       "sha256": "a1ef424526c492aea476905574503f5eb9e45e5a0f0f2ec9526ee260023ff24a",
       "words": 11,
-      "reason": "data value: list of supported player counts in a test"
-    },
-    {
-      "path": "functions/src/gameSetup.test.ts",
-      "sha256": "a1ef424526c492aea476905574503f5eb9e45e5a0f0f2ec9526ee260023ff24a",
-      "words": 11,
-      "reason": "data value: list of supported player counts in a test"
+      "reason": "data value: list of supported player counts in a test",
+      "count": 2
     },
     {
       "path": "functions/src/gameSetup.ts",
@@ -389,73 +380,15 @@
       "path": "functions/src/index.ts",
       "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
       "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
-    },
-    {
-      "path": "functions/src/index.ts",
-      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
-      "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
+      "reason": "vocabulary list: attack step identifiers in code",
+      "count": 2
     },
     {
       "path": "functions/src/jumpCallable.test.ts",
       "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
       "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/jumpCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
+      "reason": "vocabulary list: vessel identifiers in a test fixture",
+      "count": 10
     },
     {
       "path": "functions/src/maintenance.test.ts",
@@ -491,37 +424,22 @@
       "path": "functions/src/roleConfiguration.test.ts",
       "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
       "words": 37,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/roleConfiguration.test.ts",
-      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
-      "words": 37,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "functions/src/roleConfiguration.test.ts",
       "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/roleConfiguration.test.ts",
-      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "functions/src/roleConfiguration.test.ts",
       "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
       "words": 39,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/roleConfiguration.test.ts",
-      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
-      "words": 39,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "functions/src/roleConfiguration.test.ts",
@@ -533,37 +451,15 @@
       "path": "functions/src/roleConfiguration.test.ts",
       "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/roleConfiguration.test.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/roleConfiguration.test.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "functions/src/roleConfiguration.test.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 4
     },
     {
       "path": "functions/src/roleConfiguration.ts",
       "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "functions/src/roleConfiguration.ts",
-      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
+      "reason": "vocabulary list: role identifiers in a roster data value",
+      "count": 2
     },
     {
       "path": "functions/src/roleConfiguration.ts",
@@ -575,37 +471,15 @@
       "path": "functions/src/roleConfiguration.ts",
       "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
       "words": 30,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "functions/src/roleConfiguration.ts",
-      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
-      "words": 30,
-      "reason": "vocabulary list: role identifiers in a roster data value"
+      "reason": "vocabulary list: role identifiers in a roster data value",
+      "count": 2
     },
     {
       "path": "functions/src/roleConfiguration.ts",
       "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "functions/src/roleConfiguration.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "functions/src/roleConfiguration.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "functions/src/roleConfiguration.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
+      "reason": "vocabulary list: role identifiers in a roster data value",
+      "count": 4
     },
     {
       "path": "functions/src/runnerTableChoices.test.ts",
@@ -647,43 +521,15 @@
       "path": "functions/src/shipDamageCallable.test.ts",
       "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
       "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/shipDamageCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/shipDamageCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
+      "reason": "vocabulary list: vessel identifiers in a test fixture",
+      "count": 3
     },
     {
       "path": "functions/src/shipPopulation.test.ts",
       "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 4
     },
     {
       "path": "functions/src/shipPopulation.test.ts",
@@ -695,61 +541,15 @@
       "path": "functions/src/shipPopulation.test.ts",
       "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 6
     },
     {
       "path": "functions/src/shipPopulation.test.ts",
       "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 4
     },
     {
       "path": "functions/src/shipPopulation.test.ts",
@@ -767,13 +567,8 @@
       "path": "functions/src/shipPopulation.test.ts",
       "sha256": "ee905c4164d874404433e36bf3c91e9d89b7c43046bc4962836c825bcbee8ed5",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "functions/src/shipPopulation.test.ts",
-      "sha256": "ee905c4164d874404433e36bf3c91e9d89b7c43046bc4962836c825bcbee8ed5",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 2
     },
     {
       "path": "functions/src/shipPopulationCallables.test.ts",
@@ -815,37 +610,8 @@
       "path": "functions/src/vipCardsCallable.test.ts",
       "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
       "words": 18,
-      "reason": "vocabulary list: VIP card deck names in a test fixture"
-    },
-    {
-      "path": "functions/src/vipCardsCallable.test.ts",
-      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
-      "words": 18,
-      "reason": "vocabulary list: VIP card deck names in a test fixture"
-    },
-    {
-      "path": "functions/src/vipCardsCallable.test.ts",
-      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
-      "words": 18,
-      "reason": "vocabulary list: VIP card deck names in a test fixture"
-    },
-    {
-      "path": "functions/src/vipCardsCallable.test.ts",
-      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
-      "words": 18,
-      "reason": "vocabulary list: VIP card deck names in a test fixture"
-    },
-    {
-      "path": "functions/src/vipCardsCallable.test.ts",
-      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
-      "words": 18,
-      "reason": "vocabulary list: VIP card deck names in a test fixture"
-    },
-    {
-      "path": "functions/src/vipCardsCallable.test.ts",
-      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
-      "words": 18,
-      "reason": "vocabulary list: VIP card deck names in a test fixture"
+      "reason": "vocabulary list: VIP card deck names in a test fixture",
+      "count": 6
     },
     {
       "path": "functions/src/vipCardsCallable.test.ts",
@@ -881,13 +647,8 @@
       "path": "functions/src/wolfAttackPreparationCallable.test.ts",
       "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
       "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "functions/src/wolfAttackPreparationCallable.test.ts",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
+      "reason": "vocabulary list: vessel identifiers in a test fixture",
+      "count": 2
     },
     {
       "path": "functions/src/wolfCombatMath.ts",
@@ -953,13 +714,8 @@
       "path": "scripts/test-pc06-voyage-host-sync.emulator.mjs",
       "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
       "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
-    },
-    {
-      "path": "scripts/test-pc06-voyage-host-sync.emulator.mjs",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary.",
+      "count": 2
     },
     {
       "path": "scripts/test-pc08-dradis-shuttle-airspace-http.mjs",
@@ -989,25 +745,15 @@
       "path": "scripts/test-pc10-7-base-game.emulator.mjs",
       "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
       "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
-    },
-    {
-      "path": "scripts/test-pc10-7-base-game.emulator.mjs",
-      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
-      "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary.",
+      "count": 2
     },
     {
       "path": "scripts/test-pc10-7-base-sparse.emulator.mjs",
       "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
       "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
-    },
-    {
-      "path": "scripts/test-pc10-7-base-sparse.emulator.mjs",
-      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
-      "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary.",
+      "count": 2
     },
     {
       "path": "scripts/test-pc10-8-capybara.emulator.mjs",
@@ -1043,13 +789,8 @@
       "path": "scripts/test-pc10-split-wolf-attack.emulator.mjs",
       "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
       "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
-    },
-    {
-      "path": "scripts/test-pc10-split-wolf-attack.emulator.mjs",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary.",
+      "count": 2
     },
     {
       "path": "scripts/test-typography-browser.mjs",
@@ -1076,12 +817,6 @@
       "reason": "rendered player copy: changelog entry with a cargo resource vocabulary list"
     },
     {
-      "path": "src/changelog.ts",
-      "sha256": "a15747dee2213c6f1e62efcc10a8d1120eee5e00c05c30059b8c89ec9f1ed13f",
-      "words": 7,
-      "reason": "FOLLOW-UP: rendered player copy (changelog entry) restating a card rule clause close to the printed wording"
-    },
-    {
       "path": "src/components/AppHeader.test.tsx",
       "sha256": "9d2276f57a3af2a1c51c63fe7b2ff90df85f4d9996cbd8d5e7951a730ae93ae8",
       "words": 7,
@@ -1091,25 +826,15 @@
       "path": "src/components/FleetAlert.test.tsx",
       "sha256": "24463b27158e661c9e2150f2cdb505674fecd11d3106b3e7ef289652afc11004",
       "words": 7,
-      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
-    },
-    {
-      "path": "src/components/FleetAlert.test.tsx",
-      "sha256": "24463b27158e661c9e2150f2cdb505674fecd11d3106b3e7ef289652afc11004",
-      "words": 7,
-      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
+      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers",
+      "count": 2
     },
     {
       "path": "src/components/FleetAlert.test.tsx",
       "sha256": "5093c120ef53b41a52ab4422d12a3102e1f498d5afa0798b8d7ef449d497481d",
       "words": 15,
-      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
-    },
-    {
-      "path": "src/components/FleetAlert.test.tsx",
-      "sha256": "5093c120ef53b41a52ab4422d12a3102e1f498d5afa0798b8d7ef449d497481d",
-      "words": 15,
-      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
+      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers",
+      "count": 2
     },
     {
       "path": "src/components/FleetBroadcast.tsx",
@@ -1175,19 +900,8 @@
       "path": "src/data/fullShipIdentityMaintenance.test.ts",
       "sha256": "e41ceebce5aeea08ca9d7dc7e467a63d83a4409c0a5d6a93db14a2aa0ed6c8e2",
       "words": 7,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "src/data/fullShipIdentityMaintenance.test.ts",
-      "sha256": "e41ceebce5aeea08ca9d7dc7e467a63d83a4409c0a5d6a93db14a2aa0ed6c8e2",
-      "words": 7,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "src/data/pdfConsoles.test.ts",
-      "sha256": "5a2764364770b42c2e5576a5d6ea15b91efa45cdb83739ed054a5e729fdff321",
-      "words": 8,
-      "reason": "FOLLOW-UP: test asserts rendered copy; the regex follows a fighter-wing combat rule clause held in the data value at src/data/pdfConsoles.ts:53"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 2
     },
     {
       "path": "src/data/rolePresets.test.ts",
@@ -1199,37 +913,22 @@
       "path": "src/data/rolePresets.test.ts",
       "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
       "words": 37,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "src/data/rolePresets.test.ts",
-      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
-      "words": 37,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "src/data/rolePresets.test.ts",
       "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "src/data/rolePresets.test.ts",
-      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "src/data/rolePresets.test.ts",
       "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
       "words": 39,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "src/data/rolePresets.test.ts",
-      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
-      "words": 39,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 2
     },
     {
       "path": "src/data/rolePresets.test.ts",
@@ -1241,37 +940,15 @@
       "path": "src/data/rolePresets.test.ts",
       "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "src/data/rolePresets.test.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "src/data/rolePresets.test.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
-    },
-    {
-      "path": "src/data/rolePresets.test.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster test fixture"
+      "reason": "vocabulary list: role identifiers in a roster test fixture",
+      "count": 4
     },
     {
       "path": "src/data/rolePresets.ts",
       "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "src/data/rolePresets.ts",
-      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
+      "reason": "vocabulary list: role identifiers in a roster data value",
+      "count": 2
     },
     {
       "path": "src/data/rolePresets.ts",
@@ -1283,37 +960,15 @@
       "path": "src/data/rolePresets.ts",
       "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
       "words": 30,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "src/data/rolePresets.ts",
-      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
-      "words": 30,
-      "reason": "vocabulary list: role identifiers in a roster data value"
+      "reason": "vocabulary list: role identifiers in a roster data value",
+      "count": 2
     },
     {
       "path": "src/data/rolePresets.ts",
       "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
       "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "src/data/rolePresets.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "src/data/rolePresets.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
-    },
-    {
-      "path": "src/data/rolePresets.ts",
-      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
-      "words": 7,
-      "reason": "vocabulary list: role identifiers in a roster data value"
+      "reason": "vocabulary list: role identifiers in a roster data value",
+      "count": 4
     },
     {
       "path": "src/data/roleProcedures.ts",
@@ -1355,43 +1010,22 @@
       "path": "src/data/shipPopulation.test.ts",
       "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "src/data/shipPopulation.test.ts",
-      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "src/data/shipPopulation.test.ts",
-      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 3
     },
     {
       "path": "src/data/shipPopulation.test.ts",
       "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "src/data/shipPopulation.test.ts",
-      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 2
     },
     {
       "path": "src/data/shipPopulation.test.ts",
       "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
       "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
-    },
-    {
-      "path": "src/data/shipPopulation.test.ts",
-      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
-      "words": 8,
-      "reason": "data value: population bands and thresholds in a test fixture"
+      "reason": "data value: population bands and thresholds in a test fixture",
+      "count": 2
     },
     {
       "path": "src/data/shipPopulation.test.ts",
@@ -1403,43 +1037,8 @@
       "path": "src/data/shuttles.test.ts",
       "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
       "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/data/shuttles.test.ts",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/data/shuttles.test.ts",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/data/shuttles.test.ts",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/data/shuttles.test.ts",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/data/shuttles.test.ts",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/data/shuttles.test.ts",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+      "reason": "test asserts rendered copy: cargo resource vocabulary list",
+      "count": 7
     },
     {
       "path": "src/data/starChart.test.ts",
@@ -1517,13 +1116,8 @@
       "path": "src/lib/firestore.ts",
       "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
       "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
-    },
-    {
-      "path": "src/lib/firestore.ts",
-      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
-      "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
+      "reason": "vocabulary list: attack step identifiers in code",
+      "count": 2
     },
     {
       "path": "src/lib/sessionService.ts",
@@ -1553,19 +1147,8 @@
       "path": "src/routes/GmConsole.test.tsx",
       "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
       "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "src/routes/GmConsole.test.tsx",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
-    },
-    {
-      "path": "src/routes/GmConsole.test.tsx",
-      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
-      "words": 7,
-      "reason": "vocabulary list: vessel identifiers in a test fixture"
+      "reason": "vocabulary list: vessel identifiers in a test fixture",
+      "count": 3
     },
     {
       "path": "src/routes/ShipConsole.test.tsx",
@@ -1583,73 +1166,22 @@
       "path": "src/routes/ShuttleConsole.test.tsx",
       "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
       "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/routes/ShuttleConsole.test.tsx",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/routes/ShuttleConsole.test.tsx",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/routes/ShuttleConsole.test.tsx",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/routes/ShuttleConsole.test.tsx",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/routes/ShuttleConsole.test.tsx",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
-    },
-    {
-      "path": "src/routes/ShuttleConsole.test.tsx",
-      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
-      "words": 9,
-      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+      "reason": "test asserts rendered copy: cargo resource vocabulary list",
+      "count": 7
     },
     {
       "path": "src/types/game.ts",
       "sha256": "aea0f3640bb7a26692eacb8fc19b89faef983a3348b24e3780250c4bdd52c6aa",
       "words": 20,
-      "reason": "vocabulary list: VIP card deck names in a type or data value"
-    },
-    {
-      "path": "src/types/game.ts",
-      "sha256": "aea0f3640bb7a26692eacb8fc19b89faef983a3348b24e3780250c4bdd52c6aa",
-      "words": 20,
-      "reason": "vocabulary list: VIP card deck names in a type or data value"
+      "reason": "vocabulary list: VIP card deck names in a type or data value",
+      "count": 2
     },
     {
       "path": "src/types/game.ts",
       "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
       "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
-    },
-    {
-      "path": "src/types/game.ts",
-      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
-      "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
-    },
-    {
-      "path": "src/types/game.ts",
-      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
-      "words": 8,
-      "reason": "vocabulary list: attack step identifiers in code"
+      "reason": "vocabulary list: attack step identifiers in code",
+      "count": 3
     }
   ]
 }
