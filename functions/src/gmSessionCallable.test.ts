@@ -2164,6 +2164,21 @@ describe('logoutGmAccess keeps the role only for a live instance (#672 R2-S1, R2
     expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
   });
 
+  it('a named sign-out of an instance the caller does not hold still releases none of its records', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('old', 'u1', { connected: false, expirationCause: 'presence-expired', responsibilities: [],
+      lastSeenAt: tenMinutesAgo() });
+    wolfSecret(['u1']);
+    await login();
+    const before = JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')));
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'forged' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')))).toBe(before);
+  });
+
   it('a named sign-out beside a live sibling still keeps the role and the audience', async () => {
     session();
     player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
