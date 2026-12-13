@@ -47,17 +47,22 @@ const APPROVED_ADDITIVE_EVIDENCE_CONTRACT_V1 = Object.freeze({
  * 0.6.4 (#698, #701): the reviewed changes to the catalog's locked fields since the crosswalk was cut.
  * The repository is public. E-321-SCOUT-ENTITLEMENTS's evidence source named two rulebook files by
  * their absolute path under the owner's home folder (#698); E-AUDIT-272 and E-AUDIT-273 named a
- * rulebook file, E-299, E-312 and E-313 named private summary files, and E-299 and E-418 followed
- * library wording (#701). The reviewed catalog edits describe each file in plain words and reword
+ * rulebook file, 26 rows named private summary files (E-299, E-312, E-313 and the 23 others listed
+ * below), and E-299 and E-418 followed library wording (#701). The reviewed catalog edits describe each file in plain words and reword
  * those phrases, and change nothing else. The crosswalk is immutable, so the structure it locked is
  * accepted after those edits only: the catalog's structure hash with them, and no other.
  */
 const APPROVED_PATH_REDACTION_CONTRACT_V1 = Object.freeze({
   version: 1,
   sourceStructureSha256: '2376f987ad78ef8f4a6b521295dd9af6620f07446945989d794fb841136d005e',
-  redactedStructureSha256: 'e4325913c45d5a2c209fc2e8cdceb0a14462c3f01d42c4adc7bc31ef5dbae51c',
+  redactedStructureSha256: '74d5e58ec41edf746619b6f26b66b93e1b467eacc241badecd2959a93ccb8709',
   evidenceIds: Object.freeze(['E-321-SCOUT-ENTITLEMENTS', 'E-AUDIT-272', 'E-AUDIT-273', 'E-299-FAILED-JUMP-DAMAGE-OWNER',
-    'E-312-ARRIVAL-PRESSURE', 'E-313-HISTORY-PERSISTENCE', 'E-418-SOURCE-VERIFIED']),
+    'E-312-ARRIVAL-PRESSURE', 'E-313-HISTORY-PERSISTENCE', 'E-418-SOURCE-VERIFIED', 'E-147-RELATED', 'E-AUDIT-145',
+    'E-278-EXTRA-SHIP-CAPTAIN-WORKSPACES', 'E-287-JUMP-DISTANCE-OWNER', 'E-307-SPLIT-PURSUIT-ISOLATION', 'E-AUDIT-361',
+    'E-429-DECLARATION-TARGETING', 'E-430-DECLARATION-TARGETING', 'E-286-FLEET-GROUP', 'E-337-GROUP-ROSTER', 'E-140D-VERIFIED',
+    'E-515-REPLACEMENT', 'E-AUDIT-511', 'E-512-VERIFIED', 'E-588-VERIFIED', 'E-497-AUTHORIZATION', 'E-499-SUPPLY-SABOTAGE',
+    'E-500-HOMING-BEACON', 'E-502-SUSPICION-CLUE', 'E-140F-RETAINED-SHUTTLES', 'E-241C-BASE-CAPYBARA-CARGO',
+    'E-244-WARRIOR-REPAIR-DRONES', 'E-513-ARREST-POSSE-PRIVATE']),
 });
 const OWNED_FIELDS = new Set([
   'Prompt status',
