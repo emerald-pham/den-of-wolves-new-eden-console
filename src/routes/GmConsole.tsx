@@ -1013,8 +1013,12 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     .filter((player) => player.role === 'player')
     .sort((left, right) =>
     normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
+  // 0.6.4 (#596 X2, 596-A16): a kicked record never takes a replacement role, so it is offered only while it has
+  // an escape record to repair (lane risk review M1): the server still counts it as crew of its ship, and this panel
+  // holds the only repair. The server refuses it eligibility and every role.
   const replacementCandidates = allPlayers
     .filter((player) => player.role === 'player' &&
+      (player.kicked !== true || escapeRecordRepairReason(player) !== undefined) &&
       (!player.replacementRoleId || player.escapeState !== undefined || player.escapeStateMalformed === true))
     .sort((left, right) => normalizeDisplayName(left.displayName).localeCompare(normalizeDisplayName(right.displayName)));
   const replacementEligibilityByUid = new Map(
@@ -1573,8 +1577,16 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     }
   }
 
+  /** The server's refusal reason on a replacement command, if it sent one. */
+  function replacementRefusalReason(error: unknown): unknown {
+    const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
+    return typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
+  }
+
   async function adjudicateReplacement(): Promise<void> {
     if (!replacementTargetUid) return;
+    const lastName = lastRosterNames.current.get(replacementTargetUid);
+    const targetName = lastName ? normalizeDisplayName(lastName) : 'This player';
     setReplacementBusy(true);
     setReplacementMessage(null);
     try {
@@ -1592,8 +1604,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         setReplacementDecisionAttribution({ actorUid: result.actorUid, recordedAt: result.recordedAt });
         setReplacementMessage(`ELIGIBILITY RECORDED // ${replacementReason.toUpperCase()} // revision ${result.revision}`);
       }
-    } catch {
-      setReplacementMessage('ELIGIBILITY REJECTED // active GM authority required');
+    } catch (error) {
+      // 0.6.4 (#596 X2, 596-A16): the server refuses eligibility for a kicked record, which this panel no longer
+      // offers; a player kicked after the facilitator chose them reaches it.
+      setReplacementMessage(replacementRefusalReason(error) === 'replacement-target-kicked'
+        ? `ELIGIBILITY REJECTED // ${targetName} was kicked from this session, so they cannot take a replacement ` +
+          'role. Choose another player record.'
+        : 'ELIGIBILITY REJECTED // active GM authority required');
     } finally {
       setReplacementBusy(false);
     }
@@ -1648,9 +1665,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     } catch (error) {
       // #596 (0.6.3): the server names the refusals no eligibility or role choice settles: a connected player
       // whose station record names a seat they no longer hold, which their next resume repairs, and a kicked player.
-      const details = typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined;
-      const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : undefined;
-      // 0.6.3 risk review B1: a kicked player record stays in the list, but it can never take a replacement role.
+      const reason = replacementRefusalReason(error);
+      // 0.6.3 risk review B1: a kicked player record can never take a replacement role. 0.6.4 (596-A16): the panel no
+      // longer offers one, so only a player kicked after the facilitator chose them reaches this line.
       setReplacementMessage(reason === 'station-pointer-stale'
         ? `ASSIGNMENT REJECTED // ${targetName} is connected, but ` +
           'their station record names a seat they no longer hold. Reloading the app repairs it; then assign the role again.'
@@ -2877,6 +2894,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       shuttleId: entry.shuttleId,
       craftName: SHUTTLECRAFT.find((craft) => craft.id === entry.shuttleId)?.shortName ?? entry.shuttleId,
       holderName: holder.displayName,
+      // 0.6.4 (lane risk review N7): a kicked holder is refused every replacement role (596-A16).
+      holderKicked: holder.kicked === true,
       shipName: [...SHIPS, ...SMALL_SHIPS].find((ship) => ship.id === holder.escapeState?.shipId)?.name ??
         holder.escapeState.shipId,
     }];
@@ -3081,9 +3100,13 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <ul>
                   {strandedRetainedCraft.map((entry) => <li key={entry.shuttleId}>
                     {entry.craftName} // held by {entry.holderName}, whose console {entry.shipName}'s loss closed
+                    {entry.holderKicked && `. ${entry.holderName} was kicked from this session, so a replacement role ` +
+                      'cannot bring this craft back.'}
                   </li>)}
                 </ul>
-                <p>Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.</p>
+                {strandedRetainedCraft.some((entry) => !entry.holderKicked) && (
+                  <p>Give that player a replacement role in Facilitator replacement roles to bring the craft back into play.</p>
+                )}
               </section>
             )}
             {partitionHoldTurn === currentTurn && (
@@ -5099,7 +5122,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                 <header className="gm-casting-board__header">
                   <div>
                     <p className="eyebrow">Live adjudication</p>
-                    <h3>Assign replacement role</h3>
+                    {/* 0.6.4 (#681 review N3.2, security N9): the heading is the name every line uses. */}
+                    <h3>Facilitator replacement roles</h3>
                   </div>
                   <span>{replacementCandidates.length} player records</span>
                 </header>
@@ -5130,7 +5154,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                         {normalizeDisplayName(player.displayName)}
                         {player.escapeState ? ` // ESCAPE ${player.escapeState.status.toUpperCase()}` : ''}
                         {player.escapeStateMalformed ? ' // ESCAPE RECORD UNREADABLE' : ''}
-                        {player.connected === false ? ' // offline' : ''}
+                        {player.kicked === true ? ' // kicked' : player.connected === false ? ' // offline' : ''}
                       </option>
                     ))}
                   </select>

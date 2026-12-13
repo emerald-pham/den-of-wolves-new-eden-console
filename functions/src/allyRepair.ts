@@ -121,7 +121,8 @@ export function resolveAllyRepair(input: Readonly<{
   if (repairedOnHost.length + input.systemIds.length > ALLY_MAX_CONSOLES_PER_HOST) {
     throw new Error('Ally may repair at most two consoles on one ship each cycle.');
   }
-  if (!priorHost && priorHosts.length >= 1 && !input.fuelled) {
+  // 0.6.4 (691-A2, 0.6.3 risk review N4): only the second ship needs fuel; a third is refused fuelled or not.
+  if (!priorHost && priorHosts.length === 1 && !input.fuelled) {
     throw new ShuttleUseRefusal('shuttle-not-fuelled', 'Fuel Ally before repairing a second ship this cycle.');
   }
   if (!priorHost && priorHosts.length >= ALLY_HOST_SHIP_IDS.length) {

@@ -548,3 +548,40 @@ describe('the Macaw fuel refusal names fuel (#691)', () => {
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });
+
+// 0.6.4 (#691 lane handback follow-up 1): the Macaw repair's own allowance refusals carry the
+// shuttle-allowance-used reason, as its salvage refusals do, so the client shows the allowance line
+// rather than the generic conflict line. A wrong actor is refused first, without it; nothing is written.
+describe('the Macaw repair allowance refusals name the allowance (#691)', () => {
+  const twoOnOneShip = { ...command, requestId: 'macaw-two-on-one', expectedRepairRevision: 1 };
+  const thirdShip = { ...command, requestId: 'macaw-third-ship', expectedRepairRevision: 2, systemIds: ['reactor'] };
+  const useLedger = (hosts: readonly { shipId: string; systemIds: readonly string[] }[]) => {
+    mock.documents.get('sessions/s1')!.macawRepairs = { cycle: 3, revision: hosts.length, hosts };
+  };
+
+  it('refuses a third console on one ship with the shuttle-allowance-used reason and writes nothing', async () => {
+    useLedger([{ shipId: 'capybara', systemIds: ['jump-drive'] }]);
+    await expect(repairConsolesFromMacaw.run(request(twoOnOneShip))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/at most two consoles on one ship/),
+      details: { commandError: 'conflict', reason: 'shuttle-allowance-used' },
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fuelled Macaw a third ship with the shuttle-allowance-used reason and writes nothing', async () => {
+    useLedger([{ shipId: 'aegis', systemIds: ['reactor'] }, { shipId: 'dione', systemIds: ['reactor'] }]);
+    await expect(repairConsolesFromMacaw.run(request(thirdShip))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/at most two ships/),
+      details: { commandError: 'conflict', reason: 'shuttle-allowance-used' },
+    });
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong actor first, without the allowance reason, and writes nothing', async () => {
+    useLedger([{ shipId: 'aegis', systemIds: ['reactor'] }, { shipId: 'dione', systemIds: ['reactor'] }]);
+    const refusal = await repairConsolesFromMacaw.run(request(thirdShip, 'stranger')).catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: expect.stringMatching(/permission-denied|failed-precondition/) });
+    expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-allowance-used');
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+});

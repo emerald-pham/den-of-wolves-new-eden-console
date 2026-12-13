@@ -84,10 +84,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  # `verify` is the required check, and Deploy reads its jobs. Its steps run in
+  # three jobs at once: verify-core, verify-large-text (the console large-text
+  # check) and verify-ticker (the browser ticker smoke). verify passes only when
+  # all three passed on the tree it records for Deploy (#530).
+  verify-core:
     runs-on: ubuntu-latest
-    # 0.6.3's steps took 3,613 s and hit 60 minutes; 80 leaves headroom (#530).
+    # verify's limit before the split: 0.6.3's steps took 3,613 s and hit 60
+    # minutes. Without the two moved checks, logged runs took 909 to at least
+    # 1,239 s, about 15 to 22 minutes (#530).
     timeout-minutes: 80
+    outputs:
+      tree: ${{ steps.checked_out_tree.outputs.tree }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -97,16 +105,10 @@ jobs:
       - name: Attach exact-SHA verification branch
         run: git switch --create "ci-verify-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
-      # Deploy may reuse this run for a merge commit with the same tree
-      # (scripts/verification-reuse.mjs). Record GitHub's test merge before
-      # any pull request code is installed or run.
-      - name: Record the tested tree for Deploy
-        id: tested_tree
-        if: github.event_name == 'pull_request'
-        run: |
-          commit=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          printf 'commit=%s\ntree=%s\n' "$commit" "$tree" | tee "$RUNNER_TEMP/verified-tree.txt" >> "$GITHUB_OUTPUT"
+      # verify compares each job's tree with the one it records for Deploy.
+      - name: Name the checked-out tree
+        id: checked_out_tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
@@ -294,14 +296,6 @@ jobs:
         if: steps.change_scope.outputs.typography == 'true'
         run: npm run test:site-access:browser
 
-      # #450's 200% text check, against the dist this job built and uploads;
-      # npm run test:console-text:browser would rebuild it without Casting.
-      - name: Console large-text rendered check
-        if: steps.change_scope.outputs.typography == 'true'
-        env:
-          CONSOLE_TEXT_EVIDENCE_DIR: /tmp/pc04-typography/console-large-text
-        run: node --test scripts/console-large-text.browser.test.mjs
-
       # #550's check that the connection-error and airspace notices stack
       # without overlap; it serves source through Vite and leaves dist alone.
       - name: Console notices rendered check
@@ -321,13 +315,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
-      - name: Install ticker smoke browser
-        if: (steps.change_scope.outputs.ticker == 'true' || steps.change_scope.outputs.render == 'true') && steps.change_scope.outputs.typography != 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
+      # The browser ticker smoke moved to verify-ticker; the render baselines
+      # still need Chromium when no typography install ran above.
+      - name: Install render baseline browser
+        if: steps.change_scope.outputs.render == 'true' && steps.change_scope.outputs.typography != 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
         run: npx playwright install --with-deps chromium
-
-      - name: Browser ticker smoke
-        if: steps.change_scope.outputs.ticker == 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
-        run: npm run test:ticker:browser
 
       - name: Render-performance baselines
         if: steps.change_scope.outputs.render == 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
@@ -340,15 +332,6 @@ jobs:
           name: render-performance-p637
           path: /tmp/p637-render-performance/results.json
           if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload ticker smoke failure screenshots
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: fleet-ticker-smoke-failure
-          path: /tmp/fleet-ticker-smoke
-          if-no-files-found: ignore
           retention-days: 7
 
       - name: Check web bundle size
@@ -392,8 +375,287 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Last, so the record exists only when every step above passed. It names
-      # the tested commit and tree, and lasts as long as web-dist.
+  verify-large-text:
+    runs-on: ubuntu-latest
+    # The check took 1,204 to 1,563 s in 0.6.2 and 0.6.3; the build and browser
+    # install add about two minutes (#530).
+    timeout-minutes: 60
+    outputs:
+      tree: ${{ steps.checked_out_tree.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Attach exact-SHA verification branch
+        run: git switch --create "ci-verify-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+      # verify compares each job's tree with the one it records for Deploy.
+      - name: Name the checked-out tree
+        id: checked_out_tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+
+      - name: Identify changed paths
+        id: change_scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          EXACT_HEAD_COMMIT: ${{ inputs.exact_head_commit || false }}
+          DEPLOYMENT_TARGETS: ${{ inputs.deployment_targets || '' }}
+          TICKER_REQUIRED: ${{ inputs.ticker_required || false }}
+          FONT_REQUIRED: ${{ inputs.font_required || false }}
+          TYPOGRAPHY_REQUIRED: ${{ inputs.typography_required || false }}
+          RENDER_REQUIRED: ${{ inputs.render_required || false }}
+          UNIT_REQUIRED: ${{ inputs.unit_required || false }}
+          WEB_BUILD_REQUIRED: ${{ inputs.web_build_required || false }}
+          BUNDLE_REQUIRED: ${{ inputs.bundle_required || false }}
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          if [ "$EXACT_HEAD_COMMIT" = "true" ]; then
+            has_hosting=false
+            has_functions=false
+            has_firestore=false
+            [[ ",$DEPLOYMENT_TARGETS," == *,hosting,* ]] && has_hosting=true
+            [[ ",$DEPLOYMENT_TARGETS," == *,functions,* ]] && has_functions=true
+            [[ ",$DEPLOYMENT_TARGETS," == *,firestore,* ]] && has_firestore=true
+            run_font=$FONT_REQUIRED
+            run_typography=$TYPOGRAPHY_REQUIRED
+            if [ "$has_hosting" = "true" ]; then
+              run_font=true
+              run_typography=true
+            fi
+            # A Hosting release always builds its deployable artifact. Other web
+            # checks follow the classifier so server-only releases do not rerun
+            # unrelated unit or bundle gates. Hosting cannot opt out of either
+            # typography gate at the exact commit used for deployment.
+            run_unit=$UNIT_REQUIRED
+            run_web_build=$has_hosting
+            run_bundle=$BUNDLE_REQUIRED
+            [[ "$WEB_BUILD_REQUIRED" == "true" ]] && run_web_build=true
+            echo "documentation_only=false" >> "$GITHUB_OUTPUT"
+            echo "roadmap_changed=true" >> "$GITHUB_OUTPUT"
+            echo "tracker_changed=false" >> "$GITHUB_OUTPUT"
+            echo "root_install=true" >> "$GITHUB_OUTPUT"
+            echo "functions_install=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "lint=true" >> "$GITHUB_OUTPUT"
+            echo "unit=$run_unit" >> "$GITHUB_OUTPUT"
+            echo "functions=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "firestore=$has_firestore" >> "$GITHUB_OUTPUT"
+            echo "web_build=$run_web_build" >> "$GITHUB_OUTPUT"
+            echo "ticker=$TICKER_REQUIRED" >> "$GITHUB_OUTPUT"
+            echo "font=$run_font" >> "$GITHUB_OUTPUT"
+            echo "typography=$run_typography" >> "$GITHUB_OUTPUT"
+            echo "render=$RENDER_REQUIRED" >> "$GITHUB_OUTPUT"
+            echo "bundle=$run_bundle" >> "$GITHUB_OUTPUT"
+          else
+            changed_paths=$(node scripts/ci-changed-paths.mjs \
+              --head "$head_sha" \
+              --pr-base "$PR_BASE_SHA" \
+              --push-before "$PUSH_BEFORE_SHA")
+            changed_paths_file="$RUNNER_TEMP/ci-changed-paths.txt"
+            printf '%s\n' "$changed_paths" > "$changed_paths_file"
+            node scripts/risk-gates.mjs --files-file "$changed_paths_file" >> "$GITHUB_OUTPUT"
+          fi
+          echo "exact_head_commit=$EXACT_HEAD_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Install locked root dependencies
+        run: npm ci --prefer-offline --no-audit
+
+      - name: Install Functions dependencies for the web build
+        if: steps.change_scope.outputs.typography == 'true'
+        run: npm ci --prefix functions --prefer-offline --no-audit
+
+      # The same tree and build as the dist verify-core checks and uploads.
+      - name: Build web
+        if: steps.change_scope.outputs.typography == 'true'
+        env:
+          VITE_CASTING_ENABLED: '1'
+        run: npm run build
+
+      - name: Install rendered typography browser
+        if: steps.change_scope.outputs.typography == 'true'
+        run: npx playwright install --with-deps chromium
+
+      # #450's 200% text check, against the dist built above;
+      # npm run test:console-text:browser would rebuild it without Casting.
+      - name: Console large-text rendered check
+        if: steps.change_scope.outputs.typography == 'true'
+        env:
+          CONSOLE_TEXT_EVIDENCE_DIR: /tmp/pc04-typography/console-large-text
+        run: node --test scripts/console-large-text.browser.test.mjs
+
+      # Kept only to debug a failure, as verify-core's typography evidence is.
+      - name: Upload console large-text evidence
+        if: failure() && steps.change_scope.outputs.typography == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: console-large-text
+          path: /tmp/pc04-typography/console-large-text
+          if-no-files-found: warn
+          retention-days: 1
+
+  verify-ticker:
+    runs-on: ubuntu-latest
+    # The smoke took 811 to 839 s in 0.6.2 and 0.6.3. Like the exact-SHA shards,
+    # it serves source through Vite and needs no web build (#530).
+    timeout-minutes: 40
+    outputs:
+      tree: ${{ steps.checked_out_tree.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Attach exact-SHA verification branch
+        run: git switch --create "ci-verify-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+      # verify compares each job's tree with the one it records for Deploy.
+      - name: Name the checked-out tree
+        id: checked_out_tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+
+      - name: Identify changed paths
+        id: change_scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          EXACT_HEAD_COMMIT: ${{ inputs.exact_head_commit || false }}
+          DEPLOYMENT_TARGETS: ${{ inputs.deployment_targets || '' }}
+          TICKER_REQUIRED: ${{ inputs.ticker_required || false }}
+          FONT_REQUIRED: ${{ inputs.font_required || false }}
+          TYPOGRAPHY_REQUIRED: ${{ inputs.typography_required || false }}
+          RENDER_REQUIRED: ${{ inputs.render_required || false }}
+          UNIT_REQUIRED: ${{ inputs.unit_required || false }}
+          WEB_BUILD_REQUIRED: ${{ inputs.web_build_required || false }}
+          BUNDLE_REQUIRED: ${{ inputs.bundle_required || false }}
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          if [ "$EXACT_HEAD_COMMIT" = "true" ]; then
+            has_hosting=false
+            has_functions=false
+            has_firestore=false
+            [[ ",$DEPLOYMENT_TARGETS," == *,hosting,* ]] && has_hosting=true
+            [[ ",$DEPLOYMENT_TARGETS," == *,functions,* ]] && has_functions=true
+            [[ ",$DEPLOYMENT_TARGETS," == *,firestore,* ]] && has_firestore=true
+            run_font=$FONT_REQUIRED
+            run_typography=$TYPOGRAPHY_REQUIRED
+            if [ "$has_hosting" = "true" ]; then
+              run_font=true
+              run_typography=true
+            fi
+            # A Hosting release always builds its deployable artifact. Other web
+            # checks follow the classifier so server-only releases do not rerun
+            # unrelated unit or bundle gates. Hosting cannot opt out of either
+            # typography gate at the exact commit used for deployment.
+            run_unit=$UNIT_REQUIRED
+            run_web_build=$has_hosting
+            run_bundle=$BUNDLE_REQUIRED
+            [[ "$WEB_BUILD_REQUIRED" == "true" ]] && run_web_build=true
+            echo "documentation_only=false" >> "$GITHUB_OUTPUT"
+            echo "roadmap_changed=true" >> "$GITHUB_OUTPUT"
+            echo "tracker_changed=false" >> "$GITHUB_OUTPUT"
+            echo "root_install=true" >> "$GITHUB_OUTPUT"
+            echo "functions_install=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "lint=true" >> "$GITHUB_OUTPUT"
+            echo "unit=$run_unit" >> "$GITHUB_OUTPUT"
+            echo "functions=$has_functions" >> "$GITHUB_OUTPUT"
+            echo "firestore=$has_firestore" >> "$GITHUB_OUTPUT"
+            echo "web_build=$run_web_build" >> "$GITHUB_OUTPUT"
+            echo "ticker=$TICKER_REQUIRED" >> "$GITHUB_OUTPUT"
+            echo "font=$run_font" >> "$GITHUB_OUTPUT"
+            echo "typography=$run_typography" >> "$GITHUB_OUTPUT"
+            echo "render=$RENDER_REQUIRED" >> "$GITHUB_OUTPUT"
+            echo "bundle=$run_bundle" >> "$GITHUB_OUTPUT"
+          else
+            changed_paths=$(node scripts/ci-changed-paths.mjs \
+              --head "$head_sha" \
+              --pr-base "$PR_BASE_SHA" \
+              --push-before "$PUSH_BEFORE_SHA")
+            changed_paths_file="$RUNNER_TEMP/ci-changed-paths.txt"
+            printf '%s\n' "$changed_paths" > "$changed_paths_file"
+            node scripts/risk-gates.mjs --files-file "$changed_paths_file" >> "$GITHUB_OUTPUT"
+          fi
+          echo "exact_head_commit=$EXACT_HEAD_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Install locked root dependencies
+        run: npm ci --prefer-offline --no-audit
+
+      - name: Install ticker smoke browser
+        if: steps.change_scope.outputs.ticker == 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser ticker smoke
+        if: steps.change_scope.outputs.ticker == 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
+        run: npm run test:ticker:browser
+
+      - name: Upload ticker smoke failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-ticker-smoke-failure
+          path: /tmp/fleet-ticker-smoke
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify:
+    needs: [verify-core, verify-large-text, verify-ticker]
+    # A job skipped by its condition would count as passed in the main ruleset,
+    # so verify always runs, and fails unless all three jobs passed.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    # It only compares, records and uploads; the wait for its jobs is not counted.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          # It runs only git and jq, so it keeps no token in .git/config.
+          persist-credentials: false
+
+      # Deploy may reuse this run for a merge commit with the same tree
+      # (scripts/verification-reuse.mjs). Record GitHub's test merge; this job
+      # installs and runs no pull request code.
+      - name: Record the tested tree for Deploy
+        id: tested_tree
+        if: github.event_name == 'pull_request'
+        run: |
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          printf 'commit=%s\ntree=%s\n' "$commit" "$tree" | tee "$RUNNER_TEMP/verified-tree.txt" >> "$GITHUB_OUTPUT"
+
+      # A failed, skipped or cancelled job, or one that checked out another
+      # tree, fails verify, so the record below vouches for all three.
+      - name: Require every verification job to pass on this tree
+        env:
+          VERIFICATION_JOBS: ${{ toJSON(needs) }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          jq -r 'to_entries[] | "\(.key): \(.value.result) on tree \(.value.outputs.tree // "none")"' <<< "$VERIFICATION_JOBS"
+          if ! jq -e --arg tree "$tree" 'length > 0 and all(.[]; .result == "success" and .outputs.tree == $tree)' <<< "$VERIFICATION_JOBS" > /dev/null; then
+            echo "::error title=Verification incomplete::Every verification job must pass on tree $tree."
+            exit 1
+          fi
+
+      # Last, so the record exists only when every job passed. It names the
+      # tested commit and tree, and lasts as long as web-dist.
       - name: Upload tested tree record for Deploy
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v7

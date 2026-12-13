@@ -626,4 +626,21 @@ describe('the Blacksmith fuel refusal names fuel (#691)', () => {
     expect((refusal as { details?: { reason?: unknown } }).details?.reason).not.toBe('shuttle-not-fuelled');
     expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
+  // 0.6.4 (release 0.6.3 security review N1, mutant M7 in shuttleRuleRejected): a shuttle-rule refusal that is not
+  // about fuel carries no reason, so the client shows the plain conflict line, never the fuel line.
+  it.each([
+    ['a fuelled', true],
+    ['an unfuelled', false],
+  ] as const)('refuses %s Blacksmith a third ship without any refusal reason and writes nothing', async (_label, fuelled) => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.shuttleFuelled = { blacksmith: fuelled };
+    session.blacksmithRepairs = { cycle: 1, revision: 1, hosts: [
+      { shipId: 'aegis', systemIds: ['reactor'] }, { shipId: 'dione', systemIds: ['reactor'] },
+    ] };
+    const refusal = await repairConsolesFromBlacksmith.run(request(secondShip)).catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/at most two ships/),
+      details: { commandError: 'conflict' } });
+    expect((refusal as { details?: { reason?: unknown } }).details).not.toHaveProperty('reason');
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
 });
