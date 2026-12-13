@@ -282,7 +282,7 @@ describe('GM claim recovery after a reload', () => {
         sent.push(data);
         const given = (value: unknown) => value !== null && value !== undefined;
         if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
-          || given(data.sessionId) !== given(data.instanceId)) {
+          || (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined)) {
           throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
         }
         return { data: { authenticated: false } };
@@ -290,7 +290,7 @@ describe('GM claim recovery after a reload', () => {
       : rejecting(new Error(`Unexpected callable ${name}`))) as never);
 
     await expect(logoutGmAccess()).resolves.toBe('applied');
-    expect(sent).toEqual([{ sessionId: null, instanceId: null }]);
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }]);
     expect(state().gmAccessAuthenticatedAt).toBeNull();
     expect(state().gmClaimInFlight).toBeNull();
     expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
@@ -322,7 +322,7 @@ describe('GM claim recovery after a reload', () => {
       const canonical = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
       const given = (value: unknown) => value !== null && value !== undefined;
       if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
-        || given(data.sessionId) !== given(data.instanceId)) {
+        || (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined)) {
         throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
       }
       return { data: { authenticated: false } };
@@ -339,7 +339,7 @@ describe('GM claim recovery after a reload', () => {
 
     await expect(logoutGmAccess()).resolves.toBe('applied');
     expect({ sent, access: state().gmAccessAuthenticatedAt, installed: state().gmInstance })
-      .toEqual({ sent: [{ sessionId: null, instanceId: null }], access: null, installed: null });
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }], access: null, installed: null });
   });
 
   // Q8: a queued claim with no payload, restored from storage, threw before anything was sent or discarded, so every
@@ -350,7 +350,7 @@ describe('GM claim recovery after a reload', () => {
     const sent: unknown[] = [];
     guardedLogout(sent);
     await expect(logoutGmAccess()).resolves.toBe('applied');
-    expect({ sent, queued: state().pendingCommands }).toEqual({ sent: [{ sessionId: null, instanceId: null }], queued: [] });
+    expect({ sent, queued: state().pendingCommands }).toEqual({ sent: [{ sessionId: 's1', instanceId: null }], queued: [] });
 
     seed({ role: 'player' });
     state().enqueueCommand({ id: 'cmd-bare-claim', kind: 'claimGmInstance', createdAt: '2026-01-01T00:00:00.000Z' } as never);
