@@ -296,3 +296,22 @@ test('the 692 render classifies its browser errors against its own reloads and k
   assert.match(source, /const pageErrors = record\.browserErrors\.filter\(\(entry\) => !entry\.noise\)/);
   assert.doesNotMatch(source, /isReloadNoise/);
 });
+
+// N-d (render-692-webkit-nd): WebKit reported every cut listen channel and module import right at the reload, and the
+// classifier found no failure event for their requests (the reload drops the old page's requests). The error is then
+// that request's own failure report: of the matching requests started before the error and not finished, the latest
+// started is its own. The same in-flight rule decides noise, so a request started after the reload still fails.
+test('with no failure event, the error ties to the latest matching unfinished request, and the in-flight rule still decides', () => {
+  const listen = 'http://127.0.0.1:8090/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc&SID=a&AID=1&t=1';
+  const message = '/127.0.0.1:8090/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc&SID=a&AID=1&t=1 due to access control checks.';
+  const classify = (requests, at = 1_020) => coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message, at }],
+    requests, reloads }).map(({ noise, reloadId }) => [noise, reloadId]);
+  assert.deepEqual(classify([{ url: listen, startedAt: 900, finishedAt: null, failedAt: null }]), [[true, 1]]);
+  assert.deepEqual(classify([{ url: listen, startedAt: 900, finishedAt: 950, failedAt: null }]), [[false, null]]);
+  // An older unfinished request does not absorb the failure of one started after the reload.
+  const resume = (at) => coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('resumeSession'), at }],
+    requests: [{ url: `${HOST}resumeSession`, startedAt: 900, finishedAt: null, failedAt: null },
+      { url: `${HOST}resumeSession`, startedAt: 1_100, finishedAt: null, failedAt: null }], reloads })[0].noise;
+  assert.equal(resume(1_200), false);
+  assert.equal(resume(5_010), true);
+});
