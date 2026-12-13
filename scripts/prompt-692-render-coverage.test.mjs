@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { unmeasuredStandardPairs } from './prompt-692-render-coverage.mjs';
+import { unmeasuredPairs } from './prompt-692-render-coverage.mjs';
 
 // 0.6.4 (#692 N-a, the 0.6.3 coordinator ruling on the 692 render): a wait too short for every view used to list the
 // views it missed in `layoutNotReached` and still pass, so a run could measure fewer views than intended. The render
 // now fails unless all six standard view and motion pairs (narrow phone, wide desktop and short landscape, each with
-// full and reduced motion) were measured. The 200% text view is the typography lane's and is not counted here.
+// full and reduced motion) were measured. The 200% text view was the typography lane's and was not counted then.
+// N-b (0.6.4 lane 3, after lane 617-large-text-0604): these rows changed in their own commit. The 200% text view is now
+// enforced, so the rule counts all eight pairs (`unmeasuredPairs`), and a run measured with every pair but the two 200%
+// pairs is no longer complete.
 const VIEWS = [
   { name: 'narrow-phone', width: 320, height: 844 },
   { name: 'narrow-phone-200-text', width: 320, height: 844, root: '32px', largeText: true },
@@ -15,27 +18,28 @@ const VIEWS = [
 ];
 const pair = (view, motion) => ({ view, motion });
 
-test('all six standard view and motion pairs measured leaves nothing unmeasured', () => {
-  const layout = ['narrow-phone', 'wide-desktop', 'short-landscape']
+test('all eight view and motion pairs measured leaves nothing unmeasured', () => {
+  const layout = ['narrow-phone', 'narrow-phone-200-text', 'wide-desktop', 'short-landscape']
     .flatMap((view) => [pair(view, 'full'), pair(view, 'reduce')]);
-  assert.deepEqual(unmeasuredStandardPairs(VIEWS, layout), []);
+  assert.deepEqual(unmeasuredPairs(VIEWS, layout), []);
 });
 
 test('a wait that ended before the last views names each standard pair it did not measure', () => {
   const layout = [pair('narrow-phone', 'full'), pair('narrow-phone', 'reduce'), pair('wide-desktop', 'full')];
-  assert.deepEqual(unmeasuredStandardPairs(VIEWS, layout),
-    [pair('wide-desktop', 'reduce'), pair('short-landscape', 'full'), pair('short-landscape', 'reduce')]);
+  assert.deepEqual(unmeasuredPairs(VIEWS, layout), [pair('narrow-phone-200-text', 'full'),
+    pair('narrow-phone-200-text', 'reduce'), pair('wide-desktop', 'reduce'), pair('short-landscape', 'full'),
+    pair('short-landscape', 'reduce')]);
 });
 
-test('the 200% text view neither counts toward nor is required of the six', () => {
+test('the 200% text view counts toward the eight and is required of them', () => {
   const layout = [pair('narrow-phone-200-text', 'full'), pair('narrow-phone-200-text', 'reduce')];
-  assert.equal(unmeasuredStandardPairs(VIEWS, layout).length, 6);
+  assert.equal(unmeasuredPairs(VIEWS, layout).length, 6);
 });
 
-test('the 692 render fails its run on any unmeasured standard pair', async () => {
+test('the 692 render fails its run on any unmeasured pair', async () => {
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
-  assert.match(source, /import \{ unmeasuredStandardPairs \} from '\.\/prompt-692-render-coverage\.mjs';/);
-  assert.match(source, /for \(const missed of unmeasuredStandardPairs\(VIEWS, record\.layout\)\) \{\n\s+problem\(missed,/);
+  assert.match(source, /import \{ unmeasuredPairs \} from '\.\/prompt-692-render-coverage\.mjs';/);
+  assert.match(source, /for \(const missed of unmeasuredPairs\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\]\)\) \{\n\s+problem\(missed,/);
 });
 
 // 0.6.4 lane 3 round 2 (risk review N9). How much of the wait is left after the reload burst depends on how long the
@@ -52,25 +56,26 @@ test('the pairs still to measure keep view order and include the 200% text view'
   ]);
 });
 
-test('another wait is needed only while a standard pair is missing and the bound is not reached', () => {
-  const all = ['narrow-phone', 'wide-desktop', 'short-landscape'].flatMap((view) => [pair(view, 'full'), pair(view, 'reduce')]);
+test('another wait is needed only while a pair is missing and the bound is not reached', () => {
+  const all = ['narrow-phone', 'narrow-phone-200-text', 'wide-desktop', 'short-landscape']
+    .flatMap((view) => [pair(view, 'full'), pair(view, 'reduce')]);
   assert.equal(coverage.needsAnotherWait(VIEWS, all, 1), false);
   assert.equal(coverage.needsAnotherWait(VIEWS, all.slice(1), 1), true);
   assert.equal(coverage.needsAnotherWait(VIEWS, all.slice(1), coverage.MAX_WAIT_ROUNDS - 1), true);
   assert.equal(coverage.needsAnotherWait(VIEWS, all.slice(1), coverage.MAX_WAIT_ROUNDS), false);
 });
 
-test('only the WebKit facilitator tolerates pairs missing on timing alone', () => {
-  assert.equal(coverage.toleratesTimingGap('webkit', 'facilitator'), true);
-  assert.equal(coverage.toleratesTimingGap('webkit', 'member'), false);
-  assert.equal(coverage.toleratesTimingGap('chromium', 'facilitator'), false);
+test('only the WebKit facilitator is labelled as the known timing gap', () => {
+  assert.equal(coverage.knownTimingGap('webkit', 'facilitator'), true);
+  assert.equal(coverage.knownTimingGap('webkit', 'member'), false);
+  assert.equal(coverage.knownTimingGap('chromium', 'facilitator'), false);
 });
 
-test('the 692 render waits again for missing pairs and tolerates only the known gap', async () => {
+test('the 692 render waits again for missing pairs and only labels the known gap', async () => {
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
-  assert.match(source, /needsAnotherWait\(VIEWS, record\.layout, round\)/);
+  assert.match(source, /needsAnotherWait\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\], round\)/);
   assert.match(source, /pairsToMeasure\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\]\)/);
-  assert.match(source, /if \(toleratesTimingGap\(engine, who\)\) \{/);
+  assert.match(source, /if \(knownTimingGap\(engine, who\)\) record\.knownGapPairs = /);
 });
 
 // 0.6.4 lane 3 round 2: WebKit reports a fetch that a page reload aborts as an access-control failure. With the extra
