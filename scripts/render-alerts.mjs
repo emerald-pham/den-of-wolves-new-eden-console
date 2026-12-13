@@ -32,8 +32,9 @@ function alertWords(dialog) {
 
 /**
  * Dismiss every open alertdialog through its own button whose name starts with "Dismiss", waiting for
- * each to close. Returns what was dismissed ({ title, control }); refuses an alertdialog that has no
- * Dismiss control or does not close, so a view is never read under one.
+ * each to close. Returns what was dismissed ({ round, title, words, control }, where `words` is the alert's
+ * text without its controls); refuses an alertdialog that has no Dismiss control or does not close, so
+ * a view is never read under one.
  */
 export async function dismissOpenAlerts(page, { timeoutMs = 15_000 } = {}) {
   const dismissed = [];
@@ -66,7 +67,7 @@ export async function dismissOpenAlerts(page, { timeoutMs = 15_000 } = {}) {
     }, [element, words], { timeout: timeoutMs, polling: 100 }).catch(() => {
       throw new Error(`The alertdialog "${title}" did not close after "${name}".`);
     });
-    dismissed.push({ title, control: name });
+    dismissed.push({ round: round + 1, title, words, control: name });
   }
   throw new Error(`Alertdialogs kept opening: ${dismissed.map(({ title }) => title).join(', ')}.`);
 }
