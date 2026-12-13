@@ -294,7 +294,7 @@ describe('lane:evidence --whole-tree (#701)', () => {
     const text = result.text;
     expect(text).toMatch(/== private source, whole tree: FAIL/);
     expect(text).toMatch(/1 run of 7\+ words: 0 with a recorded reason, 1 without/);
-    expect(text).toMatch(/docs\/old\.md:3-3 \(15 words\)/);
+    expect(text).toMatch(/docs\/old\.md:3-3 \(14 words\)/);
     expect(text).not.toMatch(/copper gulls/i);
   });
 
@@ -302,7 +302,7 @@ describe('lane:evidence --whole-tree (#701)', () => {
     const root = await fixture();
     const lib = await library();
     const words = 'the lantern keeper counts nine copper gulls along the harbour wall every grey dawn';
-    const record = (path: string) => JSON.stringify({ runs: [{ path, sha256: runHash(words), words: 15,
+    const record = (path: string) => JSON.stringify({ runs: [{ path, sha256: runHash(words), words: 14,
       reason: 'Invented fixture vocabulary kept for the test.' }] }, null, 2);
     await commit(root, 'docs: notes (#1)', { 'docs/old.md': `${INVENTED}\n`, [RECORD]: record('docs/other.md') });
     const wrong = await wholeTree({ root, library: lib, env: {} });
@@ -347,7 +347,7 @@ describe('lane:evidence --whole-tree (#701)', () => {
     expect((await wholeTree({ root, env: {} })).text).toMatch(/== private source, whole tree: SKIPPED/);
     const env = { ...process.env, DOW_PRIVATE_SOURCE_LIBRARY: '' };
     await expect(execFileAsync('node', [CLI, '--whole-tree', '--library', lib], { cwd: root, env })).rejects.toMatchObject({
-      code: 1, stdout: expect.stringMatching(/docs\/old\.md:1-1 \(15 words\)[\s\S]*RESULT: FAIL/),
+      code: 1, stdout: expect.stringMatching(/docs\/old\.md:1-1 \(14 words\)[\s\S]*RESULT: FAIL/),
     });
   });
 });
