@@ -309,7 +309,8 @@ it('reads each candidate ship result without a summary in words, never its code'
     'Dione // Lost',
     'Icebreaker // Crossed the Ring',
     'Shepherd // Reached safety',
-    'Quellon // Station activated',
+    // #589 F1: 'activated' was a Station result; the Ring path never sends it, so it reads as recorded.
+    'Quellon // Result recorded',
     'Capybara // Result recorded',
   ]);
 });

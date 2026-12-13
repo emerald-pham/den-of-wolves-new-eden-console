@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction,
+  candidateWorkspace, parseCandidateAction, parseCandidateSite, parseCandidateState, resolveCandidateAction,
   type CandidateAuthority, type CandidateAction, type CandidateState,
 } from './candidatePaths';
 import { endeavourResearchTrack } from './endeavourResearch';
@@ -23,7 +23,7 @@ const authority = (code: 'N' | 'O' | 'P' = 'N'): CandidateAuthority => ({
 const empty = (): CandidateState => ({ revision: 0, sites: {} });
 const command = (action: CandidateAction['action'], extra: Record<string, unknown> = {}) =>
   parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
-    expectedGroupId: 'fleet-1', code: action === 'nebula-jump' ? 'O' : 'N',
+    expectedGroupId: 'fleet-1', code: 'N',
     coordinate: '6798', action, ...extra });
 
 describe('candidate source calculations and explicit choices', () => {
@@ -48,12 +48,17 @@ describe('candidate source calculations and explicit choices', () => {
     ]));
     expect(JSON.stringify(view)).not.toMatch(/hiddenScoutCount|wolfRoster|chartId/);
   });
-  it('defaults legacy candidate state to Home and locks edition globally after another group starts N or O', () => {
+  // #589 F2: the cross-group lock is shown with another group's Ring work. A Deep Nebula long jump locks the
+  // edition on its own path (serverState/nebulaJumps): candidatePathsCallable.test.ts "refuses a new edition
+  // once a Nebula long jump is committed and shows the selector locked" keeps that intent.
+  it('defaults legacy candidate state to Home and locks edition globally after another group starts Ring work', () => {
     expect(parseCandidateState({ revision: 0, sites: {} })).toMatchObject({ edition: 'home' });
-    const otherGroupStarted = parseCandidateState({ revision: 1, sites: { 'fleet-2:0408': {
-      code: 'O', coordinate: '0408', groupId: 'fleet-2', materials: 0, researchIds: [], ships: {}, reactors: {},
+    const otherGroupStarted = parseCandidateState({ revision: 1, sites: { 'fleet-2:6798': {
+      code: 'N', coordinate: '6798', groupId: 'fleet-2', materials: 1, researchIds: [], ships: {}, reactors: {},
     } } });
-    expect(candidateWorkspace(authority('O'), otherGroupStarted)).toMatchObject({ edition: 'home', editionLocked: true });
+    expect(candidateWorkspace(authority(), otherGroupStarted)).toMatchObject({ edition: 'home', editionLocked: true });
+    expect(candidateWorkspace(authority(), parseCandidateState({ revision: 1, sites: {} })))
+      .toMatchObject({ edition: 'home', editionLocked: false });
   });
   it('projects source-valid unmarked Ring preparation as Home without rewriting its progress', () => {
     const coordinate = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'N')![0];
@@ -151,8 +156,10 @@ describe('candidate source calculations and explicit choices', () => {
     }))).toThrow('Endeavour research progress contains an invalid crossed-box count.');
     expect(() => candidateWorkspace(a, deluxeState)).toThrow('Endeavour research progress contains an invalid crossed-box count.');
   });
+  // #589 F2: this check rode on the Deep Nebula action, which leaves the candidate path; it now rides on the
+  // Ring passage, the live action that takes the same ship choice, so a client-owned field is still what fails.
   it.each(['roll', 'dice', 'hiddenScoutCount', 'modifier', 'outcome', 'wolfRoster'])('rejects client-owned %s', field => {
-    expect(() => command('nebula-jump', { shipId: 'aegis', [field]: 6 })).toThrow();
+    expect(() => command('ring-passage', { shipId: 'aegis', [field]: 6 })).toThrow('Invalid candidate choices');
   });
   it('keeps edition selection out of per-action requests', () => {
     expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
@@ -332,5 +339,124 @@ describe('#589 the candidate workspace lists only Ring (N) paths', () => {
 
     a.discovered = [...a.discovered, { code: 'N', coordinate: '6798' }];
     expect(candidateWorkspace(a, empty()).paths.map(path => [path.code, path.coordinate])).toEqual([['N', '6798']]);
+  });
+});
+
+// Risk review 589-669 N5 (mutant S9): a stored site whose code differs from the
+// discovered candidate at its coordinate is never read or rewritten as that
+// candidate. Without the guard a Ring command would build on a stored Deep
+// Nebula (O) site and store Ring replies under code O, which no parser accepts,
+// so the session's whole candidate path would stop loading.
+describe('#589 a stored site of another code is never taken for the Ring', () => {
+  it('refuses a Ring action and the workspace read when the stored site at the Ring coordinate is not a Ring', () => {
+    const a = authority();
+    const state = parseCandidateState({ revision: 2, sites: { 'fleet-1:6798': { code: 'O', coordinate: '6798',
+      groupId: 'fleet-1', materials: 0, researchIds: [], ships: {}, reactors: {} } } });
+    expect(() => resolveCandidateAction(a, state, command('contribute-materials',
+      { expectedRevision: 2, shipId: 'aegis', amount: 1 }))).toThrow('This candidate authority changed.');
+    expect(() => candidateWorkspace(a, state)).toThrow('This candidate authority changed.');
+  });
+});
+
+// Risk review 589-669 N7: each stored-state check the #589 stored-session test
+// in candidatePathsCallable.test.ts makes at once has its own row here (mutants
+// S4, S6, S7 and S8), so a failure names the one record that was lost. Stored
+// Deep Nebula (O) and Station (P) sites were written by no released build; only
+// development or hand-edited data can hold one (risk review 589 N1). A parse failure would stop the session's whole candidate path.
+describe('#589 stored Deep Nebula (O) and Station (P) sites survive, one check per row', () => {
+  const storedStation = { code: 'P', coordinate: '4888', groupId: 'fleet-1', materials: 0, researchIds: [],
+    ships: {}, reactors: { aegis: 5, shepherd: 4 }, liberatedSourceId: 'wolf-attack-1',
+    activatedAt: '2026-10-04T11:00:00.000Z' };
+  const storedNebula = { code: 'O', coordinate: '0408', groupId: 'fleet-2', materials: 0, researchIds: [],
+    reactors: {}, ships: { dione: { type: 'candidate-action-result', status: 'committed', sessionId: 's1',
+      requestId: 'dione-nebula', revision: 2, code: 'O', action: 'nebula-jump', summary: 'Nebula long jump committed.',
+      outcome: 'reached', fuelSpent: 3, remainingFuel: 7 } } };
+  const stored = () => ({ revision: 3, sites: {
+    '6798': { code: 'N', coordinate: '6798', groupId: 'fleet-1', materials: 10,
+      researchIds: ['reactor', 'jump-drive', 'hydroponics', 'water-reclamation', 'fuel-refinery'],
+      shuttleId: 'philia', repairedAt: now, ships: {}, reactors: {} },
+    'fleet-1:4888': storedStation, '0408': storedNebula } });
+  const crossing = () => resolveCandidateAction(authority(), parseCandidateState(stored()),
+    command('ring-passage', { expectedRevision: 3, shipId: 'aegis' })).state.sites;
+
+  it('S4: reads a stored Deep Nebula site whose ship reply is a nebula-jump', () => {
+    expect(parseCandidateState(stored()).sites['0408']).toEqual(storedNebula);
+  });
+  it('S6: keeps the stored Deep Nebula and Station sites when a Ring passage commits', () => {
+    expect(Object.keys(crossing()).sort()).toEqual(['0408', '6798', 'fleet-1:4888']);
+  });
+  it('S7: keeps the stored Station site\'s Reactor record when a Ring passage commits', () => {
+    expect(crossing()['fleet-1:4888']?.reactors).toEqual({ aegis: 5, shepherd: 4 });
+  });
+  it('S8: keeps the stored Station site\'s liberation and activation marks when a Ring passage commits', () => {
+    expect(crossing()['fleet-1:4888']).toMatchObject({ liberatedSourceId: 'wolf-attack-1',
+      activatedAt: '2026-10-04T11:00:00.000Z' });
+  });
+});
+
+// #589 F2: the Deep Nebula (O) has its own long-jump path (attemptNebulaJump), and
+// the candidate path pairs no action with it. One explicit refusal remains, at the
+// parser, so a stale or forged request reads why it is refused.
+describe('#589 the candidate path takes no Deep Nebula (O) action', () => {
+  it('refuses a nebula-jump with the Nebula\'s own path named, before any authority is read', () => {
+    expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'nebula-jump', shipId: 'aegis' }))
+      .toThrow('The Deep Nebula uses its own long-jump path.');
+  });
+  it('never plans an action the parser does not admit, even for the facilitator at a repaired, crossed Ring', () => {
+    const base = authority();
+    const gm = { ...base, actor: { ...base.actor, gm: true } };
+    const state = parseCandidateState({ revision: 3, sites: { '6798': { code: 'N', coordinate: '6798', groupId: 'fleet-1',
+      materials: 10, researchIds: Object.keys(base.research), shuttleId: 'philia', repairedAt: now, reactors: {},
+      ships: { aegis: { type: 'candidate-action-result', status: 'committed', sessionId: 's1', requestId: 'crossed',
+        revision: 1, code: 'N', action: 'ring-passage', summary: 'Ring passage committed.', outcome: 'crossed',
+        fuelSpent: 5, remainingFuel: 1 } } } } });
+    const forged = { ...command('sabotage-ring', { expectedRevision: 3 }), action: 'nebula-jump' } as unknown as CandidateAction;
+    expect(() => resolveCandidateAction(gm, state, forged)).toThrow('Choose a known candidate action.');
+  });
+  it('never plans Ring work forged to a Deep Nebula or Station code, even at that discovered candidate', () => {
+    // Risk review 589 S1: the parser's code check must not be the only gate on the code.
+    for (const code of ['O', 'P'] as const) {
+      for (const [action, extra] of [['contribute-materials', { shipId: 'aegis', amount: 2 }],
+        ['commit-engineering-shuttle', { shuttleId: 'philia' }]] as const) {
+        const forged = { ...command(action, extra), code } as unknown as CandidateAction;
+        expect(() => resolveCandidateAction(authority(code), empty(), forged))
+          .toThrow('The candidate path plans Ring (N) work only.');
+      }
+    }
+  });
+  it('pairs no other action with code O', () => {
+    expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'ring-passage', shipId: 'aegis' }))
+      .toThrow('Invalid candidate choices');
+  });
+});
+
+// #589 F4 stage 1: a site no longer needs a stored `reactors` record; only a Station (P)
+// site ever used one. 0.6.4 reads its absence as an empty record, so 0.6.5, whose
+// rollback floor is 0.6.4, can stop writing it. 0.6.4 still writes it (the 0.6.3 floor
+// refuses its absence): candidatePathsCallable.test.ts pins that against 0.6.3's parser.
+describe('#589 a stored site without a Reactor record reads as an empty one', () => {
+  const ringWithout = () => ({ code: 'N', coordinate: '6798', groupId: 'fleet-1', materials: 4,
+    researchIds: ['reactor'], ships: {} });
+  it('reads the whole candidate state with an empty Reactor record in that site', () => {
+    expect(parseCandidateState({ revision: 2, sites: { '6798': ringWithout() } }).sites['6798'])
+      .toEqual({ ...ringWithout(), reactors: {} });
+  });
+  it('reads one site the same way for the member cursor', () => {
+    expect(parseCandidateSite('6798', ringWithout(), 'home')).toEqual({ ...ringWithout(), reactors: {} });
+  });
+  it('plans a Ring commit on it that writes the empty Reactor record back', () => {
+    const state = parseCandidateState({ revision: 2, sites: { '6798': ringWithout() } });
+    const committed = resolveCandidateAction(authority(), state,
+      command('contribute-materials', { expectedRevision: 2, shipId: 'aegis', amount: 1 })).state;
+    expect(committed.sites['6798']).toEqual({ ...ringWithout(), materials: 5, reactors: {} });
+  });
+  it('still refuses a Reactor record that is present but malformed', () => {
+    for (const reactors of [null, [], { aegis: 0 }, { aegis: 11 }, { aegis: 'five' }]) {
+      expect(() => parseCandidateState({ revision: 2, sites: { '6798': { ...ringWithout(), reactors } } }))
+        .toThrow('Candidate site authority is malformed.');
+      expect(parseCandidateSite('6798', { ...ringWithout(), reactors }, 'home')).toBeUndefined();
+    }
   });
 });
