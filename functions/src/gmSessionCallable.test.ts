@@ -1936,6 +1936,96 @@ describe('logoutGmAccess releases the caller\'s own GM instances in the named se
     put(path, { visibleToUids, payload: { type: 'wolf-assignment', roleIds: ['press-officer'] } });
   }
 
+  it('releases every instance the caller holds in the session, its grants, role and Wolf audience, in one transaction', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1', { shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: new Date().toISOString() } });
+    instance('tablet', 'u1', { connected: false });
+    instance('deck', 'u2', { shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: new Date().toISOString() } });
+    wolfSecret(WOLF, ['u2', 'u1']);
+    await login();
+    const transactions = vi.spyOn(mock.db, 'runTransaction');
+    mock.update.mockClear(); mock.remove.mockClear(); mock.directUpdate.mockClear();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: null })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(transactions).toHaveBeenCalledTimes(1);
+    transactions.mockRestore();
+    expect(read('gmAccess/u1')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/tablet')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: ['u2'], payload: { roleIds: ['press-officer'] } });
+    // Another facilitator's instance, grant, role and audience are untouched.
+    expect(read('sessions/s1/gmInstances/deck')).toMatchObject({ uid: 'u2', connected: true });
+    expect(read('sessions/s1/gmInstances/deck/private/shipConsoleWriteGrant')).toMatchObject({ uid: 'u2' });
+    expect(read('sessions/s1/players/u2')).toMatchObject({ role: 'gm' });
+    // Every release write went through the transaction.
+    expect(mock.directUpdate).not.toHaveBeenCalled();
+    expect(mock.remove.mock.calls.map(([target]) => (target as { path: string }).path).sort()).toEqual([
+      'sessions/s1/gmInstances/bridge',
+      'sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant',
+      'sessions/s1/gmInstances/tablet',
+      'sessions/s1/gmInstances/tablet/private/shipConsoleWriteGrant',
+    ]);
+    expect(mock.update.mock.calls.map(([target]) => (target as { path: string }).path).sort())
+      .toEqual(['sessions/s1/players/u1', WOLF]);
+  });
+
+  it('never releases another uid\'s instance, named or not', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    player('u2');
+    instance('bridge', 'u1');
+    wolfSecret(WOLF, ['u1']);
+    const before = JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')));
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: null }, 'u2')))
+      .resolves.toEqual({ authenticated: false });
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' }, 'u2')))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')))).toBe(before);
+  });
+
+  it('changes nothing in a session where the caller holds no GM instance', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1');
+    wolfSecret(WOLF, ['u1']);
+    put('sessions/s2', { ownerUid: 'u2' });
+    put('sessions/s2/players/u2', { uid: 'u2', sessionId: 's2', role: 'gm', connected: true });
+    put('sessions/s2/players/u1', { uid: 'u1', sessionId: 's2', role: 'gm', connected: true });
+    put('sessions/s2/gmInstances/deck', { uid: 'u2', sessionId: 's2', connected: true, claimedAt: DEFAULT_GM_LEASE });
+    wolfSecret('sessions/s2/secrets/wolf-assignment', ['u2', 'u1']);
+    await login();
+    const before = JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')));
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's2', instanceId: null })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')))).toBe(before);
+    expect(read('gmAccess/u1')).toBeUndefined();
+  });
+
+  it('a named release also takes the caller off the Wolf audience when it holds no other instance', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1');
+    wolfSecret(WOLF, ['u1', 'u2']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: ['u2'] });
+  });
+
   it('a sign-out that names no session releases nothing and still signs out', async () => {
     session();
     player('u1', { role: 'gm' });
@@ -1966,5 +2056,19 @@ describe('logoutGmAccess releases the caller\'s own GM instances in the named se
     expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ uid: 'u1' });
     expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'gm' });
     expect(read(WOLF)).toMatchObject({ visibleToUids: ['u1'] });
+  });
+
+  it('leaves an unreadable Wolf audience as it is', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1');
+    wolfSecret(WOLF, 'u1');
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: null })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(read(WOLF)).toMatchObject({ visibleToUids: 'u1' });
   });
 });
