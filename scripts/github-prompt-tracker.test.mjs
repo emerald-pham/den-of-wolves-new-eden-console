@@ -1296,6 +1296,32 @@ test('the structure lock refuses any other change to E-321\'s evidence row, befo
   }
 });
 
+// 0.6.4 (#701): six more evidence rows held a rulebook file name, a private summary file's name or a
+// run of library wording. The reviewed edit describes each file in plain words and rewords each run;
+// the structure lock accepts the catalog with that edit and refuses any further change to those rows.
+const E701_ROWS = ['E-AUDIT-272', 'E-AUDIT-273', 'E-299-FAILED-JUMP-DAMAGE-OWNER', 'E-312-ARRIVAL-PRESSURE',
+  'E-313-HISTORY-PERSISTENCE', 'E-418-SOURCE-VERIFIED'];
+test('the #701 rows name no rulebook or summary file and the structure lock accepts them as reviewed', async () => {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  for (const id of E701_ROWS) {
+    const row = sourceCatalog.evidence.find((entry) => entry.id === id);
+    assert.ok(row, `${id} is in the catalog`);
+    assert.doesNotMatch(`${row.source}\n${row.language}`, /\.pdf\b|home printing|REFERENCE_ONLY_/i, `${id} describes its files in plain words`);
+  }
+  for (const id of ['E-AUDIT-272', 'E-AUDIT-273']) {
+    assert.match(sourceCatalog.evidence.find((entry) => entry.id === id).source,
+      /^Purchased source: the private source library's v1\.1 A4 double-sided print PDF; physical PDF p\. 81/);
+  }
+  await assert.rejects(readBeforeTrackerTransport(sourceCatalog, crosswalk), /Unexpected tracker transport read/);
+  for (const id of E701_ROWS) {
+    for (const field of ['source', 'language']) {
+      const altered = structuredClone(sourceCatalog);
+      altered.evidence.find((entry) => entry.id === id)[field] += ' An extra unreviewed claim.';
+      await assert.rejects(readBeforeTrackerTransport(altered, crosswalk), /Catalog changes outside source-reviewed definitions/);
+    }
+  }
+});
+
 test('BP1 compatibility rejects a missing evidence row or either required history link', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
   const withoutRow = structuredClone(sourceCatalog);
