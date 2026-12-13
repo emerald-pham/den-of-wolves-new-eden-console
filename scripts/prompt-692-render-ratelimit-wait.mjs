@@ -48,15 +48,13 @@ import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs'
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { unmeasuredStandardPairs } from './prompt-692-render-coverage.mjs';
 import { needsAnotherWait, pairsToMeasure, toleratesTimingGap } from './prompt-692-render-coverage.mjs';
+import { isReloadNoise } from './prompt-692-render-coverage.mjs';
 
 // WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
 // the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
 // reload cut, and the member listener's current-member read (getCurrentMemberSession, #596 in 0.6.3) the reload cut
 // in flight. All are kept in the evidence as reload noise; any other page error is a problem.
-const reloadNoise = (engine, message) => engine === 'webkit' &&
-  (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message) ||
-    /\/us-central1\/getCurrentMemberSession due to access control checks\.$/.test(message) ||
-    message === 'Importing a module script failed.');
+const reloadNoise = isReloadNoise;
 
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
 

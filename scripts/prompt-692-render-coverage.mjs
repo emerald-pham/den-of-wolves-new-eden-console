@@ -40,3 +40,18 @@ export function needsAnotherWait(views, layout, round) {
 export function toleratesTimingGap(engine, who) {
   return engine === 'webkit' && who === 'facilitator';
 }
+
+/**
+ * WebKit reports a fetch that a page reload aborts as an access-control failure. The render reloads the console
+ * between reads, so these named reads, the Firestore listen channel and an aborted module import are reload noise in
+ * WebKit only. Any other access-control failure, and every failure in Chromium, stays a browser error.
+ */
+const RELOAD_ABORTED_READS = ['getCurrentMemberSession', 'readFleetGroupMessages', 'readCandidateWorkspace',
+  'readFleetGroupNavigation'];
+
+export function isReloadNoise(engine, message) {
+  if (engine !== 'webkit') return false;
+  if (message === 'Importing a module script failed.') return true;
+  if (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message)) return true;
+  return RELOAD_ABORTED_READS.some((read) => message.endsWith(`/us-central1/${read} due to access control checks.`));
+}
