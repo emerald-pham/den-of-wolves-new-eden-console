@@ -24,22 +24,14 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { grantLocalGmAccess, localGmAccessConfiguration } from './local-gm-access.mjs';
 import { joinConfiguredBrowserPlayers } from './pc07-authenticated-session.mjs';
+import { teardownProblem } from './proof-teardown.mjs';
 
 // PC10.3 teardown (#530): every PC10.3 browser runner deletes its session through these, from the
 // casting session or the PC07 fixture, and settles its exit code inside its after hook's finally.
 
-/**
- * PC10.3 reconnect teardown (#530, the 0.6.1 proof gap): null when every bounded teardown step
- * (`boundedTeardown` in proof-teardown.mjs) finished, or the failure naming each step that timed out
- * or threw, with how long it ran.
- */
-export function teardownProblem(report) {
-  if (!Array.isArray(report) || report.length === 0) return 'no teardown steps ran';
-  const stalled = report.filter(step => step.outcome !== 'ok').map(step => step.outcome === 'timeout'
-    ? `${step.name} timed out after ${step.ms} ms`
-    : `${step.name} failed after ${step.ms} ms${step.error ? `: ${step.error}` : ''}`);
-  return stalled.length ? `Teardown did not finish: ${stalled.join('; ')}.` : null;
-}
+// teardownProblem moved to proof-teardown.mjs with the shared runner cleanup (0.6.4, #530); this
+// module still exports it for the PC10.3 runners and the runner checks.
+export { teardownProblem };
 
 /**
  * PC10.3 reconnect teardown (#530): delete `ref` and everything under it in up to `passes` passes of
@@ -93,6 +85,7 @@ export async function deleteSessionTree(db, ref, options = {}) {
 export function settleTeardown(report, { host = process, setTimer = setTimeout } = {}) {
   const problem = teardownProblem(report);
   if (problem) {
+    console.error(`CLEANUP_INCOMPLETE: ${problem}`);
     host.exitCode = 1;
     setTimer(() => host.exit(1), 10_000).unref?.();
   }

@@ -237,3 +237,21 @@ it('refills the grievance form from an expired queued grievance, without sending
   expect(readSessionDraft(scope, (value) => value)).toBeNull();
   expect(mocks.submit).not.toHaveBeenCalled();
 });
+
+// #530 lane-1 follow-up 5 (the PC10.3 all-player revise-count transient): a session snapshot whose active ships are
+// unchanged, but arrive as a new list, must not reopen the team listener. Reopening it cleared the team's grievance for
+// a moment, so the member saw Submit instead of Revise until the listener answered again.
+it('keeps the team listener and Revise across a session snapshot with the same active ships', async () => {
+  const { subscribeCivilUnrestGrievance } = await import('@/lib/firestore');
+  render(<CivilUnrestGrievancePanel crisisId="civil-unrest" crisisRevision={4} crisisState="delivered" />);
+  act(() => mocks.teamCallbacks[0]!(privateGrievance));
+  expect(screen.getByRole('button', { name: 'Revise grievance' })).toBeInTheDocument();
+  const listens = vi.mocked(subscribeCivilUnrestGrievance).mock.calls.length;
+
+  act(() => {
+    const { session } = useSessionStore.getState();
+    useSessionStore.setState({ session: { ...session!, activeVesselIds: ['icebreaker'], updatedAt: 'later' } });
+  });
+  expect(screen.getByRole('button', { name: 'Revise grievance' })).toBeInTheDocument();
+  expect(vi.mocked(subscribeCivilUnrestGrievance).mock.calls.length).toBe(listens);
+});

@@ -3,6 +3,11 @@ export const PR_BODY_WORKFLOW: string;
 export const TESTED_TREE_ARTIFACT_PREFIX: string;
 export const ARTIFACT_RETENTION_MARGIN_MS: number;
 export const STEPS_DEPLOY_RERUNS_ON_REUSE: readonly string[];
+/** The pull request CI jobs the required verify job needs (#530). */
+export const VERIFICATION_JOBS: readonly string[];
+
+/** The pull request CI job that runs a gate step. */
+export function verificationJobFor(step: string): string;
 
 export interface ReuseGates {
   readonly targets: string;

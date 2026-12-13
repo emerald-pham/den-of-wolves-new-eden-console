@@ -178,6 +178,34 @@ describe('GM claim recovery after a reload', () => {
     expect(state().gmClaimInFlight).toBeNull();
   });
 
+  // #672 B1 (0.6.3 review F2, probe P10r): the server's own rate-limit refusal of the confirm list is not an answer
+  // about the claim. Forgetting the pointer then left the committed claim on the server with nothing to adopt it or
+  // name it at sign-out. The pointer is kept, nothing is listed while the list is held, and the list is tried again
+  // once the server's retry time passes, adopting the committed claim.
+  it('keeps the pointer when the confirm list is rate-limited, and adopts the claim once the hold ends', async () => {
+    seed();
+    let refuse = true;
+    serve({ list: () => {
+      if (refuse) {
+        refuse = false;
+        throw Object.assign(new Error('slow down'), { code: 'functions/resource-exhausted',
+          details: { commandError: 'rate-limited', retryAfterSeconds: 1 } });
+      }
+      return { data: { instances: [instance()] } };
+    } });
+    await connect();
+    expect({ installed: state().gmInstance, pointer: state().gmClaimInFlight, lists: listCalls })
+      .toEqual({ installed: null, pointer, lists: 1 });
+
+    // Within the hold a reconnect lists nothing and keeps the pointer.
+    await connect();
+    expect({ pointer: state().gmClaimInFlight, lists: listCalls }).toEqual({ pointer, lists: 1 });
+
+    // After the hold the list is tried again without another reconnect, and the committed claim is adopted.
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe('claim-x'), { timeout: 3_000 });
+    expect({ pointer: state().gmClaimInFlight, lists: listCalls }).toEqual({ pointer: null, lists: 2 });
+  });
+
   it('an identity rehydration while listing fences the adoption', async () => {
     seed();
     serve({ list: () => { state().setIdentity(session, { ...player, role: 'gm' }); return { data: { instances: [instance()] } }; } });
@@ -254,7 +282,7 @@ describe('GM claim recovery after a reload', () => {
         sent.push(data);
         const given = (value: unknown) => value !== null && value !== undefined;
         if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
-          || given(data.sessionId) !== given(data.instanceId)) {
+          || (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined)) {
           throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
         }
         return { data: { authenticated: false } };
@@ -262,7 +290,7 @@ describe('GM claim recovery after a reload', () => {
       : rejecting(new Error(`Unexpected callable ${name}`))) as never);
 
     await expect(logoutGmAccess()).resolves.toBe('applied');
-    expect(sent).toEqual([{ sessionId: null, instanceId: null }]);
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }]);
     expect(state().gmAccessAuthenticatedAt).toBeNull();
     expect(state().gmClaimInFlight).toBeNull();
     expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
@@ -284,6 +312,52 @@ describe('GM claim recovery after a reload', () => {
     expect(sent).toEqual([{ sessionId: 's1', instanceId: 'queued-claim' }]);
     expect(state().gmClaimInFlight).toBeNull();
     expect(state().pendingCommands).toEqual([]);
+  });
+
+  // #672 B8 (0.6.3 review R2-1, probes Q6 and Q8): records that only a hand edit of the device's storage can make must
+  // not stop a sign-out. The callable refuses what the server's request guard refuses.
+  const guardedLogout = (sent: unknown[]) => vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+    ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+      sent.push(data);
+      const canonical = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+      const given = (value: unknown) => value !== null && value !== undefined;
+      if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
+        || (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined)) {
+        throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
+      }
+      return { data: { authenticated: false } };
+    }), { stream: vi.fn() })
+    : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  // Q6: an installed instance restored with a malformed id was named as is, so every sign-out was refused and GM
+  // access stayed. It now signs out naming nothing, and the instance the server could never have made is dropped.
+  it('an installed instance with a malformed id does not stop the sign-out, and is dropped', async () => {
+    seed({ claim: null as never });
+    state().setGmInstance(instance({ id: 'claim x' }) as never);
+    const sent: unknown[] = [];
+    guardedLogout(sent);
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, access: state().gmAccessAuthenticatedAt, installed: state().gmInstance })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }], access: null, installed: null });
+  });
+
+  // Q8: a queued claim with no payload, restored from storage, threw before anything was sent or discarded, so every
+  // sign-out failed while it stayed. It is dropped, and a well-formed remembered claim is still named.
+  it('a queued claim with no payload does not stop the sign-out, and is dropped', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().enqueueCommand({ id: 'cmd-bare-claim', kind: 'claimGmInstance', createdAt: '2026-01-01T00:00:00.000Z' } as never);
+    const sent: unknown[] = [];
+    guardedLogout(sent);
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, queued: state().pendingCommands }).toEqual({ sent: [{ sessionId: 's1', instanceId: null }], queued: [] });
+
+    seed({ role: 'player' });
+    state().enqueueCommand({ id: 'cmd-bare-claim', kind: 'claimGmInstance', createdAt: '2026-01-01T00:00:00.000Z' } as never);
+    sent.length = 0;
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, queued: state().pendingCommands })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: 'claim-x' }], queued: [] });
   });
 
   it('a refused claim clears its pointer, and storage holds only the three pointer fields', async () => {
@@ -511,6 +585,7 @@ describe('GM claim answered after the page hydrated its member identity', () => 
   const own9 = { ...session, id: 's-h1-dropped-offline-reconnect' };
   const own10 = { ...session, id: 's-r2e-relogin-mid-claim' };
   const own11 = { ...session, id: 's-672-reload-before-commit' };
+  const own12 = { ...session, id: 's-694-b3-one-watch' };
 
   it('installs the claimed instance once the server lists it under the claimed id', async () => {
     // Its own session id: the snapshot authority is module-wide, and earlier tests advance s1's.
@@ -578,6 +653,70 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     expect(lists).toBe(0);
     expect(state().gmInstance).toBeNull();
     expect(state().gmClaimInFlight).toEqual({ sessionId: own2.id, uid: 'u1', instanceId: claimedId });
+  });
+
+  // Pin (#694 B3, the reviewer's mutant R4-CALLBACK-ONLY-NO-ROLE): while the member reads as a player on a live link,
+  // the watch on a dropped claim stays the one watch it was through later store changes, and confirms once when the
+  // member reads GM. A watch that fired on a live link alone, bypassing the shared check, used to subscribe again
+  // inside the same notification forever and hang the worker; with the confirm moved out of the notification it
+  // would subscribe again on every store change instead, which this pin counts and fails at once.
+  it('keeps one watch on a dropped claim through store changes while the member reads as a player (#694 B3)', async () => {
+    seed({ claim: null as never, role: 'player' });
+    state().setIdentity(own12, { ...player, sessionId: own12.id });
+    acceptCallableSessionAuthority(own12, 'u1');
+    let finishClaim: ((value: unknown) => void) | undefined;
+    let claimedId = '';
+    let lists = 0;
+    vi.mocked(httpsCallable).mockImplementation((_, name) => {
+      if (name === 'claimGmInstance') {
+        return Object.assign(vi.fn((data: { instanceId: string }) => {
+          claimedId = data.instanceId;
+          return new Promise((resolve) => { finishClaim = resolve; });
+        }), { stream: vi.fn() }) as never;
+      }
+      if (name === 'listGmInstances') {
+        return Object.assign(vi.fn(async () => {
+          lists += 1;
+          return { data: { instances: [instance({ id: claimedId, sessionId: own12.id })] } };
+        }), { stream: vi.fn() }) as never;
+      }
+      return rejecting(new Error(`Unexpected callable ${name}`)) as never;
+    });
+    const subscribe = useSessionStore.subscribe;
+    let made = 0;
+    let open = 0;
+    vi.spyOn(useSessionStore, 'subscribe').mockImplementation(((listener: never) => {
+      const stop = subscribe(listener);
+      if (!String(listener).includes('droppedGmClaim')) return stop;
+      made += 1;
+      open += 1;
+      if (made > 20) throw new Error('the dropped-claim watch keeps subscribing again');
+      let stopped = false;
+      return () => { if (!stopped) { stopped = true; open -= 1; } stop(); };
+    }) as never);
+    const claim = claimGmInstance('Bridge laptop');
+    await vi.waitFor(() => expect(finishClaim).toBeTypeOf('function'));
+    const later = { ...own12, updatedAt: '2026-01-01T00:00:09.000Z' };
+    acceptCallableSessionAuthority(later, 'u1');
+    state().setIdentity(later, { ...player, sessionId: own12.id });
+    finishClaim!({ data: { instance: instance({ id: claimedId, sessionId: own12.id }) } });
+    await claim;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect({ made, open, lists }).toEqual({ made: 1, open: 1, lists: 0 });
+
+    // Store changes on the live link while the member is still a player.
+    for (const step of [1, 2, 3]) {
+      state().setConnection('live');
+      state().setSessionSnapshotFreshness('server');
+      state().setMe({ ...player, sessionId: own12.id, connectionGeneration: 1 + step });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect({ made, open, lists, pointer: state().gmClaimInFlight?.instanceId })
+      .toEqual({ made: 1, open: 1, lists: 0, pointer: claimedId });
+
+    state().setMe({ ...player, sessionId: own12.id, role: 'gm', connectionGeneration: 5 });
+    await vi.waitFor(() => expect(state().gmInstance?.id).toBe(claimedId));
+    expect({ made, open, lists }).toEqual({ made: 1, open: 0, lists: 1 });
   });
 
   // N1 of the #694 risk review (probe Q5a), red first: a reply dropped while the member does not yet read GM is
@@ -1051,5 +1190,172 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     } finally {
       listener.dispose();
     }
+  });
+});
+
+/**
+ * #672 F4, the client half of the 0.6.2 review's R2-a. A sign-out with no instance installed and no claim to name
+ * names the session the device shows, with a null instance, so the server releases whatever this member holds there.
+ * A 0.6.3 server's request guard refuses that form (a rollback); the client then signs out the old way, naming
+ * nothing, and completes the sign-out on the device.
+ */
+describe('GM access sign-out names the shown session when it holds no instance id (#672 F4)', () => {
+  const logoutServer = (sent: unknown[], guard: '0.6.4' | '0.6.3' | 'unavailable') => vi.mocked(httpsCallable)
+    .mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+        sent.push(data);
+        if (guard === 'unavailable') throw Object.assign(new Error('down'), { code: 'functions/permission-denied' });
+        const given = (value: unknown) => value !== null && value !== undefined;
+        const refused = guard === '0.6.3'
+          ? given(data.sessionId) !== given(data.instanceId)
+          : (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined);
+        if (refused) throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
+        return { data: { authenticated: false } };
+      }), { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  it('names the shown session with a null instance', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    logoutServer(sent, '0.6.4');
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, access: state().gmAccessAuthenticatedAt })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }], access: null });
+  });
+
+  it('after a 0.6.3 server refuses that form, signs out naming nothing and completes on the device', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    logoutServer(sent, '0.6.3');
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, access: state().gmAccessAuthenticatedAt, notice: state().communicationError }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+      access: null,
+      notice: null,
+    });
+  });
+
+  it('does not repeat the sign-out on any other refusal', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    logoutServer(sent, 'unavailable');
+
+    await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }]);
+  });
+
+  it('a sign-out queued offline and replayed on reconnect falls back the same way', async () => {
+    seed({ claim: null as never });
+    state().setConnection('offline');
+    const sent: unknown[] = [];
+    logoutServer(sent, '0.6.3');
+
+    await expect(logoutGmAccess()).resolves.toBe('queued');
+    expect(state().pendingCommands.map((queued) => queued.payload)).toEqual([{ sessionId: 's1', instanceId: null }]);
+    await connect();
+
+    expect({ sent, queued: state().pendingCommands, notice: state().communicationError }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+      queued: [],
+      notice: null,
+    });
+  });
+});
+
+// Pin (0.6.4 lane 3 risk review S2c, mutant RV-B8-DROP-EVEN-WELL-FORMED): a refused sign-out keeps a well-formed
+// installed instance on the device, so the next sign-out can still name it and the server can release it.
+it('a refused sign-out names a well-formed installed instance and keeps it installed', async () => {
+  seed({ claim: null as never });
+  state().setGmInstance(instance() as never);
+  const sent: unknown[] = [];
+  vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+    ? Object.assign(vi.fn(async (data: unknown) => {
+      sent.push(data);
+      throw Object.assign(new Error('refused'), { code: 'functions/permission-denied' });
+    }), { stream: vi.fn() })
+    : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+  expect({ sent, installed: state().gmInstance?.id ?? null })
+    .toEqual({ sent: [{ sessionId: 's1', instanceId: 'claim-x' }], installed: 'claim-x' });
+});
+
+// 0.6.4 round 2c (risk review R2-S2a): what the device does when the 0.6.3 fallback `{null, null}` is itself refused.
+// A transient refusal keeps the original sign-out queued, and its replay falls back again; any other refusal is
+// reported and nothing is queued. Neither is ever taken as a completed sign-out.
+const { forgetConnectRateLimitHoldsForTests } = await import('./sessionService');
+describe('GM access sign-out when the 0.6.3 fallback is itself refused (#672 R2-S2)', () => {
+  beforeEach(() => { localStorage.clear(); forgetConnectRateLimitHoldsForTests(); });
+  afterEach(() => vi.restoreAllMocks());
+  const refusal = (code: string) => Object.assign(new Error(code), { code: `functions/${code}` });
+  /** A 0.6.3 guard (a session and an instance only together); `fallback` answers the `{null, null}` form. */
+  const server063 = (sent: unknown[], fallback: () => unknown) => vi.mocked(httpsCallable)
+    .mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+        sent.push(data);
+        const given = (value: unknown) => value !== null && value !== undefined;
+        if (given(data.sessionId) !== given(data.instanceId)) throw refusal('invalid-argument');
+        return { data: fallback() };
+      }), { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  it('keeps the sign-out queued after a transient refusal, and the replay falls back again', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    let down = true;
+    server063(sent, () => { if (down) throw refusal('unavailable'); return { authenticated: false }; });
+
+    await expect(logoutGmAccess()).resolves.toBe('queued');
+    expect({ sent, queued: state().pendingCommands.map((queued) => queued.payload), access: state().gmAccessAuthenticatedAt })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+        queued: [{ sessionId: 's1', instanceId: null }], access: null });
+
+    down = false;
+    sent.length = 0;
+    await connect();
+    expect({ sent, queued: state().pendingCommands }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }], queued: [] });
+  });
+
+  it('reports any other refusal of the fallback and queues nothing', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    server063(sent, () => { throw refusal('permission-denied'); });
+
+    await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }]);
+    expect(state().communicationError).not.toBeNull();
+    expect(state().pendingCommands).toEqual([]);
+  });
+});
+
+// 0.6.4 round 2c (risk review R2-N5): a queued sign-out with no payload (only edited storage makes one) goes as the
+// sign-out that names nothing, so GM access is still revoked, instead of throwing before it is sent.
+describe('a queued GM access sign-out with no payload (#672 R2-N5)', () => {
+  beforeEach(() => { localStorage.clear(); forgetConnectRateLimitHoldsForTests(); });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is sent naming nothing on reconnect and leaves the queue', async () => {
+    seed({ claim: null as never });
+    state().setConnection('offline');
+    state().enqueueCommand({ id: 'logout-bare', kind: 'logoutGmAccess', createdAt: new Date().toISOString() } as never);
+    const sent: unknown[] = [];
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: unknown) => { sent.push(data); return { data: { authenticated: false } }; }),
+        { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+    await connect();
+
+    expect({ sent, queued: state().pendingCommands, notice: state().communicationError })
+      .toEqual({ sent: [{ sessionId: null, instanceId: null }], queued: [], notice: null });
   });
 });

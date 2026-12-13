@@ -70,7 +70,10 @@ function verifyStall(run) {
   const workflowRun = run.workflowRun?.databaseId;
   const action = RERUN_CONCLUSIONS.has(run.conclusion)
     ? (workflowRun ? `re-run it: gh run rerun ${workflowRun}` : 'push a commit or re-run CI to start a new verify run')
-    : `fix the failing verify step and push${workflowRun ? `, or re-run a flaky failure: gh run rerun ${workflowRun} --failed` : ''}`;
+    : `fix the failing verify step and push${workflowRun ? `, or re-run a flaky failure: gh run rerun ${workflowRun} --failed` : ''}` +
+      // Since #530 verify always runs over its jobs, so a cancelled run fails it.
+      `; if its "Verification incomplete" log lists a job cancelled (superseded, cancelled or timed out), re-run it: ${
+        workflowRun ? `gh run rerun ${workflowRun}` : 'push a commit or re-run CI'}`;
   return { problem: `verify concluded ${run.conclusion}`, action };
 }
 

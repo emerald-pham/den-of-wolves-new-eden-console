@@ -28,6 +28,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enterReconnectRow } from './pc10-3-reconnect-harness.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const script = 'node scripts/test-pc10-5-attack-unheld-craft.emulator.mjs';
 // functions/src/shipDamage.ts: Dione's printed deck has eight cards and none recycles.
@@ -109,7 +110,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-attack-unheld-craft' })) {
     } finally {
       evidence.attempts.push(record);
       console.log(JSON.stringify(record));
-      await f.cleanup().catch(() => {});
+      // 0.6.4 (#530): bounded, and a stalled or lost delete is CLEANUP_INCOMPLETE, exit 1, not swallowed.
+      await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
     }
   }
   const path = join(evidenceDirectory, 'evidence.json');

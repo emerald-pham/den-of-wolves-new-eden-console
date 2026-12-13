@@ -22,7 +22,7 @@ whatever is needed to get it done.” The opening catalog is 605/751 done and
 147/293 campaign closures; exactly the 49 assigned PC08 IDs must close to
 reach 654/751 and 196/293. No later checkpoint starts in this delivery.
 
-Owner checkout: `/Users/emeraldpham/.codex/worktrees/0ce4/den-of-wolves-new-eden-console`,
+Owner checkout: `<home>/.codex/worktrees/0ce4/den-of-wolves-new-eden-console`,
 branch `feat/pc08-execution`, baseline `ebbad230b815e6962e35f303cb529b5612e1d046`.
 Coordination entry: `1791049923515-58261-8f794a72`, using the existing host-wide
 ledger. Startup cleanup found only the root agent, no terminal child needing
@@ -36,9 +36,9 @@ rows when needed.
 
 | Complete behavior | Fixed prompt IDs | Implementation owner and checkout |
 |---|---|---|
-| Range weapons and independently owned fleet fighters | 231, 389, 396, 397, 398, 443, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459 | `/root/range_actions`, Luna Max; `/Users/emeraldpham/.codex/worktrees/pc08-range-actions/den-of-wolves-new-eden-console` |
-| Boarding support, defence, destruction and surviving Wolf wings | 394, 395, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 469a, 469b, 469c, 469d, 469e, 470 | `/root/boarding`, Luna Max; `/Users/emeraldpham/.codex/worktrees/pc08-boarding/den-of-wolves-new-eden-console` |
-| Truthful DRADIS and complete shuttle/airspace recovery proof | 354, 355, 356, 357, 358, 359, 360, 423, 605, 644 | `/root/dradis`, Luna Max; `/Users/emeraldpham/.codex/worktrees/pc08-dradis/den-of-wolves-new-eden-console` |
+| Range weapons and independently owned fleet fighters | 231, 389, 396, 397, 398, 443, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459 | `/root/range_actions`, Luna Max; `<home>/.codex/worktrees/pc08-range-actions/den-of-wolves-new-eden-console` |
+| Boarding support, defence, destruction and surviving Wolf wings | 394, 395, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 469a, 469b, 469c, 469d, 469e, 470 | `/root/boarding`, Luna Max; `<home>/.codex/worktrees/pc08-boarding/den-of-wolves-new-eden-console` |
+| Truthful DRADIS and complete shuttle/airspace recovery proof | 354, 355, 356, 357, 358, 359, 360, 423, 605, 644 | `/root/dradis`, Luna Max; `<home>/.codex/worktrees/pc08-dradis/den-of-wolves-new-eden-console` |
 
 Workers own complete implementation, source reading, red test commits, ordinary
 repairs, focused verification and meaningful authenticated local/native/HTTP/UI
@@ -84,7 +84,7 @@ cooldown. The current PC08 authorization is the latest reviewed message.
 PC08–PC10 retain fixed membership/targets; P605a remains separately deferred.
 
 The seven archived v1.1 PDF artifacts were inventoried and their checksums
-match SOURCE_PROVENANCE. Both Capybara files are complementary. Workers inspect
+match the private source index. Both Capybara files are complementary. Workers inspect
 their routed derivatives and visually check the relevant primary sheets; all
 private source files/renderings stay outside Git. Printed component sheets
 control their named craft/mechanic. Source gaps and deliberate extensions are

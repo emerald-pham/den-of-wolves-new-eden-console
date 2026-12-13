@@ -21,6 +21,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { CLEANUP_INCOMPLETE_PATH_ENV } from './proof-teardown.mjs';
 
 /** Thrown by an attempt whose server dice did not meet the precondition its later claims need. */
 export class DicePreconditionMiss extends Error {
@@ -118,12 +119,21 @@ export async function retryInFreshProcesses({ label, maxAttempts, directory, run
       attempt: async (attempt) => {
         const missPath = join(directory, `dice-precondition-miss.attempt-${attempt}.json`);
         const failurePath = join(directory, `dice-precondition-failure.attempt-${attempt}.json`);
+        const cleanupPath = join(directory, `cleanup-incomplete.attempt-${attempt}.json`);
         await rm(missPath, { force: true });
         await rm(failurePath, { force: true });
+        await rm(cleanupPath, { force: true });
+        // 0.6.4 (#530, 0.6.3 release F1): an attempt whose cleanup was incomplete fails the run, even when it
+        // also recorded a dice miss, so a stalled delete is never retried to a pass.
+        const cleanupIncomplete = async () => {
+          const record = await readFile(cleanupPath, 'utf8').then(JSON.parse, () => null);
+          if (record) throw new Error(`${label}: attempt ${attempt} left its cleanup incomplete: ${record.problem}`);
+        };
         try {
           await run({ attempt, env: { [ATTEMPT_ENV]: String(attempt), [MISS_PATH_ENV]: missPath,
-            [FAILURE_PATH_ENV]: failurePath } });
+            [FAILURE_PATH_ENV]: failurePath, [CLEANUP_INCOMPLETE_PATH_ENV]: cleanupPath } });
         } catch (error) {
+          await cleanupIncomplete();
           let miss;
           try { miss = JSON.parse(await readFile(missPath, 'utf8')); } catch {
             const failure = await readFile(failurePath, 'utf8').then(JSON.parse, () => null);
@@ -135,6 +145,7 @@ export async function retryInFreshProcesses({ label, maxAttempts, directory, run
           await supersedeAttemptArtifacts({ directory, attempt });
           throw new DicePreconditionMiss(miss.precondition, miss.dice);
         }
+        await cleanupIncomplete();
         await rm(failurePath, { force: true });
         const recorded = await readFile(missPath, 'utf8').then(() => true, () => false);
         if (recorded) throw new Error(`${label}: attempt ${attempt} recorded a dice precondition miss but exited 0.`);

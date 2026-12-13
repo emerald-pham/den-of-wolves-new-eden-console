@@ -7,9 +7,9 @@ consoles, and a live fleet display backed by server-authoritative Firebase state
 > Unofficial and unaffiliated. Fan project.
 >
 > **You need the original game first.** Before running a session with this
-> console as GM, you must own a copy of *Den of Wolves: New Eden* by John
-> Keyworth (Kiwi Game Design). The console is a companion to the published
-> game, not a replacement for it.
+> console as GM, you must own a copy of *Den of Wolves: New Eden*, the
+> published game designed by John Keyworth and released by Kiwi Game Design.
+> The console is a companion to the published game, not a replacement for it.
 
 Live deployment: [dow-new-eden-console.web.app](https://dow-new-eden-console.web.app/)
 
@@ -181,7 +181,12 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
   A resume the server refuses for its rate limit holds that session's resumes
   until the server's retry time: a live view stays live, the resume stays
   owed, and the reconnect notice counts down to that time, when the app sends
-  the reclaiming resume (#692).
+  the reclaiming resume (#692). The hold is the store's `resumeRateLimitHold`
+  (never persisted, and a reload never restores one), so on a view that is not live the reselect instruction,
+  which the wait line does not replace, counts the same wait down under it
+  (692-A2). Closed history the server already returned owes no resume: no
+  automatic attempt, including a return to the tab or an `online` event,
+  sends one.
   The server may still apply that call and advance the connection generation;
   the player's own snapshot carries the new generation, which is what a
   disconnect is fenced on.
@@ -408,8 +413,13 @@ player-facing releases would then wait for the monthly reset.
 A public repository also gets larger hosted runners than a private one: 4 CPUs
 and 16 GB of memory on Linux, against 2 CPUs and 8 GB. On the private runners,
 pull request `verify` ran past 30 minutes. On the public runners 0.6.2's
-passing run took about 52 minutes and the 0.6.3 integration branch's steps 3,613 s,
-past the old 60-minute limit, so `verify` now has an 80-minute limit
+passing run took about 52 minutes. The 0.6.3 integration branch's steps took
+3,613 s before the old 60-minute limit cancelled them, so a full run was at least
+about 63 minutes, and the limit became 80. Since 0.6.4, `verify` runs its work
+in three jobs at once (core checks, the console large-text check and the browser
+ticker smoke) and is expected to report in about 25 to 30 minutes. On a private
+repository every job's minutes count, so the split uses a few more minutes than
+one job did
 ([CI verify time limit](docs/AGENT_EXECUTION_POLICY.md#ci-verify-time-limit)). Deploy skips its own verification of the merged commit
 only when the pull request's CI run tested the identical tree and passed every
 gate the release needs (`scripts/verification-reuse.mjs`; the log names the

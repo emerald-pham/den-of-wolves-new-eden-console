@@ -8,7 +8,9 @@
 .fleet-group-workspace__actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.75rem; }
 .fleet-group-workspace button { border: 1px solid var(--cic-amber); border-radius: 0; background: var(--cic-void); color: var(--cic-cyan); min-height: 44px; padding: 0.75rem; font: inherit; max-width: 100%; white-space: normal; }
 .fleet-group-workspace :is(button, textarea, select):focus-visible { outline: 2px solid var(--cic-cyan); outline-offset: 2px; }
-.fleet-group-workspace button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; }
+/* Unavailable without fading (617-A2): the shared dimmed ink, which keeps 3:1, a dashed edge and the not-allowed cursor,
+   as the shared action buttons are marked (not-a-weakening review N8). */
+.fleet-group-workspace button:is(:disabled, [aria-disabled='true']) { border-style: dashed; color: var(--cic-disabled-ink); cursor: not-allowed; }
 .fleet-group-workspace li { margin-bottom: 0.75rem; }
 .fleet-group-workspace fieldset { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.25rem 0.5rem; min-width: 0; margin: 0.75rem 0; padding: 0.5rem 0.75rem 0.75rem; border: 1px solid var(--cic-rule); }
 .fleet-group-workspace legend { padding-inline: 0.4rem; color: var(--cic-amber); }
@@ -21,6 +23,8 @@
 /* Ticket 645: the heading names a part by its ships, so on phones it stops at 8.5vw, where an
    11-character word such as "Icebreaker," stays whole at enlarged text; default text is unchanged. */
 @media (max-width: 42rem) { .fleet-group-workspace h2 { font-size: min(1.5em, 8.5vw); } }
-@media (max-width: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace__actions button { width: 100%; } .fleet-group-workspace fieldset { padding-inline: 0.5rem; } }
+/* Ticket 666 (0.6.3 risk review F11): with 200% text on a phone, the stacked note buttons' padding and gaps stop at their
+   default-text size, so the notice under Send note and Refresh notes stays in view while Send note is mid-view. */
+@media (max-width: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace__actions { gap: min(0.75rem, 12px); } .fleet-group-workspace__actions button { width: 100%; padding: min(0.75rem, 12px); } .fleet-group-workspace fieldset { padding-inline: 0.5rem; } }
 @media (orientation: landscape) and (max-height: 480px) { .fleet-group-workspace { padding: 0.75rem; } .fleet-group-workspace fieldset { gap: 0.2rem 0.4rem; } .fleet-group-workspace fieldset label { flex-basis: 9rem; } .fleet-group-workspace__actions { gap: 0.5rem; } }
 @media (prefers-reduced-motion: reduce) { .fleet-group-workspace * { animation: none; transition: none; } }

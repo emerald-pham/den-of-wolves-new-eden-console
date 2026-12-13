@@ -409,16 +409,19 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
 });
 
 test('CI runs the automerge contracts on every verification', () => {
-  const steps = readWorkflow('ci.yml').jobs.verify.steps;
+  const steps = readWorkflow('ci.yml').jobs['verify-core'].steps;
   const contracts = steps.find((step) => step.name === 'Automerge contracts');
-  assert.ok(contracts, 'the verify job has an Automerge contracts step');
+  assert.ok(contracts, 'the verify-core job has an Automerge contracts step');
   assert.equal(contracts.run, 'node --test scripts/automerge-decision.test.mjs scripts/automerge-workflow.test.mjs');
   assert.equal(contracts.if, undefined, 'the contracts run whatever paths changed');
   const install = steps.findIndex((step) => step.name === 'Install locked root dependencies for release contracts');
   assert.ok(install >= 0 && steps.indexOf(contracts) > install, 'js-yaml is installed before the contracts run');
 });
 
-const verifySteps = () => readWorkflow('ci.yml').jobs.verify.steps;
+// #530: verify's steps run in verify-core, except the console large-text check
+// (verify-large-text) and the browser ticker smoke (verify-ticker).
+const verifySteps = () => readWorkflow('ci.yml').jobs['verify-core'].steps;
+const largeTextSteps = () => readWorkflow('ci.yml').jobs['verify-large-text'].steps;
 const typographyScope = (typography) => ({ change_scope: { outputs: { typography: String(typography) } } });
 
 test('CI keeps rendered typography evidence only from failed runs, within private-repository artifact storage', async (t) => {
@@ -451,10 +454,10 @@ test('CI checks the site access gate on the same built web candidate as the typo
 // font and fails on clipped headings, telemetry or controls.
 test('CI runs the console large-text check on its built candidate whenever a range can affect styles or console components', async (t) => {
   const { classifyRiskGates, formatRiskGateOutputs } = await import('./risk-gates.mjs');
-  const steps = verifySteps();
+  const steps = largeTextSteps();
   const index = (name) => steps.findIndex((step) => step.name === name);
   const check = steps.find((step) => /scripts\/console-large-text\.browser\.test\.mjs/.test(step.run ?? ''));
-  assert.ok(check, 'the verify job runs the console large-text check');
+  assert.ok(check, 'the verify-large-text job runs the console large-text check');
   const changeScope = (files) => ({ change_scope: { outputs: Object.fromEntries(
     formatRiskGateOutputs(classifyRiskGates(files)).split('\n').map((line) => line.split('='))) } });
   for (const [label, files, expected] of [
@@ -468,8 +471,8 @@ test('CI runs the console large-text check on its built candidate whenever a ran
   assert.ok(steps.indexOf(check) > index('Build web'), 'it runs against the dist this job built');
   assert.ok(steps.indexOf(check) > index('Install rendered typography browser'), 'Chromium is installed first');
   // npm run test:console-text:browser rebuilds dist without VITE_CASTING_ENABLED,
-  // which would replace the candidate this job uploads for Deploy.
-  assert.doesNotMatch(check.run, /npm run (?:build|test:console-text:browser)\b/, 'it does not rebuild the uploaded dist');
+  // unlike the candidate verify-core builds and uploads for Deploy.
+  assert.doesNotMatch(check.run, /npm run (?:build|test:console-text:browser)\b/, 'it does not rebuild the dist without Casting');
 });
 
 // #547 (scope addition): #550's rendered check that the connection-error and
@@ -481,8 +484,9 @@ test('CI runs the console notices check whenever it runs the console large-text 
   const steps = verifySteps();
   const index = (name) => steps.findIndex((step) => step.name === name);
   const check = steps.find((step) => step.run === 'npm run test:console-notices:browser');
-  assert.ok(check, 'the verify job runs the console notices check');
-  assert.equal(check.if, steps[index('Console large-text rendered check')].if, 'it runs whenever the large-text check runs');
+  assert.ok(check, 'the verify-core job runs the console notices check');
+  const largeText = largeTextSteps().find((step) => step.name === 'Console large-text rendered check');
+  assert.equal(check.if, largeText.if, 'it runs whenever the large-text check runs');
   assert.ok(steps.indexOf(check) > index('Install rendered typography browser'), 'Chromium is installed first');
 });
 
@@ -513,9 +517,13 @@ function reuseResponses() {
     [`repos/owner/console/git/commits/${REUSE_TEST_MERGE}`]: { sha: REUSE_TEST_MERGE, tree: { sha: REUSE_TREE }, parents: [{ sha: REUSE_MAIN }, { sha: REUSE_HEAD }] },
     'repos/owner/console/actions/workflows/ci.yml/runs': { total_count: 1, workflow_runs: [prRun(101)] },
     'repos/owner/console/actions/workflows/pr-body.yml/runs': { total_count: 1, workflow_runs: [prRun(201)] },
-    'repos/owner/console/actions/runs/101/jobs': { total_count: 1, jobs: [{ id: 9001, name: 'verify', head_sha: REUSE_HEAD, status: 'completed', conclusion: 'success',
-      steps: [...ALWAYS_PASSING, 'Check prompt catalog and generated views', 'Validate documentation'].map((name, index) => ({ name, number: index + 1, status: 'completed',
-        conclusion: ALWAYS_PASSING.includes(name) ? 'success' : 'skipped' })) }] },
+    'repos/owner/console/actions/runs/101/jobs': { total_count: 4, jobs: [
+      { id: 9001, name: 'verify', head_sha: REUSE_HEAD, status: 'completed', conclusion: 'success', steps: [] },
+      { id: 9002, name: 'verify-core', head_sha: REUSE_HEAD, status: 'completed', conclusion: 'success',
+        steps: [...ALWAYS_PASSING, 'Check prompt catalog and generated views', 'Validate documentation'].map((name, index) => ({ name, number: index + 1, status: 'completed',
+          conclusion: ALWAYS_PASSING.includes(name) ? 'success' : 'skipped' })) },
+      { id: 9003, name: 'verify-large-text', head_sha: REUSE_HEAD, status: 'completed', conclusion: 'success', steps: [] },
+      { id: 9004, name: 'verify-ticker', head_sha: REUSE_HEAD, status: 'completed', conclusion: 'success', steps: [] }] },
     'repos/owner/console/actions/runs/201/jobs': { total_count: 2, jobs: [
       { id: 9101, name: 'closing-keywords', status: 'completed', conclusion: 'success', steps: [] },
       { id: 9102, name: 'deploy-targets', status: 'completed', conclusion: 'success', steps: [] }] },
@@ -690,19 +698,28 @@ test('Deploy runs at the exact commit the checks a reused pull request run may h
   assert.deepEqual(deployWorkflow().permissions, { actions: 'read', contents: 'read' });
 });
 
-test('pull request CI records the tree it tested, and uploads the record only after every step passed', () => {
-  const steps = verifySteps();
+// #530: verify is the required check. Its work runs in three parallel jobs, and
+// verify records the tested tree only once all three passed on that tree.
+const VERIFICATION_JOB_NAMES = ['verify-core', 'verify-large-text', 'verify-ticker'];
+const ciJobsOf = () => readWorkflow('ci.yml').jobs;
+const gateStep = (steps = ciJobsOf().verify.steps) => steps.find((step) => step.name === 'Require every verification job to pass on this tree');
+/** A job `if:` may wrap its expression in `${{ }}`. */
+const bareExpression = (condition) => String(condition).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+
+test('pull request CI records the tree it tested, and uploads the record only after every verification job passed', () => {
+  const steps = ciJobsOf().verify.steps;
   const record = steps.find((step) => step.id === 'tested_tree');
   assert.ok(record, 'the verify job records its tested tree');
   assert.equal(record.if, "github.event_name == 'pull_request'");
-  assert.ok(steps.indexOf(record) < steps.findIndex((step) => step.name === 'Install locked root dependencies for release contracts'),
-    'the record is taken before any pull request code is installed or run');
+  assert.equal(steps.indexOf(record), 1, 'the record is taken right after checkout');
+  assert.ok(steps.every((step) => !/\b(?:npm|npx|node)\b/.test(step.run ?? '')), 'verify installs and runs no pull request code');
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: root, encoding: 'utf8' }).trim();
   const { output } = runStep(record);
   assert.match(output, new RegExp(`^commit=${head}$`, 'm'));
   assert.match(output, new RegExp(`^tree=${tree}$`, 'm'));
 
+  assert.ok(steps.indexOf(gateStep(steps)) > steps.indexOf(record), 'verify checks its jobs after recording the tree');
   const upload = steps.at(-1);
   assert.match(String(upload.uses), /^actions\/upload-artifact@v7$/);
   assert.equal(upload.if, "github.event_name == 'pull_request'", 'Deploy exact-commit runs upload no record');
@@ -713,33 +730,79 @@ test('pull request CI records the tree it tested, and uploads the record only af
   assert.equal(upload.with['if-no-files-found'], 'error');
 });
 
+test('verify runs whatever its jobs concluded, and passes only when all three passed on its own tree', async (t) => {
+  const jobs = ciJobsOf();
+  // A job skipped by its condition reports success to the main ruleset.
+  assert.equal(jobRuns(bareExpression(jobs.verify.if), { event_name: 'pull_request' }, { neededJobsSucceeded: false }), true,
+    'verify still runs, and fails, when a job it needs failed or was cancelled');
+  for (const name of VERIFICATION_JOB_NAMES) {
+    const named = jobs[name].steps.find((step) => step.id === 'checked_out_tree');
+    assert.ok(named, `${name} names the tree it checked out`);
+    const { output } = runStep(named);
+    const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: root, encoding: 'utf8' }).trim();
+    assert.equal(output, `tree=${tree}\n`, `${name} reports its checked-out tree`);
+  }
+
+  const step = gateStep();
+  assert.equal(step.env.VERIFICATION_JOBS, '${{ toJSON(needs) }}', 'the gate reads every job verify needs');
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: root, encoding: 'utf8' }).trim();
+  const needs = (overrides = {}) => JSON.stringify(Object.fromEntries(VERIFICATION_JOB_NAMES.map((name) =>
+    [name, { result: 'success', outputs: { tree }, ...overrides[name] }])), null, 2);
+  const gate = (json) => runStep(step, { env: { VERIFICATION_JOBS: json }, allowFailure: true }).status;
+  await t.test('all three passed on this tree', () => assert.equal(gate(needs()), 0));
+  for (const name of VERIFICATION_JOB_NAMES) {
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      await t.test(`${name} ${result}`, () => assert.notEqual(gate(needs({ [name]: { result } })), 0));
+    }
+    await t.test(`${name} passed on another tree`, () => assert.notEqual(gate(needs({ [name]: { outputs: { tree: 'b'.repeat(40) } } })), 0));
+    await t.test(`${name} reported no tree`, () => assert.notEqual(gate(needs({ [name]: { outputs: {} } })), 0));
+  }
+  await t.test('no job results at all', () => assert.notEqual(gate('{}'), 0));
+});
+
 // Steps that run in an exact-commit verification but gate nothing themselves.
 const NON_GATE_VERIFY_STEPS = new Set([
   'Attach exact-SHA verification branch',
+  'Name the checked-out tree',
   'Record the tested tree for Deploy',
+  'Require every verification job to pass on this tree',
   'Identify changed paths',
   'Install locked root dependencies for release contracts',
+  'Install locked root dependencies',
+  'Install Functions dependencies for the web build',
   'Install Playwright Chromium for proof-tool browser smoke',
   'Install rendered typography browser',
+  'Install render baseline browser',
   'Install ticker smoke browser',
   'Upload rendered typography evidence',
+  'Upload console large-text evidence',
   'Upload render-performance evidence',
   'Upload ticker smoke failure screenshots',
   'Upload tested tree record for Deploy',
 ]);
 const UNNAMED_SETUP_RUNS = new Set(['npm ci --prefix functions --prefer-offline --no-audit']);
 
-test('the reuse decision requires exactly the gates an exact-commit CI run would run', async (t) => {
-  const { exactCommitRequirements } = await reuseModule();
+test('the reuse decision requires exactly the gates an exact-commit CI run would run, in the jobs that run them', async (t) => {
+  const { exactCommitRequirements, VERIFICATION_JOBS, verificationJobFor } = await reuseModule();
   const ci = readWorkflow('ci.yml');
-  assert.deepEqual(Object.keys(ci.jobs).sort(), ['exact-sha-browser-gates', 'exact-sha-render-gate', 'verify'],
+  assert.deepEqual(Object.keys(ci.jobs).sort(), ['exact-sha-browser-gates', 'exact-sha-render-gate', 'verify', ...VERIFICATION_JOB_NAMES],
     'a new CI job must be mapped into the reuse decision');
-  const scopeStep = ci.jobs.verify.steps.find((step) => step.id === 'change_scope');
+  assert.deepEqual([...VERIFICATION_JOBS].sort(), VERIFICATION_JOB_NAMES, 'the decision reads every job verify needs');
+  assert.deepEqual([ci.jobs.verify.needs].flat().sort(), VERIFICATION_JOB_NAMES);
+  const scopeStep = ci.jobs['verify-core'].steps.find((step) => step.id === 'change_scope');
   const runOf = (steps, name) => steps.find((step) => step.name === name)?.run;
-  assert.equal(runOf(ci.jobs['exact-sha-browser-gates'].steps, 'Browser ticker smoke'), runOf(ci.jobs.verify.steps, 'Browser ticker smoke'));
-  assert.equal(runOf(ci.jobs['exact-sha-render-gate'].steps, 'Render-performance baselines'), runOf(ci.jobs.verify.steps, 'Render-performance baselines'));
-  for (const step of ci.jobs.verify.steps.filter((candidate) => !candidate.name)) {
-    assert.ok(step.uses || UNNAMED_SETUP_RUNS.has(step.run), `an unnamed step is setup, not a gate: ${step.run}`);
+  assert.equal(runOf(ci.jobs['exact-sha-browser-gates'].steps, 'Browser ticker smoke'), runOf(ci.jobs['verify-ticker'].steps, 'Browser ticker smoke'));
+  assert.equal(runOf(ci.jobs['exact-sha-render-gate'].steps, 'Render-performance baselines'), runOf(ci.jobs['verify-core'].steps, 'Render-performance baselines'));
+  // The large-text job rebuilds the web candidate for its check; verify-core's Build web is the gate.
+  const jobSetup = { 'verify-large-text': new Set(['Build web']) };
+  for (const job of VERIFICATION_JOB_NAMES) {
+    for (const step of ci.jobs[job].steps.filter((candidate) => !candidate.name)) {
+      assert.ok(step.uses || UNNAMED_SETUP_RUNS.has(step.run), `an unnamed step in ${job} is setup, not a gate: ${step.run}`);
+    }
+    for (const step of ci.jobs[job].steps.filter((candidate) => candidate.name && !NON_GATE_VERIFY_STEPS.has(candidate.name))) {
+      if (jobSetup[job]?.has(step.name)) continue;
+      assert.equal(verificationJobFor(step.name), job, `the decision reads ${step.name} from ${job}`);
+    }
   }
   for (const gates of [
     { targets: '', ticker: false, font: false, render: false, unit: false, webBuild: false, bundle: false },
@@ -769,15 +832,103 @@ test('the reuse decision requires exactly the gates an exact-commit CI run would
       } });
       const scope = Object.fromEntries(output.trim().split('\n').map((line) => line.split('=')));
       const contexts = { steps: { change_scope: { outputs: scope } } };
-      const running = ci.jobs.verify.steps
-        .filter((step) => step.name && !NON_GATE_VERIFY_STEPS.has(step.name))
+      const running = VERIFICATION_JOB_NAMES.flatMap((job) => ci.jobs[job].steps
+        .filter((step) => step.name && !NON_GATE_VERIFY_STEPS.has(step.name) && !jobSetup[job]?.has(step.name))
         .filter((step) => step.if === undefined || jobRuns(step.if, { event_name: 'push' }, contexts))
-        .map((step) => step.name);
+        .map((step) => step.name));
       // The exact-commit jobs run the scripts the unsharded pull request steps run.
       const jobRunsFor = (job) => Boolean(expressionValue(ci.jobs[job].if, { inputs }));
       if (jobRunsFor('exact-sha-browser-gates')) running.push('Browser ticker smoke');
       if (jobRunsFor('exact-sha-render-gate')) running.push('Render-performance baselines');
       assert.deepEqual([...exactCommitRequirements(gates).steps].sort(), running.sort());
     });
+  }
+});
+
+// The run the first push Deploy after the split reads: a pull request run of this
+// ci.yml, built from the workflow itself, for a release that needs every moved check.
+test('the first push Deploy after the split reuses the pull request run of the split workflow', async (t) => {
+  const { evaluateVerificationReuse } = await reuseModule();
+  const { classifyRiskGates, formatRiskGateOutputs } = await import('./risk-gates.mjs');
+  const { classifyChangedFiles } = await import('./deployment-targets.mjs');
+  const files = ['src/index.css', 'functions/src/index.ts', 'firestore.rules'];
+  const scope = { ...Object.fromEntries(formatRiskGateOutputs(classifyRiskGates(files)).split('\n').map((line) => line.split('='))),
+    exact_head_commit: 'false' };
+  const selected = classifyChangedFiles(files);
+  const gates = { targets: selected.targets.join(','), ticker: selected.riskGates.ticker, font: selected.riskGates.font,
+    render: selected.riskGates.render, unit: selected.riskGates.unit, webBuild: selected.riskGates.webBuild, bundle: selected.riskGates.bundle };
+  assert.equal(gates.targets, 'hosting,firestore,functions');
+  assert.ok(gates.ticker && gates.font && gates.render && scope.typography === 'true', 'the release needs both moved checks');
+
+  const ci = readWorkflow('ci.yml');
+  const github = { event_name: 'pull_request' };
+  const prJobs = (edit = () => {}) => {
+    const jobs = Object.entries(ci.jobs).map(([name, job], index) => {
+      const runs = job.if === undefined || (name === 'verify' ? jobRuns(bareExpression(job.if), github) : Boolean(expressionValue(job.if, { inputs: {} })));
+      return { id: 9000 + index, name, status: 'completed', conclusion: runs ? 'success' : 'skipped',
+        steps: runs ? job.steps.filter((step) => step.name).map((step, number) => ({ name: step.name, number: number + 1, status: 'completed',
+          conclusion: step.if === undefined || jobRuns(step.if, github, { steps: { change_scope: { outputs: scope } } }) ? 'success' : 'skipped' })) : [] };
+    });
+    edit(jobs);
+    return jobs;
+  };
+  const head = REUSE_HEAD;
+  const run = { id: 101, head_sha: head, event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+    created_at: '2026-12-12T12:00:00Z', html_url: 'https://github.com/owner/console/actions/runs/101' };
+  const fake = (jobs) => ({
+    getCommit: (sha) => ({ sha, tree: { sha: REUSE_TREE }, parents: [{ sha: REUSE_MAIN }, { sha: head }] }),
+    listWorkflowRuns: (workflow) => [{ ...run, id: workflow === 'ci.yml' ? 101 : 201 }],
+    listJobs: (runId) => runId === 101 ? jobs : [
+      { id: 9101, name: 'closing-keywords', status: 'completed', conclusion: 'success', steps: [] },
+      { id: 9102, name: 'deploy-targets', status: 'completed', conclusion: 'success', steps: [] }],
+    listArtifacts: () => [`verified-tree-${REUSE_TEST_MERGE}-${REUSE_TREE}`, 'web-dist', 'functions-lib']
+      .map((name, id) => ({ id, name, expired: false, expires_at: '2026-12-13T12:00:00Z' })),
+  });
+  const decide = (jobs) => evaluateVerificationReuse({ github: fake(jobs), mergeSha: REUSE_MERGE, manual: false, gates,
+    now: Date.parse('2026-12-12T13:00:00Z') });
+
+  await t.test('a passed run is reused', () => {
+    const decision = decide(prJobs());
+    assert.equal(decision.reuse, true, decision.reason);
+    assert.equal(decision.runId, 101);
+  });
+  for (const [label, edit, named] of [
+    ['the large-text job failed', (jobs) => { jobs.find((job) => job.name === 'verify-large-text').conclusion = 'failure'; }, 'verify-large-text'],
+    ['the ticker job is missing', (jobs) => { jobs.splice(jobs.findIndex((job) => job.name === 'verify-ticker'), 1); }, 'verify-ticker'],
+    ['the large-text check was skipped', (jobs) => {
+      jobs.find((job) => job.name === 'verify-large-text').steps.find((step) => step.name === 'Console large-text rendered check').conclusion = 'skipped';
+    }, 'Console large-text rendered check'],
+  ]) {
+    await t.test(label, () => {
+      const decision = decide(prJobs(edit));
+      assert.equal(decision.reuse, false);
+      assert.match(decision.reason, new RegExp(named));
+    });
+  }
+});
+
+test('a Deploy verification of the split workflow counts as the next verification baseline only when every job passed', async (t) => {
+  const step = determineSteps().find((candidate) => candidate.id === 'verification-baseline');
+  const job = (name, conclusion) => ({ name, status: 'completed', conclusion, steps: [] });
+  const split = (overrides = {}) => ['verify / verify', ...VERIFICATION_JOB_NAMES.map((name) => `verify / ${name}`),
+    'verify / exact-sha-browser-gates', 'verify / exact-sha-render-gate']
+    .map((name) => job(name, overrides[name] ?? (name.includes('exact-sha') ? 'skipped' : 'success')));
+  const baseline = (newest) => {
+    const { output } = runStep(step, {
+      env: { REPOSITORY: 'owner/console', GH_TOKEN: 'token', MANUAL_DEPLOY: 'false' },
+      responses: {
+        'repos/owner/console/actions/workflows/deploy.yml/runs': { workflow_runs: [
+          { id: 2, head_sha: 'b'.repeat(40), status: 'completed', conclusion: 'failure' },
+          { id: 1, head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success' },
+        ] },
+        'repos/owner/console/actions/runs/2/jobs': { jobs: [job('determine-targets', 'success'), ...newest, job('deploy', 'success')] },
+        'repos/owner/console/actions/runs/1/jobs': { jobs: [job('determine-targets', 'success'), job('verify / verify', 'success'), job('deploy', 'success')] },
+      },
+    });
+    return /^base_sha=(.*)$/m.exec(output)?.[1];
+  };
+  await t.test('every job passed', () => assert.equal(baseline(split()), 'b'.repeat(40)));
+  for (const name of VERIFICATION_JOB_NAMES) {
+    await t.test(`${name} failed`, () => assert.equal(baseline(split({ [`verify / ${name}`]: 'failure', 'verify / verify': 'failure' })), 'a'.repeat(40)));
   }
 });

@@ -11,14 +11,13 @@ authorized gameplay evidence.
   components. Source text is not copied into this repository.
 - P117: the Player's Guide physical PDF page 9 (printed page 7) worked example
   separately identifies food and water spent, and then the combined bonus
-  added to the unrest roll. The rule summary in `REFERENCE_ONLY_CORE_RULES.md`,
-  maintenance worked example and step 3, agrees. Therefore the existing
+  added to the unrest roll. The private core-rules summary
+  (its maintenance worked example and step 3) agrees. Therefore the existing
   interpretation in `functions/src/maintenance.ts` is retained: each selected
   ration level spends its vessel-table amount, while each level contributes
   0/3/6/9 to the 2d6 unrest total. This resolves the stale owner hold by
   primary printed evidence under the owner's decide/log/continue instruction.
-- P118/P184: the owner-supplied `Deluxe Components/DoWNE - A4 Paper Duplex
-  v1.1.pdf` (SHA-256
+- P118/P184: the owner-supplied component-pack PDF (SHA-256
   `b1a5cd99516acb2d8784fdc0669937cfe4abb1f63a71750cc71abe6433561359`)
   supplies the replacement ration cards on physical PDF pages 41–44. Fronts
   are pages 41 and 43; their duplex backs, pages 42 and 44, reverse left/right
@@ -35,7 +34,7 @@ authorized gameplay evidence.
   selection treats the upper band as 50,001–70,000. This is a bounded source
   interpretation, not a fabricated value. The private source index should
   add this original component and checksum at reconciliation.
-- P136/P137: `REFERENCE_ONLY_CORE_RULES.md`, Unrest and mutiny, says unrest 8+
+- P136/P137: the private core-rules summary, Unrest and mutiny, says unrest 8+
   puts the ship out of action until a replacement captain takes over. The facilitator
   chooses a 1–3 reduction based on confidence (2 is the printed default); the
   prior captain may exchange roles or receive another role. The reduction

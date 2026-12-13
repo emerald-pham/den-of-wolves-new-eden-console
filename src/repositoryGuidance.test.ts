@@ -1,11 +1,16 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import {
+  findAccountPaths,
   validateAgentModelEscalation,
   validateBlockedMergeAgentHandoff,
   validateCampaignPlaybook,
   validatePromptDependencyGuidance,
   validateRiskBasedGuidance,
+  validateDocumentation,
   validateSessionGoalGuidance,
 } from '../scripts/validate-repository-guidance.mjs';
 
@@ -59,8 +64,9 @@ describe('repository guidance', () => {
   it('keeps the private source locators and routing rules in their one home', () => {
     const routing = readGuidance('docs/PRODUCT_MILESTONE_ASSUMPTIONS.md').replace(/\s+/g, ' ');
     for (const required of [
-      '/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md',
-      '/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/',
+      // 0.6.4 (#698): the repository is public, so the locators start at `~` instead of the owner's home folder.
+      '~/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md',
+      '~/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/',
       'These paths are recorded as locators',
       'routed source leaves a gap',
     ]) {
@@ -469,5 +475,80 @@ describe('repository guidance', () => {
     expect(release).toMatch(/completed\/total prompt percentage from the\s+catalog snapshot/i);
     expect(release).toMatch(/Only the product owner authorizes `0\.9\.x` and `1\.0\.0`/);
     expect(release).toMatch(/complete 20-player set[\s\S]{0,180}end-to-end gameplay loop/i);
+  });
+
+  // 0.6.4 (#698): the repository is public, and 31 tracked files named the owner's local account path
+  // (her home folder, checkouts and evidence folders). Tracked text names repository-relative paths,
+  // `<home>/…` or `<private-reference>/…` placeholders, or plain descriptions; the documentation check
+  // fails on a tracked text file that names a `/Users/<name>/` or `/home/<name>/` path.
+  describe('local account paths in tracked files', () => {
+    // Built from parts, so this file names no account path itself.
+    const account = (root: string, name: string) => ['', root, name, ''].join('/');
+    const inRepo = (repo: string) => (...args: string[]) => promisify(execFile)('git', args, { cwd: repo });
+
+    it('names each tracked text file and line that holds a local account path, and nothing else', async () => {
+      const repo = mkdtempSync(join(tmpdir(), 'account-paths-'));
+      try {
+        const git = inRepo(repo);
+        await git('init', '-q');
+        writeFileSync(join(repo, 'notes.md'), `# Notes\n\nEvidence lives in ${account('Users', 'someone')}Documents/evidence.\n`);
+        writeFileSync(join(repo, 'run.json'), `{\n  "worktree": "${account('home', 'runner')}work/app"\n}\n`);
+        writeFileSync(join(repo, 'clean.md'), 'Evidence lives in `<home>/Documents/evidence`, the routing in ' +
+          '`~/.codex/private-reference/`, and the check names `/Users/<name>/`.\n');
+        writeFileSync(join(repo, 'image.png'), Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(account('Users', 'someone'))]));
+        await git('add', '.');
+        writeFileSync(join(repo, 'untracked.md'), `${account('Users', 'someone')}scratch\n`);
+        expect(findAccountPaths({ cwd: repo })).toEqual([
+          'notes.md:3: names a local account path; use a repository-relative path, a <home>/… or ' +
+            '<private-reference>/… placeholder, or a plain description',
+          'run.json:2: names a local account path; use a repository-relative path, a <home>/… or ' +
+            '<private-reference>/… placeholder, or a plain description',
+        ]);
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
+
+    // 0.6.4 review F11 (#698): the guard read one spelling only. It also catches a lower-case root, a path
+    // that ends at the account name, and the dash-encoded form Claude session folders use, and still
+    // passes prose with "home" in a word or a slash-separated list.
+    it('catches a lower-case root, a path ending at the account name and the dash-encoded session form', async () => {
+      const repo = mkdtempSync(join(tmpdir(), 'account-paths-forms-'));
+      try {
+        const git = inRepo(repo);
+        await git('init', '-q');
+        const lower = account('users', 'someone');
+        const bare = account('Users', 'someone').slice(0, -1);
+        const dashed = ['', 'Users', 'someone', 'Documents', 'app'].join('-');
+        writeFileSync(join(repo, 'forms.md'), [`Lower case: ${lower}Documents.`, `Ends at the name: ${bare}`,
+          `Session folder: projects/${dashed}/memory`, 'Prose: the actor/home/current-host rule and the-home-page link.',
+          ''].join('\n'));
+        await git('add', '.');
+        expect(findAccountPaths({ cwd: repo }).map((finding) => finding.split(': ')[0])).toEqual([
+          'forms.md:1', 'forms.md:2', 'forms.md:3']);
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
+
+    it('finds no local account path in this repository\'s tracked files', () => {
+      expect(findAccountPaths({ cwd: root })).toEqual([]);
+    });
+
+    it('fails the documentation check on a tracked local account path', async () => {
+      expect(validateDocumentation({ cwd: root, files: [] })).toEqual([]);
+      const repo = mkdtempSync(join(tmpdir(), 'account-paths-docs-'));
+      try {
+        const git = inRepo(repo);
+        await git('init', '-q');
+        writeFileSync(join(repo, 'package.json'), '{"scripts": {}}\n');
+        writeFileSync(join(repo, 'notes.md'), `${account('Users', 'someone')}evidence\n`);
+        await git('add', '.');
+        expect(validateDocumentation({ cwd: repo, files: [] })).toContain('notes.md:1: names a local account path; use a ' +
+          'repository-relative path, a <home>/… or <private-reference>/… placeholder, or a plain description');
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
   });
 });

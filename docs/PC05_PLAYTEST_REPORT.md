@@ -3,7 +3,7 @@
 New source-backed decisions: **PC05-A1** uses the printed full-die option for an
 explicit GM failed-jump adjudication; **PC05-A2** spends the available fuel on
 that exception when fuel is insufficient. The latter is a documented product
-inference. Both cite Facilitator Guide v1.1, printed p. 16. **PC05-A3** records
+inference. Both cite the v1.1 facilitator guide, printed p. 16. **PC05-A3** records
 a private acting-captain appointment when the confirmed roster has no Captain
 seat, preserving its existing station and craft entitlements (printed p. 17).
 **PC05-A4** uses actual replacement-role transfer for base small-craft captains
@@ -42,8 +42,8 @@ release. Specific rules decisions were routed through their component/guide
 evidence before implementation. The prior holds for rations, jump distance,
 failed-jump damage, Wolf assignment and onboarding copy were resolved under the
 standing source-backed assumption policy. Failed-jump decisions are recorded
-as PC05-A1/A2. The replacement ration tables were located in the original A4
-Paper Duplex component PDF and implemented from its printed rows. Ordinary
+as PC05-A1/A2. The replacement ration tables were located in the owner-supplied
+component-pack PDF and implemented from its printed rows. Ordinary
 authenticated facilitator access was verified.
 Cached screens, emulator tests, and synthetic review scenes do not establish
 ordinary production gameplay.
@@ -193,7 +193,7 @@ acceptance, or release is claimed by this intermediate integration.
 ### Integrated ration tables and broader regression run
 
 Parent `550339ab`/`d4f74ea5` integrates test-first population-dependent ration
-tables from A4 Paper Duplex v1.1, physical pp. 41–44. The maintenance owner
+tables from the owner-supplied component-pack PDF, physical pp. 41–44. The maintenance owner
 verified the printed overlapping 50,000 boundary against Dione's component;
 focused boundary coverage is recorded in the maintenance evidence. The worker
 reported 165 focused tests and both app and Functions typechecks passing.

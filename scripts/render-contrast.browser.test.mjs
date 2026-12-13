@@ -618,11 +618,12 @@ test('refuses text the page replaced while its ground was read when sampling it 
   })), /ground unreadable: .*the page replaced the text while its ground was read, and sampling it again found none/i);
 });
 
-// 0.6.3 run 17 (#681 render, WebKit desktop 200% text; and the 3.56:1 of #596's range section in run
-// 16): with a line height below the font's own height, a text run's rectangles run past its line
-// box, over the divider of the record beside it, so the divider was read as the text's ground (3.56:1)
-// in Chromium, and in WebKit the next record was named as covering the text. A run of text is laid
-// out in a line box as tall as its line height, so its ground is read within that box.
+// 0.6.3 (a probe for the #681 WebKit 3.56:1 of run 17): with a line height below the font's own height,
+// a text run's rectangles run past its line box, over the divider of the record beside it, so the
+// divider was read as the text's ground (3.56:1) in Chromium, and in WebKit the next record was named as
+// covering the text. The trim fixes this probe, not the 3.56:1 readings themselves: the #681 lines have
+// line height 1.5, and run 16's #596 range section reading went with the line-edge fix. A run of text
+// is laid out in a line box as tall as its line height, so its ground is read within that box.
 test('reads text whose glyph boxes run past its line box within the line box, not over the divider beside it', async () => {
   const result = await measure('<style>.log { margin: 0; padding: 10px; list-style: none; ' +
     'background: linear-gradient(#0000, #0000), #080f14; font: 20px/1 ui-monospace, Menlo, monospace; } ' +
@@ -770,7 +771,9 @@ test('names every pixel reading taken and the one kept when a low reading is rea
     '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
     '<div style="height: 600px"></div>');
   assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
-  const named = 'its ground read 3.56:1 on rgb(92, 51, 18), then 6.34:1 on rgb(8, 15, 20), then 6.34:1 on rgb(8, 15, 20); ' +
+  // 0.6.4 (#530, round 2 R2-N4): the record names the text it belongs to.
+  const named = 'the text of p in rgb(131, 151, 160): its ground read 3.56:1 on rgb(92, 51, 18), then 6.34:1 on rgb(8, 15, 20), ' +
+    'then 6.34:1 on rgb(8, 15, 20); ' +
     'kept 6.34:1 on rgb(8, 15, 20), the lower of the two in a row that agreed within 0.1';
   assert.ok(result.contrastMethods.pixelReasons.includes(named), result.contrastMethods.pixelReasons.join('; '));
 });
@@ -791,4 +794,130 @@ test('names a reading through paint that was read again because it came out belo
   const named = result.contrastMethods.pixelReasons.filter((reason) => reason.startsWith('a reading through paint of ') &&
     reason.endsWith(', below the ground\'s own, was read again from fresh screenshots and not kept'));
   assert.equal(named.length, 1, result.contrastMethods.pixelReasons.join('; '));
+});
+
+// The frame and its corner paint the through-paint tests read through: an ancestor's ::before over the text.
+const FRAME = '<style>.cic-frame { position: relative; margin: 20px; padding: 12px 16px; ' +
+  'background: linear-gradient(#0000, #0000), var(--ground, #080f14); } .cic-frame::before { content: ""; position: absolute; ' +
+  'inset: 0; pointer-events: none; background: linear-gradient(#e8892b 0 0) 0 0 / 14px 2px no-repeat, ' +
+  'linear-gradient(#e8892b 0 0) 0 0 / 2px 14px no-repeat; }</style>';
+/** A bar over the whole page for the glyph screenshot in the text's own colour of the first reading alone. */
+const BAR_ONCE = (onGone = '') => `<script>window.covers = 0; { ${ONE_PAGE}` +
+  "const text = document.querySelector('[data-text]'); const mode = text?.getAttribute('data-render-contrast-glyphs'); " +
+  "if (window.covers === 0 && mode === 'text') { window.covers = 1; const bar = document.createElement('div'); bar.id = 'bar'; " +
+  "bar.style.cssText = 'position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgb(4, 7, 10)'; document.body.append(bar); } " +
+  `else if (window.covers === 1 && !mode) { window.covers = 2; document.getElementById('bar')?.remove(); ${onGone} } }); ` +
+  "observer.observe(document, { attributes: true, subtree: true, attributeFilter: ['data-render-contrast-glyphs'] }); }</script>";
+const TEXT = 'the text of p in rgb(131, 151, 160)';
+
+// 0.6.4 (#530, 0.6.3 round 2 R2-N1): a reading through paint below the ground's own was dropped and the
+// text read again, which dropped the ground's own reading with it. A ground whose own reading was low the
+// first time and high the second passed on the second alone, with no two readings agreeing, and the low
+// one went unnamed. A reading through paint is dropped only when the ground's own reading is at least
+// 4.5:1; a lower one is read again under the agreement rule.
+test('reads a low ground again under the agreement rule when a reading through paint below it came with it', async () => {
+  const result = await measure(`${BAR_ONCE("document.querySelector('.cic-frame').style.setProperty('--ground', '#080f14');")}${FRAME}` +
+    '<section class="cic-frame" style="--ground: rgb(92, 51, 18)"><p data-text style="color: rgb(131, 151, 160)">IDEMPOTENCY KEY</p></section>');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  // Asserted as strings: the colour parser guard refuses a colour regex in scripts/.
+  const agreed = result.contrastMethods.pixelReasons.find((reason) => reason.startsWith(`${TEXT}: its ground read `));
+  assert.ok(agreed, result.contrastMethods.pixelReasons.join('; '));
+  const [first, second, third] = agreed.slice(`${TEXT}: its ground read `.length).split(', then ');
+  assert.ok(first.startsWith('1.') && first.endsWith(':1 on rgb(92, 51, 18)'), agreed);
+  assert.ok(second.startsWith('6.3') && second.endsWith(':1 on rgb(8, 15, 20)'), agreed);
+  assert.ok(third.startsWith('6.3') && third.includes(':1 on rgb(8, 15, 20); kept 6.3'), agreed);
+});
+
+// R2-N1 and R2-N4: a reading through paint that was dropped is named with the ground's own reading it
+// came with, the reading the fresh screenshots gave, and the text it belongs to.
+test('names a dropped reading through paint with the ground\'s own reading, the fresh one and its text', async () => {
+  const result = await measure(`${BAR_ONCE()}${FRAME}` +
+    '<section class="cic-frame"><p data-text style="color: rgb(131, 151, 160)">IDEMPOTENCY KEY</p></section>');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  const dropped = result.contrastMethods.pixelReasons.filter((reason) => reason.startsWith('a reading through paint of '));
+  assert.equal(dropped.length, 1, result.contrastMethods.pixelReasons.join('; '));
+  const [through, companions] = dropped[0].split(` for ${TEXT} (the ground's own read `);
+  assert.ok(through.endsWith(':1 on rgb(8, 15, 20)') && companions, dropped[0]);
+  const [plain, fresh] = companions.split('; the fresh screenshots read ');
+  assert.ok(plain.startsWith('6.3') && plain.endsWith(':1 on rgb(8, 15, 20)'), dropped[0]);
+  assert.ok(fresh.startsWith('6.3') && fresh.includes(':1 on rgb(8, 15, 20)), below'), dropped[0]);
+});
+
+// R2-N4: a refusal names the text whose ground would not settle.
+test('names the text whose ground reads low and high by turns when it refuses it', async () => {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await assert.rejects(measure('<script>window.turns = 0; { const page = Symbol(); window.page = page; ' +
+    'const turn = () => { if (window.page !== page) return removeEventListener(\'scroll\', turn); if (scrollY === 0) return; ' +
+    "window.turns += 1; document.querySelector('.ground').style.backgroundColor = window.turns % 2 ? 'rgb(92, 51, 18)' : ''; }; " +
+    "addEventListener('scroll', turn); }</script>" +
+    '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
+    '<div style="height: 600px"></div>' +
+    '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
+    '<div style="height: 600px"></div>'),
+  (error) => error.message.startsWith(`Ground unreadable: ${TEXT}: its ground read 3.56:1 on rgb(92, 51, 18), then 6.34`) ||
+    assert.fail(error.message));
+});
+
+// 0.6.4 (#530, 0.6.3 round 2 R2-N2): once the page replaced the text between two readings, the text was
+// sampled afresh and its first reading at or above 4.5:1 kept, and the low reading taken before went
+// unnamed. The replaced text is still read afresh; the readings taken before are named.
+test('names the readings taken before the page replaced the text and it was sampled afresh', async () => {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const result = await measure('<script>window.turns = 0; { const page = Symbol(); window.page = page; ' +
+    'const turn = () => { if (window.page !== page) return removeEventListener(\'scroll\', turn); if (scrollY === 0) return; ' +
+    "window.turns += 1; const ground = document.querySelector('.ground'); " +
+    "if (window.turns === 1) ground.style.backgroundColor = 'rgb(92, 51, 18)'; " +
+    "if (window.turns === 2) { ground.style.backgroundColor = ''; const text = document.querySelector('[data-text]'); " +
+    'text.replaceWith(text.cloneNode(true)); } }; ' +
+    "addEventListener('scroll', turn); }</script>" +
+    '<style>.ground { margin: 20px; padding: 12px 16px; background: linear-gradient(#080f1400, #080f1400), #080f14; }</style>' +
+    '<div style="height: 600px"></div>' +
+    '<div class="ground"><p data-text style="color: rgb(131, 151, 160)">wolf-supply-2 // sabotage</p></div>' +
+    '<div style="height: 600px"></div>');
+  assert.ok(result.minContrast > 6.2 && result.minContrast < 6.4, `read ${result.minContrast}`);
+  assert.ok(result.contrastMethods.pixelReasons.includes(`before the page replaced the text, ${TEXT}: its ground read ` +
+    '3.56:1 on rgb(92, 51, 18)'), result.contrastMethods.pixelReasons.join('; '));
+});
+
+// 0.6.4 (#530, 0.6.3 review N2 b): the line-box trim had no floor, so a line height far below the font's
+// own height read only a thin band through the glyphs' middle, and a ground under their upper and lower
+// strokes went unread. The box read is never less than 0.8 of the font size.
+test('reads the ground under the glyphs\' strokes when the line height is far below the font size', async () => {
+  const result = await measure('<div style="background: #ddd; padding: 40px 0">' +
+    '<p data-text style="font: 40px/0.5 monospace; padding: 0; color: #fff; background: linear-gradient(#0000, #0000), #000">Tight</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 4.5, `read ${result.minContrast}`);
+});
+
+// 0.6.4 (#530, 0.6.3 review N4): the text was first placed before the reading's try, so a page that
+// threw while the text was placed left the scroll positions where placing had put them.
+test('puts the page\'s scroll back when placing the text throws', async () => {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await assert.rejects(measure('<div style="height: 1200px"></div>' +
+    '<div style="background: linear-gradient(#777, #777)"><p data-text style="color: #000">Far below</p></div>' +
+    '<div style="height: 1200px"></div><script>{ const text = document.querySelector(\'[data-text]\'); ' +
+    'text.scrollIntoView = function (options) { Element.prototype.scrollIntoView.call(this, options); delete this.scrollIntoView; ' +
+    "throw new Error('placing failed'); }; }</script>"), /placing failed/);
+  assert.equal(await page.evaluate(() => scrollY), 0);
+});
+
+// 0.6.4 (#530, 0.6.3 review N5 H8): a sample made by spreading a real one and overriding its layers was
+// read from the layers it was given, so a render could pass text on a ground the page does not have.
+test('refuses a sample changed after renderContrastSample gave it', async () => {
+  await page.setContent(`${BASE}<div style="background: #fff"><p data-text style="color: #777">Plain ground</p></div>`);
+  await assert.rejects(measureContrast(page, () => page.evaluate(() => ({
+    contrastSamples: [...document.querySelectorAll('[data-text]')].map((element) => {
+      const real = globalThis.renderContrastSample(element);
+      return { ...real, layers: real.layers.map((layer) => ({ ...layer, color: 'rgb(0, 0, 0)' })) };
+    }),
+  }))), /changed after renderContrastSample gave it/);
+});
+
+// 0.6.4 (#530, 0.6.3 review N2 a): the line-box trim's negative control. Text at `line-height: 1` on a ground
+// too low for it inside its line box still reads low: the trim drops only ground outside the line box.
+test('still reads text at line-height 1 low on a low ground inside its line box', async () => {
+  const result = await measure('<div style="background: #000; padding: 40px 0"><p data-text style="font: 20px/1 monospace; padding: 0; ' +
+    'color: #fff; background: linear-gradient(#0000, #0000), #bbb">Low inside the line box</p></div>');
+  assert.equal(result.minContrastSample.method, 'pixels');
+  assert.ok(result.minContrast < 4.5, `read ${result.minContrast}`);
 });

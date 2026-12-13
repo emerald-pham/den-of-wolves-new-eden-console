@@ -754,7 +754,7 @@
         "left": 10
       },
       "connectedPlayersSeed": 1,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-320x844.png"
+      "screenshot": "evidence/prompt-603a/roles-320x844.png"
     },
     {
       "route": "/ships/aegis/roles",
@@ -1200,7 +1200,7 @@
         "left": 10
       },
       "connectedPlayersSeed": 1,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/ship-roles-320x844.png"
+      "screenshot": "evidence/prompt-603a/ship-roles-320x844.png"
     },
     {
       "route": "/roles",
@@ -1902,7 +1902,7 @@
         "left": 10
       },
       "connectedPlayersSeed": 2,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-390x844.png"
+      "screenshot": "evidence/prompt-603a/roles-390x844.png"
     },
     {
       "route": "/ships/aegis/roles",
@@ -2362,7 +2362,7 @@
         "moved": true,
         "leavesViewport": true
       },
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/ship-roles-390x844.png"
+      "screenshot": "evidence/prompt-603a/ship-roles-390x844.png"
     },
     {
       "route": "/roles",
@@ -3064,7 +3064,7 @@
         "left": 24
       },
       "connectedPlayersSeed": 8,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-844x390.png"
+      "screenshot": "evidence/prompt-603a/roles-844x390.png"
     },
     {
       "route": "/ships/aegis/roles",
@@ -3510,7 +3510,7 @@
         "left": 24
       },
       "connectedPlayersSeed": 8,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/ship-roles-844x390.png"
+      "screenshot": "evidence/prompt-603a/ship-roles-844x390.png"
     },
     {
       "route": "/roles",
@@ -4227,7 +4227,7 @@
         "left": 0
       },
       "connectedPlayersSeed": 20,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-1440x900.png"
+      "screenshot": "evidence/prompt-603a/roles-1440x900.png"
     },
     {
       "route": "/ships/aegis/roles",
@@ -4688,7 +4688,7 @@
         "left": 0
       },
       "connectedPlayersSeed": 20,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/ship-roles-1440x900.png"
+      "screenshot": "evidence/prompt-603a/ship-roles-1440x900.png"
     }
   ],
   "variants": {
@@ -4731,7 +4731,7 @@
           "left": 10
         }
       },
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-settings-390x844.png"
+      "screenshot": "evidence/prompt-603a/roles-settings-390x844.png"
     },
     "keyboardFocus": {
       "settings": {
@@ -4757,7 +4757,7 @@
             "left": 10
           }
         },
-        "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-focus-390x844.png"
+        "screenshot": "evidence/prompt-603a/roles-focus-390x844.png"
       },
       "roleSelect": {
         "order": [
@@ -4837,7 +4837,7 @@
             "left": 10
           }
         },
-        "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-role-focus-390x844.png"
+        "screenshot": "evidence/prompt-603a/roles-role-focus-390x844.png"
       },
       "shipRoleSelect": {
         "order": [
@@ -4917,7 +4917,7 @@
             "left": 10
           }
         },
-        "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/ship-roles-focus-390x844.png"
+        "screenshot": "evidence/prompt-603a/ship-roles-focus-390x844.png"
       }
     },
     "reducedMotion": {
@@ -5648,7 +5648,7 @@
         "left": 10
       },
       "connectedPlayersSeed": 2,
-      "screenshot": "/Users/emeraldpham/.codex/worktrees/p603a-cascade-20260909/den-of-wolves-new-eden-console/evidence/prompt-603a/roles-reduced-motion-390x844.png"
+      "screenshot": "evidence/prompt-603a/roles-reduced-motion-390x844.png"
     }
   },
   "assertions": {

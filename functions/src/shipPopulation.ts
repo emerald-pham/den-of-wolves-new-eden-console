@@ -15,7 +15,7 @@ const CAPYBARA_RATION_SCHEDULES: Readonly<Record<'15001-20000' | '5001-15000' | 
   '1-5000': { food: [0, 3, 5, 8], water: [0, 2, 3, 6], populationBand: '1-5000' },
 };
 
-/** Original Deluxe A4 Paper Duplex v1.1, physical pages 41–44. The back of
+/** The owner-supplied component-pack PDF, physical pages 41–44. The back of
  * each duplex card mirrors its front horizontally. The printed 50,000–70,000
  * card overlaps its adjacent 35,001–50,000 card at exactly 50,000; the
  * starred 50,000 step selects the smaller table. */

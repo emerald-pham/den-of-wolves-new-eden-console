@@ -177,3 +177,123 @@ it('says "1 second" in the singular on each wait line', () => {
   act(() => vi.advanceTimersByTime(2_500));
   expect(screen.getByRole('alert')).toHaveTextContent(/The wait ends in about 1 second\./);
 });
+
+// #692 N8 (692-A2): the reselect instruction never clears by itself, so on a view that is not live it hides the resume
+// wait for the whole wait. Under the instruction, the view now says how many seconds remain until the app reconnects,
+// counting down from the server's retry time, which the store holds. Nothing else of the instruction changes.
+const showMember = (connection: 'offline' | 'live') => {
+  useSessionStore.getState().setIdentity(
+    { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'gm', pressEnabled: true,
+      pressAvailabilityRevision: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } as never,
+    { uid: 'u1', sessionId: 's1', displayName: 'Player', role: 'player', seatId: null, connectionGeneration: 1,
+      joinedAt: '2026-01-01T00:00:00.000Z' } as never,
+  );
+  useSessionStore.getState().setConnection(connection);
+  useSessionStore.getState().setSessionSnapshotFreshness(connection === 'live' ? 'server' : 'cache');
+};
+const reselect = () => normalizeCommandError({
+  code: 'functions/permission-denied', details: { commandError: 'station-selection-required' },
+});
+
+it('counts down the reconnect wait under the reselect instruction on a view that is not live', () => {
+  showMember('offline');
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'u1', retryAtMs: Date.now() + 3_000,
+    requestGeneration: 1 } } as never);
+  useSessionStore.getState().setCommunicationError(reselect());
+  render(<CommunicationError />);
+
+  const alert = () => screen.getByRole('alert');
+  expect(alert()).toHaveTextContent(/reselect your role/i);
+  expect(alert()).toHaveTextContent('Reconnecting in about 3 seconds.');
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(alert()).toHaveTextContent('Reconnecting in about 2 seconds.');
+  act(() => vi.advanceTimersByTime(1_500));
+  expect(alert()).toHaveTextContent(/Reconnecting in about 1 second\./);
+  // At the retry time the app sends the reclaiming resume; the line goes and the instruction stays.
+  act(() => vi.advanceTimersByTime(500));
+  expect(alert()).toHaveTextContent(/reselect your role/i);
+  expect(alert()).not.toHaveTextContent(/Reconnecting in about/);
+});
+
+// Pin (#692 N8): the seconds line is only for a view that is not live, and only for this member's own hold.
+it('adds no reconnect wait under the reselect instruction on a live view, or for a hold of another member', () => {
+  showMember('live');
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'u1', retryAtMs: Date.now() + 30_000,
+    requestGeneration: 1 } } as never);
+  useSessionStore.getState().setCommunicationError(reselect());
+  const live = render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about|The wait ends/);
+  live.unmount();
+
+  act(() => {
+    showMember('offline');
+    useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's1', uid: 'u-other', retryAtMs: Date.now() + 30_000,
+      requestGeneration: 1 } } as never);
+    useSessionStore.getState().setCommunicationError(reselect());
+  });
+  render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about/);
+});
+
+// #692 B5 (0.6.3 review W3b): a notice's life timer clears only that notice. A newer notice raised just before the old
+// timer fires (in one batch, before React's effect cleanup) stays up.
+it('leaves a newer notice up when the old notice\'s life ends', () => {
+  useSessionStore.getState().setCommunicationError({
+    code: 'failed-precondition', message: 'That GM instance is already gone.',
+  });
+  render(<CommunicationError />);
+  act(() => vi.advanceTimersByTime(5_999));
+
+  act(() => {
+    useSessionStore.getState().setCommunicationError(reselect());
+    vi.advanceTimersByTime(1);
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+});
+
+// Pin (#692 F5, mutant LIFE-FIXED): the resume wait notice ends at its retry time even when the reclaiming resume is
+// slow to answer and nothing else clears it. A life fixed at the usual 6 s, or at the wait given when the notice was
+// raised, would keep a "reconnects automatically" line up after the wait is over.
+it('ends the resume wait notice at its retry time when the reclaim is slow', () => {
+  useSessionStore.getState().setCommunicationError(Object.assign(
+    resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), { retryAt: Date.now() + 3_000 },
+  ));
+  render(<CommunicationError />);
+
+  act(() => vi.advanceTimersByTime(2_999));
+  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 1 second\./);
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+// Pin (0.6.4 lane 3 risk review S2a, mutant RV-HOLD-LINE-ANY-SESSION): the seconds line counts only the shown session's
+// hold. A hold left from another session (it outlives a leave) holds back none of this session's resumes.
+it('adds no reconnect wait under the reselect instruction for a hold of another session', () => {
+  showMember('offline');
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's-other', uid: 'u1', retryAtMs: Date.now() + 30_000,
+    requestGeneration: 1 } } as never);
+  useSessionStore.getState().setCommunicationError(reselect());
+  render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about/);
+});
+
+// Pin (0.6.4 lane 3 risk review S2b, mutant RV-B5-KIND-COMPARE; 0.6.3 W3b): a second rate-limited notice raised just
+// before the first one's life ends stays up for its own wait. A clear that compared kinds would take it down too.
+it('leaves a second rate-limited notice up when the first one\'s life ends', () => {
+  useSessionStore.getState().setCommunicationError(Object.assign(
+    resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), { retryAt: Date.now() + 3_000 },
+  ));
+  render(<CommunicationError />);
+  act(() => vi.advanceTimersByTime(2_999));
+
+  act(() => {
+    useSessionStore.getState().setCommunicationError(Object.assign(
+      resumeRateLimitedNotice({ details: { retryAfterSeconds: 5 } }), { retryAt: Date.now() + 5_001 },
+    ));
+    vi.advanceTimersByTime(1);
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 5 seconds\./);
+});

@@ -47,3 +47,20 @@ it('installs the closed history on reload and drops the stale GM claim instead o
   expect(state.gmInstance).toBeNull();
   expect(calls).toEqual(['resumeSession']);
 });
+
+// #692 B7 (0.6.3 review W6): closed history the server already returned owes no resume. A return to the tab or an
+// `online` event starts an automatic attempt outside the App's retry tick, which already skips such history; the
+// attempt now skips it too, and sends nothing.
+it('sends no resume for closed history the server already returned when an automatic attempt starts', async () => {
+  const state = useSessionStore.getState();
+  state.setIdentity(closedSession as never, gmPlayer as never);
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const outcomes: string[] = [];
+  await connectAutomatically({
+    onResumeAccepted: () => outcomes.push('accepted'),
+    onResumeUnresolved: (reason) => outcomes.push(reason),
+  });
+  expect({ calls, outcomes, connection: useSessionStore.getState().connection, session: useSessionStore.getState().session?.id })
+    .toEqual({ calls: [], outcomes: [], connection: 'live', session: 's1' });
+});

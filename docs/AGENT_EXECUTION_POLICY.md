@@ -556,8 +556,10 @@ routed to the lane whose merge caused it as that lane's next round, before its
 work reaches a release branch. The coordinator closes the draft when the release
 PR lands.
 
-CI concurrency cancels an in-progress `verify` when a newer push arrives. Merges
-that land faster than a run therefore get no verdict of their own; only the
+CI concurrency cancels an in-progress `verify` when a newer push arrives. Since
+0.6.4 an earlier merge head's `verify` then shows failed, "Verification
+incomplete", with its jobs listed `cancelled`; that is a cancellation, not a red
+to route. Merges that land faster than a run therefore get no verdict of their own; only the
 last one runs to the end. The coordinator handles this as follows:
 
 - **Green:** the cumulative result covers every merge it includes.
@@ -577,16 +579,49 @@ last one runs to the end. The coordinator handles this as follows:
 
 ## CI verify time limit
 
-The CI `verify` job has an 80-minute limit (`timeout-minutes` in
-`.github/workflows/ci.yml`; `src/releasePipeline.test.ts` keeps it at 80 or
-more). It was 60 until 0.6.3 (#530). On the public runners 0.6.2's passing run
-took 3,091 s of steps, and the 0.6.3 integration branch's took 3,613 s and was
-cancelled at 60 minutes, mainly from growth in the console large-text rendered
-check, unit tests, rules and Functions. The 80-minute limit gives headroom for
-the lanes still merging while `verify` keeps every step it ran before, because it is
-the required check in the `main` ruleset and Deploy reuses its tested-tree record.
-Shortening its wall time by splitting it is separate work that must keep that
-check name and record. A cancelled `verify` is never a pass: rerun it or fix the cause.
+CI `verify` is the required check in the `main` ruleset, and Deploy reuses its
+tested-tree record. Since 0.6.4 (#530) its steps run in three jobs at once
+(`.github/workflows/ci.yml`):
+
+- `verify-core` runs every verification step except the large-text check and
+  the ticker smoke, with an 80-minute limit;
+- `verify-large-text` runs the console large-text rendered check on a web build
+  made the way `verify-core` makes the one it uploads, with 60 minutes;
+- `verify-ticker` runs the browser ticker smoke, with 40 minutes.
+
+`verify` waits for all three. It always runs, because a job skipped by its
+condition would count as passed, and it passes only when all three passed on
+the tree it checked out. Only then does it record that tree for Deploy. Its own
+limit is 10 minutes, since waiting does not count. `src/releasePipeline.test.ts`
+keeps `verify-core` between 80 and 90 minutes and gives every job a bound. Each
+of the old job's 50 steps (46 named, 4 unnamed) has exactly one home, unchanged
+except that the ticker browser install moved with the smoke and `verify-core`
+keeps a render-only browser install.
+
+The limit was 60 minutes until 0.6.3 and 80 from then.
+
+- **0.6.2:** on the public runners, its passing run took 3,091 s of steps.
+- **0.6.3 integration branch:** its steps took 3,613 s, and the run was
+  cancelled at 60 minutes. The PC10.1 native proofs, the render baselines and
+  the uploads were never reached, so a full run was at least about 3,750 s
+  (63 minutes).
+- **Where the time went:** against 0.6.2, the console large-text check grew
+  359 s, unit tests about 120 s, the computed-style typography gate 47 s, rules
+  about 35 s and Functions about 32 s.
+- **0.6.3 release run:** it passed in 3,098 s. The large-text check took 1,372 s
+  of that and the ticker smoke 817 s.
+
+Split, `verify` is expected to report in about 25 to 30 minutes. The large-text
+job sets that time: its check took 1,204 to 1,563 s, and setup and the build add
+about two minutes. `verify-core` takes about 15 to 22 minutes and
+`verify-ticker` about 14. The release record replaces this estimate with the
+first green split run's timings.
+
+`verify` always runs, so a cancelled or timed-out job makes it fail with
+"Verification incomplete" instead of showing cancelled. Its gate log lists each
+job's result. A job listed `cancelled` was superseded, cancelled or reached its
+time limit: re-run it, or raise a limit it reached. It is not a defect to route.
+A cancelled or incomplete `verify` is never a pass.
 
 ## Closeout after turning on auto-merge
 
@@ -596,11 +631,16 @@ fallback `automerge` label is on it, or turning on auto-merge merged it at
 once, schedule one wake-up of this session for the expected CI plus deploy
 time, about 75 minutes:
 
-- Pull request `verify` takes about 52 to 61 minutes on the public runners and
-  stops at 80 ([CI verify time limit](#ci-verify-time-limit)).
-- Deploy then reuses that verification for an identical tree or runs it again,
-  and its Firebase step took about 12 minutes for 129 Functions
-  ([PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline)).
+- Pull request `verify` took about 52 to 63 minutes before 0.6.4 split it, and is
+  expected to take about 25 to 30 minutes split
+  ([CI verify time limit](#ci-verify-time-limit)).
+- Deploy then reuses that verification for an identical tree or runs it again.
+  The `deploy` job of the last four push Deploys before 0.6.4 took about 30 to
+  40 minutes, so CI plus a reusing Deploy fits in the 75 minutes. A Deploy that
+  verifies again needs about 80 to 100 minutes; if the first wake-up finds it
+  still running, schedule the one more wake-up described below. The
+  [PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline) had
+  its Firebase step at about 12 minutes for 129 Functions.
 - Release 0.5.85 took 71 minutes from its last push to a finished Deploy.
 
 On waking, check the merge and the Deploy run. A merge by auto-merge or by
@@ -797,10 +837,14 @@ node scripts/heavy-run.mjs --label "<lane> <what>" -- <command> [args...]
   exists (a path, or a program on the `PATH`), every argument that names a
   script file (a word with a `/` ending `.sh`, `.mjs`, `.cjs`, `.js`, `.ts` or
   `.mts`, including words inside a quoted shell string), and every
-  `--requires <file>` (repeatable). A missing one prints "exit 127, not a
-  test result" with the paths and exits 127 without taking a slot. In 0.6.2
-  two release-wrapper runs exited 127 on a script path that did not exist in
-  that checkout, which read like test failures.
+  `--requires <file>` (repeatable). An argument that is an existing file
+  counts whole, so a script path holding a space (such as a checkout under
+  `Minimal Viable Product`) runs; only an argument that is not a file is
+  split into words. A missing one prints "exit 127, not a test result" with
+  the paths and exits 127 without taking a slot. In 0.6.2 two release-wrapper
+  runs exited 127 on a script path that did not exist in that checkout, which
+  read like test failures; before 0.6.4 a script path holding a space did the
+  same.
 - **Waiting in turn.** Waiters are served first in, first out: each waiter
   leaves a `waiting-…` ticket, named after its process, beside the slots and
   takes a slot only when no earlier live waiter is ahead of it. A waiter whose

@@ -392,8 +392,10 @@ function ProposerPanel(props: ProposerProps) {
           ) : null}
           {inbox?.status === 'consented' && (
             <button className="cic-action-button" type="button" onClick={() => void applyConsent()}
-              aria-describedby={fleetPause ? `${id}-fleet-pause` : applyAllowance ? `${id}-macaw-allowance`
-                : applyClosedNotice ? `${id}-apply-window` : undefined}
+              // 0.6.4 (#691 review N6): every reason it is closed for, joined as the request button joins them.
+              aria-describedby={[...(fleetPause ? [`${id}-fleet-pause`] : []),
+                ...(applyAllowance ? [`${id}-macaw-allowance`] : []),
+                ...(applyClosedNotice && !fleetPause ? [`${id}-apply-window`] : [])].join(' ') || undefined}
               disabled={!props.canAct || !applyWindowOpen || fleetPause !== undefined || applyAllowance !== undefined || busy}>
               {busy ? 'Applying approved dismantling…' : 'Apply consented dismantling'}
             </button>

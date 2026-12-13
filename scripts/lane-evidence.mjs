@@ -29,11 +29,24 @@
 //                               code commit it covers). Merge commits are left out.
 //
 // The diff and the commits run from the merge base of <base> and HEAD.
+//
+//   npm run lane:evidence -- --whole-tree [--library <dir>]
+//
+// #701: the private-source section above reads only the lane's added lines, so material already in
+// the tree never comes up there. --whole-tree reads every tracked text file instead and prints counts
+// and locations only, never matched words or library file names. It fails on a run of seven or more
+// library words that config/private-source-reviewed-runs.json does not record with a reason for that
+// file (by the SHA-256 of the run's words, so the record holds no library text, and as many copies as
+// the entry's count, one by default), on a recorded run that is gone or found fewer times, and on a line that
+// names a rulebook: a library PDF's file-name stem, its title followed by its version, or the first
+// two words of a longer title (an edition name). A plain description such as "the v1.1 A4
+// single-sided print PDF" passes.
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { findClosingReferences } from './pr-closing-keywords.mjs';
@@ -42,6 +55,7 @@ const execFileAsync = promisify(execFile);
 const RUN_WORDS = 7;
 const LIBRARY_ENV = 'DOW_PRIVATE_SOURCE_LIBRARY';
 const LIBRARY_GIT_CONFIG = 'dow.privateSourceLibrary';
+const REVIEWED_RUNS = 'config/private-source-reviewed-runs.json';
 const ATTRIBUTION = [
   [/^\s*co-authored-by:/im, 'Co-Authored-By line'],
   [/^\s*claude-session:/im, 'Claude-Session line'],
@@ -127,7 +141,8 @@ async function libraryFiles(directory, unread) {
 async function libraryRuns(directory) {
   const runs = new Set();
   const unread = [];
-  for (const path of await libraryFiles(directory, unread)) {
+  const files = await libraryFiles(directory, unread);
+  for (const path of files) {
     let text;
     if (/\.md$/i.test(path)) {
       try {
@@ -147,7 +162,26 @@ async function libraryRuns(directory) {
     const tokens = words(text);
     for (let index = 0; index + RUN_WORDS <= tokens.length; index += 1) runs.add(tokens.slice(index, index + RUN_WORDS).join(' '));
   }
-  return { runs, unread };
+  return { runs, unread, names: rulebookNamePatterns(files) };
+}
+
+/**
+ * The word sequences that name a rulebook (#701), from the library's PDF file names, kept in memory
+ * only: the stem without its version, the title after the stem's first word followed by the version,
+ * and the first two words of a title of three or more words (an edition name).
+ */
+function rulebookNamePatterns(files) {
+  const patterns = new Set();
+  for (const path of files.filter((file) => /\.pdf$/i.test(file))) {
+    const tokens = words(basename(path).replace(/\.pdf$/i, ''));
+    let end = tokens.length;
+    while (end > 0 && /^v?\d+$/.test(tokens[end - 1])) end -= 1;
+    const stem = tokens.slice(0, end), version = tokens.slice(end), title = stem.slice(1);
+    if (stem.length >= 2) patterns.add(stem.join(' '));
+    if (title.length && version.length) patterns.add([...title, ...version].join(' '));
+    if (title.length >= 3) patterns.add(title.slice(0, 2).join(' '));
+  }
+  return [...patterns].map((pattern) => pattern.split(' '));
 }
 
 /** A count of the unreadable files and folders with their reasons, never a name (reviews N7, N4). */
@@ -161,7 +195,7 @@ function unreadLines(unread) {
 }
 
 /** Runs of RUN_WORDS or more shared words in one block of numbered lines: where, and how many words. */
-function sharedRuns(label, entries, runs) {
+function sharedRuns(label, entries, runs, { withHash = false } = {}) {
   const tokens = [];
   for (const [line, text] of entries) for (const word of words(text)) tokens.push({ word, line });
   const matched = new Array(tokens.length).fill(false);
@@ -175,7 +209,9 @@ function sharedRuns(label, entries, runs) {
     if (!matched[start]) continue;
     let end = start;
     while (end + 1 < tokens.length && matched[end + 1]) end += 1;
-    found.push(`${label}:${tokens[start].line}-${tokens[end].line} (${end - start + 1} words)`);
+    const where = `${label}:${tokens[start].line}-${tokens[end].line} (${end - start + 1} words)`;
+    found.push(withHash ? { where, sha256: createHash('sha256')
+      .update(tokens.slice(start, end + 1).map(({ word }) => word).join(' ')).digest('hex') } : where);
     start = end;
   }
   return found;
@@ -218,11 +254,123 @@ async function privateSourceSection(root, mergeBase, commits, configured) {
   for (const { sha, message } of commits) {
     found.push(...sharedRuns(`commit ${sha.slice(0, 12)} message`, message.split('\n').map((text, index) => [index + 1, text]), runs));
   }
-  const lines = [where, `  ${found.length} runs of ${RUN_WORDS}+ words in added lines and commit messages` +
+  const lines = [where, "  This section reads only the lane's added lines and commit messages; `--whole-tree` reads every tracked file.",
+    `  ${found.length} runs of ${RUN_WORDS}+ words in added lines and commit messages` +
     `${found.length ? '; reword each in your own words (the words are not printed):' : '.'}`, ...found.map((entry) => `    ${entry}`)];
   // A count and the reason only: a library file's or folder's name is private too (reviews N7, N4).
   lines.push(...unreadLines(unread));
   return { name, status: found.length || unread.length ? 'FAIL' : 'PASS', lines };
+}
+
+/** The tracked lines that name a rulebook: their line numbers only. */
+function nameLines(entries, patterns) {
+  const tokens = [];
+  for (const [line, text] of entries) for (const word of words(text)) tokens.push({ word, line });
+  const lines = new Set();
+  for (let index = 0; index < tokens.length; index += 1) {
+    for (const pattern of patterns) {
+      if (index + pattern.length > tokens.length) continue;
+      if (pattern.every((word, offset) => tokens[index + offset].word === word)) lines.add(tokens[index].line);
+    }
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+
+/** The reviewed-runs record: `{ runs: [{ path, sha256, words, count?, reason }] }`; an entry needs a reason. */
+async function reviewedRuns(root) {
+  let record;
+  try {
+    record = JSON.parse(await readFile(join(root, REVIEWED_RUNS), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return { entries: [], problems: [] };
+    return { entries: [], problems: [`  ${REVIEWED_RUNS} could not be read: ${error.message}`] };
+  }
+  const entries = Array.isArray(record?.runs) ? record.runs : [];
+  const problems = entries.filter((entry) => !entry?.path || !/^[0-9a-f]{64}$/.test(entry?.sha256 ?? '') ||
+    !String(entry?.reason ?? '').trim()).map((entry) => `  ${REVIEWED_RUNS}: an entry for ${entry?.path ?? 'no path'} lacks a path, hash or reason.`);
+  return { entries, problems };
+}
+
+async function wholeTreeSection(root, configured) {
+  const name = 'private source, whole tree';
+  if (!configured) {
+    return { name, status: 'SKIPPED', lines: [`  No library configured: pass --library, set ${LIBRARY_ENV}, or run`,
+      `  \`git config ${LIBRARY_GIT_CONFIG} <dir>\` on a machine that holds the private source library.`] };
+  }
+  const where = `  Library from ${configured.from}.`;
+  if (!existsSync(configured.path) || !statSync(configured.path).isDirectory()) {
+    return { name, status: 'FAIL', lines: [where, '  The configured library directory was not found.'] };
+  }
+  const { runs, unread, names } = await libraryRuns(configured.path);
+  if (runs.size === 0 && names.length === 0) {
+    return { name, status: 'FAIL', lines: [where, '  The library holds no readable text.', ...unreadLines(unread)] };
+  }
+  const { entries, problems } = await reviewedRuns(root);
+  // Review R2-N1: an entry covers `count` copies of its run in its file (one when it gives none).
+  const allowed = new Map();
+  for (const { path, sha256, count } of entries) {
+    const key = `${path}\0${sha256}`;
+    allowed.set(key, (allowed.get(key) ?? 0) + (Number.isInteger(count) && count > 0 ? count : 1));
+  }
+  const found = new Map();
+  const files = (await git(root, 'ls-files', '-z')).split('\0').filter((path) => path && path !== REVIEWED_RUNS);
+  let read = 0, explained = 0;
+  const unexplained = [], named = [];
+  for (const path of files) {
+    let bytes;
+    try {
+      bytes = await readFile(join(root, path));
+    } catch {
+      continue;
+    }
+    if (bytes.includes(0)) continue;
+    read += 1;
+    const entries = bytes.toString('utf8').split('\n').map((text, index) => [index + 1, text]);
+    for (const run of sharedRuns(path, entries, runs, { withHash: true })) {
+      const key = `${path}\0${run.sha256}`;
+      const copies = (found.get(key) ?? 0) + 1;
+      found.set(key, copies);
+      if (copies <= (allowed.get(key) ?? 0)) explained += 1; else unexplained.push(run.where);
+    }
+    named.push(...nameLines(entries, names).map((line) => `${path}:${line} names a rulebook file`));
+  }
+  const total = explained + unexplained.length;
+  const short = [...allowed].filter(([key, count]) => (found.get(key) ?? 0) < count).map(([key, count]) => {
+    const [path, sha256] = key.split('\0');
+    return { path, sha256, count, found: found.get(key) ?? 0 };
+  });
+  const stale = short.filter(({ found: copies }) => copies === 0);
+  const fewer = short.filter(({ found: copies }) => copies > 0);
+  const describe = ({ path, sha256, count, found: copies }) => `${path} ${sha256.slice(0, 12)} recorded ${count}, found ${copies}`;
+  const lines = [where, `  ${read} tracked text files read.`,
+    `  ${total} run${total === 1 ? '' : 's'} of ${RUN_WORDS}+ words: ${explained} with a recorded reason, ${unexplained.length} without` +
+      `${unexplained.length ? '; reword each or record why it stays (the words are not printed):' : '.'}`,
+    ...unexplained.map((entry) => `    ${entry}`),
+    `  ${named.length} line${named.length === 1 ? '' : 's'} name a rulebook file${named.length ? '; describe each in plain words:' : '.'}`,
+    ...named.map((entry) => `    ${entry}`),
+    ...problems];
+  if (stale.length) {
+    lines.push(`  ${stale.length} recorded run${stale.length === 1 ? '' : 's'} no longer found: ${stale.map(describe).join(', ')}`);
+  }
+  if (fewer.length) {
+    lines.push(`  ${fewer.length} recorded run${fewer.length === 1 ? '' : 's'} found fewer times than recorded: ${fewer.map(describe).join(', ')}`);
+  }
+  lines.push(...unreadLines(unread));
+  return { name, status: unexplained.length || named.length || problems.length || unread.length || short.length ? 'FAIL' : 'PASS', lines };
+}
+
+/** The whole-tree private-source evidence for the repository at `root` (#701). */
+export async function wholeTreeEvidence({ root, library, env = process.env }) {
+  const head = (await git(root, 'rev-parse', 'HEAD')).trim();
+  const dirty = (await git(root, 'status', '--porcelain')).trim() !== '';
+  const result = await wholeTreeSection(root, await resolveLibrary({ root, library, env }));
+  const ok = result.status !== 'FAIL';
+  const text = [
+    `lane:evidence --whole-tree (HEAD ${head.slice(0, 12)}${dirty ? ', uncommitted changes present' : ''})`,
+    '', `== ${result.name}: ${result.status}`, ...result.lines, '',
+    `RESULT: ${ok ? 'PASS' : `FAIL (${result.name})`}${result.status === 'SKIPPED' ? `, 1 SKIPPED (${result.name})` : ''}`,
+  ].join('\n');
+  return { ok, sections: [result], text };
 }
 
 // --- commits, whitespace, tests ------------------------------------------------------------
@@ -298,31 +446,33 @@ export async function laneEvidence({ root, base, library, env = process.env }) {
   return { ok, sections, text };
 }
 
-/** `<base> [--library <dir> | --library=<dir>]`; any other option is refused rather than ignored. */
+/** `<base> [--library <dir> | --library=<dir>]` or `--whole-tree [--library …]`; any other option is refused rather than ignored. */
 function parseArguments(argv) {
-  let library;
+  let library, wholeTree = false;
   const positional = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--library') {
+    if (arg === '--whole-tree') {
+      wholeTree = true;
+    } else if (arg === '--library') {
       library = argv[index += 1];
       if (!library) throw new Error('--library needs a directory.');
     } else if (arg.startsWith('--library=')) {
       library = arg.slice('--library='.length);
       if (!library) throw new Error('--library= needs a directory.');
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option ${JSON.stringify(arg)}. Usage: npm run lane:evidence -- <base> [--library <dir>]`);
+      throw new Error(`Unknown option ${JSON.stringify(arg)}. Usage: npm run lane:evidence -- <base> [--library <dir>] | --whole-tree [--library <dir>]`);
     } else {
       positional.push(arg);
     }
   }
-  return { base: positional[0] ?? 'origin/main', library };
+  return { base: positional[0] ?? 'origin/main', library, wholeTree };
 }
 
 async function main(argv) {
-  const { base, library } = parseArguments(argv);
+  const { base, library, wholeTree } = parseArguments(argv);
   const root = (await git(process.cwd(), 'rev-parse', '--show-toplevel')).trim();
-  const { ok, text } = await laneEvidence({ root, base, library });
+  const { ok, text } = wholeTree ? await wholeTreeEvidence({ root, library }) : await laneEvidence({ root, base, library });
   process.stdout.write(`${text}\n`);
   if (!ok) process.exitCode = 1;
 }

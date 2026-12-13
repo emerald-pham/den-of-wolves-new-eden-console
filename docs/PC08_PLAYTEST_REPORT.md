@@ -182,7 +182,7 @@ and red/green evidence for every new or changed test are kept in the
 The [execution record](PC08_EXECUTION_RECORD.md) records owners, source checks,
 interfaces and the retained scope.
 
-External evidence root: `/Users/emeraldpham/Documents/PC08-evidence/`.
+External evidence root: `<home>/Documents/PC08-evidence/`.
 
 Release update: actual exact `d84c950c` approval, all eleven local gates and
 candidate CI `37183793104` pass. The first exact-main release run fails before

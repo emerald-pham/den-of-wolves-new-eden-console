@@ -69,7 +69,6 @@ const CANDIDATE_SHIP_RESULTS: Readonly<Record<string, string>> = {
   lost: 'Lost',
   crossed: 'Crossed the Ring',
   reached: 'Reached safety',
-  activated: 'Station activated',
 };
 
 function candidateShipResult(result: string): string {

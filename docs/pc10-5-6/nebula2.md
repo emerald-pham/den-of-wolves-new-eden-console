@@ -88,8 +88,8 @@ candidate module's unreachable Nebula branches and the Nebula debrief routing.
 
 ## #586 The Nebula follows the Deluxe edition when Deluxe is selected
 
-- Rules: the rules skill and its private summaries describe only the Home
-  printing (9 or more, each earlier loss adds 1). The owner's Deluxe Away
+- Rules: the rules skill and its private summaries describe only the
+  print-and-play edition (9 or more, each earlier loss adds 1). The owner's Deluxe Away
   Missions booklet v1.1 (private source, paraphrased) reaches New Eden at 8 or
   more with one die plus scouting and no earlier-loss bonus, matching the
   preserved candidate's encoding.

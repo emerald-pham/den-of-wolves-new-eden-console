@@ -79,7 +79,7 @@ const REVIEW_MISSION_RECEIPT = {
     assumptionId: 'PC04-A1',
     playerGuide: 'Player’s Guide v1.1, printed pp. 14–15',
     facilitatorGuide: 'Facilitator’s Guide v1.1, printed pp. 13–17',
-    a4CardPack: 'Home Printing A4 double-sided v1.1',
+    a4CardPack: 'A4 double-sided card pack v1.1',
     ruleId: 'new-location-mission-with-team-selected-leader',
   },
   inputs: {

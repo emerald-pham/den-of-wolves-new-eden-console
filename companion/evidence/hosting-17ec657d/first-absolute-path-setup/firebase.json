@@ -1,6 +1,6 @@
 {
   "hosting": {
-    "public": "/Users/emeraldpham/Documents/Codex/2026-10-08/task-14/casting-companion/dist",
+    "public": "<home>/Documents/Codex/2026-10-08/task-14/casting-companion/dist",
     "ignore": [
       "firebase.json",
       "**/.*",

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { emulatorPortsForSlot, emulatorSlotForConfig, vitePortForSlot } from './emulator-slots.js';
 import { runWithReservation } from './run-emulator-command.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = 'node scripts/test-pc10-1-explorer-discovery.emulator.mjs';
@@ -190,7 +191,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       await assert.rejects(resolvePendingScoutRequest.run(call(explorer,
         { sessionId: id, requestId: 'hb-1', instanceId: 'gm-browser' })), denied('permission-denied'));
       assert.deepEqual(await dump(session), resolved);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   /**
@@ -312,7 +313,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       // A retry after a dropped connection replays the reply and writes nothing.
       assert.deepEqual(await jump(players.admiral, 'aegis', 'arrive-aegis'), replies[0]);
       assert.deepEqual(await dump(session), committed);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 
   test('competing arrival producers at one candidate keep one group reveal and add no duplicate effects', async () => {
@@ -366,6 +367,6 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       const replayed = await overlapping(aegis, () => move(players.gm));
       assert.deepEqual(replayed.replies, replies);
       assert.deepEqual(await dump(session), committed);
-    } finally { await db.recursiveDelete(session); }
+    } finally { await settleCleanup([{ name: 'session delete', timeoutMs: 120_000, run: () => db.recursiveDelete(session) }]); }
   });
 }

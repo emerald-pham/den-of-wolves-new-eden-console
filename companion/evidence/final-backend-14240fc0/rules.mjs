@@ -27,7 +27,7 @@ const paths = [
 ];
 let environment;
 before(async () => {
-  environment = await initializeTestEnvironment({ projectId, firestore: { host, port: Number(port), rules: await readFile('/Users/emeraldpham/Documents/Codex/2026-10-08/task-14/casting-release/firestore.rules', 'utf8') } });
+  environment = await initializeTestEnvironment({ projectId, firestore: { host, port: Number(port), rules: await readFile('<home>/Documents/Codex/2026-10-08/task-14/casting-release/firestore.rules', 'utf8') } });
   await environment.clearFirestore();
   await environment.withSecurityRulesDisabled(async context => {
     for (const path of paths) await setDoc(doc(context.firestore(), path), { fixture: 'Synthetic private content', revision: 1 });

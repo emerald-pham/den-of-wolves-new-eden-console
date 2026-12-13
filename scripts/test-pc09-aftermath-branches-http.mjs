@@ -9,6 +9,7 @@ import { onlyDicePreconditionsMissing, runPc09AftermathProof } from './pc09-afte
 import { DicePreconditionMiss, retryOnDicePreconditionMiss, supersedeAttemptArtifacts } from './dice-precondition-retry.mjs';
 import { endedTeamPhaseClock } from './dev-clock-fixture.mjs';
 import { launchViewSuperseded, shuttleDockedAt } from './runner-dice-preconditions.mjs';
+import { settleCleanup } from './proof-teardown.mjs';
 
 const evidencePath = process.env.PC09_AFTER_BRANCH_EVIDENCE_PATH ?? '/tmp/pc09-aftermath-row4.json';
 const aftermathDirectory = join(dirname(evidencePath), basename(evidencePath, '.json'));
@@ -518,7 +519,8 @@ async function attemptRun(attemptNumber) {
   return proof;
  } finally {
   // The admin Firestore client is shared by every attempt; it is terminated once, after the last.
-  if (f) await f.cleanup();
+  // 0.6.4 (#530): bounded; a stalled or lost delete is CLEANUP_INCOMPLETE, exit 1.
+  if (f) await settleCleanup([{ name: 'session cleanup', timeoutMs: 120_000, run: () => f.cleanup() }]);
  }
 }
 
@@ -542,5 +544,5 @@ try {
   await writeFile(evidencePath,`${JSON.stringify(minimal,null,2)}\n`).catch(()=>{});
   throw error;
 } finally {
-  await sharedDb?.terminate();
+  await settleCleanup([{ name: 'firestore terminate', timeoutMs: 30_000, run: () => sharedDb?.terminate() }]);
 }

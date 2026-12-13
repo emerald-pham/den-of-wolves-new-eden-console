@@ -10,7 +10,7 @@ completes remaining repairs, proof, review, validation, CI, merge and deployment
 The historical worker grouping and handback entries below are execution history,
 not current assignments. No child coordinator or replacement owner is created.
 
-Implementation checkout: `/Users/emeraldpham/.codex/worktrees/0ce4/den-of-wolves-new-eden-console`,
+Implementation checkout: `<home>/.codex/worktrees/0ce4/den-of-wolves-new-eden-console`,
 branch `feat/pc07-execution`, baseline `5e3d09d56a50aa712406a6f3cb6b64a81e70418e`.
 Host-wide coordination entry: `1790988937677-46804-1ee274c6`; canonical ledger
 `/var/folders/0j/25gc_hjn45zdgs5p1dt2gwcr0000gn/T/den-of-wolves-new-eden-coordination.json`.
@@ -24,8 +24,8 @@ dependencies were changed.
 
 | Behavior group | Assigned IDs | Owner and checkout |
 |---|---|---|
-| Split fleets and known-system sharing | 326, 336, 153, 337, 338, 152, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 424, 678, 643 | Luna Max, `/Users/emeraldpham/.codex/worktrees/pc07-split-sharing/den-of-wolves-new-eden-console` |
-| Automatic attack lifecycle and audience contract | 428, 431, 432, 432a, 433, 433a, 433b, 434, 434a, 435, 436, 437, 438, 439, 440, 441, 442, 444, 523a | Luna Max, `/Users/emeraldpham/.codex/worktrees/pc07-attack-engine/den-of-wolves-new-eden-console` |
+| Split fleets and known-system sharing | 326, 336, 153, 337, 338, 152, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 424, 678, 643 | Luna Max, `<home>/.codex/worktrees/pc07-split-sharing/den-of-wolves-new-eden-console` |
+| Automatic attack lifecycle and audience contract | 428, 431, 432, 432a, 433, 433a, 433b, 434, 434a, 435, 436, 437, 438, 439, 440, 441, 442, 444, 523a | Luna Max, `<home>/.codex/worktrees/pc07-attack-engine/den-of-wolves-new-eden-console` |
 | Airspace, maintenance proof and DRADIS integration | 140, 154, 155, 156, 158, 103a, 159, 351, 353 | Integrated implementation owner, assigned checkout |
 
 Each Luna worker owns a complete connected behavior, source reading, separate
@@ -142,7 +142,7 @@ computed CIC font, paint order and nonoverlap. A failing landscape geometry
 case drove the separately committed CSS repair. Eight additional long first-cycle
 offline/error cases then exposed narrow-phone recovery overlap, repaired by a
 shared layout with reserved action space. Raw evidence is preserved in
-`/Users/emeraldpham/Documents/PC07-evidence/`, with no credentials in Git.
+`<home>/Documents/PC07-evidence/`, with no credentials in Git.
 
 ## Composed proof and current integration boundary
 
@@ -833,6 +833,6 @@ The unrun production bundle gate rejects582,958-byte gm-console at the existing5
 
 Root completed both releases autonomously after the forced owner/worker stop. The 0.5.65 core is exact `d8f56eeea6d536f5e8da15d49b2ca965b38ed3bb` and the completed 0.5.66 Hosting follow-up is exact `cadd0c6c4935a9e78ab3c3be0b939150b2cd993d`; [candidate CI](https://github.com/emerald-pham/den-of-wolves-new-eden-console/actions/runs/37138307265) and [exact-main deployment](https://github.com/emerald-pham/den-of-wolves-new-eden-console/actions/runs/37139681603) pass. No new prompt or future-checkpoint scope is credited. The separate documentation closeout records evidence that exists only after publication; it does not change deployed application code or its version.
 
-Final layout validation at 2026-10-03T16:48:30.243Z passes all 6 required commands, 7,234 application tests and 156 Rules checks; manual exact-source checks pass 62 font assertions, 56 PC01 comparisons plus 8 Voyage renders and all 8 five-step responsive/motion cases. Renewed independent Sol 6.1 at xhigh approval precedes CI. Deployed 0.5.66 review access passes phone and desktop with inspected corrected screenshots. External failed gates, worker handbacks, source snapshots and all raw normal/prepared proof remain preserved in `/Users/emeraldpham/Documents/PC07-evidence/`.
+Final layout validation at 2026-10-03T16:48:30.243Z passes all 6 required commands, 7,234 application tests and 156 Rules checks; manual exact-source checks pass 62 font assertions, 56 PC01 comparisons plus 8 Voyage renders and all 8 five-step responsive/motion cases. Renewed independent Sol 6.1 at xhigh approval precedes CI. Deployed 0.5.66 review access passes phone and desktop with inspected corrected screenshots. External failed gates, worker handbacks, source snapshots and all raw normal/prepared proof remain preserved in `<home>/Documents/PC07-evidence/`.
 
-Root retains the assigned `/Users/emeraldpham/.codex/worktrees/0ce4/den-of-wolves-new-eden-console` checkout for the next authorized checkpoint transition and its existing ignored local settings/build dependencies. There are no live task servers or emulator reservations; all 15 host slots are free. Stopped worker checkouts and unique WIP remain preserved for a separate ownership/ancestry cleanup audit, so this closeout removes no unrelated worktree or branch. Root owns that cleanup disposition at the next safe boundary.
+Root retains the assigned `<home>/.codex/worktrees/0ce4/den-of-wolves-new-eden-console` checkout for the next authorized checkpoint transition and its existing ignored local settings/build dependencies. There are no live task servers or emulator reservations; all 15 host slots are free. Stopped worker checkouts and unique WIP remain preserved for a separate ownership/ancestry cleanup audit, so this closeout removes no unrelated worktree or branch. Root owns that cleanup disposition at the next safe boundary.

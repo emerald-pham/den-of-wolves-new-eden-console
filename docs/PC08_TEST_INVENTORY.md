@@ -32,7 +32,7 @@ pending results without deleting failure provenance.
 | 9bbb5d98: prepared Short subset and pass | Retain the actual selected fighter indexes rather than imply that every surviving fighter rolls, and preserve a separate zero-fighter pass. | owner/fighter-short-subset-red.log: one discriminating failure at the missing checkbox; eight existing cases pass. The selected-subset presenter and owner adapter now pass with the further launch checks. |
 | 9fc213b7: independent prepared Chepu support | A Chepu stay must retain its own committed outcome without disabling Pallas or offering the same Chepu choice again. | owner/boarding-chepu-retention-red.log proves missing retention; boarding-chepu-retention-green.log passes the focused case after the adapter repair. The complete scene suite now includes the selected Short subset. |
 
-External evidence root: `/Users/emeraldpham/Documents/PC08-evidence/`.
+External evidence root: `<home>/Documents/PC08-evidence/`.
 Worker reasons and focused results are incorporated below. Final rendered and
 full native/Rules release results remain pending until performed.
 

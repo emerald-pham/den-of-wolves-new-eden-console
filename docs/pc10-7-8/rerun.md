@@ -17,7 +17,7 @@ This lane changes no product code. The only code change is one runner commit
 (test tooling): `0c4294b45`.
 
 Evidence lives in the lane scratchpad and is not committed:
-`/private/tmp/claude-501/-Users-emeraldpham-Documents-Minimal-Viable-Product-den-of-wolves-new-eden-console/f5ca5068-a774-4010-8b67-c5cc8914fcdd/scratchpad/rerun/`.
+`<session-scratchpad>/rerun/`.
 Each run directory holds `run.log`, `evidence.json` and screenshots.
 
 ## Base game (`scripts/test-pc10-7-base-game.emulator.mjs`)

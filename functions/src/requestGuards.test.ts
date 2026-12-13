@@ -795,3 +795,19 @@ it('binds automatic GM recovery to the original canonical lease', () => {
     expectHttpsError(() => requireGmClaimRequest({ ...base, ...extra }), 'invalid-argument');
   }
 });
+
+describe('requireGmAccessLogoutRequest names a session with no instance (#672 F4)', () => {
+  it('reads an explicit null instance with a session as a release of every instance the caller holds there', () => {
+    expect(requireGmAccessLogoutRequest({ sessionId: 's1', instanceId: null })).toEqual({
+      sessionId: 's1',
+      instanceId: undefined,
+      releaseEveryOwnedInstance: true,
+    });
+  });
+
+  it('still refuses an instance with no session and a session with the instance left out', () => {
+    expectHttpsError(() => requireGmAccessLogoutRequest({ sessionId: null, instanceId: 'i1' }), 'invalid-argument');
+    expectHttpsError(() => requireGmAccessLogoutRequest({ sessionId: 's1' }), 'invalid-argument');
+    expectHttpsError(() => requireGmAccessLogoutRequest({ sessionId: 'bad id', instanceId: null }), 'invalid-argument');
+  });
+});

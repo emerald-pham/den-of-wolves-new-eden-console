@@ -90,6 +90,29 @@
   }
 }
 
+/* Failure state carries a sentence (a wait notice's, for one): where the status is narrow for its text it takes the
+   readout's whole width, so with 200% text at 667x375 and on a 320px phone AUTOMATICALLY stays whole (0.6.3 typography
+   review N6, ticket 617). The status is a size container measured in root text (below): under 24rem of it with three
+   columns, or 16rem with two, which on phones and small tablets means large text. At default text the six readouts
+   keep their rows and leave no empty cell (0.6.4 lane 1 not-a-weakening review P5). */
+@media (min-width: 32.01rem) and (max-width: 48rem) {
+  @container primary-status (max-width: 24rem) {
+    .primary-status__field:last-child {
+      grid-column: 1 / -1;
+      border-inline-start: 0;
+    }
+  }
+}
+
+@media (max-width: 32rem) {
+  @container primary-status (max-width: 16rem) {
+    .primary-status__field:last-child {
+      grid-column: 1 / -1;
+      border-inline-start: 0;
+    }
+  }
+}
+
 @media (max-width: 32rem) {
   .primary-status__grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

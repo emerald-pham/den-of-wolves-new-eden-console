@@ -218,7 +218,7 @@ notes record precise citations and deliberate extensions without reproducing
 private files. Review source-consumer routing and any unresolved printed gaps.
 
 Workers retain discriminating test-only commits before implementation and their
-red/green logs under `/Users/emeraldpham/Documents/PC08-evidence/`. Tests,
+red/green logs under `<home>/Documents/PC08-evidence/`. Tests,
 authenticated local/emulator native/HTTP/UI/Rules gameplay, synthetic rendering,
 CI, exact-main deployment and actual production behavior are separately labeled.
 Scene-only or unused-helper evidence cannot close a behavior prompt. Required

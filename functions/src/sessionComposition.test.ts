@@ -1697,9 +1697,10 @@ describe('C5 base and expansion Capybara isolation', () => {
   beforeEach(() => mock.reset());
 
   // C5.2: the expansion Capybara's printed 20,000 survivors belong only to a
-  // session that selected it. The base eight-player fleet is AEGIS 2,500,
-  // Icebreaker 40,000, Shepherd 30,000, Quellon 30,000 and Refinery 124 20,000
-  // (122,500); the opening transmission adds its fixed 42 to a round total.
+  // session that selected it. The base eight-player fleet carries 122,500
+  // survivors in all: 40,000 aboard the Icebreaker, 30,000 apiece on the
+  // Shepherd and the Quellon, 20,000 on Refinery 124 and 2,500 on the AEGIS.
+  // The opening transmission adds its fixed 42 to a round total.
   it('opens a base session with its own fleet survivors, never the expansion Capybara population', async () => {
     const { sessionId } = await composeProductionSession(8);
     expect(read(`sessions/${sessionId}`)).toMatchObject({

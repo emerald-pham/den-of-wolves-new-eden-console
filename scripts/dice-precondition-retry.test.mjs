@@ -187,6 +187,37 @@ test('real child processes: a miss on attempt 1 is retried, and attempt 2 passes
   assert.deepEqual(attempts.map(({ status }) => status), ['precondition not met', 'precondition met']);
 });
 
+// 0.6.4 (#530, 0.6.3 release F1): PC09 composed attack attempt 2 recorded its dice miss, then hung in
+// its own cleanup; once stopped, the parent took the miss and passed on attempt 3. An attempt whose
+// cleanup was incomplete fails the run, even when it also recorded a miss.
+test('real child processes: an attempt that records a miss but leaves its cleanup incomplete fails the run', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
+  const helper = new URL('./dice-precondition-retry.mjs', import.meta.url).href;
+  const teardown = new URL('./proof-teardown.mjs', import.meta.url).href;
+  const script = join(directory, 'child.mjs');
+  await writeFile(script, [
+    `import { DicePreconditionMiss, freshProcessAttempt, recordDicePreconditionMiss } from ${JSON.stringify(helper)};`,
+    `import { settleCleanup } from ${JSON.stringify(teardown)};`,
+    'try {',
+    "  if (freshProcessAttempt() === 1) throw new DicePreconditionMiss('two open fighter slots', { found: 1 });",
+    '} catch (error) {',
+    '  await recordDicePreconditionMiss(error);',
+    '  process.exitCode = 1;',
+    '} finally {',
+    "  if (freshProcessAttempt() === 1) await settleCleanup([{ name: 'session cleanup', timeoutMs: 100, run: () => new Promise(() => {}) }],",
+    '    { exitAfterMs: 200 });',
+    '}',
+    '',
+  ].join('\n'));
+  await assert.rejects(retryInFreshProcesses({ label: 'composed', maxAttempts: 3, directory,
+    run: ({ env }) => spawnScriptAttempt(script, env) }), (error) => {
+    assert.match(error.message, /attempt 1 left its cleanup incomplete: Teardown did not finish: session cleanup timed out/);
+    return true;
+  });
+  const summary = JSON.parse(await readFile(join(directory, 'dice-precondition-attempts.json'), 'utf8'));
+  assert.equal(summary.result, 'failed');
+});
+
 test('real child processes: a failed claim on the attempt that meets the precondition fails the run', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dice-retry-'));
   const script = await childScript(directory, false);
