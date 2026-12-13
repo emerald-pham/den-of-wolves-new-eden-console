@@ -414,6 +414,17 @@ describe('#589 the candidate path takes no Deep Nebula (O) action', () => {
     const forged = { ...command('sabotage-ring', { expectedRevision: 3 }), action: 'nebula-jump' } as unknown as CandidateAction;
     expect(() => resolveCandidateAction(gm, state, forged)).toThrow('Choose a known candidate action.');
   });
+  it('never plans Ring work forged to a Deep Nebula or Station code, even at that discovered candidate', () => {
+    // Risk review 589 S1: the parser's code check must not be the only gate on the code.
+    for (const code of ['O', 'P'] as const) {
+      for (const [action, extra] of [['contribute-materials', { shipId: 'aegis', amount: 2 }],
+        ['commit-engineering-shuttle', { shuttleId: 'philia' }]] as const) {
+        const forged = { ...command(action, extra), code } as unknown as CandidateAction;
+        expect(() => resolveCandidateAction(authority(code), empty(), forged))
+          .toThrow('The candidate path plans Ring (N) work only.');
+      }
+    }
+  });
   it('pairs no other action with code O', () => {
     expect(() => parseCandidateAction({ sessionId: 's1', requestId: 'r1', expectedRevision: 0,
       expectedGroupId: 'fleet-1', code: 'O', coordinate: '0408', action: 'ring-passage', shipId: 'aegis' }))
