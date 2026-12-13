@@ -213,3 +213,10 @@ test('the missing-pairs loop follows the gap label as its own statement, with no
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
   assert.match(source, /if \(knownTimingGap\(engine, who\)\) record\.knownGapPairs = unmeasuredPairs\([^;\n]*\);\n\s+for \(const missed of unmeasuredPairs\(/);
 });
+
+// N-c (N-b re-read NB-N1): the floor is read at the page's scroll when measured, so a page scrolled down would pass a
+// region placed too high by that much. The render scrolls the window to the top before each measure.
+test('the 692 render scrolls to the top before each measure', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /await page\.emulateMedia\(\{ reducedMotion: [^\n]*\);\n\s+await page\.evaluate\(\(\) => window\.scrollTo\(0, 0\)\);\n\s+await delay\(300\);/);
+});
