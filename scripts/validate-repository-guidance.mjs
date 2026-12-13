@@ -343,7 +343,10 @@ export const ACCOUNT_PATH_FINDING = 'names a local account path; use a repositor
 export function findAccountPaths({ cwd = process.cwd() } = {}) {
   let output;
   try {
-    output = execFileSync('git', ['grep', '-I', '-n', '-z', '-E', '-e', '/(Users|home)/[A-Za-z0-9._-]+/'],
+    // Any case, with or without a slash after the name, and the dash-encoded form session folders use
+    // (`-Users-<name>-…`); a root inside a word or a slash list (`actor/home/…`) is prose, not a path.
+    output = execFileSync('git', ['grep', '-I', '-n', '-z', '-i', '-E',
+      '-e', '(^|[^a-z0-9._-])/(users|home)/[a-z0-9._-]+', '-e', '(^|[^a-z0-9._-])-(users|home)-[a-z0-9._]+-'],
       { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
     // git grep exits 1 when nothing matches; anything else is a real failure.
