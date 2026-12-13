@@ -2198,3 +2198,68 @@ describe('logoutGmAccess keeps the role only for a live instance (#672 R2-S1, R2
     expect(read(WOLF)).toMatchObject({ visibleToUids: ['u1'] });
   });
 });
+
+// 0.6.4 round 2d (risk review R2C-S1): the named form's release of the caller's non-live records takes only the
+// caller's own, and every write goes through the sign-out's one transaction.
+describe('logoutGmAccess releases only the caller\'s own non-live records, in its transaction (#672 R2C-S1)', () => {
+  const WOLF = 'sessions/s1/secrets/wolf-assignment';
+  const wolfSecret = (visibleToUids: unknown) =>
+    put(WOLF, { visibleToUids, payload: { type: 'wolf-assignment', roleIds: ['press-officer'] } });
+  const expired = (id: string, uid: string) => instance(id, uid, { connected: false, expirationCause: 'presence-expired',
+    responsibilities: [], lastSeenAt: new Date(Date.now() - 600_000).toISOString() });
+  const grant = (id: string, uid: string) => put(`sessions/s1/gmInstances/${id}/private/shipConsoleWriteGrant`, {
+    type: 'gm-ship-console-write-grant', sessionId: 's1', instanceId: id, uid, shipId: 'aegis',
+    grantedAt: new Date().toISOString() });
+
+  it.each([['named', 'bridge'], ['null-instance', null]] as const)(
+    'a %s sign-out leaves another facilitator\'s live and expired records, grant, role and audience place alone',
+    async (_, instanceId) => {
+      session();
+      player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
+      player('u2', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
+      instance('bridge', 'u1');
+      expired('old', 'u1');
+      instance('u2-live', 'u2');
+      expired('u2-old', 'u2');
+      grant('u2-live', 'u2');
+      wolfSecret(['u1', 'u2']);
+      await login();
+      const u2State = () => JSON.stringify(['sessions/s1/players/u2', 'sessions/s1/gmInstances/u2-live',
+        'sessions/s1/gmInstances/u2-old', 'sessions/s1/gmInstances/u2-live/private/shipConsoleWriteGrant'].map(read));
+      const before = u2State();
+
+      await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId })))
+        .resolves.toEqual({ authenticated: false });
+
+      expect(u2State()).toBe(before);
+      expect(read(WOLF)).toMatchObject({ visibleToUids: ['u2'] });
+      expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+      expect(read('sessions/s1/gmInstances/old')).toBeUndefined();
+    });
+
+  it('a named sign-out releases the caller\'s non-live records inside its one transaction', async () => {
+    session();
+    player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
+    instance('bridge', 'u1');
+    expired('old', 'u1');
+    grant('bridge', 'u1');
+    grant('old', 'u1');
+    wolfSecret(['u1']);
+    await login();
+    const transactions = vi.spyOn(mock.db, 'runTransaction');
+    mock.update.mockClear(); mock.remove.mockClear(); mock.directUpdate.mockClear();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(transactions).toHaveBeenCalledTimes(1);
+    transactions.mockRestore();
+    expect(mock.directUpdate).not.toHaveBeenCalled();
+    expect(mock.remove.mock.calls.map(([target]) => (target as { path: string }).path).sort()).toEqual([
+      'sessions/s1/gmInstances/bridge', 'sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant',
+      'sessions/s1/gmInstances/old', 'sessions/s1/gmInstances/old/private/shipConsoleWriteGrant',
+    ]);
+    expect(mock.update.mock.calls.map(([target]) => (target as { path: string }).path).sort())
+      .toEqual(['sessions/s1/players/u1', WOLF]);
+  });
+});
