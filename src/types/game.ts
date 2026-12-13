@@ -2787,6 +2787,8 @@ export interface Player {
   readonly escapeStateMalformed?: true;
   /** #620 review 8: the ship an unreadable record still names, for the repair's preview. */
   readonly escapeStateMalformedShipId?: VesselId;
+  /** 0.6.4 (#596 X2): the record carries a kick (a stored kickedAt), so it can never take a replacement role. */
+  readonly kicked?: true;
   /** #620 review 8 N2: the facilitator's last repair of this player's escape record. */
   readonly escapeRepair?: EscapeRecordRepairNote;
   /** This player's own committed candidate result, written by the server for their ship's crew. */

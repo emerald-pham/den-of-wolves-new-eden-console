@@ -1438,6 +1438,70 @@ describe('GM instance ownership', () => {
     expect(read('sessions/s1/players/u3')).toMatchObject({ connected: true });
   });
 
+  // 0.6.4 round 2 (lane risk review S1, 596-A17): Kick dissolves the kicked player's complete Friend pair, as Leave
+  // does, so the remaining Friend's card never names whoever later takes the kicked player's role.
+  describe('#596 a kick dissolves the kicked player\'s Friend pair', () => {
+    const friendCard = (uid: string, partnerUid: string) => ({
+      visibleToUids: [uid], payload: { type: 'loyalty', kind: 'friend', suspicion: 0, partnerUid },
+    });
+    const table = () => {
+      session({ activeVesselIds: ['aegis'], activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'] });
+      player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+      player('u2', { fleetGroupId: 'fleet-1', assignedRoleId: 'admiral' });
+      player('u3', { fleetGroupId: 'fleet-1', assignedRoleId: 'executive-officer' });
+      player('u4', { fleetGroupId: 'fleet-1', assignedRoleId: 'wing-commander' });
+      put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2', 'u3', 'u4'] });
+      put('sessions/s1/loyaltyCensus/current', { type: 'loyalty-census', revision: 3, entries: [] });
+      instance('bridge', 'u1');
+    };
+
+    it('deletes both cards of a complete Friend pair and drops the remaining Friend from the census', async () => {
+      table();
+      put('sessions/s1/secrets/loyalty-u2', friendCard('u2', 'u3'));
+      put('sessions/s1/secrets/loyalty-u3', friendCard('u3', 'u2'));
+      put('sessions/s1/secrets/loyalty-u4', { visibleToUids: ['u4'],
+        payload: { type: 'loyalty', kind: 'android', suspicion: null } });
+
+      await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' })))
+        .resolves.toEqual({ targetUid: 'u2' });
+      expect(read('sessions/s1/secrets/loyalty-u2')).toBeUndefined();
+      expect(read('sessions/s1/secrets/loyalty-u3')).toBeUndefined();
+      expect(read('sessions/s1/secrets/loyalty-u4')).toMatchObject({ payload: { kind: 'android' } });
+      const entries = (read('sessions/s1/loyaltyCensus/current') as { entries: { uid: string }[] }).entries;
+      expect(entries.map((entry) => entry.uid)).toEqual(['u4']);
+    });
+
+    it('leaves a partner\'s card alone when the pair is not reciprocal', async () => {
+      table();
+      put('sessions/s1/secrets/loyalty-u2', friendCard('u2', 'u3'));
+      put('sessions/s1/secrets/loyalty-u3', friendCard('u3', 'u4'));
+      put('sessions/s1/secrets/loyalty-u4', friendCard('u4', 'u3'));
+
+      await kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }));
+      expect(read('sessions/s1/secrets/loyalty-u3')).toEqual(friendCard('u3', 'u4'));
+      expect(read('sessions/s1/secrets/loyalty-u4')).toEqual(friendCard('u4', 'u3'));
+    });
+
+    it('leaves a kicked player\'s card that is not a Friend card in place', async () => {
+      table();
+      put('sessions/s1/secrets/loyalty-u2', { visibleToUids: ['u2'],
+        payload: { type: 'loyalty', kind: 'android', suspicion: null } });
+      await kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }));
+      expect(read('sessions/s1/secrets/loyalty-u2')).toMatchObject({ payload: { kind: 'android' } });
+    });
+
+    it('refuses a caller who is not a facilitator and dissolves nothing', async () => {
+      table();
+      put('sessions/s1/secrets/loyalty-u2', friendCard('u2', 'u3'));
+      put('sessions/s1/secrets/loyalty-u3', friendCard('u3', 'u2'));
+      await expect(kickPlayer.run(request({ sessionId: 's1', instanceId: 'bridge', targetUid: 'u2' }, 'u4')))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expect(read('sessions/s1/secrets/loyalty-u2')).toEqual(friendCard('u2', 'u3'));
+      expect(read('sessions/s1/secrets/loyalty-u3')).toEqual(friendCard('u3', 'u2'));
+      expect(read('sessions/s1/players/u2')).toMatchObject({ connected: true });
+    });
+  });
+
   it('does not let an ordinary player kick another browser', async () => {
     session();
     player('u1');

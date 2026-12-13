@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parsePhiliaRepairLedger, resolvePhiliaRepair } from './philiaRepair';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 const base = {
   actorUid: 'holder', currentCycle: 3, expectedControlRevision: 2, expectedRepairRevision: 0,
@@ -129,5 +130,32 @@ describe('Philia repair identity', () => {
     ['an empty console id', { systemIds: [''] }, 'Choose one or two different damaged consoles.'],
   ])('refuses %s in its own wording', (_label, change, message) => {
     expect(() => resolvePhiliaRepair({ ...base, ...change })).toThrow(message);
+  });
+});
+
+// 0.6.4 (#691, 691-A2, 0.6.3 risk review N4): a fuelled Philia is refused a third ship too, so an unfuelled
+// Philia's refusal on a third ship names no fuel; only the second ship does.
+describe('the Philia fuel refusal names fuel only where fuel would allow the request (#691)', () => {
+  const onShip = (shipId: string, hosts: readonly { shipId: string; systemIds: readonly string[] }[]) => {
+    try {
+      resolvePhiliaRepair({ ...base, expectedRepairRevision: hosts.length,
+        ledger: { cycle: 3, revision: hosts.length, hosts },
+        dockings: [{ shuttleId: 'philia', shipId, dockedAt: 'later' }] });
+    } catch (cause) {
+      return cause;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('names the missing fuel for a second ship', () => {
+    expect(onShip('icebreaker', [{ shipId: 'dione', systemIds: ['storage'] }])).toMatchObject({ reason: 'shuttle-not-fuelled' });
+  });
+
+  it('does not name fuel for a third ship, which a fuelled Philia is refused too', () => {
+    const beyond = onShip('shepherd', [
+      { shipId: 'dione', systemIds: ['storage'] }, { shipId: 'icebreaker', systemIds: ['storage'] },
+    ]);
+    expect(beyond).toBeInstanceOf(Error);
+    expect(beyond).not.toBeInstanceOf(ShuttleUseRefusal);
   });
 });

@@ -4573,7 +4573,8 @@ describe('#630 a damage adjudication refuses before any die is drawn', () => {
     expect(mock.set).not.toHaveBeenCalled();
   });
 
-  it('refuses when a crew member\'s escape record is malformed, naming them', async () => {
+  // 0.6.4 (release 0.6.3 security review N6): the raw text names no crew member and no ship.
+  it('refuses when a crew member\'s escape record is malformed, naming no one', async () => {
     adjudicationFixture();
     mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1', 'dione-1'] }];
     mock.players = [
@@ -4582,7 +4583,9 @@ describe('#630 a damage adjudication refuses before any die is drawn', () => {
         assignedRoleId: 'dione-captain', escapeState: { status: 'pending' } } },
     ];
 
-    await expect(adjudicate()).rejects.toThrow(/Laura.*escape record/);
+    const refusal = await adjudicate().catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({ message: expect.stringMatching(/^A crew member's escape record cannot be read/) });
+    expect((refusal as Error).message).not.toMatch(/Laura|dione/i);
     expect(mock.randomInt).not.toHaveBeenCalled();
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();

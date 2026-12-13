@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseAllyRepairLedger, resolveAllyRepair } from './allyRepair';
+import { ShuttleUseRefusal } from './shuttleFuel';
 
 const base = {
   actorUid: 'union-holder', currentCycle: 3, expectedControlRevision: 2, expectedRepairRevision: 0,
@@ -119,5 +120,24 @@ describe('Ally repair', () => {
       cycle: 3, revision: 1, unexpected: true,
       hosts: [{ shipId: 'shepherd', systemIds: ['reactor'] }],
     })).toBeNull();
+  });
+});
+
+// 0.6.4 (#691, 691-A2, 0.6.3 risk review N4): Ally serves two Union ships at most, fuelled or not, so an
+// unfuelled Ally's refusal beyond its second ship names no fuel. The stored ledger cannot name a third
+// Union ship, so this pins the resolver's own bound against a ledger that reached it some other way.
+describe('the Ally fuel refusal names fuel only where fuel would allow the request (#691)', () => {
+  it('does not name fuel beyond a second ship, which a fuelled Ally is refused too', () => {
+    const ledger = { cycle: 3, revision: 2, hosts: [
+      { shipId: 'dione', systemIds: ['storage'] }, { shipId: 'aegis', systemIds: ['storage'] },
+    ] } as unknown as typeof base.ledger;
+    let beyond: unknown;
+    try {
+      resolveAllyRepair({ ...base, expectedRepairRevision: 2, ledger });
+    } catch (cause) {
+      beyond = cause;
+    }
+    expect(beyond).toBeInstanceOf(Error);
+    expect(beyond).not.toBeInstanceOf(ShuttleUseRefusal);
   });
 });

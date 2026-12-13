@@ -1541,7 +1541,9 @@ it('#630 refuses a riot over a broken craft custody record before any die is dra
   expect(mock.set).not.toHaveBeenCalled();
 });
 
-it('#630 refuses a riot before any die when a crew member\'s escape record is malformed, naming them', async () => {
+// 0.6.4 (release 0.6.3 security review N6): the refusal's raw text names no crew member and no ship; the reason
+// code, and the facilitator's own roster, say whose record it is.
+it('#630 refuses a riot before any die when a crew member\'s escape record is malformed, naming no one', async () => {
   const maintenance = riotReadinessFixture();
   mock.discoveryPlayers[0]!.fields = { ...mock.discoveryPlayers[0]!.fields, displayName: 'Adama',
     escapeState: { status: 'pending' } };
@@ -1549,7 +1551,7 @@ it('#630 refuses a riot before any die when a crew member\'s escape record is ma
 
   await expect(runMaintenance.run(request({
     ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-escape-before-roll',
-  }))).rejects.toThrow(/Adama.*escape record/);
+  }))).rejects.toThrow(/^A crew member's escape record cannot be read/);
   expect(mock.randomInt).not.toHaveBeenCalled();
   expect(maintenance.session).toEqual(before);
   expect(mock.update).not.toHaveBeenCalled();
@@ -1564,7 +1566,7 @@ it('#630 names the facilitator console, not the GM console, when a malformed esc
 
   await expect(runMaintenance.run(request({
     ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-escape-copy',
-  }))).rejects.toThrow(/^Adama's escape record cannot be read, so [A-Z][\w ]+ cannot be lost with them aboard\. A facilitator can fix it with Repair escape record in the Assign replacement role panel of the facilitator console; nothing was rolled\.$/);
+  }))).rejects.toThrow(/^A crew member's escape record cannot be read, so their ship cannot be lost with them aboard\. A facilitator can fix it with Repair escape record in Facilitator replacement roles; nothing was rolled\.$/);
   expect(mock.randomInt).not.toHaveBeenCalled();
 });
 
@@ -1615,7 +1617,8 @@ it('does not count a re-roled player\'s first ship as theirs when that ship coul
   const outcome = await runMaintenance.run(request({
     ...data, action: 'riot', expectedRevision: 4, requestId: 'riot-reroled-first-ship',
   })).then(() => undefined, (error: unknown) => error);
-  expect(String((outcome as Error | undefined)?.message ?? '')).not.toMatch(/Adama.*escape record/);
+  // 0.6.4: the refusal no longer names the player, so this asserts no escape-record refusal at all.
+  expect(String((outcome as Error | undefined)?.message ?? '')).not.toMatch(/escape record/);
 });
 
 // #630: the begin step's environmental hazard (an Ion Nebula, an Unstable
