@@ -1,6 +1,6 @@
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { candidatePartRevision, candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction, isCandidateEdition, type CandidateAction, type CandidateActionName,
+import { candidateEditionLocked, candidatePartRevision, candidateWorkspace, parseCandidateAction, parseCandidateState, resolveCandidateAction, isCandidateEdition, type CandidateAction, type CandidateActionName,
   type CandidateActionReply, type CandidateAuthority, type CandidateCode, type CandidateEdition } from './candidatePaths';
 import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt,
@@ -195,9 +195,11 @@ export function createCandidateCallables(d: Dependencies) {
         // filter is the gate that keeps P out of the candidate path, and the action
         // parser pairs no action with P.
         if (found.code === 'P') continue;
-        // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump on
-        // serverState/nebulaJumps); a second candidate-path jump would roll twice.
-        if (found.code === 'O') continue;
+        // A discovered Deep Nebula (O) stays in the list: its long jump has its own
+        // path (attemptNebulaJump), the workspace lists Ring paths only, and the action
+        // parser refuses a candidate nebula-jump (#589 F2, risk review 589-669 N5). The
+        // gates that keep Ring work off an O (or P) site are the parser's code-N check and
+        // the planner's own code-N refusal (risk review 589 S1); keep the P skip too.
         discovered.set(coordinate, { coordinate, code: found.code as CandidateCode });
       }
     }
@@ -303,7 +305,7 @@ export function createCandidateCallables(d: Dependencies) {
         legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         step: () => {
           const priorEdition = world.state.edition ?? 'home';
-          const locked = world.nebulaStarted || Object.values(world.state.sites).some(site => site.code === 'N' || site.code === 'O');
+          const locked = candidateEditionLocked(world.state, world.nebulaStarted);
           if (locked && choice.edition !== priorEdition) {
             return precondition('The N/O rules edition is locked after Ring work or a Nebula long jump begins in any fleet group.');
           }
