@@ -10006,9 +10006,23 @@ for (const engineName of ['chromium', 'webkit']) {
             for (const [index, panel] of RECEIPT_PANELS.entries()) {
               const section = page.locator(panel);
               await section.waitFor({state: 'visible', timeout: 15_000});
-              const sizes = await section.locator(index ? 'li p' : 'dd').evaluateAll((values) => values.map((value) => parseFloat(getComputedStyle(value).fontSize)));
+              // 0.6.4 lane 1 not-a-weakening review N4: the fixed floor binds only on a 320px phone. On every phone each value
+              // and history line also reads at least what its cell holds a 16-character time at, 0.64em a character:
+              // min(its 1rem or 1em, the inline size of its container / 10.24), so a smaller cap at 375 or 390px fails.
+              const readings = await section.locator(index ? 'li p' : 'dd').evaluateAll((values, history) => values.map((value) => {
+                let cell = value.parentElement;
+                while (cell && !/size/.test(getComputedStyle(cell).containerType)) cell = cell.parentElement;
+                const box = cell && getComputedStyle(cell);
+                const inline = cell ? cell.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight) : innerWidth;
+                const cap = parseFloat(getComputedStyle(history ? value.parentElement : document.documentElement).fontSize);
+                return {size: parseFloat(getComputedStyle(value).fontSize), holds: Math.min(cap, inline / (16 * 0.64)), text: value.textContent.trim().slice(0, 24)};
+              }), index === 1);
+              const sizes = readings.map(({size}) => size);
               const name = index ? 'history line' : 'receipt value';
               if (!sizes.length) { problems.push(`${atCase(viewport, rootFontSize)}: ${panel} shows no ${name} to measure`); continue; }
+              for (const {size, holds, text} of readings) {
+                if (size < holds - 0.1) problems.push(`${atCase(viewport, rootFontSize)}: the ${name} "${text}" reads ${size}px, under the ${holds.toFixed(2)}px its cell holds a 16-character time at`);
+              }
               (receipts[name] ??= {})[rootFontSize] = Math.min(...sizes);
             }
           }, {rootFontSize, engine: engineFor(engineName)});
