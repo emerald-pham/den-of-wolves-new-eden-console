@@ -694,8 +694,10 @@ it('does not bring a notes load failure into view when the panel opens', async (
 });
 
 // 0.6.4 lane 1 not-a-weakening review P3 (#617, #666 F11): after a note's notice appears, a change in the page's height
-// brings it back into view until the member next touches, scrolls or types, or for at most a minute. These pin when that
-// hold ends.
+// brings it back into view until the member next touches, scrolls or types, or for at most a minute. Scrolling that
+// none of those report (a screen reader moving through the page, find in page) was pulled back to the notice. The hold
+// ends on any scroll of the page, or of a scroller around the notice, that it did not cause itself; its own scrolls,
+// and the member's own input or the minute, end it as before.
 describe('the hold that brings a note\'s notice back', () => {
   let pageScroll = 0;
   let resized: Array<() => void> = [];
@@ -748,6 +750,18 @@ describe('the hold that brings a note\'s notice back', () => {
   }
   const pageResizes = () => act(() => { for (const resize of resized) resize(); });
   const revealsOf = (element: Element) => reveals.filter((revealed) => revealed === element).length;
+
+  it('keeps bringing the notice back after its own scroll, and stops once the page is scrolled another way', async () => {
+    const noteNotice = await showOwnNoteNotice();
+    fireEvent.scroll(document);
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+    fireEvent.scroll(document);
+    pageScroll = 1500;
+    fireEvent.scroll(document);
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+  });
 
   it.each(['pointerdown', 'wheel', 'touchstart', 'keydown'])('stops bringing the notice back after a %s', async (type) => {
     const noteNotice = await showOwnNoteNotice();
