@@ -97,7 +97,8 @@ const MODULE_IMPORT_FAILED = 'Importing a module script failed.';
  * had not finished before it, and failed after it began, and the error came after it began. Each error is tied to its
  * own request: of the matching failed requests not yet tied to another error, the one whose failure is nearest the
  * error, or with none, the latest matching unfinished request started before the error (for an access-control message, the request whose URL the message names; for a module import, a script
- * request). resumeSession follows the same rule as every other request. Every Chromium error, every other message and
+ * request; failing that, a module import raised by the document a render reload replaced, after that reload began).
+ * resumeSession follows the same rule as every other request. Every Chromium error, every other message and
  * every error without such a request stays a browser error. Each entry is returned, with the reload id for noise.
  *
  * @param {{ engine: string, errors: { message: string, at: number | null }[],
@@ -107,9 +108,15 @@ const MODULE_IMPORT_FAILED = 'Importing a module script failed.';
 export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
   const ordered = [...reloads].sort((a, b) => a.startedAt - b.startedAt);
   const tied = new Set();
-  return errors.map(({ message, at }) => {
+  return errors.map(({ message, at, documentStartedAt }) => {
     const entry = { message, at, noise: false, reloadId: null };
     if (engine !== 'webkit' || typeof at !== 'number') return entry;
+    // A cut module import names no request: it is noise when the document that raised it is the one a render reload
+    // replaced and the error came after that reload began.
+    if (message === MODULE_IMPORT_FAILED && typeof documentStartedAt === 'number') {
+      const replacedBy = ordered.find((candidate) => candidate.startedAt > documentStartedAt);
+      if (replacedBy && replacedBy.startedAt <= at) return { ...entry, noise: true, reloadId: replacedBy.id };
+    }
     let matches;
     if (message.endsWith(ACCESS_CONTROL_SUFFIX)) {
       const target = message.slice(0, -ACCESS_CONTROL_SUFFIX.length);

@@ -63,35 +63,93 @@ let lastStamp = 0;
 const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
 
 /**
- * Records one participant page's page errors, requests and the reloads the render issues on it. Errors the harness
- * saw before this ran are kept with no time, so they always count as browser errors.
+ * In the page: reports each fetch and XHR when the page starts it and when it settles, and each uncaught error with the
+ * document that raised it, on the page's own clock. WebKit can fail a request the reload cut before it reaches the
+ * network, so no network event records it (render-692-webkit-nd2); these records are those requests.
  */
-const trackPage = (member) => {
+const PAGE_TRACE_SOURCE = () => {
+  const report = (entry) => {
+    try { window.__dow692Trace?.({ ...entry, documentStartedAt: performance.timeOrigin, at: performance.timeOrigin + performance.now() }); }
+    catch { /* the page is going away */ }
+  };
+  const absolute = (url) => { try { return new URL(String(url), location.href).href; } catch { return String(url); } };
+  let next = 0;
+  const nativeFetch = window.fetch;
+  window.fetch = function (input, init) {
+    const id = (next += 1);
+    report({ kind: 'request', id, url: absolute(input instanceof Request ? input.url : input), resourceType: 'fetch' });
+    const result = nativeFetch.call(this, input, init);
+    result.then(() => report({ kind: 'finished', id }), () => report({ kind: 'failed', id }));
+    return result;
+  };
+  const open = XMLHttpRequest.prototype.open;
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__dow692Url = absolute(url);
+    return open.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function (...args) {
+    const id = (next += 1);
+    report({ kind: 'request', id, url: this.__dow692Url, resourceType: 'xhr' });
+    this.addEventListener('load', () => report({ kind: 'finished', id }));
+    for (const type of ['error', 'abort', 'timeout']) this.addEventListener(type, () => report({ kind: 'failed', id }));
+    return send.apply(this, args);
+  };
+  window.addEventListener('unhandledrejection', (event) => report({ kind: 'error', message: event.reason?.message ?? String(event.reason) }));
+  window.addEventListener('error', (event) => report({ kind: 'error', message: event.error?.message ?? event.message }));
+};
+
+/**
+ * Records one participant page's page errors, requests (network events and the page's own starts) and the reloads
+ * the render issues on it. Errors the harness saw before this ran are kept with no time, so they always count as
+ * browser errors.
+ */
+const trackPage = async (member) => {
   const { page } = member;
   const errorLog = member.errors.map((message) => ({ message, at: null }));
   const requestLog = [];
   const reloadLog = [];
+  const pageErrors = [];
   const entries = new WeakMap();
+  const pageEntries = new Map();
   page.on('pageerror', (error) => errorLog.push({ message: error.message, at: stamp() }));
   page.on('request', (request) => {
-    const at = stamp();
-    const entry = { url: request.url(), resourceType: request.resourceType(), startedAt: at, finishedAt: null, failedAt: null };
+    const entry = { url: request.url(), resourceType: request.resourceType(), startedAt: stamp(), finishedAt: null, failedAt: null };
     entries.set(request, entry);
     requestLog.push(entry);
-    // A reload begins when its own document request starts.
-    const reload = reloadLog.at(-1);
-    if (reload && !reload.navigationSeen && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-      reload.navigationSeen = true;
-      reload.issuedAt = reload.startedAt;
-      reload.startedAt = Math.max(reload.startedAt, at);
-    }
   });
   page.on('requestfinished', (request) => { const entry = entries.get(request); if (entry) entry.finishedAt = stamp(); });
   page.on('requestfailed', (request) => {
     const entry = entries.get(request);
     if (entry) { entry.failedAt = stamp(); entry.failure = request.failure()?.errorText ?? null; }
   });
-  member.tracking = { errorLog, requestLog, reloadLog };
+  await page.exposeBinding('__dow692Trace', (_source, trace) => {
+    const key = `${trace.documentStartedAt}:${trace.id}`;
+    if (trace.kind === 'request') {
+      const entry = { url: trace.url, resourceType: trace.resourceType, startedAt: trace.at, finishedAt: null, failedAt: null,
+        startedInPage: true, documentStartedAt: trace.documentStartedAt };
+      pageEntries.set(key, entry);
+      requestLog.push(entry);
+    } else if (trace.kind === 'finished' || trace.kind === 'failed') {
+      const entry = pageEntries.get(key);
+      if (entry) entry[trace.kind === 'finished' ? 'finishedAt' : 'failedAt'] = trace.at;
+    } else if (trace.kind === 'error') pageErrors.push({ message: trace.message, at: trace.at, documentStartedAt: trace.documentStartedAt });
+  });
+  await page.addInitScript(PAGE_TRACE_SOURCE);
+  /** Ties each page error to the document that raised it: the same message reported in the page, nearest in time. */
+  const tieDocuments = () => {
+    const tied = new Set();
+    for (const error of errorLog) {
+      if (typeof error.at !== 'number') continue;
+      let own = null;
+      for (const candidate of pageErrors) {
+        if (tied.has(candidate) || candidate.message !== error.message || Math.abs(candidate.at - error.at) > 2_000) continue;
+        if (!own || Math.abs(candidate.at - error.at) < Math.abs(own.at - error.at)) own = candidate;
+      }
+      if (own) { tied.add(own); error.documentStartedAt = own.documentStartedAt; }
+    }
+  };
+  member.tracking = { errorLog, requestLog, reloadLog, tieDocuments };
   return member;
 };
 
@@ -177,7 +235,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    */
   const burstAndWatch = async (who, member, route, live) => {
     const { page } = member;
-    const { errorLog, requestLog, reloadLog } = member.tracking;
+    const { errorLog, requestLog, reloadLog, tieDocuments } = member.tracking;
     const record = { reloads: 0, timeline: [], layout: [], largeText: [] };
     evidence.participants[who] = record;
     const problem = (where, text) => { evidence.problems.push({ who, ...where, problem: text }); };
@@ -346,10 +404,12 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
+    tieDocuments();
     record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
     record.renderReloads = reloadLog;
     // Diagnostic: the recorded requests whose URL a browser error (not noise) names, so its classification can be read.
     record.browserErrorRequests = record.browserErrors.filter((entry) => !entry.noise).map((entry) => ({ message: entry.message,
+      documentStartedAt: errorLog.find((error) => error.message === entry.message && error.at === entry.at)?.documentStartedAt ?? null,
       requests: requestLog.filter((request) => entry.message.startsWith(`${request.url.replace(/^[a-z]+:\//, '')} `)) }));
     record.reloadNoise = record.browserErrors.filter((entry) => entry.noise).length;
     const pageErrors = record.browserErrors.filter((entry) => !entry.noise).map((entry) => entry.message);
@@ -362,7 +422,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    * the GM instance the reloaded page ends with.
    */
   const openFacilitator = async (joinCode) => {
-    const member = trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' }));
+    const member = await trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' }));
     await member.join(joinCode);
     await member.page.goto(`${app.url}/#/console`);
     await member.page.getByRole('button', { name: /settings/i }).first().click();
@@ -428,7 +488,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     let member;
     f = await createPc07AuthenticatedSession('#692 rate-limit wait render', 13, { keepAlive: true,
       serializeFixtureCalls: true, joinBrowserPlayers: { 'executive-officer': async (code) => {
-        member = trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' }));
+        member = await trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' }));
         return member.join(code);
       } } });
     const live = (s) => s.connection === 'live' && s.freshness === 'server' && s.sessionId === f.sessionId;
