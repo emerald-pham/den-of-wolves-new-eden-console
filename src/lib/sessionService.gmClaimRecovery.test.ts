@@ -282,7 +282,7 @@ describe('GM claim recovery after a reload', () => {
         sent.push(data);
         const given = (value: unknown) => value !== null && value !== undefined;
         if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
-          || given(data.sessionId) !== given(data.instanceId)) {
+          || (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined)) {
           throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
         }
         return { data: { authenticated: false } };
@@ -290,7 +290,7 @@ describe('GM claim recovery after a reload', () => {
       : rejecting(new Error(`Unexpected callable ${name}`))) as never);
 
     await expect(logoutGmAccess()).resolves.toBe('applied');
-    expect(sent).toEqual([{ sessionId: null, instanceId: null }]);
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }]);
     expect(state().gmAccessAuthenticatedAt).toBeNull();
     expect(state().gmClaimInFlight).toBeNull();
     expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY)!).state.gmClaimInFlight).toBeNull();
@@ -322,7 +322,7 @@ describe('GM claim recovery after a reload', () => {
       const canonical = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
       const given = (value: unknown) => value !== null && value !== undefined;
       if ((given(data.sessionId) && !canonical(data.sessionId)) || (given(data.instanceId) && !canonical(data.instanceId))
-        || given(data.sessionId) !== given(data.instanceId)) {
+        || (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined)) {
         throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
       }
       return { data: { authenticated: false } };
@@ -339,7 +339,7 @@ describe('GM claim recovery after a reload', () => {
 
     await expect(logoutGmAccess()).resolves.toBe('applied');
     expect({ sent, access: state().gmAccessAuthenticatedAt, installed: state().gmInstance })
-      .toEqual({ sent: [{ sessionId: null, instanceId: null }], access: null, installed: null });
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }], access: null, installed: null });
   });
 
   // Q8: a queued claim with no payload, restored from storage, threw before anything was sent or discarded, so every
@@ -350,7 +350,7 @@ describe('GM claim recovery after a reload', () => {
     const sent: unknown[] = [];
     guardedLogout(sent);
     await expect(logoutGmAccess()).resolves.toBe('applied');
-    expect({ sent, queued: state().pendingCommands }).toEqual({ sent: [{ sessionId: null, instanceId: null }], queued: [] });
+    expect({ sent, queued: state().pendingCommands }).toEqual({ sent: [{ sessionId: 's1', instanceId: null }], queued: [] });
 
     seed({ role: 'player' });
     state().enqueueCommand({ id: 'cmd-bare-claim', kind: 'claimGmInstance', createdAt: '2026-01-01T00:00:00.000Z' } as never);
@@ -1190,5 +1190,172 @@ describe('GM claim answered after the page hydrated its member identity', () => 
     } finally {
       listener.dispose();
     }
+  });
+});
+
+/**
+ * #672 F4, the client half of the 0.6.2 review's R2-a. A sign-out with no instance installed and no claim to name
+ * names the session the device shows, with a null instance, so the server releases whatever this member holds there.
+ * A 0.6.3 server's request guard refuses that form (a rollback); the client then signs out the old way, naming
+ * nothing, and completes the sign-out on the device.
+ */
+describe('GM access sign-out names the shown session when it holds no instance id (#672 F4)', () => {
+  const logoutServer = (sent: unknown[], guard: '0.6.4' | '0.6.3' | 'unavailable') => vi.mocked(httpsCallable)
+    .mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+        sent.push(data);
+        if (guard === 'unavailable') throw Object.assign(new Error('down'), { code: 'functions/permission-denied' });
+        const given = (value: unknown) => value !== null && value !== undefined;
+        const refused = guard === '0.6.3'
+          ? given(data.sessionId) !== given(data.instanceId)
+          : (given(data.instanceId) && !given(data.sessionId)) || (given(data.sessionId) && data.instanceId === undefined);
+        if (refused) throw Object.assign(new Error('invalid'), { code: 'functions/invalid-argument' });
+        return { data: { authenticated: false } };
+      }), { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  it('names the shown session with a null instance', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    logoutServer(sent, '0.6.4');
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, access: state().gmAccessAuthenticatedAt })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }], access: null });
+  });
+
+  it('after a 0.6.3 server refuses that form, signs out naming nothing and completes on the device', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    logoutServer(sent, '0.6.3');
+
+    await expect(logoutGmAccess()).resolves.toBe('applied');
+    expect({ sent, access: state().gmAccessAuthenticatedAt, notice: state().communicationError }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+      access: null,
+      notice: null,
+    });
+  });
+
+  it('does not repeat the sign-out on any other refusal', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    logoutServer(sent, 'unavailable');
+
+    await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }]);
+  });
+
+  it('a sign-out queued offline and replayed on reconnect falls back the same way', async () => {
+    seed({ claim: null as never });
+    state().setConnection('offline');
+    const sent: unknown[] = [];
+    logoutServer(sent, '0.6.3');
+
+    await expect(logoutGmAccess()).resolves.toBe('queued');
+    expect(state().pendingCommands.map((queued) => queued.payload)).toEqual([{ sessionId: 's1', instanceId: null }]);
+    await connect();
+
+    expect({ sent, queued: state().pendingCommands, notice: state().communicationError }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+      queued: [],
+      notice: null,
+    });
+  });
+});
+
+// Pin (0.6.4 lane 3 risk review S2c, mutant RV-B8-DROP-EVEN-WELL-FORMED): a refused sign-out keeps a well-formed
+// installed instance on the device, so the next sign-out can still name it and the server can release it.
+it('a refused sign-out names a well-formed installed instance and keeps it installed', async () => {
+  seed({ claim: null as never });
+  state().setGmInstance(instance() as never);
+  const sent: unknown[] = [];
+  vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+    ? Object.assign(vi.fn(async (data: unknown) => {
+      sent.push(data);
+      throw Object.assign(new Error('refused'), { code: 'functions/permission-denied' });
+    }), { stream: vi.fn() })
+    : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+  expect({ sent, installed: state().gmInstance?.id ?? null })
+    .toEqual({ sent: [{ sessionId: 's1', instanceId: 'claim-x' }], installed: 'claim-x' });
+});
+
+// 0.6.4 round 2c (risk review R2-S2a): what the device does when the 0.6.3 fallback `{null, null}` is itself refused.
+// A transient refusal keeps the original sign-out queued, and its replay falls back again; any other refusal is
+// reported and nothing is queued. Neither is ever taken as a completed sign-out.
+const { forgetConnectRateLimitHoldsForTests } = await import('./sessionService');
+describe('GM access sign-out when the 0.6.3 fallback is itself refused (#672 R2-S2)', () => {
+  beforeEach(() => { localStorage.clear(); forgetConnectRateLimitHoldsForTests(); });
+  afterEach(() => vi.restoreAllMocks());
+  const refusal = (code: string) => Object.assign(new Error(code), { code: `functions/${code}` });
+  /** A 0.6.3 guard (a session and an instance only together); `fallback` answers the `{null, null}` form. */
+  const server063 = (sent: unknown[], fallback: () => unknown) => vi.mocked(httpsCallable)
+    .mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+        sent.push(data);
+        const given = (value: unknown) => value !== null && value !== undefined;
+        if (given(data.sessionId) !== given(data.instanceId)) throw refusal('invalid-argument');
+        return { data: fallback() };
+      }), { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  it('keeps the sign-out queued after a transient refusal, and the replay falls back again', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    let down = true;
+    server063(sent, () => { if (down) throw refusal('unavailable'); return { authenticated: false }; });
+
+    await expect(logoutGmAccess()).resolves.toBe('queued');
+    expect({ sent, queued: state().pendingCommands.map((queued) => queued.payload), access: state().gmAccessAuthenticatedAt })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+        queued: [{ sessionId: 's1', instanceId: null }], access: null });
+
+    down = false;
+    sent.length = 0;
+    await connect();
+    expect({ sent, queued: state().pendingCommands }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }], queued: [] });
+  });
+
+  it('reports any other refusal of the fallback and queues nothing', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    server063(sent, () => { throw refusal('permission-denied'); });
+
+    await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }]);
+    expect(state().communicationError).not.toBeNull();
+    expect(state().pendingCommands).toEqual([]);
+  });
+});
+
+// 0.6.4 round 2c (risk review R2-N5): a queued sign-out with no payload (only edited storage makes one) goes as the
+// sign-out that names nothing, so GM access is still revoked, instead of throwing before it is sent.
+describe('a queued GM access sign-out with no payload (#672 R2-N5)', () => {
+  beforeEach(() => { localStorage.clear(); forgetConnectRateLimitHoldsForTests(); });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is sent naming nothing on reconnect and leaves the queue', async () => {
+    seed({ claim: null as never });
+    state().setConnection('offline');
+    state().enqueueCommand({ id: 'logout-bare', kind: 'logoutGmAccess', createdAt: new Date().toISOString() } as never);
+    const sent: unknown[] = [];
+    vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: unknown) => { sent.push(data); return { data: { authenticated: false } }; }),
+        { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+    await connect();
+
+    expect({ sent, queued: state().pendingCommands, notice: state().communicationError })
+      .toEqual({ sent: [{ sessionId: null, instanceId: null }], queued: [], notice: null });
   });
 });

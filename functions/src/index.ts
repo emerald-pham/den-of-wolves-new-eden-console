@@ -22251,7 +22251,15 @@ export const loginGmAccess = onCall<{ password?: string }>(async (request) => {
   return { authenticated: true };
 });
 
-/** Revoke persistent GM access and release this browser's active GM instance. */
+/**
+ * Revoke persistent GM access and release the caller's GM instances in the named session: the named instance, or with
+ * `instanceId: null` every instance the caller's uid holds there (#672 F4). Only the caller's own instances are read
+ * and released, in one transaction; a named release also takes the caller's records there that are no longer live, and
+ * a named instance the caller does not hold there counts as nothing named (every instance the caller holds there goes).
+ * When the caller keeps no live instance in the session, a connected member returns to player and the uid leaves the
+ * Wolf assignment's audience, which the claim added; one that keeps a live instance keeps both (672-A3). A session
+ * where the caller holds no instance is left as it is.
+ */
 export const logoutGmAccess = onCall<{
   sessionId?: string | null;
   instanceId?: string | null;
@@ -22260,25 +22268,45 @@ export const logoutGmAccess = onCall<{
   const logout = requireGmAccessLogoutRequest(request.data ?? {});
   const logoutSessionId = logout.sessionId;
   const logoutInstanceId = logout.instanceId;
-  if (logoutSessionId && logoutInstanceId) {
-    const instanceRef = db.doc(
-      `sessions/${logoutSessionId}/gmInstances/${logoutInstanceId}`,
-    );
+  if (logoutSessionId && (logoutInstanceId || logout.releaseEveryOwnedInstance)) {
     const playerRef = db.doc(`sessions/${logoutSessionId}/players/${uid}`);
-    const instancesRef = db.collection(`sessions/${logoutSessionId}/gmInstances`);
+    const ownedInstancesRef = db.collection(`sessions/${logoutSessionId}/gmInstances`).where('uid', '==', uid);
+    const wolfSecretRef = db.doc(`sessions/${logoutSessionId}/secrets/wolf-assignment`);
     await db.runTransaction(async (tx) => {
-      const [instance, player, activeInstances] = await Promise.all([
-        tx.get(instanceRef),
+      const [player, ownedInstances, wolfSecret] = await Promise.all([
         tx.get(playerRef),
-        tx.get(instancesRef),
+        tx.get(ownedInstancesRef),
+        tx.get(wolfSecretRef),
       ]);
-      if (!instance.exists || instance.get('uid') !== uid) return;
-      tx.delete(instanceRef);
-      tx.delete(gmShipConsoleWriteGrantRef(logoutSessionId, logoutInstanceId));
-      const anotherOwnedInstance = activeInstances.docs.some((candidate) =>
-        candidate.id !== logoutInstanceId && candidate.get('uid') === uid);
-      if (isActiveSessionMember(player) && !anotherOwnedInstance) {
+      const owned = ownedInstances.docs.filter((candidate) => candidate.get('uid') === uid);
+      // A named instance the caller does not hold here (another facilitator released it, or a forged id) counts as
+      // nothing named: every instance the caller holds in the session goes, as with the null form. Only the caller's
+      // own records are ever read or released (risk review R2C-N1).
+      const releaseEvery = logout.releaseEveryOwnedInstance ||
+        !owned.some((candidate) => candidate.id === logoutInstanceId);
+      // A named sign-out also takes the caller's records that are no longer live (an expired record kept for a
+      // resume, a lapsed lease): only a live instance keeps the role and the audience (risk review R2-S1).
+      const released = releaseEvery
+        ? owned
+        : owned.filter((candidate) => candidate.id === logoutInstanceId || !isLiveGmInstance(candidate, player, uid));
+      if (released.length === 0) return;
+      for (const instance of released) {
+        tx.delete(db.doc(`sessions/${logoutSessionId}/gmInstances/${instance.id}`));
+        tx.delete(gmShipConsoleWriteGrantRef(logoutSessionId, instance.id));
+      }
+      if (owned.length > released.length) return;
+      // A connected, unkicked member is demoted even when its presence lapsed a moment ago; the stale-player sweep
+      // would make the same write (risk review R2-N1). A removed member's record is left as it is.
+      if (isConnectedPlayer(player)) {
         tx.update(playerRef, { role: 'player' });
+      }
+      const visibleToUids = wolfSecret.exists ? wolfSecret.get('visibleToUids') : undefined;
+      if (
+        Array.isArray(visibleToUids) &&
+        visibleToUids.every((candidate): candidate is string => typeof candidate === 'string') &&
+        visibleToUids.includes(uid)
+      ) {
+        tx.update(wolfSecretRef, { visibleToUids: visibleToUids.filter((candidate) => candidate !== uid) });
       }
     });
   }

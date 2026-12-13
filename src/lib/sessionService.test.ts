@@ -3703,8 +3703,9 @@ describe('GM access login', () => {
 
     await logoutGmAccess();
 
-    // The production request guard requires the optional pair together.
-    expect(callable).toHaveBeenCalledWith({ sessionId: null, instanceId: null });
+    // The production request guard requires an instance to come with its session; with no instance the sign-out
+    // names the shown session and a null instance, so the server releases what this member holds there (#672 F4).
+    expect(callable).toHaveBeenCalledWith({ sessionId: 's1', instanceId: null });
     expect(useSessionStore.getState().gmAccessAuthenticatedAt).toBeNull();
   });
 

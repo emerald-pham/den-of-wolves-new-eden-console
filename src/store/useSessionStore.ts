@@ -882,6 +882,15 @@ export const useSessionStore = create<SessionState>()(
           // Connection and freshness are runtime authority, never persisted
           // input. A restored session is renderable only as a cache snapshot.
           connection: current.connection,
+          // The resume rate-limit hold is runtime state the server's refusal sets (#692 N8). One written into storage
+          // by hand would hold every automatic resume for the page's life (0.6.4 lane 3 review S1).
+          resumeRateLimitHold: current.resumeRateLimitHold,
+          // Only object entries of the stored queue are commands; anything else would break every command that reads
+          // the queue, sign-out included (review N6).
+          pendingCommands: Array.isArray(restored.pendingCommands)
+            ? restored.pendingCommands.filter((command): command is PendingCommand =>
+              typeof command === 'object' && command !== null && !Array.isArray(command))
+            : current.pendingCommands,
           gmRecoveryPending: false,
           gmRecoveryMemberRevision: current.gmRecoveryMemberRevision + 1,
           session: restoredSession,

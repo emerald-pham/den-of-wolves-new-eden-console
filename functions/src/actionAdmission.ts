@@ -1676,8 +1676,11 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Deletes only the caller\'s own gmAccess and a named GM instance owned by the ' +
-      'caller; demotes to player only when the caller is active and has no other instance.',
+    callSite: 'Deletes only the caller\'s own gmAccess and, in the named session, the named GM instance with the ' +
+      'caller\'s records there that are no longer live, or (instanceId null, or a named instance the caller does not ' +
+      'hold there) every instance the caller owns there, ' +
+      'in one transaction; when the caller keeps no live instance there, demotes a connected caller to player and ' +
+      'removes the caller from the Wolf assignment audience.',
   },
   moveShipToLocation: {
     // An escaping player hears the escape refusal before the facilitator one.

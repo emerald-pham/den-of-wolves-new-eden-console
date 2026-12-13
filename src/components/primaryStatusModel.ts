@@ -137,8 +137,9 @@ function authorityLabel(context: PrimaryStatusContext): string {
       ? replacementRoleFor(player.replacementRoleId)
       : undefined;
     const assignedRole = findConsoleRole(player?.assignedRoleId ?? undefined);
+    // A facilitator whose name the view does not hold reads LAST REPORTED once (#617).
     const lastReported = facilitatorActive || player?.role === 'gm'
-      ? `FACILITATOR // ${facilitator?.name ?? 'LAST REPORTED'}`
+      ? facilitator?.name ? `FACILITATOR // ${facilitator.name}` : 'FACILITATOR'
       : player?.role === 'observer'
         ? 'OBSERVER'
         : player?.replacementStatus != null

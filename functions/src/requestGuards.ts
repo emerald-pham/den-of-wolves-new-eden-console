@@ -927,13 +927,23 @@ export function requireGmAccessLoginRequest(data: {
   return { password: requiredText(data.password, 'password', 128) };
 }
 
+/**
+ * A GM access sign-out names the instance to release with its session, or nothing. A session with an explicit
+ * `instanceId: null` names no instance but asks the server to release every GM instance the caller holds in that
+ * session (#672 F4): a device that lost its instance id (a reload during a join) can still free what the server keeps.
+ * A session with the instance left out is still refused, as is an instance with no session, so an older server's
+ * refusal of the null-instance form is the only change a client sees during a rollback.
+ */
 export function requireGmAccessLogoutRequest(data: {
   sessionId?: unknown;
   instanceId?: unknown;
-}): { sessionId: string | undefined; instanceId: string | undefined } {
+}): { sessionId: string | undefined; instanceId: string | undefined; releaseEveryOwnedInstance?: true } {
   const sessionId = data.sessionId === null || data.sessionId === undefined
     ? undefined
     : requiredId(data.sessionId, 'sessionId');
+  if (sessionId !== undefined && data.instanceId === null) {
+    return { sessionId, instanceId: undefined, releaseEveryOwnedInstance: true };
+  }
   const instanceId = data.instanceId === null || data.instanceId === undefined
     ? undefined
     : requiredId(data.instanceId, 'instanceId');

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
 import {
@@ -691,4 +691,135 @@ it('does not bring a notes load failure into view when the panel opens', async (
   } finally {
     Element.prototype.scrollIntoView = original;
   }
+});
+
+// 0.6.4 lane 1 not-a-weakening review P3 (#617, #666 F11): after a note's notice appears, a change in the page's height
+// brings it back into view until the member next touches, scrolls or types, or for at most a minute. Scrolling that
+// none of those report (a screen reader moving through the page, find in page) was pulled back to the notice. The hold
+// ends on any scroll of the page, or of a scroller around the notice, that it did not cause itself; its own scrolls,
+// and the member's own input or the minute, end it as before.
+describe('the hold that brings a note\'s notice back', () => {
+  let pageScroll = 0;
+  let pageHeight = 30_000;
+  let resized: Array<() => void> = [];
+  let boxes = new Map<Element, Array<() => void>>();
+  let reveals: Element[] = [];
+  const original = Element.prototype.scrollIntoView;
+  const root = document.documentElement;
+
+  beforeEach(() => {
+    pageScroll = 0;
+    resized = [];
+    boxes = new Map();
+    reveals = [];
+    Object.defineProperty(root, 'scrollTop', { configurable: true, get: () => pageScroll, set: (value: number) => { pageScroll = value; } });
+    pageHeight = 30_000;
+    Object.defineProperty(root, 'scrollHeight', { configurable: true, get: () => pageHeight });
+    vi.stubGlobal('ResizeObserver', class {
+      readonly callback: () => void;
+      observing = false;
+      constructor(callback: () => void) { this.callback = callback; }
+      observe(target: Element) {
+        this.observing = true;
+        const resize = () => { if (this.observing) this.callback(); };
+        if (target === root) resized.push(resize);
+        else boxes.set(target, [...boxes.get(target) ?? [], resize]);
+      }
+      unobserve() { /* not used */ }
+      disconnect() { this.observing = false; }
+    });
+    // The notice's own reveal scrolls the page, as a browser's least scroll would.
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      reveals.push(this);
+      pageScroll = 400 + reveals.length;
+    } as typeof Element.prototype.scrollIntoView;
+  });
+  afterEach(() => {
+    Element.prototype.scrollIntoView = original;
+    vi.unstubAllGlobals();
+    delete (root as { scrollTop?: number }).scrollTop;
+    delete (root as { scrollHeight?: number }).scrollHeight;
+  });
+
+  async function showOwnNoteNotice(): Promise<HTMLElement> {
+    let settle: (error: unknown) => void = () => undefined;
+    mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+    seed(); render(<FleetGroupWorkspace />);
+    await screen.findByText('Hold here.');
+    fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+    holdForResume();
+    await act(async () => { settle(new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE)); });
+    const noteNotice = screen.getByText(/^Note may not have been sent:/);
+    expect(reveals.filter((element) => element === noteNotice)).toHaveLength(1);
+    return noteNotice;
+  }
+  const pageResizes = () => act(() => { for (const resize of resized) resize(); });
+  const frames = () => act(async () => {
+    await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  });
+  const revealsOf = (element: Element) => reveals.filter((revealed) => revealed === element).length;
+
+  it('keeps bringing the notice back after its own scroll, and stops once the page is scrolled another way', async () => {
+    const noteNotice = await showOwnNoteNotice();
+    fireEvent.scroll(document);
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+    fireEvent.scroll(document);
+    // The page has been still for two frames when it is scrolled another way.
+    await frames();
+    pageScroll = 1500;
+    fireEvent.scroll(document);
+    await frames();
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+  });
+
+  // The #666 render in both engines: when the cycle transmission cleared after a tab return, the page grew by 1,700px
+  // and moved itself 267 to 502px, with no change in the root's own box for the hold's observer to see. A scroll that
+  // comes with a change in the page's scroll height is the page's own: the hold brings the notice back then, and goes on.
+  it('brings the notice back on a scroll that comes with a change in the page\'s height, and goes on', async () => {
+    const noteNotice = await showOwnNoteNotice();
+    pageHeight += 1700;
+    pageScroll = 900;
+    fireEvent.scroll(document);
+    expect(revealsOf(noteNotice)).toBe(2);
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(3);
+  });
+
+  // The #666 render in Chromium: the page's root keeps the screen's height (html, body and #root are 100% tall), so
+  // when the panels above the fleet workspace grew by 267px the root's box did not change, the page did not move and
+  // the notice went below the fold with nothing to bring it back. A change in the size of any box around the notice
+  // brings it back.
+  it('brings the notice back when a box around it changes size', async () => {
+    const noteNotice = await showOwnNoteNotice();
+    const around = noteNotice.closest('section') ?? noteNotice.parentElement!;
+    expect(boxes.get(around)?.length ?? 0).toBeGreaterThan(0);
+    act(() => { for (const resize of boxes.get(around) ?? []) resize(); });
+    expect(revealsOf(noteNotice)).toBe(2);
+  });
+
+  it.each(['pointerdown', 'wheel', 'touchstart', 'keydown'])('stops bringing the notice back after a %s', async (type) => {
+    const noteNotice = await showOwnNoteNotice();
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+    fireEvent(window, new Event(type));
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+  });
+
+  it('stops bringing the notice back after a minute', async () => {
+    const timeouts: Array<[() => void, number | undefined]> = [];
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    const noteNotice = await showOwnNoteNotice();
+    for (const call of setTimeoutSpy.mock.calls) timeouts.push([call[0] as () => void, call[1]]);
+    setTimeoutSpy.mockRestore();
+    const minute = timeouts.filter(([, delay]) => delay === 60_000);
+    expect(minute).toHaveLength(1);
+    act(() => minute[0]?.[0]());
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(1);
+  });
 });

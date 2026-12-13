@@ -16,7 +16,8 @@ export default function PopulationAlert() {
         candidate.targetGmInstanceIds.includes(gmInstance.id))
     : undefined;
 
-  useDialogFocus({ open: alert !== undefined, dialogRef, dialogKey: alert?.shipId ?? null });
+  // An alert arrives unasked: it opens with its title on screen and, closed, leaves the page where it was (#617).
+  useDialogFocus({ open: alert !== undefined, dialogRef, dialogKey: alert?.shipId ?? null, keepPlace: true });
 
   if (!alert) return null;
 

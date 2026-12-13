@@ -7,6 +7,8 @@ import { personName, vesselName, type NamedPlayer } from '@/lib/personName';
 import type { Seat } from '@/types/game';
 
 interface TaxiPlayer { readonly uid: string; readonly label: string }
+/** The member's own input ends the notice's hold on the view: from then on the page is theirs to move. */
+const NOTICE_HOLD_ENDS = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
 const EMPTY_OPTIONS = [] as const;
 interface Props {
   readonly groupId: string; readonly actorUid: string; readonly notes: readonly FleetGroupNote[];
@@ -67,7 +69,48 @@ export default function FleetGroupPanel({ actorUid, notes, draft, busy, held = f
   // answers the member's own press is brought into view, by the least scroll that shows it, when it appears (#666).
   const noteNotice = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (notice && noticeAfterNotes && revealNotice) noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
+    if (!notice || !noticeAfterNotes || !revealNotice) return undefined;
+    // Where the page and each scroller around the notice stood after the hold's last look, and how tall the page was:
+    // the scroll positions it produced itself, or found when the page's height changed.
+    const place = new Map<Element, string>();
+    const at = (scroller: Element): string => `${scroller.scrollLeft},${scroller.scrollTop}`;
+    const pageHeight = (): number => (document.scrollingElement ?? document.documentElement).scrollHeight;
+    let height = pageHeight();
+    const reveal = (): void => {
+      noteNotice.current?.scrollIntoView?.({ block: 'nearest' });
+      for (let scroller = noteNotice.current?.parentElement; scroller; scroller = scroller.parentElement) place.set(scroller, at(scroller));
+      height = pageHeight();
+    };
+    reveal();
+    // The page above can still grow or shrink after the notice appears (a tab return's resume re-renders the panels
+    // above the fleet workspace by hundreds of pixels, #666 F11), carrying the notice off screen. Until the member
+    // next touches, scrolls or types, or for at most a minute, a change in the page's height brings it back: one a box
+    // around the notice or the screen's size shows, or one that comes with a scroll (the page moving itself as it
+    // grows, 267 to 502px when the cycle transmission cleared in the #666 render). Any other scroll of the page, or of
+    // a scroller around the notice, that the hold did not cause ends it: a screen reader moving through the page or find
+    // in page reports none of that input, and was pulled back (#617, 0.6.4 lane 1 not-a-weakening review P3).
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    // The root keeps the screen's height (html, body and #root are 100% tall), so its box changes only with the
+    // screen; the boxes around the notice change as the page above it grows or shrinks.
+    const observer = new ResizeObserver(reveal);
+    for (let box = noteNotice.current?.parentElement; box && box !== document.body; box = box.parentElement) observer.observe(box);
+    const scrolled = (event: Event): void => {
+      const scroller = event.target === document ? document.scrollingElement ?? document.documentElement : event.target;
+      if (!(scroller instanceof Element) || !place.has(scroller) || place.get(scroller) === at(scroller)) return;
+      if (pageHeight() !== height) reveal();
+      else stop();
+    };
+    const stop = (): void => {
+      observer.disconnect();
+      window.clearTimeout(timeout);
+      for (const type of NOTICE_HOLD_ENDS) window.removeEventListener(type, stop, true);
+      window.removeEventListener('scroll', scrolled, true);
+    };
+    const timeout = window.setTimeout(stop, 60_000);
+    for (const type of NOTICE_HOLD_ENDS) window.addEventListener(type, stop, true);
+    window.addEventListener('scroll', scrolled, true);
+    observer.observe(document.documentElement);
+    return stop;
   }, [notice, noticeAfterNotes, revealNotice]);
   const [coordinate, setCoordinate] = useState('');
   const [recipientShipIds, setRecipientShipIds] = useState<readonly string[]>([]);
