@@ -277,6 +277,9 @@ function outcomeFor(a: CandidateAuthority, site: CandidateSiteState, command: Ca
 export function resolveCandidateAction(a: CandidateAuthority, original: CandidateState,
   command: CandidateAction, partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateResolution {
   if (command.sessionId !== a.sessionId || command.expectedGroupId !== a.groupId) return fail('Current fleet group authority changed.');
+  // The parser already pairs Ring actions with N only; the planner refuses any other code itself, so a
+  // forged or later-loosened command never writes Ring work at a Deep Nebula or Station (risk review 589 S1).
+  if ((command.code as string) !== 'N') return fail('The candidate path plans Ring (N) work only.');
   if (!a.discovered.some(site => site.code === command.code && site.coordinate === command.coordinate)) return fail('An entitled candidate discovery is required.');
   const priorSite = siteFor(a, original, command.code, command.coordinate);
   const priorShip = command.shipId && priorSite.ships[command.shipId];

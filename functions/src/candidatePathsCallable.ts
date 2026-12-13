@@ -197,7 +197,9 @@ export function createCandidateCallables(d: Dependencies) {
         if (found.code === 'P') continue;
         // A discovered Deep Nebula (O) stays in the list: its long jump has its own
         // path (attemptNebulaJump), the workspace lists Ring paths only, and the action
-        // parser refuses a candidate nebula-jump (#589 F2, risk review 589-669 N5).
+        // parser refuses a candidate nebula-jump (#589 F2, risk review 589-669 N5). The
+        // gates that keep Ring work off an O (or P) site are the parser's code-N check and
+        // the planner's own code-N refusal (risk review 589 S1); keep the P skip too.
         discovered.set(coordinate, { coordinate, code: found.code as CandidateCode });
       }
     }
