@@ -8,11 +8,18 @@ import { ENDEAVOUR_RESEARCH_TRACKS, endeavourResearchTrack,
  */
 export type CandidateCode = 'N' | 'O' | 'P';
 export type CandidateEdition = 'home' | 'deluxe';
-export type CandidateActionName = 'contribute-materials' | 'contribute-research' |
-  'commit-engineering-shuttle' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump';
+/**
+ * A stored candidate reply's action. `nebula-jump` is only ever stored: a
+ * Deep Nebula (O) site could hold one. No released build wrote one; only development
+ * or hand-edited data can (#589 F2, risk review 589 N1).
+ */
+export type CandidateActionName = CandidateCommandName | 'nebula-jump';
+/** The actions the candidate path takes: Ring (N) work only (#589 F2). */
+export type CandidateCommandName = 'contribute-materials' | 'contribute-research' |
+  'commit-engineering-shuttle' | 'ring-passage' | 'sabotage-ring';
 export interface CandidateAction {
   sessionId: string; requestId: string; expectedRevision: number; expectedGroupId: string;
-  code: CandidateCode; coordinate: string; action: CandidateActionName; instanceId?: string;
+  code: 'N'; coordinate: string; action: CandidateCommandName; instanceId?: string;
   shipId?: string; amount?: number; trackIds?: string[]; shuttleId?: string;
 }
 export interface CandidateShipAuthority {
@@ -59,12 +66,14 @@ export interface CandidateSiteState {
  * exactly as the base, and a mix of 0.5.94 and 0.5.95 instances in a deploy
  * or rollback window computed the same number from the same state.
  *
- * #669 phase 2 turns it ON, in a release deployed only after 0.5.95 is live
+ * #669 phase 2 turned it ON in 0.5.96, deployed only after 0.5.95 was live
  * everywhere, never in the same deploy. A mix of that release and 0.5.95
- * computes every number from the stored record the same way. From this
- * release on, 0.5.95 is the rollback floor: a build before 0.5.95 checks the
- * session-wide revision directly and would disagree with the per-part reads,
- * stalling a split fleet's Ring work in the window (S1).
+ * computes every number from the stored record the same way. When 0.5.96
+ * shipped, that made 0.5.95 its rollback floor: a build before 0.5.95 checks
+ * the session-wide revision directly and would disagree with the per-part
+ * reads, stalling a split fleet's Ring work in the window (S1). Every later
+ * floor is at or past 0.5.95, so this no longer limits a rollback; each
+ * release names its own floor (#589 F3).
  *
  * Tests set it explicitly only through `createCandidateCallables`' `partRevisionWrites`.
  */
@@ -103,20 +112,25 @@ const id = (value: unknown): value is string => typeof value === 'string' && /^[
 export const isCandidateEdition = (value: unknown): value is CandidateEdition => value === 'home' || value === 'deluxe';
 const counter = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const fail = (message: string): never => { throw new Error(message); };
-const ACTION_FIELDS: Record<CandidateActionName, string[]> = {
+/** The type proves every Ring action is planned; at run time an unknown one is refused. */
+const unknownCandidateAction = (action: never): never => { void action; return fail('Choose a known candidate action.'); };
+const ACTION_FIELDS: Record<CandidateCommandName, string[]> = {
   'contribute-materials': ['shipId', 'amount'], 'contribute-research': ['trackIds'],
   'commit-engineering-shuttle': ['shuttleId'], 'ring-passage': ['shipId'],
-  'sabotage-ring': [], 'nebula-jump': ['shipId'],
+  'sabotage-ring': [],
 };
 const REPLY_FIELDS = ['type', 'status', 'sessionId', 'requestId', 'revision', 'code', 'action',
   'summary', 'outcome', 'fuelSpent', 'remainingFuel'];
 
 /** No client-owned randomness, derived counts, outcome or private chart is accepted. */
 export function parseCandidateAction(raw: unknown): CandidateAction {
+  // The one explicit Deep Nebula (O) refusal: the Nebula has its own long-jump
+  // path (attemptNebulaJump), so the candidate path pairs no action with O (#589 F2).
+  if (isRecord(raw) && raw.action === 'nebula-jump') return fail('The Deep Nebula uses its own long-jump path.');
   if (!isRecord(raw) || typeof raw.action !== 'string' || !Object.hasOwn(ACTION_FIELDS, raw.action)) {
     return fail('Choose a known candidate action.');
   }
-  const action = raw.action as CandidateActionName;
+  const action = raw.action as CandidateCommandName;
   const fields = ['sessionId', 'requestId', 'expectedRevision', 'expectedGroupId', 'code', 'coordinate',
     'action', ...ACTION_FIELDS[action], ...(raw.instanceId === undefined ? [] : ['instanceId'])];
   if (Object.keys(raw).length !== fields.length || Object.keys(raw).some(key => !fields.includes(key)) ||
@@ -125,7 +139,7 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
       typeof raw.expectedGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(raw.expectedGroupId) ||
       typeof raw.coordinate !== 'string' || !/^\d{4}$/.test(raw.coordinate) ||
       (raw.instanceId !== undefined && !id(raw.instanceId)) ||
-      raw.code !== (action === 'nebula-jump' ? 'O' : 'N') ||
+      raw.code !== 'N' ||
       ('shipId' in raw && !id(raw.shipId)) || ('shuttleId' in raw && !id(raw.shuttleId)) ||
       ('amount' in raw && (!counter(raw.amount) || raw.amount < 1 || raw.amount > 15)) ||
       ('trackIds' in raw && (!Array.isArray(raw.trackIds) || raw.trackIds.length < 1 || raw.trackIds.length > 5 ||
@@ -134,16 +148,21 @@ export function parseCandidateAction(raw: unknown): CandidateAction {
   return { ...raw } as unknown as CandidateAction;
 }
 
+/**
+ * A stored site as `parseCandidateState` accepts it: `reactors` may be absent
+ * (#589 F4 stage 1), and `readSite` reads its absence as an empty record.
+ */
+type StoredCandidateSite = Omit<CandidateSiteState, 'reactors'> & { reactors?: Record<string, number> };
 /** One stored site as `parseCandidateState` accepts it. */
-function isCandidateSiteRecord(key: string, value: unknown, materialRequirement: number): value is CandidateSiteState {
+function isCandidateSiteRecord(key: string, value: unknown, materialRequirement: number): value is StoredCandidateSite {
   return !(!isRecord(value) || typeof value.coordinate !== 'string' || !/^\d{4}$/.test(value.coordinate) ||
         (key !== value.coordinate && key !== `${value.groupId}:${value.coordinate}`) ||
         !['N', 'O', 'P'].includes(String(value.code)) || !/^fleet-[1-9]\d*$/.test(String(value.groupId)) ||
         !counter(value.materials) || value.materials > materialRequirement || !Array.isArray(value.researchIds) ||
         value.researchIds.length > 5 || new Set(value.researchIds).size !== value.researchIds.length ||
         value.researchIds.some(track => typeof track !== 'string' || !Object.hasOwn(ENDEAVOUR_RESEARCH_TRACKS, track)) ||
-        !isRecord(value.ships) || !isRecord(value.reactors) ||
-        Object.values(value.reactors).some(capacity => !counter(capacity) || capacity < 1 || capacity > 10) ||
+        !isRecord(value.ships) || (value.reactors !== undefined && !isRecord(value.reactors)) ||
+        (isRecord(value.reactors) && Object.values(value.reactors).some(capacity => !counter(capacity) || capacity < 1 || capacity > 10)) ||
         Object.values(value.ships).some(reply => !isRecord(reply) || reply.type !== 'candidate-action-result' ||
           Object.keys(reply).some(field => !REPLY_FIELDS.includes(field)) || !id(reply.sessionId) ||
           reply.code !== value.code || reply.action !== (value.code === 'N' ? 'ring-passage' : 'nebula-jump') ||
@@ -155,12 +174,24 @@ function isCandidateSiteRecord(key: string, value: unknown, materialRequirement:
 }
 
 /**
+ * #589 F4 stage 1: a stored site without `reactors` reads as an empty record.
+ * Only a Station (P) site ever held Reactors. Every writer still writes the
+ * record (`siteFor`'s new site, and each whole-state write of a site read
+ * here), because 0.6.4's rollback floor, 0.6.3, refuses a site without it.
+ * Stage 2 (0.6.5, whose floor is 0.6.4 and reads its absence) may stop writing it.
+ */
+function readSite(value: StoredCandidateSite): CandidateSiteState {
+  const site = structuredClone(value);
+  return { ...site, reactors: site.reactors ?? {} };
+}
+
+/**
  * #668: one stored site, checked exactly as `parseCandidateState` checks each
  * site, or undefined when it is malformed. The member cursor reads its own
  * part's sites with this, so another part's records are never parsed for it.
  */
 export function parseCandidateSite(key: string, value: unknown, edition: CandidateEdition): CandidateSiteState | undefined {
-  return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? structuredClone(value) : undefined;
+  return isCandidateSiteRecord(key, value, edition === 'deluxe' ? 15 : 10) ? readSite(value) : undefined;
 }
 
 function isPartRevisions(value: unknown): value is CandidatePartRevisions {
@@ -176,10 +207,12 @@ export function parseCandidateState(raw: unknown): CandidateState {
       (raw.partRevisions !== undefined && !isPartRevisions(raw.partRevisions))) return fail('Candidate authority is malformed.');
   const edition = isCandidateEdition(raw.edition) ? raw.edition : 'home';
   const materialRequirement = edition === 'deluxe' ? 15 : 10;
+  const sites: Record<string, CandidateSiteState> = {};
   for (const [key, value] of Object.entries(raw.sites)) {
     if (!isCandidateSiteRecord(key, value, materialRequirement)) return fail('Candidate site authority is malformed.');
+    sites[key] = readSite(value);
   }
-  return { ...structuredClone(raw), edition } as unknown as CandidateState;
+  return { ...structuredClone(raw), edition, sites } as unknown as CandidateState;
 }
 
 /**
@@ -219,6 +252,7 @@ function siteFor(a: CandidateAuthority, state: CandidateState, code: CandidateCo
   const legacy = state.sites[coordinate];
   const existing = scoped ?? (legacy?.groupId === a.groupId ? legacy : undefined);
   if (existing && existing.code !== code) return fail('This candidate authority changed.');
+  // A new site still carries `reactors: {}`: the 0.6.3 rollback floor refuses a site without it (#589 F4).
   return existing ?? { code, coordinate, groupId: a.groupId, materials: 0, researchIds: [], ships: {}, reactors: {} };
 }
 function ownShip(a: CandidateAuthority, command: CandidateAction): CandidateShipAuthority {
@@ -238,12 +272,15 @@ function outcomeFor(a: CandidateAuthority, site: CandidateSiteState, command: Ca
 }
 
 /**
- * Pure server planner for the Ring (N). The Deep Nebula (O) has its own
- * long-jump path (`attemptNebulaJump`), so a candidate `nebula-jump` is refused.
+ * Pure server planner for the Ring (N). `parseCandidateAction` admits Ring
+ * actions only; the Deep Nebula (O) has its own long-jump path (`attemptNebulaJump`).
  */
 export function resolveCandidateAction(a: CandidateAuthority, original: CandidateState,
   command: CandidateAction, partRevisionWrites = CANDIDATE_PART_REVISION_WRITES): CandidateResolution {
   if (command.sessionId !== a.sessionId || command.expectedGroupId !== a.groupId) return fail('Current fleet group authority changed.');
+  // The parser already pairs Ring actions with N only; the planner refuses any other code itself, so a
+  // forged or later-loosened command never writes Ring work at a Deep Nebula or Station (risk review 589 S1).
+  if ((command.code as string) !== 'N') return fail('The candidate path plans Ring (N) work only.');
   if (!a.discovered.some(site => site.code === command.code && site.coordinate === command.coordinate)) return fail('An entitled candidate discovery is required.');
   const priorSite = siteFor(a, original, command.code, command.coordinate);
   const priorShip = command.shipId && priorSite.ships[command.shipId];
@@ -307,8 +344,9 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
       ? 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.'
       : 'Ring sabotaged from the far side after a paid crossing. Ships that did not cross remain behind.';
   } else {
-    // The Deep Nebula (O) has its own long-jump path (attemptNebulaJump).
-    return fail('The Deep Nebula uses its own long-jump path.');
+    // Unreachable through parseCandidateAction, which admits Ring actions only;
+    // an action this planner does not know is never planned as another one.
+    return unknownCandidateAction(command.action);
   }
   if (site.code === 'N' && !site.repairedAt && site.materials === ringMaterialsRequired && site.researchIds.length === 5 && site.shuttleId) {
     site.repairedAt = a.now; summary += ' Ancient Jump Ring repaired; each ship may choose a five-fuel passage.';
@@ -348,12 +386,23 @@ export function memberCandidateSiteView(site: CandidateSiteState, vesselIds: rea
   };
 }
 
+/**
+ * The N/O rules edition locks once Ring work begins in any fleet group, or a
+ * Deep Nebula long jump is committed on its own path (`nebulaStarted`, from
+ * serverState/nebulaJumps). The workspace shows, and edition selection
+ * enforces, this one rule. A stored Deep Nebula candidate site (no released build
+ * wrote one; only development or hand-edited data can hold one) no longer counts:
+ * the long jump record does (#589 F2, risk review 589 N1).
+ */
+export function candidateEditionLocked(state: CandidateState, nebulaStarted: boolean): boolean {
+  return nebulaStarted || Object.values(state.sites).some(site => site.code === 'N');
+}
+
 /** Member-safe operational view: private calculations and unrevealed coordinates are absent. */
 export function candidateWorkspace(a: CandidateAuthority, state: CandidateState, nebulaStarted = false) {
   const edition = state.edition ?? 'home';
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
-  // A committed Deep Nebula long jump (its own path) locks the edition as Ring work does.
-  const editionLocked = nebulaStarted || Object.values(state.sites).some(site => site.code === 'N' || site.code === 'O');
+  const editionLocked = candidateEditionLocked(state, nebulaStarted);
   const researchEligible = (track: string) => {
     const view = endeavourResearchTrack(a.research, track as EndeavourResearchTrackId);
     return edition === 'home' ? view.crossedBoxes >= 4 : view.complete;
