@@ -14,10 +14,10 @@ import {
   requireRepairDronesUnusedThisCycle,
 } from './repairDrones';
 
-// Source: DoWNE Printer - A4 Card Duplex, base v1.1 PDF
-// (downe-home-printing-a4-double-sided-v1.1.pdf, SHA-256
+// Source: the private source library's v1.1 A4 double-sided print PDF
+// (SHA-256
 // be57154c140155210e7a32827e4a93067326fb85414640641d413f52d437ba86),
-// printed Gorgoneion card p. 23 and Gorgoneion Captain Role Guide p. 24.
+// printed Gorgoneion card p. 23 and Gorgoneion Captain role guide p. 24.
 const ROLE_ID = 'gorgoneion-captain' as const;
 const REPAIR_COST = 3;
 const WORDING = Object.freeze({
