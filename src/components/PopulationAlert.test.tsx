@@ -101,7 +101,7 @@ function withAlertClosed() {
   const alerts = session.populationAlerts;
   delete session.populationAlerts;
   act(() => useSessionStore.getState().setSession(session));
-  return () => act(() => useSessionStore.getState().setSession({ ...session, populationAlerts: alerts }));
+  return () => act(() => useSessionStore.getState().setSession({ ...session, ...(alerts ? { populationAlerts: alerts } : {}) }));
 }
 
 it('brings an opener scrolled off screen into view when focus returns to it', async () => {
