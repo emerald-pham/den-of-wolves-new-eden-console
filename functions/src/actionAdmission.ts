@@ -1677,7 +1677,8 @@ export const ACTION_ADMISSION = {
     revision: 'not-applicable',
     revisionFields: [],
     callSite: 'Deletes only the caller\'s own gmAccess and, in the named session, the named GM instance with the ' +
-      'caller\'s records there that are no longer live, or (instanceId null) every instance the caller owns there, ' +
+      'caller\'s records there that are no longer live, or (instanceId null, or a named instance the caller does not ' +
+      'hold there) every instance the caller owns there, ' +
       'in one transaction; when the caller keeps no live instance there, demotes a connected caller to player and ' +
       'removes the caller from the Wolf assignment audience.',
   },
