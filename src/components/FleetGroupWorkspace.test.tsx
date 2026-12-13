@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FleetGroupWorkspace from './FleetGroupWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
 import {
@@ -691,4 +691,83 @@ it('does not bring a notes load failure into view when the panel opens', async (
   } finally {
     Element.prototype.scrollIntoView = original;
   }
+});
+
+// 0.6.4 lane 1 not-a-weakening review P3 (#617, #666 F11): after a note's notice appears, a change in the page's height
+// brings it back into view until the member next touches, scrolls or types, or for at most a minute. These pin when that
+// hold ends.
+describe('the hold that brings a note\'s notice back', () => {
+  let pageScroll = 0;
+  let resized: Array<() => void> = [];
+  let reveals: Element[] = [];
+  const original = Element.prototype.scrollIntoView;
+  const root = document.documentElement;
+
+  beforeEach(() => {
+    pageScroll = 0;
+    resized = [];
+    reveals = [];
+    Object.defineProperty(root, 'scrollTop', { configurable: true, get: () => pageScroll, set: (value: number) => { pageScroll = value; } });
+    vi.stubGlobal('ResizeObserver', class {
+      readonly callback: () => void;
+      observing = false;
+      constructor(callback: () => void) { this.callback = callback; }
+      observe(target: Element) {
+        if (target !== root) return;
+        this.observing = true;
+        resized.push(() => { if (this.observing) this.callback(); });
+      }
+      unobserve() { /* not used */ }
+      disconnect() { this.observing = false; }
+    });
+    // The notice's own reveal scrolls the page, as a browser's least scroll would.
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      reveals.push(this);
+      pageScroll = 400 + reveals.length;
+    } as typeof Element.prototype.scrollIntoView;
+  });
+  afterEach(() => {
+    Element.prototype.scrollIntoView = original;
+    vi.unstubAllGlobals();
+    delete (root as { scrollTop?: number }).scrollTop;
+  });
+
+  async function showOwnNoteNotice(): Promise<HTMLElement> {
+    let settle: (error: unknown) => void = () => undefined;
+    mocks.send.mockImplementation(() => new Promise((_resolve, reject) => { settle = reject; }));
+    seed(); render(<FleetGroupWorkspace />);
+    await screen.findByText('Hold here.');
+    fireEvent.change(screen.getByLabelText('Note to the whole fleet'), { target: { value: 'Stay together.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send note' }));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith('Stay together.'));
+    holdForResume();
+    await act(async () => { settle(new ClientGuardError(UNCERTAIN_GROUP_ACTION_MESSAGE)); });
+    const noteNotice = screen.getByText(/^Note may not have been sent:/);
+    expect(reveals.filter((element) => element === noteNotice)).toHaveLength(1);
+    return noteNotice;
+  }
+  const pageResizes = () => act(() => { for (const resize of resized) resize(); });
+  const revealsOf = (element: Element) => reveals.filter((revealed) => revealed === element).length;
+
+  it.each(['pointerdown', 'wheel', 'touchstart', 'keydown'])('stops bringing the notice back after a %s', async (type) => {
+    const noteNotice = await showOwnNoteNotice();
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+    fireEvent(window, new Event(type));
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(2);
+  });
+
+  it('stops bringing the notice back after a minute', async () => {
+    const timeouts: Array<[() => void, number | undefined]> = [];
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    const noteNotice = await showOwnNoteNotice();
+    for (const call of setTimeoutSpy.mock.calls) timeouts.push([call[0] as () => void, call[1]]);
+    setTimeoutSpy.mockRestore();
+    const minute = timeouts.filter(([, delay]) => delay === 60_000);
+    expect(minute).toHaveLength(1);
+    act(() => minute[0]?.[0]());
+    pageResizes();
+    expect(revealsOf(noteNotice)).toBe(1);
+  });
 });
