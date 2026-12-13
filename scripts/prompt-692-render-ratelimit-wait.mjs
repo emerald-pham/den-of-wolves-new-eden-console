@@ -113,9 +113,13 @@ const trackPage = async (member) => {
   const reloadLog = [];
   const pageErrors = [];
   const documentEnds = [];
+  const mainFrameNavigations = [];
   const entries = new WeakMap();
   const pageEntries = new Map();
   page.on('pageerror', (error) => errorLog.push({ message: error.message, at: stamp() }));
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) mainFrameNavigations.push({ url: frame.url(), at: stamp() });
+  });
   page.on('request', (request) => {
     const entry = { url: request.url(), resourceType: request.resourceType(), startedAt: stamp(), finishedAt: null, failedAt: null };
     entries.set(request, entry);
@@ -160,7 +164,7 @@ const trackPage = async (member) => {
       if (own) { tied.add(own); error.documentStartedAt = own.documentStartedAt; }
     }
   };
-  member.tracking = { errorLog, requestLog, reloadLog, tieDocuments, documentEnds };
+  member.tracking = { errorLog, requestLog, reloadLog, tieDocuments, documentEnds, mainFrameNavigations };
   return member;
 };
 
@@ -246,7 +250,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    */
   const burstAndWatch = async (who, member, route, live) => {
     const { page } = member;
-    const { errorLog, requestLog, reloadLog, tieDocuments, documentEnds } = member.tracking;
+    const { errorLog, requestLog, reloadLog, tieDocuments, documentEnds, mainFrameNavigations } = member.tracking;
     const record = { reloads: 0, timeline: [], layout: [], largeText: [] };
     evidence.participants[who] = record;
     const problem = (where, text) => { evidence.problems.push({ who, ...where, problem: text }); };
@@ -422,6 +426,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
     record.renderReloads = reloadLog;
     record.documentEnds = documentEnds;
+    record.mainFrameNavigations = mainFrameNavigations;
     // Diagnostic: the recorded requests whose URL a browser error (not noise) names, so its classification can be read.
     record.browserErrorRequests = record.browserErrors.filter((entry) => !entry.noise).map((entry) => ({ message: entry.message,
       documentStartedAt: errorLog.find((error) => error.message === entry.message && error.at === entry.at)?.documentStartedAt ?? null,
