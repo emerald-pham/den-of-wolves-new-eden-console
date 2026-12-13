@@ -22251,7 +22251,13 @@ export const loginGmAccess = onCall<{ password?: string }>(async (request) => {
   return { authenticated: true };
 });
 
-/** Revoke persistent GM access and release this browser's active GM instance. */
+/**
+ * Revoke persistent GM access and release the caller's GM instances in the named session: the named instance, or with
+ * `instanceId: null` every instance the caller's uid holds there (#672 F4). Only the caller's own instances are read
+ * and released, in one transaction. When the caller keeps no instance in the session, an active member returns to
+ * player and the uid leaves the Wolf assignment's audience, which the claim added; one that keeps another instance
+ * keeps both (672-A3). A session where the caller holds no instance is left as it is.
+ */
 export const logoutGmAccess = onCall<{
   sessionId?: string | null;
   instanceId?: string | null;
@@ -22260,25 +22266,36 @@ export const logoutGmAccess = onCall<{
   const logout = requireGmAccessLogoutRequest(request.data ?? {});
   const logoutSessionId = logout.sessionId;
   const logoutInstanceId = logout.instanceId;
-  if (logoutSessionId && logoutInstanceId) {
-    const instanceRef = db.doc(
-      `sessions/${logoutSessionId}/gmInstances/${logoutInstanceId}`,
-    );
+  if (logoutSessionId && (logoutInstanceId || logout.releaseEveryOwnedInstance)) {
     const playerRef = db.doc(`sessions/${logoutSessionId}/players/${uid}`);
-    const instancesRef = db.collection(`sessions/${logoutSessionId}/gmInstances`);
+    const ownedInstancesRef = db.collection(`sessions/${logoutSessionId}/gmInstances`).where('uid', '==', uid);
+    const wolfSecretRef = db.doc(`sessions/${logoutSessionId}/secrets/wolf-assignment`);
     await db.runTransaction(async (tx) => {
-      const [instance, player, activeInstances] = await Promise.all([
-        tx.get(instanceRef),
+      const [player, ownedInstances, wolfSecret] = await Promise.all([
         tx.get(playerRef),
-        tx.get(instancesRef),
+        tx.get(ownedInstancesRef),
+        tx.get(wolfSecretRef),
       ]);
-      if (!instance.exists || instance.get('uid') !== uid) return;
-      tx.delete(instanceRef);
-      tx.delete(gmShipConsoleWriteGrantRef(logoutSessionId, logoutInstanceId));
-      const anotherOwnedInstance = activeInstances.docs.some((candidate) =>
-        candidate.id !== logoutInstanceId && candidate.get('uid') === uid);
-      if (isActiveSessionMember(player) && !anotherOwnedInstance) {
+      const owned = ownedInstances.docs.filter((candidate) => candidate.get('uid') === uid);
+      const released = logout.releaseEveryOwnedInstance
+        ? owned
+        : owned.filter((candidate) => candidate.id === logoutInstanceId);
+      if (released.length === 0) return;
+      for (const instance of released) {
+        tx.delete(db.doc(`sessions/${logoutSessionId}/gmInstances/${instance.id}`));
+        tx.delete(gmShipConsoleWriteGrantRef(logoutSessionId, instance.id));
+      }
+      if (owned.length > released.length) return;
+      if (isActiveSessionMember(player)) {
         tx.update(playerRef, { role: 'player' });
+      }
+      const visibleToUids = wolfSecret.exists ? wolfSecret.get('visibleToUids') : undefined;
+      if (
+        Array.isArray(visibleToUids) &&
+        visibleToUids.every((candidate): candidate is string => typeof candidate === 'string') &&
+        visibleToUids.includes(uid)
+      ) {
+        tx.update(wolfSecretRef, { visibleToUids: visibleToUids.filter((candidate) => candidate !== uid) });
       }
     });
   }
