@@ -36,7 +36,8 @@
 // the tree never comes up there. --whole-tree reads every tracked text file instead and prints counts
 // and locations only, never matched words or library file names. It fails on a run of seven or more
 // library words that config/private-source-reviewed-runs.json does not record with a reason for that
-// file (by the SHA-256 of the run's words, so the record holds no library text), and on a line that
+// file (by the SHA-256 of the run's words, so the record holds no library text, and as many copies as
+// the entry's count, one by default), on a recorded run that is gone or found fewer times, and on a line that
 // names a rulebook: a library PDF's file-name stem, its title followed by its version, or the first
 // two words of a longer title (an edition name). A plain description such as "the v1.1 A4
 // single-sided print PDF" passes.
@@ -275,7 +276,7 @@ function nameLines(entries, patterns) {
   return [...lines].sort((a, b) => a - b);
 }
 
-/** The reviewed-runs record: `{ runs: [{ path, sha256, words, reason }] }`; an entry needs a reason. */
+/** The reviewed-runs record: `{ runs: [{ path, sha256, words, count?, reason }] }`; an entry needs a reason. */
 async function reviewedRuns(root) {
   let record;
   try {
@@ -305,8 +306,13 @@ async function wholeTreeSection(root, configured) {
     return { name, status: 'FAIL', lines: [where, '  The library holds no readable text.', ...unreadLines(unread)] };
   }
   const { entries, problems } = await reviewedRuns(root);
-  const recorded = new Set(entries.map(({ path, sha256 }) => `${path}\0${sha256}`));
-  const seen = new Set();
+  // Review R2-N1: an entry covers `count` copies of its run in its file (one when it gives none).
+  const allowed = new Map();
+  for (const { path, sha256, count } of entries) {
+    const key = `${path}\0${sha256}`;
+    allowed.set(key, (allowed.get(key) ?? 0) + (Number.isInteger(count) && count > 0 ? count : 1));
+  }
+  const found = new Map();
   const files = (await git(root, 'ls-files', '-z')).split('\0').filter((path) => path && path !== REVIEWED_RUNS);
   let read = 0, explained = 0;
   const unexplained = [], named = [];
@@ -322,12 +328,20 @@ async function wholeTreeSection(root, configured) {
     const entries = bytes.toString('utf8').split('\n').map((text, index) => [index + 1, text]);
     for (const run of sharedRuns(path, entries, runs, { withHash: true })) {
       const key = `${path}\0${run.sha256}`;
-      if (recorded.has(key)) { explained += 1; seen.add(key); } else unexplained.push(run.where);
+      const copies = (found.get(key) ?? 0) + 1;
+      found.set(key, copies);
+      if (copies <= (allowed.get(key) ?? 0)) explained += 1; else unexplained.push(run.where);
     }
     named.push(...nameLines(entries, names).map((line) => `${path}:${line} names a rulebook file`));
   }
   const total = explained + unexplained.length;
-  const stale = entries.filter(({ path, sha256 }) => !seen.has(`${path}\0${sha256}`));
+  const short = [...allowed].filter(([key, count]) => (found.get(key) ?? 0) < count).map(([key, count]) => {
+    const [path, sha256] = key.split('\0');
+    return { path, sha256, count, found: found.get(key) ?? 0 };
+  });
+  const stale = short.filter(({ found: copies }) => copies === 0);
+  const fewer = short.filter(({ found: copies }) => copies > 0);
+  const describe = ({ path, sha256, count, found: copies }) => `${path} ${sha256.slice(0, 12)} recorded ${count}, found ${copies}`;
   const lines = [where, `  ${read} tracked text files read.`,
     `  ${total} run${total === 1 ? '' : 's'} of ${RUN_WORDS}+ words: ${explained} with a recorded reason, ${unexplained.length} without` +
       `${unexplained.length ? '; reword each or record why it stays (the words are not printed):' : '.'}`,
@@ -336,11 +350,13 @@ async function wholeTreeSection(root, configured) {
     ...named.map((entry) => `    ${entry}`),
     ...problems];
   if (stale.length) {
-    lines.push(`  ${stale.length} recorded run${stale.length === 1 ? '' : 's'} no longer found: ` +
-      stale.map(({ path, sha256 }) => `${path} ${sha256.slice(0, 12)}`).join(', '));
+    lines.push(`  ${stale.length} recorded run${stale.length === 1 ? '' : 's'} no longer found: ${stale.map(describe).join(', ')}`);
+  }
+  if (fewer.length) {
+    lines.push(`  ${fewer.length} recorded run${fewer.length === 1 ? '' : 's'} found fewer times than recorded: ${fewer.map(describe).join(', ')}`);
   }
   lines.push(...unreadLines(unread));
-  return { name, status: unexplained.length || named.length || problems.length || unread.length ? 'FAIL' : 'PASS', lines };
+  return { name, status: unexplained.length || named.length || problems.length || unread.length || short.length ? 'FAIL' : 'PASS', lines };
 }
 
 /** The whole-tree private-source evidence for the repository at `root` (#701). */
