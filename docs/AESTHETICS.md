@@ -474,22 +474,30 @@ A corner notice reads at the console's 0.875rem floor at default text. At
 enlarged text it stops where the screen allows, at 10vw less 14px across
 (18px on a 320px phone, 23.5px at 375px, past 0.6.2's 23.04px) and 4vh down,
 never under 14px, the most at which a phone's region below the header still
-holds the whole resume wait line, and the region's
+holds the whole resume wait line; on phones under 812px tall it also stops at
+11vh less 65.5px, never under 16px (16px at 360x740), and the region's
 insets, the notice's insets and gap and the dismiss control's offset stop at
 their default-text size, so the screen goes to words. On a phone with 200% text
 the header takes most of the screen, so the region starts below it (or, where
 the facilitator's header is taller than the screen, below its session rows,
 where the status starts) and scrolls in the room left, never less than
-min(25dvh, 2rem); it opens on its newest notice's closing line, so the #692
-resume notice's wait line is in view at rest, and the session code, rank and
-Settings stay clear (617-A3, 617-A4). On a screen under
+min(25dvh, 2rem) nor its newest notice's closing line (which `CicNotice`
+publishes as `--cic-notice-closing-line`), up to half the screen; it opens on
+that line, so the #692 resume notice's wait line is in view at rest, and the
+session code, rank and Settings stay clear wherever the header leaves that
+room. Where it does not (360x640 with 200% text), the wait line comes first and
+the region reaches over the header's foot (617-A3, 617-A4). On a screen under
 32rem tall (844x390, 932x430) the region widens to 48rem, so the notice's heading
 and wait line each take one line. While a notice is up there, the facilitator's
 status readouts compact, every one still shown: each label on its value's line,
 Cycle, Phase, Location and a wider Authority on the first row, Next action and
 Failure state sharing the second. The compact rows need 48rem of the status in
 root text, so at 200% text, and without a notice, the readouts keep their
-accepted layout and whole words. On that short facilitator console the notice
+accepted layout and whole words. On screens up to 48rem wide, Failure state
+takes the status's whole width only where the status is narrow for its text
+(under 24rem of root text with three columns, 16rem with two), so 200% text
+keeps its sentence's words whole and default text keeps the six readouts in
+their rows with no empty cell. On that short facilitator console the notice
 region also stops 0.5rem below the measured header and scrolls there (a view
 that is not live reads a longer Authority). In phone landscape (667x375,
 740x360, 800x360) that leaves 60 to 80px at default text, so the region opens
