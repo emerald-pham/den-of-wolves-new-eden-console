@@ -2164,19 +2164,22 @@ describe('logoutGmAccess keeps the role only for a live instance (#672 R2-S1, R2
     expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
   });
 
-  it('a named sign-out of an instance the caller does not hold still releases none of its records', async () => {
+  // Round 2d (risk review R2C-N1, coordinator decision): an unheld named instance now counts as nothing named, so this
+  // row, which pinned "releases none of its records" in round 2c, expects the null form's release of the caller's own.
+  it('a named sign-out of an instance the caller does not hold releases the caller\'s own records as the null form does', async () => {
     session();
     player('u1', { role: 'gm' });
     instance('old', 'u1', { connected: false, expirationCause: 'presence-expired', responsibilities: [],
       lastSeenAt: tenMinutesAgo() });
     wolfSecret(['u1']);
     await login();
-    const before = JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')));
 
     await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'forged' })))
       .resolves.toEqual({ authenticated: false });
 
-    expect(JSON.stringify([...mock.documents].filter(([path]) => path.startsWith('sessions/')))).toBe(before);
+    expect(read('sessions/s1/gmInstances/old')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
   });
 
   it('a named sign-out beside a live sibling still keeps the role and the audience', async () => {
