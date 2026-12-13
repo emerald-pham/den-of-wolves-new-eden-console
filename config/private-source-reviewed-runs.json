@@ -1,0 +1,1655 @@
+{
+  "note": "#701: runs of seven or more words that tracked files share with the private source library and keep, each with the reason it stays. A run is named by its file and the SHA-256 of its normalized words, never by its words. npm run lane:evidence -- --whole-tree reads this record.",
+  "runs": [
+    {
+      "path": "docs/IMPLEMENTATION_PLAN.md",
+      "sha256": "89546d392a269b379fd5a43503bf3a53035efa59ef474a4c66d8cf67fdb837dc",
+      "words": 8,
+      "reason": "A timing phrase built from the game's phase name, kept so the rule stays exact; it sits in a prompt definition that only its GitHub issue can reword (game term)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PLAN.md",
+      "sha256": "c898a9eec8e5163dbe8f9317d8de4b92c2a4278e6050e5abc0d2b30fe134a72c",
+      "words": 7,
+      "reason": "Shuttle names in a list (vocabulary list)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PLAN.md",
+      "sha256": "ff043cece8c4e6191dc9c129f412b18195ffa5a18b6d72e606ed519e07d21eda",
+      "words": 8,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROGRESS.md",
+      "sha256": "8fba9080e2116b53f1e007bf5e2b21f7335961aae990e3a4d944878578fceb2e",
+      "words": 7,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROGRESS.md",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "The fleet's ship names in a list (vocabulary list)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROGRESS.md",
+      "sha256": "be21beca4d1981031fdcd2795e5b2221c09e10889e02007e17bddb5e03c3a6f1",
+      "words": 8,
+      "reason": "Numeric population bands the console must show exactly (data value)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROGRESS.md",
+      "sha256": "ff043cece8c4e6191dc9c129f412b18195ffa5a18b6d72e606ed519e07d21eda",
+      "words": 8,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
+      "sha256": "0f6d25140e45f97c1cc8ae41fc3cc2157de1221cd7d79b64ee7e31f89ca4c019",
+      "words": 9,
+      "reason": "Reward data: console counts, the two console actions and the ship name (data value)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
+      "sha256": "5ddbebb80ece97556f6a6fa3a7aedcaddd0928ca820ad9f1ffa94f3533a00598",
+      "words": 9,
+      "reason": "Numeric threshold data the console must show exactly (data value)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
+      "sha256": "5f5c158d4737efb096485b7fe5e7a7b16ea28e055bdc0cbbe1cea3a12f5cda22",
+      "words": 10,
+      "reason": "Reward data: resource quantities and the game's resource names (data value)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
+      "sha256": "7486e2a9d4e02f45568637a84ee32d15a30ed268e799cb0dd54b2456a5597f0f",
+      "words": 9,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md",
+      "sha256": "79edc6611de6d5e25f45106ee2fd4006640554f8a8835213dafd8f884fe3d0be",
+      "words": 7,
+      "reason": "Console names of the two shuttle bays (vocabulary list)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "0f6d25140e45f97c1cc8ae41fc3cc2157de1221cd7d79b64ee7e31f89ca4c019",
+      "words": 9,
+      "reason": "Reward data: console counts, the two console actions and the ship name (data value)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "5ddbebb80ece97556f6a6fa3a7aedcaddd0928ca820ad9f1ffa94f3533a00598",
+      "words": 9,
+      "reason": "Numeric threshold data the console must show exactly (data value)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "5f5c158d4737efb096485b7fe5e7a7b16ea28e055bdc0cbbe1cea3a12f5cda22",
+      "words": 10,
+      "reason": "Reward data: resource quantities and the game's resource names (data value)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "7486e2a9d4e02f45568637a84ee32d15a30ed268e799cb0dd54b2456a5597f0f",
+      "words": 9,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "79edc6611de6d5e25f45106ee2fd4006640554f8a8835213dafd8f884fe3d0be",
+      "words": 7,
+      "reason": "Console names of the two shuttle bays (vocabulary list)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "89546d392a269b379fd5a43503bf3a53035efa59ef474a4c66d8cf67fdb837dc",
+      "words": 8,
+      "reason": "A timing phrase built from the game's phase name, kept so the rule stays exact; it sits in a prompt definition that only its GitHub issue can reword (game term)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "8fba9080e2116b53f1e007bf5e2b21f7335961aae990e3a4d944878578fceb2e",
+      "words": 7,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "be21beca4d1981031fdcd2795e5b2221c09e10889e02007e17bddb5e03c3a6f1",
+      "words": 8,
+      "reason": "Numeric population bands the console must show exactly (data value)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "c898a9eec8e5163dbe8f9317d8de4b92c2a4278e6050e5abc0d2b30fe134a72c",
+      "words": 7,
+      "reason": "Shuttle names in a list (vocabulary list)."
+    },
+    {
+      "path": "docs/implementation-prompts.json",
+      "sha256": "ff043cece8c4e6191dc9c129f412b18195ffa5a18b6d72e606ed519e07d21eda",
+      "words": 8,
+      "reason": "Cargo resources in the game's own resource names, as the cargo panels list them (vocabulary list)."
+    },
+    {
+      "path": "docs/PC07_ROADMAP_GANTT.html",
+      "sha256": "89546d392a269b379fd5a43503bf3a53035efa59ef474a4c66d8cf67fdb837dc",
+      "words": 8,
+      "reason": "A timing phrase built from the game's phase name, kept so the rule stays exact; it sits in a prompt definition that only its GitHub issue can reword (game term)."
+    },
+    {
+      "path": "docs/PC07_ROADMAP_GANTT.html",
+      "sha256": "c898a9eec8e5163dbe8f9317d8de4b92c2a4278e6050e5abc0d2b30fe134a72c",
+      "words": 7,
+      "reason": "Shuttle names in a list (vocabulary list)."
+    },
+    {
+      "path": "docs/PC07_ROADMAP_GANTT.json",
+      "sha256": "89546d392a269b379fd5a43503bf3a53035efa59ef474a4c66d8cf67fdb837dc",
+      "words": 8,
+      "reason": "A timing phrase built from the game's phase name, kept so the rule stays exact; it sits in a prompt definition that only its GitHub issue can reword (game term)."
+    },
+    {
+      "path": "docs/PC07_ROADMAP_GANTT.json",
+      "sha256": "c898a9eec8e5163dbe8f9317d8de4b92c2a4278e6050e5abc0d2b30fe134a72c",
+      "words": 7,
+      "reason": "Shuttle names in a list (vocabulary list)."
+    },
+    {
+      "path": "docs/PC08_ACCEPTANCE_MATRIX.md",
+      "sha256": "c898a9eec8e5163dbe8f9317d8de4b92c2a4278e6050e5abc0d2b30fe134a72c",
+      "words": 7,
+      "reason": "Generic game vocabulary: a list of engineering shuttle names used as the app's craft catalog, which cannot be said another way."
+    },
+    {
+      "path": "docs/pc10-5-6/ring.md",
+      "sha256": "4b16387afdd9326603c4a7d82530a052ba735f106f382e45b76c6c2bea207799",
+      "words": 8,
+      "reason": "Generic game vocabulary: a list of engineering shuttle names used as the app's craft catalog, which cannot be said another way."
+    },
+    {
+      "path": "docs/pc10-7-8/capy.md",
+      "sha256": "bcc414943f2e98a59bfed9bf039d3d452f4e4205f3a5945eeaf25e07ed5ba110",
+      "words": 7,
+      "reason": "Generic game vocabulary: console system identifiers listed in a data table, used by the app as ids."
+    },
+    {
+      "path": "docs/SHIP_TEMPLATE.md",
+      "sha256": "5b049e17bfbc635bd4b15848e7b621a75ae56695dc4e68bcff8f2d614f88b89f",
+      "words": 34,
+      "reason": "Game data the console must display exactly: the Capybara statistic labels with their values, or the ordered survivor-population track values; numeric data, not prose."
+    },
+    {
+      "path": "docs/SHIP_TEMPLATE.md",
+      "sha256": "71311d6ad1e7969af6d4f9763675444a8741b3d3b6f48ef050b2802a22208762",
+      "words": 12,
+      "reason": "Game data the console must display exactly: the Capybara statistic labels with their values, or the ordered survivor-population track values; numeric data, not prose."
+    },
+    {
+      "path": "firestore.rules",
+      "sha256": "3c52ce9fef1e47e7f0a19866af42738e6a5b6834958734c598e03d75327a640e",
+      "words": 10,
+      "reason": "Code identifiers: role ids in a rules allowlist that the server compares verbatim; not a comment."
+    },
+    {
+      "path": "firestore.rules",
+      "sha256": "3c52ce9fef1e47e7f0a19866af42738e6a5b6834958734c598e03d75327a640e",
+      "words": 10,
+      "reason": "Code identifiers: role ids in a rules allowlist that the server compares verbatim; not a comment."
+    },
+    {
+      "path": "functions/src/candidateAvailability.ts",
+      "sha256": "8c4226bb825dee812c656840675f2db411aac097ba372d9c22ebbf6cb7957697",
+      "words": 9,
+      "reason": "vocabulary list: vessel identifiers in a data value"
+    },
+    {
+      "path": "functions/src/civilUnrestResolutionCallable.test.ts",
+      "sha256": "2c94e9a7a4418e8d3a6a879fcf2926b720348acc985955fbd7da5e3ca7288d30",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/craftOwnership.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/createSessionCallable.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/createSessionCallable.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/createSessionCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/endeavourResearch.test.ts",
+      "sha256": "2568a9e16a314d8daa7baeb13bbc14d94931b74c6484cea65be8e1a0030f50f1",
+      "words": 80,
+      "reason": "data value: research track names with cost thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/endeavourResearch.test.ts",
+      "sha256": "34ac51625e7ad36b2f40fea2773e0d9c767c3a677ac45e05cd15951830c854e8",
+      "words": 13,
+      "reason": "data value: research track names with cost thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "39df4c03f02ae1fedbcb8b69d9a57a293fcd2f65c9abe6432a2d35831d8b167b",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "3a32107475c9e1b22cb51e12ec104502da358fcf6245386e252fc3fe0654e704",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "5936f42bd268ee7316a11bd581e0be2d69e19850a0eb49bb1b6c2765f3f37071",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "657b5525c1f7925eb6bb191e23c8f22e3dfdf72a591a659229a89c2afb205bc4",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "7d415784f037d33411f2d231eb77e7d96c1709739822dd378a257999d0ffc10b",
+      "words": 8,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "b6f2541930ce156e2271752026c14332e16ea239c100bd42dcf90ab36a55e24b",
+      "words": 8,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "bea0367768964965e8e6c5bac851af87c8a3da241470ccff69dadfe3bc7cbb43",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "c51fc0c71fb3606b1c09d99580defdfdeb4f113f39cf5dc0990a8ec108f2e6ad",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "c8b6a2264f7fd4daecb9161bdb2ed13bc38bf2f6d0ec34d2ae25c03ec4617826",
+      "words": 8,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "f442fab391f081e3b1feb2ced903ad0172913368070f456a635c3cd07e6adfff",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "f70d322d94e2f9c0b35daa456670e85f3feb9afe7ebeb1a5873fb97868eadb14",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "f9ecd13948f1d42b8c22d0c8deee1b951a5d8b9dec9e89822ec7088aa0d362f0",
+      "words": 8,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/endeavourResearch.ts",
+      "sha256": "fea7de87373827f20932019f6fb27fd032225fdde79beba0d3366908d5b31a92",
+      "words": 7,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "functions/src/gameSetup.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/gameSetup.test.ts",
+      "sha256": "a1ef424526c492aea476905574503f5eb9e45e5a0f0f2ec9526ee260023ff24a",
+      "words": 11,
+      "reason": "data value: list of supported player counts in a test"
+    },
+    {
+      "path": "functions/src/gameSetup.test.ts",
+      "sha256": "a1ef424526c492aea476905574503f5eb9e45e5a0f0f2ec9526ee260023ff24a",
+      "words": 11,
+      "reason": "data value: list of supported player counts in a test"
+    },
+    {
+      "path": "functions/src/gameSetup.ts",
+      "sha256": "a1ef424526c492aea476905574503f5eb9e45e5a0f0f2ec9526ee260023ff24a",
+      "words": 11,
+      "reason": "data value: list of supported player counts"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "24463b27158e661c9e2150f2cdb505674fecd11d3106b3e7ef289652afc11004",
+      "words": 7,
+      "reason": "rendered player copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "5093c120ef53b41a52ab4422d12a3102e1f498d5afa0798b8d7ef449d497481d",
+      "words": 15,
+      "reason": "rendered player copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "5846972bbb805030e49cadedf7c39110a82644253aaa9661c8544aacc3156915",
+      "words": 8,
+      "reason": "vocabulary list: craft and role identifiers in code"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "9b57ae1d24a311a2e014633c2e693bca19dcd0ab7e0d2798b9fb72378e38c8fc",
+      "words": 7,
+      "reason": "vocabulary list: production console identifiers in code"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "bcc414943f2e98a59bfed9bf039d3d452f4e4205f3a5945eeaf25e07ed5ba110",
+      "words": 7,
+      "reason": "vocabulary list: production console identifiers in code"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "c3251b22aa51c7cc55c6a809e1353b7b1b5ed8b258e36ba7ca51adb3e1b64bbd",
+      "words": 7,
+      "reason": "vocabulary list: production console identifiers in code"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "functions/src/index.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/jumpCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/maintenance.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/maintenanceCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/navigationProjection.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/roleBriefs.test.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "16b81b4da7770f00f252f9f93c5e69b0d3105b135c201e9f74fb4fb246cd0f39",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
+      "words": 30,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
+      "words": 30,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
+      "words": 30,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/roleConfiguration.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/runnerTableChoices.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/scoutChartResult.test.ts",
+      "sha256": "d9ec5621272b032eb5c992298a2c3938b1fb13e8dff4da539ae40b7152b580bb",
+      "words": 7,
+      "reason": "vocabulary list: star-chart location names in a test fixture"
+    },
+    {
+      "path": "functions/src/sessionComposition.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/sessionComposition.test.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "functions/src/sessionComposition.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/shipCounterBatchCallables.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/shipDamageCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/shipDamageCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/shipDamageCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "4fae6c711244c5f5fb9283275d15f0a31ec5546e24c50ec1f8f1218eac4fea6b",
+      "words": 10,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "b8affe5b670b12a5623b3c01be3a583e58d4ba2659ec9e94baa5f4e9f901262a",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "ecb64c9a0e846222818bb320c6290440cd1009fb7ea19a452eb54d80b9b3e804",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "ee905c4164d874404433e36bf3c91e9d89b7c43046bc4962836c825bcbee8ed5",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulation.test.ts",
+      "sha256": "ee905c4164d874404433e36bf3c91e9d89b7c43046bc4962836c825bcbee8ed5",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "functions/src/shipPopulationCallables.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/shuttleDocking.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/starChartGraph.test.ts",
+      "sha256": "ad79eb6a7bd622dc09dc304d93a46b3449efb988f70a7ced377dcb516007496a",
+      "words": 101,
+      "reason": "data value: star-chart coordinate links in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCards.test.ts",
+      "sha256": "93744068b6640ae748e31009f0ca016ec862b236808503a99918ffc3b26ec00a",
+      "words": 8,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCards.test.ts",
+      "sha256": "aea0f3640bb7a26692eacb8fc19b89faef983a3348b24e3780250c4bdd52c6aa",
+      "words": 20,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "09d99ec723f842ed804eee94efd3c41b73062e7733d8e1736067f44db99a4288",
+      "words": 12,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
+      "words": 18,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
+      "words": 18,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
+      "words": 18,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
+      "words": 18,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
+      "words": 18,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "73cc32f19b4ec57d1f11fc08f5671afec1d9cc9a0a8bd273508130dd28b810ea",
+      "words": 18,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "93744068b6640ae748e31009f0ca016ec862b236808503a99918ffc3b26ec00a",
+      "words": 8,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/vipCardsCallable.test.ts",
+      "sha256": "aea0f3640bb7a26692eacb8fc19b89faef983a3348b24e3780250c4bdd52c6aa",
+      "words": 20,
+      "reason": "vocabulary list: VIP card deck names in a test fixture"
+    },
+    {
+      "path": "functions/src/voyageArrival.ts",
+      "sha256": "3c52ce9fef1e47e7f0a19866af42738e6a5b6834958734c598e03d75327a640e",
+      "words": 10,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "functions/src/wolfAttackAudience.ts",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "functions/src/wolfAttackLifecycle.ts",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "functions/src/wolfAttackPreparationCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/wolfAttackPreparationCallable.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "functions/src/wolfCombatMath.ts",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "scripts/fixtures/mobile-layout-state.mjs",
+      "sha256": "16b81b4da7770f00f252f9f93c5e69b0d3105b135c201e9f74fb4fb246cd0f39",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/pc10-combat-choice-readiness.mjs",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/pc10-combat-choice-readiness.mjs",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/pc10-pending-procedure-ui-recipes.mjs",
+      "sha256": "9e75952bc5e46e334c4355a9a191d01a6a548417bbdd424f4b7d39d34db9d502",
+      "words": 9,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/pc10-scout-timeout-diagnostic.mjs",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/prompt-583-render.mjs",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/prompt-602-return-navigation.mjs",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/prompt-602-return-navigation.mjs",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/qualification/pc11-normal-start-adapter.test.mjs",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc06-voyage-host-sync.emulator.mjs",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc06-voyage-host-sync.emulator.mjs",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc08-dradis-shuttle-airspace-http.mjs",
+      "sha256": "18c29e2a018c18ac65398554eb7f5546c16997576530a53d7e93795c511034c1",
+      "words": 25,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc08-dradis-shuttle-airspace-http.mjs",
+      "sha256": "78c37f5db524d9aa82305490ee635d51d0bc0bbd1cacc482de6b3695835316fc",
+      "words": 14,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc09-crisis-election-http.mjs",
+      "sha256": "3c52ce9fef1e47e7f0a19866af42738e6a5b6834958734c598e03d75327a640e",
+      "words": 10,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-7-base-game.emulator.mjs",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-7-base-game.emulator.mjs",
+      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-7-base-game.emulator.mjs",
+      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-7-base-sparse.emulator.mjs",
+      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-7-base-sparse.emulator.mjs",
+      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-8-capybara.emulator.mjs",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-8-capybara.emulator.mjs",
+      "sha256": "aa515b266a00b342482b110c62dbed31ea1ad3f9e5750509ec4fd32c389aae3f",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-base-post-combat-runner-contract.mjs",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-mutiny-recovery-contract.mjs",
+      "sha256": "9a93deec2e0d21d302cfee61f5490cdffa8af1b828af77e50073924a9fba7e48",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-mutiny-recovery-contract.mjs",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-split-wolf-attack.emulator.mjs",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-pc10-split-wolf-attack.emulator.mjs",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/test-typography-browser.mjs",
+      "sha256": "16b81b4da7770f00f252f9f93c5e69b0d3105b135c201e9f74fb4fb246cd0f39",
+      "words": 7,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "scripts/wolf-attack-driver.mjs",
+      "sha256": "5846972bbb805030e49cadedf7c39110a82644253aaa9661c8544aacc3156915",
+      "words": 8,
+      "reason": "Code identifiers: role, ship, phase or resource ids (or labels) in an array or object that the script or test compares verbatim; generic game vocabulary."
+    },
+    {
+      "path": "src/changelog.ts",
+      "sha256": "79edc6611de6d5e25f45106ee2fd4006640554f8a8835213dafd8f884fe3d0be",
+      "words": 7,
+      "reason": "rendered player copy: changelog entry naming two shuttle bay systems (vocabulary)"
+    },
+    {
+      "path": "src/changelog.ts",
+      "sha256": "9d2276f57a3af2a1c51c63fe7b2ff90df85f4d9996cbd8d5e7951a730ae93ae8",
+      "words": 7,
+      "reason": "rendered player copy: changelog entry with a cargo resource vocabulary list"
+    },
+    {
+      "path": "src/changelog.ts",
+      "sha256": "a15747dee2213c6f1e62efcc10a8d1120eee5e00c05c30059b8c89ec9f1ed13f",
+      "words": 7,
+      "reason": "FOLLOW-UP: rendered player copy (changelog entry) restating a card rule clause close to the printed wording"
+    },
+    {
+      "path": "src/components/AppHeader.test.tsx",
+      "sha256": "9d2276f57a3af2a1c51c63fe7b2ff90df85f4d9996cbd8d5e7951a730ae93ae8",
+      "words": 7,
+      "reason": "test asserts rendered copy: changelog entry with a cargo resource vocabulary list"
+    },
+    {
+      "path": "src/components/FleetAlert.test.tsx",
+      "sha256": "24463b27158e661c9e2150f2cdb505674fecd11d3106b3e7ef289652afc11004",
+      "words": 7,
+      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "src/components/FleetAlert.test.tsx",
+      "sha256": "24463b27158e661c9e2150f2cdb505674fecd11d3106b3e7ef289652afc11004",
+      "words": 7,
+      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "src/components/FleetAlert.test.tsx",
+      "sha256": "5093c120ef53b41a52ab4422d12a3102e1f498d5afa0798b8d7ef449d497481d",
+      "words": 15,
+      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "src/components/FleetAlert.test.tsx",
+      "sha256": "5093c120ef53b41a52ab4422d12a3102e1f498d5afa0798b8d7ef449d497481d",
+      "words": 15,
+      "reason": "test asserts rendered copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "src/components/FleetBroadcast.tsx",
+      "sha256": "24463b27158e661c9e2150f2cdb505674fecd11d3106b3e7ef289652afc11004",
+      "words": 7,
+      "reason": "rendered player copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "src/components/FleetBroadcast.tsx",
+      "sha256": "5093c120ef53b41a52ab4422d12a3102e1f498d5afa0798b8d7ef449d497481d",
+      "words": 15,
+      "reason": "rendered player copy: attribution credit naming the original game and its designers"
+    },
+    {
+      "path": "src/components/MaintenanceSystems.test.tsx",
+      "sha256": "8181ea15b77cae39052305e9847cd6232bb2cd27648fc8e02619157c71fc959f",
+      "words": 7,
+      "reason": "vocabulary list: production console identifiers in a test fixture"
+    },
+    {
+      "path": "src/components/MaintenanceSystems.test.tsx",
+      "sha256": "bcc414943f2e98a59bfed9bf039d3d452f4e4205f3a5945eeaf25e07ed5ba110",
+      "words": 7,
+      "reason": "vocabulary list: production console identifiers in a test fixture"
+    },
+    {
+      "path": "src/components/Voyage33MaintenancePanel.pc11Guidance.test.tsx",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/components/Voyage33MaintenancePanel.pc11Guidance.test.tsx",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/components/Voyage33MaintenancePanel.pc11Guidance.test.tsx",
+      "sha256": "b8affe5b670b12a5623b3c01be3a583e58d4ba2659ec9e94baa5f4e9f901262a",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/craftHelp.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/extraShipCaptainWorkspaces.test.ts",
+      "sha256": "d61542d94341dc3baa0e57e7a5f7f7e8f401d259eac265aba091199b2701653a",
+      "words": 9,
+      "reason": "test asserts rendered copy: vocabulary list of ship system names"
+    },
+    {
+      "path": "src/data/fullShipIdentityMaintenance.test.ts",
+      "sha256": "8bc08cb6a816ffebe91a2655eb8b3254174ca581ee7940878168391bb79252e3",
+      "words": 9,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/fullShipIdentityMaintenance.test.ts",
+      "sha256": "e41ceebce5aeea08ca9d7dc7e467a63d83a4409c0a5d6a93db14a2aa0ed6c8e2",
+      "words": 7,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/fullShipIdentityMaintenance.test.ts",
+      "sha256": "e41ceebce5aeea08ca9d7dc7e467a63d83a4409c0a5d6a93db14a2aa0ed6c8e2",
+      "words": 7,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/pdfConsoles.test.ts",
+      "sha256": "5a2764364770b42c2e5576a5d6ea15b91efa45cdb83739ed054a5e729fdff321",
+      "words": 8,
+      "reason": "FOLLOW-UP: test asserts rendered copy; the regex follows a fighter-wing combat rule clause held in the data value at src/data/pdfConsoles.ts:53"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "16b81b4da7770f00f252f9f93c5e69b0d3105b135c201e9f74fb4fb246cd0f39",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "5eb543499e88ad60b0db418772d62231138488cf762595d9b7be12b44e597214",
+      "words": 37,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
+      "words": 30,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.test.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "677352733fc514a6569c4490f3a91462a3de5a0b50e3b13c9085d3c7f9579345",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "8089f1e7ef26268037a2f19629955d9327c3d88fec45aefcd80ccf37bebf4c6d",
+      "words": 39,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
+      "words": 30,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "ac65e77a736fd03211815583bebc972df9905ed734e8f93637b03e6291cb359d",
+      "words": 30,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/rolePresets.ts",
+      "sha256": "b2d71e4e90447700325c19a45c95191671cf0360d64c433451892c9d080f220d",
+      "words": 7,
+      "reason": "vocabulary list: role identifiers in a roster data value"
+    },
+    {
+      "path": "src/data/roleProcedures.ts",
+      "sha256": "0b32aeb12dc730a216e33edc61dee2c48476c470fcedbe03012b144a6a97357f",
+      "words": 22,
+      "reason": "rendered player copy: research track names with cost thresholds (data value table)"
+    },
+    {
+      "path": "src/data/roleProcedures.ts",
+      "sha256": "34ac51625e7ad36b2f40fea2773e0d9c767c3a677ac45e05cd15951830c854e8",
+      "words": 13,
+      "reason": "rendered player copy: research track names with cost thresholds (data value table)"
+    },
+    {
+      "path": "src/data/roleProcedures.ts",
+      "sha256": "39df4c03f02ae1fedbcb8b69d9a57a293fcd2f65c9abe6432a2d35831d8b167b",
+      "words": 7,
+      "reason": "rendered player copy: research track names with cost thresholds (data value table)"
+    },
+    {
+      "path": "src/data/roleProcedures.ts",
+      "sha256": "644547c9ec477079e86df633d651c76de2d27b85b15aef6cd57307ad476370dd",
+      "words": 23,
+      "reason": "rendered player copy: research track names with cost thresholds (data value table)"
+    },
+    {
+      "path": "src/data/roleProcedures.ts",
+      "sha256": "c51fc0c71fb3606b1c09d99580defdfdeb4f113f39cf5dc0990a8ec108f2e6ad",
+      "words": 7,
+      "reason": "rendered player copy: research track names with cost thresholds (data value table)"
+    },
+    {
+      "path": "src/data/roles.test.ts",
+      "sha256": "e23a1bf4120ebadd4867a8a6067a3b109f41748418b71ad82e1b59f2b56ead93",
+      "words": 14,
+      "reason": "vocabulary list: role identifiers in a roster test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "0ef510c614fc8c421a5a1c5373c1e6b7a516eac1645dbb5d16d5b22552ee4f58",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "824b277569bd9da3b62ef6d78bf48cb2377c074ee8ce6f47dd0f0860b9225e9f",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "85bf49e43e7e7a141ed3220a514f9b54802632b65e9ec1d92538925e760b7c60",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shipPopulation.test.ts",
+      "sha256": "ee905c4164d874404433e36bf3c91e9d89b7c43046bc4962836c825bcbee8ed5",
+      "words": 8,
+      "reason": "data value: population bands and thresholds in a test fixture"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/shuttles.test.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/data/starChart.test.ts",
+      "sha256": "12c2d7e65fe4c2f67565347fe2378825e6e9fae0ce27e9fbb16a9bd6574c36a7",
+      "words": 16,
+      "reason": "vocabulary list: star-chart location names in a test fixture"
+    },
+    {
+      "path": "src/data/starChart.test.ts",
+      "sha256": "37c45b04a6456546f0c57fdb5ef8593340275aa7979b536d9a01b973cfd28678",
+      "words": 17,
+      "reason": "vocabulary list: star-chart location names in a test fixture"
+    },
+    {
+      "path": "src/data/vessels/ally.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/black-sheep.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/blacksmith.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/chacau.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/condor.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/macaw.ts",
+      "sha256": "cf6d054341431ca11f7cda882a9f31463ed7bc65750fa3fa81fa7812d7a7d0cf",
+      "words": 10,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/philia.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/data/vessels/wobbly.ts",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "rendered player copy: cargo resource vocabulary list (data value)"
+    },
+    {
+      "path": "src/lib/firestore.test.ts",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "src/lib/firestore.ts",
+      "sha256": "ca0b1a6c8e936c550859dea88cdfe383e34a709b01a0a4533400bca1c8df2ea8",
+      "words": 7,
+      "reason": "vocabulary list: VIP card deck names in a type or data value"
+    },
+    {
+      "path": "src/lib/firestore.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "src/lib/firestore.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "src/lib/sessionService.ts",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "src/lib/wolfAttackTimerIntervention.ts",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "src/PC07ReviewParts.tsx",
+      "sha256": "9df4fbbc1ca3d06f0f44280d7c15c124d01c8b89b411c7fc8fbf8669b196fa02",
+      "words": 9,
+      "reason": "rendered review-page copy (PC07 review scene): vocabulary list of attack step names"
+    },
+    {
+      "path": "src/PC10_1ReviewScene.tsx",
+      "sha256": "34ac51625e7ad36b2f40fea2773e0d9c767c3a677ac45e05cd15951830c854e8",
+      "words": 13,
+      "reason": "data value: research track names with cost thresholds"
+    },
+    {
+      "path": "src/routes/GmConsole.test.tsx",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "src/routes/GmConsole.test.tsx",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "src/routes/GmConsole.test.tsx",
+      "sha256": "99509ae073b8e3ef59fb8cef1ed2ab6ee164ee444fd58ada270f2d01f38119bd",
+      "words": 7,
+      "reason": "vocabulary list: vessel identifiers in a test fixture"
+    },
+    {
+      "path": "src/routes/ShipConsole.test.tsx",
+      "sha256": "9e75952bc5e46e334c4355a9a191d01a6a548417bbdd424f4b7d39d34db9d502",
+      "words": 9,
+      "reason": "test asserts rendered copy: vocabulary list of resource labels"
+    },
+    {
+      "path": "src/routes/ShipConsole.test.tsx",
+      "sha256": "cee681ff4a153592a64ff7dcc7e155258b0a6febc3c1fb1cd7497b2ad0b624e5",
+      "words": 49,
+      "reason": "data value: per-ship starting resource numbers in a test fixture"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/routes/ShuttleConsole.test.tsx",
+      "sha256": "cc91c93245076c54d6a774c7cbd637b36d61dd35a21394674b313f0775106b2e",
+      "words": 9,
+      "reason": "test asserts rendered copy: cargo resource vocabulary list"
+    },
+    {
+      "path": "src/types/game.ts",
+      "sha256": "aea0f3640bb7a26692eacb8fc19b89faef983a3348b24e3780250c4bdd52c6aa",
+      "words": 20,
+      "reason": "vocabulary list: VIP card deck names in a type or data value"
+    },
+    {
+      "path": "src/types/game.ts",
+      "sha256": "aea0f3640bb7a26692eacb8fc19b89faef983a3348b24e3780250c4bdd52c6aa",
+      "words": 20,
+      "reason": "vocabulary list: VIP card deck names in a type or data value"
+    },
+    {
+      "path": "src/types/game.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "src/types/game.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    },
+    {
+      "path": "src/types/game.ts",
+      "sha256": "f3a296fe61c7262ff7af890b1159dfcaea350dcc63e617dad8638a0a99d65b31",
+      "words": 8,
+      "reason": "vocabulary list: attack step identifiers in code"
+    }
+  ]
+}
