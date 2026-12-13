@@ -9087,9 +9087,12 @@ async function regionPointerProblems(page) {
     const region = document.querySelector('.cic-notice-region');
     const bounds = region.getBoundingClientRect();
     const range = document.createRange();
-    for (const line of region.querySelectorAll('aside.cic-notice > span')) {
+    // Any line of a notice's heading or text that lies inside the region (the region may show only part of a notice).
+    for (const line of region.querySelectorAll('aside.cic-notice > :is(strong, span, p)')) {
       range.selectNodeContents(line);
-      const rect = [...range.getClientRects()].find((box) => box.width > 8 && box.top >= bounds.top && box.bottom <= bounds.bottom);
+      // A line box whose middle lies well inside the region (WebKit's line boxes can run a pixel or two past its edge).
+      const rect = [...range.getClientRects()].find((box) => box.width > 8
+        && box.top + box.height / 2 >= bounds.top + 4 && box.top + box.height / 2 <= bounds.bottom - 4);
       if (rect) return {x: rect.left + 4, y: rect.top + rect.height / 2};
     }
     return null;
