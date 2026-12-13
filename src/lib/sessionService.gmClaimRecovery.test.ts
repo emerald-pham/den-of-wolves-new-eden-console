@@ -1283,3 +1283,54 @@ it('a refused sign-out names a well-formed installed instance and keeps it insta
   expect({ sent, installed: state().gmInstance?.id ?? null })
     .toEqual({ sent: [{ sessionId: 's1', instanceId: 'claim-x' }], installed: 'claim-x' });
 });
+
+// 0.6.4 round 2c (risk review R2-S2a): what the device does when the 0.6.3 fallback `{null, null}` is itself refused.
+// A transient refusal keeps the original sign-out queued, and its replay falls back again; any other refusal is
+// reported and nothing is queued. Neither is ever taken as a completed sign-out.
+const { forgetConnectRateLimitHoldsForTests } = await import('./sessionService');
+describe('GM access sign-out when the 0.6.3 fallback is itself refused (#672 R2-S2)', () => {
+  beforeEach(() => { localStorage.clear(); forgetConnectRateLimitHoldsForTests(); });
+  afterEach(() => vi.restoreAllMocks());
+  const refusal = (code: string) => Object.assign(new Error(code), { code: `functions/${code}` });
+  /** A 0.6.3 guard (a session and an instance only together); `fallback` answers the `{null, null}` form. */
+  const server063 = (sent: unknown[], fallback: () => unknown) => vi.mocked(httpsCallable)
+    .mockImplementation((_, name) => (name === 'logoutGmAccess'
+      ? Object.assign(vi.fn(async (data: { sessionId: unknown; instanceId: unknown }) => {
+        sent.push(data);
+        const given = (value: unknown) => value !== null && value !== undefined;
+        if (given(data.sessionId) !== given(data.instanceId)) throw refusal('invalid-argument');
+        return { data: fallback() };
+      }), { stream: vi.fn() })
+      : name === 'resumeSession'
+        ? returning({ data: { session, player: { ...player, role: 'gm' } } })
+        : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  it('keeps the sign-out queued after a transient refusal, and the replay falls back again', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    let down = true;
+    server063(sent, () => { if (down) throw refusal('unavailable'); return { authenticated: false }; });
+
+    await expect(logoutGmAccess()).resolves.toBe('queued');
+    expect({ sent, queued: state().pendingCommands.map((queued) => queued.payload), access: state().gmAccessAuthenticatedAt })
+      .toEqual({ sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }],
+        queued: [{ sessionId: 's1', instanceId: null }], access: null });
+
+    down = false;
+    sent.length = 0;
+    await connect();
+    expect({ sent, queued: state().pendingCommands }).toEqual({
+      sent: [{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }], queued: [] });
+  });
+
+  it('reports any other refusal of the fallback and queues nothing', async () => {
+    seed({ claim: null as never });
+    const sent: unknown[] = [];
+    server063(sent, () => { throw refusal('permission-denied'); });
+
+    await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+    expect(sent).toEqual([{ sessionId: 's1', instanceId: null }, { sessionId: null, instanceId: null }]);
+    expect(state().communicationError).not.toBeNull();
+    expect(state().pendingCommands).toEqual([]);
+  });
+});

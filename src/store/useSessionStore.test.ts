@@ -561,4 +561,16 @@ describe('a reload restores no hand-written runtime state (#692 #672)', () => {
     await reloadWith((stored) => { stored.state.pendingCommands = [null, 'text', 7, queued]; });
     expect(useSessionStore.getState().pendingCommands).toEqual([queued]);
   });
+
+  // Round 2c (risk review R2-S2b): a stored queue that is not an array restores as the runtime queue, and the store
+  // can still be written afterwards (a restored string once broke every later write in partialize).
+  it.each([['a string', 'text'], ['an object', {}], ['a number', 7], ['null', null]])(
+    'restores a stored queue that is %s as the runtime queue, and later writes still persist', async (_, queue) => {
+      await reloadWith((stored) => { stored.state.pendingCommands = queue; });
+      expect(useSessionStore.getState().pendingCommands).toEqual([]);
+      const queued = { id: 'logout-2', kind: 'logoutGmAccess' as const, payload: { sessionId: 's1', instanceId: null },
+        createdAt: '2026-01-01T00:00:00.000Z' };
+      useSessionStore.getState().enqueueCommand(queued as never);
+      expect(JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? '{}').state.pendingCommands).toEqual([queued]);
+    });
 });
