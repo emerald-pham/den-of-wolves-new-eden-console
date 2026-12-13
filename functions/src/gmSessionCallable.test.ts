@@ -2088,3 +2088,98 @@ describe('logoutGmAccess releases the caller\'s own GM instances in the named se
     expect(read(WOLF)).toMatchObject({ visibleToUids: 'u1' });
   });
 });
+
+// 0.6.4 round 2c (risk review R2-S1, R2-N1): a sign-out keeps the gm role and the Wolf audience only for an instance
+// that is still live. The caller's records that are not live (an expired record kept for a resume, a lapsed lease) go
+// with the named one, and a connected, unkicked member is demoted even if its own presence has just lapsed.
+describe('logoutGmAccess keeps the role only for a live instance (#672 R2-S1, R2-N1)', () => {
+  const WOLF = 'sessions/s1/secrets/wolf-assignment';
+  const wolfSecret = (visibleToUids: unknown) =>
+    put(WOLF, { visibleToUids, payload: { type: 'wolf-assignment', roleIds: ['press-officer'] } });
+  const tenMinutesAgo = () => new Date(Date.now() - 600_000).toISOString();
+
+  it('a named sign-out beside the caller\'s own expired record releases both, demotes and leaves the audience', async () => {
+    session();
+    player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
+    instance('old', 'u1', { connected: false, expirationCause: 'presence-expired', responsibilities: [],
+      lastSeenAt: tenMinutesAgo() });
+    instance('bridge', 'u1');
+    wolfSecret(['u1', 'u2']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/old')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/old/private/shipConsoleWriteGrant')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: ['u2'] });
+  });
+
+  it('a named sign-out beside a connected record whose lease has lapsed releases both and demotes', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('tablet', 'u1', { lastSeenAt: tenMinutesAgo() });
+    instance('bridge', 'u1');
+    wolfSecret(['u1']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/tablet')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
+  });
+
+  it('a sign-out that lands while the caller\'s presence has lapsed still demotes a connected member', async () => {
+    session();
+    player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 60_000) });
+    instance('bridge', 'u1');
+    wolfSecret(['u1']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: null })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player', connected: true });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
+  });
+
+  it('with the caller\'s presence lapsed no sibling counts as live, so a named sign-out releases them all', async () => {
+    session();
+    player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 60_000) });
+    instance('tablet', 'u1');
+    instance('bridge', 'u1');
+    wolfSecret(['u1']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/tablet')).toBeUndefined();
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'player' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: [] });
+  });
+
+  it('a named sign-out beside a live sibling still keeps the role and the audience', async () => {
+    session();
+    player('u1', { role: 'gm', lastSeenAt: Timestamp.fromMillis(Date.now() - 1_000) });
+    instance('old', 'u1', { connected: false, expirationCause: 'presence-expired', responsibilities: [],
+      lastSeenAt: tenMinutesAgo() });
+    instance('tablet', 'u1');
+    instance('bridge', 'u1');
+    wolfSecret(['u1']);
+    await login();
+
+    await expect(logoutGmAccess.run(request({ sessionId: 's1', instanceId: 'bridge' })))
+      .resolves.toEqual({ authenticated: false });
+
+    expect(read('sessions/s1/gmInstances/old')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ uid: 'u1', connected: true });
+    expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'gm' });
+    expect(read(WOLF)).toMatchObject({ visibleToUids: ['u1'] });
+  });
+});
