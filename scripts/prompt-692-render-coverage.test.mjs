@@ -220,3 +220,74 @@ test('the 692 render scrolls to the top before each measure', async () => {
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
   assert.match(source, /await page\.emulateMedia\(\{ reducedMotion: [^\n]*\);\n\s+await page\.evaluate\(\(\) => window\.scrollTo\(0, 0\)\);\n\s+await delay\(300\);/);
 });
+
+// N-d (coordinator decision on the N-c WebKit runs): WebKit reports a request that a reload cuts off as an
+// "access control checks" failure, and the extra waits cut different GM console reads each run. A failure counts as
+// reload noise only when its own request was in flight when a reload the render itself issued began: the request
+// started before that reload, had not finished before it, and failed after it began. An error is tied to its own
+// request, the matching failed request whose failure is nearest the error. resumeSession follows the same rule.
+// Everything else, and every Chromium error, is a browser error. Each noise entry keeps its reload id.
+const HOST = 'http://127.0.0.1:5011/demo/us-central1/';
+const cut = (name) => `/127.0.0.1:5011/demo/us-central1/${name} due to access control checks.`;
+const reloads = [{ id: 1, startedAt: 1_000 }, { id: 2, startedAt: 5_000 }];
+
+test('a WebKit access-control failure of a request in flight when the render reloaded is noise, with its reload id', () => {
+  const requests = [
+    { url: `${HOST}readCandidateWorkspace`, startedAt: 900, finishedAt: null, failedAt: 1_010 },
+    { url: `${HOST}resumeSession`, startedAt: 4_990, finishedAt: null, failedAt: 5_005 },
+  ];
+  const errors = [{ message: cut('readCandidateWorkspace'), at: 1_020 }, { message: cut('resumeSession'), at: 5_010 }];
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors, requests, reloads }), [
+    { message: cut('readCandidateWorkspace'), at: 1_020, noise: true, reloadId: 1 },
+    { message: cut('resumeSession'), at: 5_010, noise: true, reloadId: 2 },
+  ]);
+});
+
+test('the same message for a request started after the reload, or finished before it, is a browser error', () => {
+  const after = [{ url: `${HOST}resumeSession`, startedAt: 1_100, finishedAt: null, failedAt: 1_190 }];
+  const finished = [{ url: `${HOST}resumeSession`, startedAt: 800, finishedAt: 950 }];
+  // An earlier request the reload cut, with no error of its own, does not absorb the later request's failure.
+  const earlierCut = [{ url: `${HOST}resumeSession`, startedAt: 900, finishedAt: null, failedAt: 1_005 }, ...after];
+  for (const requests of [after, finished, earlierCut]) {
+    assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors: [{ message: cut('resumeSession'), at: 1_200 }],
+      requests, reloads }), [{ message: cut('resumeSession'), at: 1_200, noise: false, reloadId: null }]);
+  }
+});
+
+test('an access-control failure with no render reload, before the reload, or of another request is a browser error', () => {
+  const requests = [{ url: `${HOST}claimGmInstance`, startedAt: 900, finishedAt: null, failedAt: 940 }];
+  const classify = (errors, theReloads = reloads) =>
+    coverage.classifyBrowserErrors({ engine: 'webkit', errors, requests, reloads: theReloads }).map(({ noise }) => noise);
+  assert.deepEqual(classify([{ message: cut('claimGmInstance'), at: 1_020 }], []), [false]);
+  assert.deepEqual(classify([{ message: cut('claimGmInstance'), at: 1_020 }]), [false]);
+  assert.deepEqual(classify([{ message: cut('claimGmInstance'), at: 950 }]), [false]);
+  assert.deepEqual(classify([{ message: cut('listGmInstances'), at: 1_020 }]), [false]);
+  assert.deepEqual(classify([{ message: 'TypeError: undefined is not an object', at: 1_020 }]), [false]);
+});
+
+test('Chromium errors are never reload noise', () => {
+  const requests = [{ url: `${HOST}resumeSession`, startedAt: 900, finishedAt: null, failedAt: 1_010 }];
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'chromium', errors: [{ message: cut('resumeSession'), at: 1_020 }],
+    requests, reloads }).map(({ noise }) => noise), [false]);
+});
+
+test('a cut Firestore listen channel or module import counts only with its request in flight at the reload', () => {
+  const channel = 'http://127.0.0.1:8090/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc&SID=a&AID=1';
+  const module = 'http://127.0.0.1:5173/src/components/GmConsole.tsx';
+  const listen = `/127.0.0.1:8090/google.firestore.v1.Firestore/Listen/channel?VER=8&RID=rpc&SID=a&AID=1 due to access control checks.`;
+  const inFlight = [{ url: channel, startedAt: 900, finishedAt: null, failedAt: 1_005 },
+    { url: module, startedAt: 950, finishedAt: null, resourceType: 'script', failedAt: 1_025 }];
+  const errors = [{ message: listen, at: 1_010 }, { message: 'Importing a module script failed.', at: 1_030 }];
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors, requests: inFlight, reloads })
+    .map(({ noise, reloadId }) => [noise, reloadId]), [[true, 1], [true, 1]]);
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'webkit', errors, requests: [], reloads })
+    .map(({ noise }) => noise), [false, false]);
+});
+
+test('the 692 render classifies its browser errors against its own reloads and keeps every entry', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /reloadLog\.push\(\{ id: reloadLog\.length \+ 1, startedAt: Date\.now\(\) \}\);\n\s+await page\.reload\(\);/);
+  assert.match(source, /record\.browserErrors = classifyBrowserErrors\(\{ engine, errors: errorLog, requests: requestLog, reloads: reloadLog \}\);/);
+  assert.match(source, /const pageErrors = record\.browserErrors\.filter\(\(entry\) => !entry\.noise\)/);
+  assert.doesNotMatch(source, /isReloadNoise/);
+});
