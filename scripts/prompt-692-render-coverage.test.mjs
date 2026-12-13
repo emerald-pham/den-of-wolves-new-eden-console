@@ -199,3 +199,17 @@ test('the 692 render judges the shown part and enforces the 200% text view', asy
   assert.match(source, /minNoticeFontPx\(view\)/);
   assert.match(source, /\(view\.largeText \? record\.largeText : record\.layout\)\.push\(\{ \.\.\.where, \.\.\.result, findings: found \}\);\n\s+for \(const text of found\) problem\(where, text\);/);
 });
+
+// N-c (N-b re-read NB-S1): the runner's wiring is pinned to the exact statements, so a one-token slip fails: measuring
+// with `inspect` instead of `inspectShown` (which would drop every shown-part check), or putting the tolerance back in
+// front of the missing-pairs loop (`else`, or an `if (!knownTimingGap(...))` guard).
+test('the 692 render measures with the shown-part checks', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /result = await measureContrast\(page, \(\) => inspectShown\(page\)\);/);
+  assert.doesNotMatch(source, /measureContrast\(page, \(\) => inspect\(page\)\)/);
+});
+
+test('the missing-pairs loop follows the gap label as its own statement, with no guard', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /if \(knownTimingGap\(engine, who\)\) record\.knownGapPairs = unmeasuredPairs\([^;\n]*\);\n\s+for \(const missed of unmeasuredPairs\(/);
+});
