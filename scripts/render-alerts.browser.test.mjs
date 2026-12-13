@@ -166,6 +166,6 @@ test('the range-wait sweep reads its contrast only through the guarded reader an
   assert.equal(reads.length, 1, 'The sweep reads contrast in one place.');
   assert.match(sweep.slice(Math.max(0, reads[0] - 80), reads[0]), /readUnlessCovered\(page, selector, \(\) => $/,
     'That reading is the guarded reader\'s callback.');
-  assert.match(sweep, /if \(reading\.covered\.length\) \{[^}]*evidence\.problems\.push\([^]*?continue;\s*\}/,
+  assert.match(sweep, /if \(reading\.covered\.length\) \{\n(?:[^\n]*\n){0,3}?[^\n]*evidence\.problems\.push\([^\n]*\n\s*continue;\n\s*\}/,
     'A covered view adds a problem and is skipped.');
 });
