@@ -9023,14 +9023,15 @@ for (const engineName of ['chromium', 'webkit']) {
 // console's 0.875rem floor (14 px) at default text; at 200% text on a phone or in short landscape it stops where the
 // screen allows, never under that floor. The #692 resume notice keeps "no reload is needed … the wait ends in about N
 // seconds" on screen at rest inside its region, without scrolling, on 320 and 375 px phones and at 844x390 with 200%
-// text; and where its region scrolls, the region is a named Tab stop with a visible focus ring that the keyboard
+// text, and on the shorter 360x740 and 360x640 phones, where the header leaves the region 104 and 64px (0.6.4 lane 1
+// not-a-weakening review P1: 0.6.2 showed the whole notice there); and where its region scrolls, the region is a named Tab stop with a visible focus ring that the keyboard
 // scrolls, in WebKit too. The notice is the app's own, built by its own commandErrors module (the dev server's, the
 // same module instance the app renders it with), on a live view and on one that is not live ("Reconnecting in about N
 // seconds.", which the 0.6.2 review could not reach).
 const NOTICE_SCENE = {name: 'resume-wait-notice', route: '/ships/shepherd/roles/shepherd-scientist', ready: '.console-workspace',
   fixture: {...DRADIS_ATTACK_SCENE.fixture, attack: undefined}};
 const NOTICE_CASES = [[NARROW_PHONE, '32px'], [{width: 375, height: 812}, '32px'], [SHORT_LANDSCAPE, '32px'],
-  [NARROW_PHONE, '16px'], [PHONE, '32px'], [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px']];
+  [{width: 360, height: 740}, '32px'], [{width: 360, height: 640}, '32px'], [NARROW_PHONE, '16px'], [PHONE, '32px'], [DESKTOP, '16px'], [DESKTOP, '32px'], [SHORT_LANDSCAPE, '16px']];
 const NOTICE_FLOOR_PX = 14;
 
 async function showResumeWaitNotice(page, live) {
