@@ -702,6 +702,7 @@ describe('the hold that brings a note\'s notice back', () => {
   let pageScroll = 0;
   let pageHeight = 30_000;
   let resized: Array<() => void> = [];
+  let boxes = new Map<Element, Array<() => void>>();
   let reveals: Element[] = [];
   const original = Element.prototype.scrollIntoView;
   const root = document.documentElement;
@@ -709,6 +710,7 @@ describe('the hold that brings a note\'s notice back', () => {
   beforeEach(() => {
     pageScroll = 0;
     resized = [];
+    boxes = new Map();
     reveals = [];
     Object.defineProperty(root, 'scrollTop', { configurable: true, get: () => pageScroll, set: (value: number) => { pageScroll = value; } });
     pageHeight = 30_000;
@@ -718,9 +720,10 @@ describe('the hold that brings a note\'s notice back', () => {
       observing = false;
       constructor(callback: () => void) { this.callback = callback; }
       observe(target: Element) {
-        if (target !== root) return;
         this.observing = true;
-        resized.push(() => { if (this.observing) this.callback(); });
+        const resize = () => { if (this.observing) this.callback(); };
+        if (target === root) resized.push(resize);
+        else boxes.set(target, [...boxes.get(target) ?? [], resize]);
       }
       unobserve() { /* not used */ }
       disconnect() { this.observing = false; }
@@ -784,6 +787,18 @@ describe('the hold that brings a note\'s notice back', () => {
     expect(revealsOf(noteNotice)).toBe(2);
     pageResizes();
     expect(revealsOf(noteNotice)).toBe(3);
+  });
+
+  // The #666 render in Chromium: the page's root keeps the screen's height (html, body and #root are 100% tall), so
+  // when the panels above the fleet workspace grew by 267px the root's box did not change, the page did not move and
+  // the notice went below the fold with nothing to bring it back. A change in the size of any box around the notice
+  // brings it back.
+  it('brings the notice back when a box around it changes size', async () => {
+    const noteNotice = await showOwnNoteNotice();
+    const around = noteNotice.closest('section') ?? noteNotice.parentElement!;
+    expect(boxes.get(around)?.length ?? 0).toBeGreaterThan(0);
+    act(() => { for (const resize of boxes.get(around) ?? []) resize(); });
+    expect(revealsOf(noteNotice)).toBe(2);
   });
 
   it.each(['pointerdown', 'wheel', 'touchstart', 'keydown'])('stops bringing the notice back after a %s', async (type) => {
