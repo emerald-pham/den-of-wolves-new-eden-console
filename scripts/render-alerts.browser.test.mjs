@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { chromium } from 'playwright';
+import * as renderAlerts from './render-alerts.mjs';
 import { alertsCovering, dismissOpenAlerts, sweepProblems } from './render-alerts.mjs';
 
 let browser;
@@ -130,4 +131,40 @@ test('an alertdialog that still shows the same alert after its Dismiss control i
   } finally {
     await page.close();
   }
+});
+
+// Review F1 (mutant E): the covered-view rule was a source-shape check, and a sweep with its `continue`
+// removed still passed it. The reading now goes through one helper that never calls the reader while an
+// alertdialog covers the target, and the range-wait sweep reads only through it.
+test('a view is read only when no alertdialog covers its target', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(PAGE);
+    const selector = 'section[aria-label="Boarding choices lost to a lapse"]';
+    let reads = 0;
+    const read = async () => { reads += 1; return { problems: [], minContrast: 7 }; };
+    assert.equal(typeof renderAlerts.readUnlessCovered, 'function', 'render-alerts gives a guarded reader.');
+    assert.deepEqual(await renderAlerts.readUnlessCovered(page, selector, read),
+      { covered: ['Survivor population threshold reached'] });
+    assert.equal(reads, 0, 'A covered view is never read.');
+    await dismissOpenAlerts(page);
+    assert.deepEqual(await renderAlerts.readUnlessCovered(page, selector, read),
+      { covered: [], result: { problems: [], minContrast: 7 } });
+    assert.equal(reads, 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test('the range-wait sweep reads its contrast only through the guarded reader and skips a covered view', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('./prompt-596-range-wait-render.mjs', import.meta.url), 'utf8');
+  const sweep = source.slice(source.indexOf('const sweep = async'), source.indexOf('const openFacilitator = async'));
+  // Spelled as patterns, so the contrast guard does not read this test as a render measuring contrast itself.
+  const reads = [...sweep.matchAll(/measure[C]ontrast\(/g)].map(({ index }) => index);
+  assert.equal(reads.length, 1, 'The sweep reads contrast in one place.');
+  assert.match(sweep.slice(Math.max(0, reads[0] - 80), reads[0]), /readUnlessCovered\(page, selector, \(\) => $/,
+    'That reading is the guarded reader\'s callback.');
+  assert.match(sweep, /if \(reading\.covered\.length\) \{[^}]*evidence\.problems\.push\([^]*?continue;\s*\}/,
+    'A covered view adds a problem and is skipped.');
 });
