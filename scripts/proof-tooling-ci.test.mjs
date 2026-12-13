@@ -139,3 +139,58 @@ test('the retained PT2A Base, PT2B Capybara and PT2C Station consumer checks run
   assert.equal(steps[browser].if, "steps.change_scope.outputs.unit == 'true'");
   assert.equal(steps[browser].run, 'npm run test:pc10-base-proofs:browser');
 });
+
+// #625 (0.6.4 lane 5, review F3): the PC10.1 native proofs ran only when a Functions file changed, so a
+// change to one of their runners, the scripts those import, the emulator helpers, the rules their
+// emulator loads, or the package and workflow files that name them landed without running them.
+test('a change to the PC10.1 runners or anything they run on runs the PC10.1 proofs without a Functions deploy', async () => {
+  const { PC10_1_NATIVE_FILES } = await import('./risk-gates.mjs');
+  const { buildCohort } = await import('./local-ci-handoff.mjs');
+  for (const files of [
+    ['scripts/test-pc10-1-candidate-discovery.emulator.mjs'],
+    ['scripts/test-pc10-scientist-fieldwork.emulator.mjs'],
+    ['scripts/proof-teardown.mjs'],
+    ['scripts/run-emulator-command.mjs', 'scripts/emulator-slots.js'],
+    ['scripts/configure-emulator-slot.mjs'],
+    ['package.json'],
+    ['.github/workflows/ci.yml'],
+    ['firestore.rules'],
+  ]) {
+    const profile = classifyRiskGates(files);
+    assert.equal(profile.pc10Native, true, `${files.join(', ')} runs the PC10.1 proofs`);
+    assert.equal(profile.functions, false, `${files.join(', ')} selects no Functions gate or deploy`);
+    assert.equal(profile.functionsInstall, true, `${files.join(', ')} installs the Functions dependencies the proofs build`);
+    const labels = buildCohort(profile, 'darwin').map(({ label }) => label);
+    assert.ok(labels.includes('Build functions') && labels.includes('PC10.1 native emulator proofs'),
+      `the local cohort for ${files.join(', ')} builds Functions and runs the PC10.1 proofs`);
+  }
+  assert.equal(classifyRiskGates(['README.md']).pc10Native, false);
+  assert.equal(classifyRiskGates(['src/components/FleetAlertControl.tsx']).pc10Native, false);
+  assert.equal(classifyRiskGates(['functions/src/index.ts']).pc10Native, true);
+
+  // The list keeps up with what the three runners import, at any depth, inside scripts/.
+  const { readFileSync, existsSync } = await import('node:fs');
+  const { dirname, join, normalize } = await import('node:path');
+  const seen = new Set();
+  const pending = ['scripts/test-pc10-scientist-fieldwork.emulator.mjs', 'scripts/test-pc10-1-candidate-discovery.emulator.mjs',
+    'scripts/test-pc10-1-fieldwork-reload-reconnect.emulator.mjs'];
+  while (pending.length) {
+    const file = pending.pop();
+    if (seen.has(file) || !existsSync(resolve(root, file))) continue;
+    seen.add(file);
+    for (const [, specifier] of readFileSync(resolve(root, file), 'utf8')
+      .matchAll(/(?:from|import\(|require\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const path = normalize(join(dirname(file), specifier));
+      if (path.startsWith('scripts/')) pending.push(path);
+    }
+  }
+  assert.deepEqual([...seen].filter((file) => !PC10_1_NATIVE_FILES.includes(file)), [],
+    'every script the PC10.1 runners import is in the list');
+
+  const steps = load(ci).jobs['verify-core'].steps;
+  const named = (name) => steps.find((step) => step.name === name);
+  assert.match(named('PC10.1 native emulator proofs').if, /steps\.change_scope\.outputs\.pc10_native == 'true'/);
+  assert.match(named('Build functions').if, /steps\.change_scope\.outputs\.pc10_native == 'true'/);
+  const java = steps.find((step) => String(step.uses ?? '').startsWith('actions/setup-java'));
+  assert.match(java.if, /steps\.change_scope\.outputs\.pc10_native == 'true'/);
+});
