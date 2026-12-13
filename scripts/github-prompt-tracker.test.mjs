@@ -1306,12 +1306,14 @@ test('the #701 rows name no rulebook or summary file and the structure lock acce
   for (const id of E701_ROWS) {
     const row = sourceCatalog.evidence.find((entry) => entry.id === id);
     assert.ok(row, `${id} is in the catalog`);
-    assert.doesNotMatch(`${row.source}\n${row.language}`, /\.pdf\b|home printing|REFERENCE_ONLY_/i, `${id} describes its files in plain words`);
+    assert.doesNotMatch(`${row.source}\n${row.language}`, /\.pdf\b|home[- ]print|REFERENCE_ONLY_/i, `${id} describes its files in plain words`);
   }
   for (const id of ['E-AUDIT-272', 'E-AUDIT-273']) {
     assert.match(sourceCatalog.evidence.find((entry) => entry.id === id).source,
       /^Purchased source: the private source library's v1\.1 A4 double-sided print PDF; physical PDF p\. 81/);
   }
+  // No evidence row names a private summary file either; each is described by its topic.
+  assert.deepEqual(sourceCatalog.evidence.filter((entry) => /REFERENCE_ONLY_/.test(JSON.stringify(entry))).map(({ id }) => id), []);
   await assert.rejects(readBeforeTrackerTransport(sourceCatalog, crosswalk), /Unexpected tracker transport read/);
   for (const id of E701_ROWS) {
     for (const field of ['source', 'language']) {
