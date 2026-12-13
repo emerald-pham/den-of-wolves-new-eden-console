@@ -315,3 +315,28 @@ test('with no failure event, the error ties to the latest matching unfinished re
   assert.equal(resume(1_200), false);
   assert.equal(resume(5_010), true);
 });
+
+// N-d (render-692-webkit-nd2): the requests WebKit names in its reload-abort errors never reached the network, so no
+// network event recorded them; the render now records each fetch and XHR where the page starts it, on the page's own
+// clock, and those records are requests like any other. A cut module import names no request, so it is held to the
+// document that raised it: noise only when that document is the one a render reload replaced and the error came after
+// that reload began. The new document's own import failure, or one with no later render reload, is a browser error.
+test('a WebKit module import failure is noise only when raised by the document a render reload replaced, after it began', () => {
+  const failed = (documentStartedAt, at = 1_020) => coverage.classifyBrowserErrors({ engine: 'webkit',
+    errors: [{ message: 'Importing a module script failed.', at, documentStartedAt }], requests: [], reloads })
+    .map(({ noise, reloadId }) => [noise, reloadId])[0];
+  assert.deepEqual(failed(400), [true, 1]);
+  assert.deepEqual(failed(1_001), [false, null]);
+  assert.deepEqual(failed(400, 990), [false, null]);
+  assert.deepEqual(failed(5_100, 6_000), [false, null]);
+  assert.deepEqual(coverage.classifyBrowserErrors({ engine: 'chromium',
+    errors: [{ message: 'Importing a module script failed.', at: 1_020, documentStartedAt: 400 }], requests: [], reloads })
+    .map(({ noise }) => noise), [false]);
+});
+
+test('the 692 render records page-started requests and the raising document of each page error', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /page\.exposeBinding\('__dow692Trace'/);
+  assert.match(source, /XMLHttpRequest\.prototype\.send = function/);
+  assert.match(source, /window\.fetch = function/);
+});
