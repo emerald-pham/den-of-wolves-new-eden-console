@@ -9732,6 +9732,45 @@ for (const engineName of ['chromium', 'webkit']) {
     });
 }
 
+// 0.6.4 lane 1 not-a-weakening review P5: the Failure state readout takes the status's whole width (above) only where the
+// status is narrow for its text. At default text, on phones, in phone landscape and on small tablets, in both engines,
+// live and not live with the wait notice up, the six readouts keep their rows: Failure state shares its row, as before
+// the lane, and leaves no row of its own beside an empty cell.
+const STATUS_ROW_SIZES = [NARROW_PHONE, PHONE, {width: 667, height: 375}, {width: 740, height: 300}, {width: 768, height: 1024}];
+for (const engineName of ['chromium', 'webkit']) {
+  engineTest(engineName, `in ${engineName} at default text on phones and small tablets, the facilitator status keeps Failure state on a shared row (#617)`,
+    async () => {
+      const problems = [];
+      const report = [];
+      await withDevApp(async (appUrl) => {
+        for (const live of [true, false]) {
+          for (const viewport of STATUS_ROW_SIZES) {
+            const at = `${live ? 'live' : 'not live'} ${atCase(viewport, '16px')}`;
+            await withDevAppPage(appUrl, GM_DRADIS_SCENE, viewport, async (page) => {
+              await page.locator('.primary-status').waitFor({state: 'visible', timeout: 20_000});
+              await showResumeWaitNotice(page, live);
+              await page.screenshot({path: shot0603(`facilitator-status-rows-${live ? 'live' : 'not-live'}`, engineName, viewport, '16px')});
+              const rows = await page.evaluate(() => {
+                const fields = [...document.querySelectorAll('.primary-status__field')].map((field) => {
+                  const box = field.getBoundingClientRect();
+                  return {name: field.querySelector('dt')?.textContent.trim() ?? '', top: Math.round(box.top), width: Math.round(box.width)};
+                });
+                const last = fields.at(-1);
+                return {count: fields.length, last, rowmates: fields.filter((field) => Math.abs(field.top - last.top) <= 1).map(({name}) => name),
+                  tops: [...new Set(fields.map(({top}) => top))].length};
+              });
+              report.push(`${at}: ${rows.count} readouts in ${rows.tops} rows; ${rows.last?.name} shares its row with ${rows.rowmates.length - 1}`);
+              if (rows.count !== 6) problems.push(`${at}: the status shows ${rows.count} readouts, not six`);
+              else if (rows.rowmates.length < 2) problems.push(`${at}: ${rows.last.name} takes a row of its own (${rows.last.width}px wide, ${rows.tops} rows)`);
+            }, {rootFontSize: '16px', engine: engineFor(engineName)});
+          }
+        }
+      });
+      console.log(report.join('\n'));
+      assert.deepEqual(problems, [], problems.join('\n'));
+    });
+}
+
 // Round 5, R4-N1: below 390 px tall, in phone landscape (667x375, 740x360, 800x360), the facilitator's notice region
 // fell to its quarter-screen floor: the wait line lay below it at rest, and at 740x360 (WebKit) and 667x375 the notice
 // still covered the Failure state value. There too, in both engines, live and not live, at default and 200% text, no
