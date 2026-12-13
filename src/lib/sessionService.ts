@@ -881,6 +881,16 @@ const gmClaimPointersAwaitingReply = new WeakSet<object>();
 
 /** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
+  if (command.kind === 'logoutGmAccess' && command.payload.sessionId !== null && command.payload.instanceId === null) {
+    // A 0.6.3 server's request guard refuses a session named with no instance (a rollback). The sign-out then goes
+    // the old way, naming nothing, so GM access is still revoked (#672 F4).
+    try {
+      return await sessionCommandTransport.call(command.kind, command.payload);
+    } catch (cause) {
+      if (normalizeCommandError(cause).code !== 'invalid-argument') throw cause;
+      return await sessionCommandTransport.call(command.kind, { sessionId: null, instanceId: null });
+    }
+  }
   const pointer = useSessionStore.getState().gmClaimInFlight;
   const awaiting = command.kind === 'claimGmInstance' && pointer?.instanceId === command.payload.instanceId
     ? pointer : null;
@@ -3466,9 +3476,11 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
   const command: PendingCommand = {
     id: commandId(),
     kind: 'logoutGmAccess',
+    // With no instance id to name, the sign-out names the shown session and a null instance, and the server releases
+    // every GM instance this member holds there (#672 F4).
     payload: instanceId
       ? { sessionId: installedSessionId ?? null, instanceId }
-      : { sessionId: claimed?.sessionId ?? null, instanceId: claimed?.instanceId ?? null },
+      : claimed ?? { sessionId: isCanonicalId(installedSessionId) ? installedSessionId : null, instanceId: null },
     createdAt: new Date().toISOString(),
   };
   const disposition = await sendOrQueue(command);
