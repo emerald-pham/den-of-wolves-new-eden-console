@@ -87,17 +87,46 @@ export function minNoticeFontPx(view) {
   return view.largeText ? 17.92 : 11.5;
 }
 
-/**
- * WebKit reports a fetch that a page reload aborts as an access-control failure. The render reloads the console
- * between reads, so these named reads, the Firestore listen channel and an aborted module import are reload noise in
- * WebKit only. Any other access-control failure, and every failure in Chromium, stays a browser error.
- */
-const RELOAD_ABORTED_READS = ['getCurrentMemberSession', 'readFleetGroupMessages', 'readCandidateWorkspace',
-  'readFleetGroupNavigation'];
+const ACCESS_CONTROL_SUFFIX = ' due to access control checks.';
+const MODULE_IMPORT_FAILED = 'Importing a module script failed.';
 
-export function isReloadNoise(engine, message) {
-  if (engine !== 'webkit') return false;
-  if (message === 'Importing a module script failed.') return true;
-  if (/\/google\.firestore\.v1\.Firestore\/Listen\/channel\?.* due to access control checks\.$/.test(message)) return true;
-  return RELOAD_ABORTED_READS.some((read) => message.endsWith(`/us-central1/${read} due to access control checks.`));
+/**
+ * N-d (coordinator decision): WebKit reports a request that a page reload cuts off as "<url> due to access control
+ * checks." (a cut module import as "Importing a module script failed."). Such an error is reload noise only when its
+ * own request was in flight when a reload the render itself issued began: the request started before that reload,
+ * had not finished before it, and failed after it began, and the error came after it began. Each error is tied to its
+ * own request: of the matching failed requests not yet tied to another error, the one whose failure is nearest the
+ * error (for an access-control message, the request whose URL the message names; for a module import, a script
+ * request). resumeSession follows the same rule as every other request. Every Chromium error, every other message and
+ * every error without such a request stays a browser error. Each entry is returned, with the reload id for noise.
+ *
+ * @param {{ engine: string, errors: { message: string, at: number | null }[],
+ *   requests: { url: string, startedAt: number, finishedAt?: number | null, failedAt?: number | null,
+ *     resourceType?: string }[], reloads: { id: number, startedAt: number }[] }} input
+ */
+export function classifyBrowserErrors({ engine, errors, requests, reloads }) {
+  const ordered = [...reloads].sort((a, b) => a.startedAt - b.startedAt);
+  const tied = new Set();
+  return errors.map(({ message, at }) => {
+    const entry = { message, at, noise: false, reloadId: null };
+    if (engine !== 'webkit' || typeof at !== 'number') return entry;
+    let matches;
+    if (message.endsWith(ACCESS_CONTROL_SUFFIX)) {
+      const target = message.slice(0, -ACCESS_CONTROL_SUFFIX.length);
+      matches = (request) => target.startsWith('/') && request.url.replace(/^[a-z]+:\//, '') === target;
+    } else if (message === MODULE_IMPORT_FAILED) {
+      matches = (request) => request.resourceType === 'script';
+    } else return entry;
+    let own = null;
+    for (const request of requests) {
+      if (tied.has(request) || typeof request.failedAt !== 'number' || !matches(request)) continue;
+      if (!own || Math.abs(request.failedAt - at) < Math.abs(own.failedAt - at)) own = request;
+    }
+    if (!own) return entry;
+    tied.add(own);
+    const reload = ordered.find((candidate) => candidate.startedAt > own.startedAt);
+    if (!reload || reload.startedAt > at || own.failedAt < reload.startedAt) return entry;
+    if (typeof own.finishedAt === 'number' && own.finishedAt < reload.startedAt) return entry;
+    return { ...entry, noise: true, reloadId: reload.id };
+  });
 }

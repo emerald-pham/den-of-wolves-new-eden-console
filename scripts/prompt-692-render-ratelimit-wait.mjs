@@ -51,13 +51,49 @@ import { CONTRAST_SAMPLER_SOURCE, measureContrast } from './render-contrast.mjs'
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 import { unmeasuredPairs } from './prompt-692-render-coverage.mjs';
 import { knownTimingGap, minNoticeFontPx, needsAnotherWait, pairsToMeasure, shownNoticeProblems } from './prompt-692-render-coverage.mjs';
-import { isReloadNoise } from './prompt-692-render-coverage.mjs';
+import { classifyBrowserErrors } from './prompt-692-render-coverage.mjs';
 
-// WebKit reports three kinds of page error around a deliberate page reload: a recycled Firestore listen long-poll to
-// the emulator's other port (test-gm-facilitator-responsibility's listen-channel noise), a lazy module import the
-// reload cut, and the member listener's current-member read (getCurrentMemberSession, #596 in 0.6.3) the reload cut
-// in flight. All are kept in the evidence as reload noise; any other page error is a problem.
-const reloadNoise = isReloadNoise;
+// N-d: WebKit reports a request that a deliberate page reload cuts off as an access-control failure (or a cut module
+// import). Each participant's page records its page errors, its requests (start, finish, failure) and the reloads the
+// render itself issues; an error is reload noise only when its own request was in flight when one of those reloads
+// began (classifyBrowserErrors). Every entry is kept in the evidence; any other page error is a problem.
+
+/** A strictly increasing wall-clock stamp, so events received in one millisecond keep their order. */
+let lastStamp = 0;
+const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 0.001));
+
+/**
+ * Records one participant page's page errors, requests and the reloads the render issues on it. Errors the harness
+ * saw before this ran are kept with no time, so they always count as browser errors.
+ */
+const trackPage = (member) => {
+  const { page } = member;
+  const errorLog = member.errors.map((message) => ({ message, at: null }));
+  const requestLog = [];
+  const reloadLog = [];
+  const entries = new WeakMap();
+  page.on('pageerror', (error) => errorLog.push({ message: error.message, at: stamp() }));
+  page.on('request', (request) => {
+    const at = stamp();
+    const entry = { url: request.url(), resourceType: request.resourceType(), startedAt: at, finishedAt: null, failedAt: null };
+    entries.set(request, entry);
+    requestLog.push(entry);
+    // A reload begins when its own document request starts.
+    const reload = reloadLog.at(-1);
+    if (reload && !reload.navigationSeen && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      reload.navigationSeen = true;
+      reload.issuedAt = reload.startedAt;
+      reload.startedAt = Math.max(reload.startedAt, at);
+    }
+  });
+  page.on('requestfinished', (request) => { const entry = entries.get(request); if (entry) entry.finishedAt = stamp(); });
+  page.on('requestfailed', (request) => {
+    const entry = entries.get(request);
+    if (entry) { entry.failedAt = stamp(); entry.failure = request.failure()?.errorText ?? null; }
+  });
+  member.tracking = { errorLog, requestLog, reloadLog };
+  return member;
+};
 
 const script = 'node scripts/prompt-692-render-ratelimit-wait.mjs';
 
@@ -141,6 +177,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    */
   const burstAndWatch = async (who, member, route, live) => {
     const { page } = member;
+    const { errorLog, requestLog, reloadLog } = member.tracking;
     const record = { reloads: 0, timeline: [], layout: [], largeText: [] };
     evidence.participants[who] = record;
     const problem = (where, text) => { evidence.problems.push({ who, ...where, problem: text }); };
@@ -159,6 +196,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     let refusal;
     for (let reload = 1; reload <= 20 && !refusal; reload += 1) {
       const before = resumeReplies().length;
+      reloadLog.push({ id: reloadLog.length + 1, startedAt: Date.now() });
       await page.reload();
       wait.reloads = reload;
       const deadline = Date.now() + 30_000;
@@ -308,9 +346,10 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(directory, `${engine}-${who}-recovered-phone.png`) });
-    record.browserErrors = member.errors;
-    record.reloadNoise = member.errors.filter((message) => reloadNoise(engine, message)).length;
-    const pageErrors = member.errors.filter((message) => !reloadNoise(engine, message));
+    record.browserErrors = classifyBrowserErrors({ engine, errors: errorLog, requests: requestLog, reloads: reloadLog });
+    record.renderReloads = reloadLog;
+    record.reloadNoise = record.browserErrors.filter((entry) => entry.noise).length;
+    const pageErrors = record.browserErrors.filter((entry) => !entry.noise).map((entry) => entry.message);
     if (pageErrors.length) problem({}, `browser errors: ${pageErrors.join(' | ')}`);
   };
 
@@ -320,7 +359,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
    * the GM instance the reloaded page ends with.
    */
   const openFacilitator = async (joinCode) => {
-    const member = await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' });
+    const member = trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'facilitator' }));
     await member.join(joinCode);
     await member.page.goto(`${app.url}/#/console`);
     await member.page.getByRole('button', { name: /settings/i }).first().click();
@@ -336,6 +375,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     });
     const beforeReload = await stored();
     const claimRepliesBefore = member.callableResponses.filter((reply) => reply.name === 'claimGmInstance').length;
+    member.tracking.reloadLog.push({ id: member.tracking.reloadLog.length + 1, startedAt: Date.now() });
     await member.page.reload();
     const reloadClaim = { beforeReload, claimRepliedBeforeReload: claimRepliesBefore > 0 };
     evidence.reloadRightAfterClaim = reloadClaim;
@@ -385,7 +425,7 @@ if (await enterReconnectRow({ script, kind: 'prompt-692-render-ratelimit-wait' }
     let member;
     f = await createPc07AuthenticatedSession('#692 rate-limit wait render', 13, { keepAlive: true,
       serializeFixtureCalls: true, joinBrowserPlayers: { 'executive-officer': async (code) => {
-        member = await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' });
+        member = trackPage(await openReconnectMember(browser, { uiUrl: app.url, label: 'executive-officer' }));
         return member.join(code);
       } } });
     const live = (s) => s.connection === 'live' && s.freshness === 'server' && s.sessionId === f.sessionId;
