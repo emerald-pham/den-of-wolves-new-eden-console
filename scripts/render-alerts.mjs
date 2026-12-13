@@ -72,6 +72,16 @@ export async function dismissOpenAlerts(page, { timeoutMs = 15_000 } = {}) {
   throw new Error(`Alertdialogs kept opening: ${dismissed.map(({ title }) => title).join(', ')}.`);
 }
 
+/**
+ * Read a view only when no alertdialog covers the element `selector` names (review F1): `{ covered }`, with
+ * `read` never called, when one does; otherwise `{ covered: [], result }` with what `read` returned.
+ */
+export async function readUnlessCovered(page, selector, read) {
+  const covered = await alertsCovering(page, selector);
+  if (covered.length) return { covered };
+  return { covered: [], result: await read() };
+}
+
 /** The problems of one rendered view: a missing target, the layout problems, and text contrast below 4.5:1. */
 export function sweepProblems(result, selector) {
   if (result?.missing) return [`${selector} is not on the page`];

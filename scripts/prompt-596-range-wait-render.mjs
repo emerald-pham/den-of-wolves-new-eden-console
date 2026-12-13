@@ -71,7 +71,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { settleRenderCleanup } from './proof-teardown.mjs';
 import { measureContrast } from './render-contrast.mjs';
-import { alertsCovering, dismissOpenAlerts, sweepProblems } from './render-alerts.mjs';
+import { dismissOpenAlerts, readUnlessCovered, sweepProblems } from './render-alerts.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
 
 const script = 'node scripts/prompt-596-range-wait-render.mjs';
@@ -195,16 +195,16 @@ if (await enterReconnectRow({ script, kind: 'prompt-596-range-wait-render' })) {
         }
         await target.scrollIntoViewIfNeeded();
         await delay(300);
-        // A target still under an open alertdialog fails the view; it is never read.
-        const covering = await alertsCovering(page, selector);
+        // A target still under an open alertdialog fails the view; it is never read. A ground its background
+        // colours cannot give is read from pixels (review N10).
         const file = `${view}-${engine}-${viewport.name}-${text.name}.png`;
-        if (covering.length) {
+        const reading = await readUnlessCovered(page, selector, () => measureContrast(page, () => inspect(page, selector)));
+        if (reading.covered.length) {
           await page.screenshot({ path: join(directory, file.replace('.png', '-covered.png')) });
-          evidence.problems.push({ ...at, problems: [`${selector} is under the open alertdialog ${covering.join(', ')}`] });
+          evidence.problems.push({ ...at, problems: [`${selector} is under the open alertdialog ${reading.covered.join(', ')}`] });
           continue;
         }
-        // A ground its background colours cannot give is read from pixels (review N10).
-        const result = await measureContrast(page, () => inspect(page, selector));
+        const { result } = reading;
         await target.screenshot({ path: join(directory, file) });
         // The view in place: the element with what surrounds it on screen.
         await page.screenshot({ path: join(directory, file.replace('.png', '-context.png')) });
