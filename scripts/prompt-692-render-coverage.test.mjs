@@ -109,3 +109,88 @@ test('a message that names a listed read without the reload-abort suffix is neve
     assert.equal(coverage.isReloadNoise('chromium', message), false, message);
   }
 });
+
+// 0.6.4 lane 3 N-b (round 2b, after lane 617-large-text-0604): the narrow phone with 200% text is enforced like every
+// other view, so all eight view and motion pairs must be measured, and the render waits as often as it takes (the
+// WebKit facilitator measures about one pair per wait) instead of tolerating the WebKit facilitator's missing pairs.
+// On a phone the notice sits in a region that scrolls (617-A4), so the checks read the part of the notice the region
+// shows: below the header, or below the session rows where the status starts when the header is taller than the
+// screen (the facilitator's), with the whole wait line in view at rest and no smaller than 17.92 px at 200% text
+// (617-A3, the large-text gate's floor at 320 px).
+test('all eight pairs, the 200% text view included, must be measured', () => {
+  const six = ['narrow-phone', 'wide-desktop', 'short-landscape'].flatMap((view) => [pair(view, 'full'), pair(view, 'reduce')]);
+  assert.deepEqual(coverage.unmeasuredPairs(VIEWS, six),
+    [pair('narrow-phone-200-text', 'full'), pair('narrow-phone-200-text', 'reduce')]);
+  assert.deepEqual(coverage.unmeasuredPairs(VIEWS, [...six, pair('narrow-phone-200-text', 'full'),
+    pair('narrow-phone-200-text', 'reduce')]), []);
+  assert.equal(coverage.needsAnotherWait(VIEWS, six, 1), true);
+});
+
+test('the wait bound allows a wait for every pair', () => {
+  assert.ok(coverage.MAX_WAIT_ROUNDS >= 8, `MAX_WAIT_ROUNDS is ${coverage.MAX_WAIT_ROUNDS}`);
+});
+
+test('the WebKit facilitator gap is only a label: its missing pairs fail the run', async () => {
+  assert.equal(coverage.knownTimingGap('webkit', 'facilitator'), true);
+  assert.equal(coverage.knownTimingGap('chromium', 'facilitator'), false);
+  assert.equal(coverage.knownTimingGap('webkit', 'member'), false);
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /toleratesTimingGap/);
+  assert.match(source, /for \(const missed of unmeasuredPairs\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\]\)\) \{\n\s+problem\(missed,/);
+  assert.match(source, /needsAnotherWait\(VIEWS, \[\.\.\.record\.layout, \.\.\.record\.largeText\], round\)/);
+});
+
+test('the shown part of a notice is the box clipped to its region', () => {
+  assert.deepEqual(coverage.shownBox({ top: 392, bottom: 900, left: 16, right: 304 }, { top: 683, bottom: 828, left: 16, right: 304 }),
+    { top: 683, bottom: 828, left: 16, right: 304 });
+  assert.deepEqual(coverage.shownBox({ top: 700, bottom: 760, left: 16, right: 304 }, null),
+    { top: 700, bottom: 760, left: 16, right: 304 });
+});
+
+test('the floor is the header, or where the status starts when the header is taller than the screen', () => {
+  assert.equal(coverage.noticeFloor({ headerBottom: 675, statusTop: 640, viewportHeight: 844 }), 675);
+  assert.equal(coverage.noticeFloor({ headerBottom: 1078, statusTop: 684, viewportHeight: 844 }), 684);
+  assert.equal(coverage.noticeFloor({ headerBottom: 1078, statusTop: null, viewportHeight: 844 }), 1078);
+  assert.equal(coverage.noticeFloor({ headerBottom: null, statusTop: null, viewportHeight: 844 }), null);
+});
+
+const geometry = (over = {}) => ({
+  notice: { top: 392, bottom: 900, left: 16, right: 304 }, region: { top: 683, bottom: 828, left: 16, right: 304 },
+  headerBottom: 675, statusTop: null, viewport: { width: 320, height: 844 },
+  waitLine: { top: 700, bottom: 780 }, coveredAtShownTop: false, ...over,
+});
+
+test('a scrolling region\'s notice is judged by its shown part', () => {
+  assert.deepEqual(coverage.shownNoticeProblems(geometry()), []);
+  assert.deepEqual(coverage.shownNoticeProblems(geometry({ headerBottom: 1078, statusTop: 684 })), []);
+});
+
+test('the shown part fails under the header, under the session rows, below the screen, or covered', () => {
+  assert.match(coverage.shownNoticeProblems(geometry({ headerBottom: 700 })).join('\n'), /notice top 683 is under the header, which ends at 700/);
+  assert.match(coverage.shownNoticeProblems(geometry({ headerBottom: 1078, statusTop: 690 })).join('\n'),
+    /notice top 683 is under the session rows, which end where the status starts at 690/);
+  assert.match(coverage.shownNoticeProblems(geometry({ region: { top: 683, bottom: 870, left: 16, right: 304 } })).join('\n'),
+    /notice ends at 870 below the 844px viewport/);
+  assert.match(coverage.shownNoticeProblems(geometry({ coveredAtShownTop: true })).join('\n'), /another element covers the notice/);
+  assert.match(coverage.shownNoticeProblems(geometry({ region: { top: 683, bottom: 683, left: 16, right: 304 } })).join('\n'),
+    /the region shows none of the notice/);
+});
+
+test('the whole wait line must be in view in the shown part at rest', () => {
+  assert.match(coverage.shownNoticeProblems(geometry({ waitLine: { top: 790, bottom: 850 } })).join('\n'),
+    /the wait line \(y 790-850\) is not wholly in view in the notice's shown part \(y 683-828\)/);
+  assert.match(coverage.shownNoticeProblems(geometry({ waitLine: { top: 600, bottom: 700 } })).join('\n'), /the wait line/);
+  assert.match(coverage.shownNoticeProblems(geometry({ waitLine: null })).join('\n'), /the notice has no wait line/);
+});
+
+test('notice text is at least the shared size, and 17.92 px with 200% text', () => {
+  assert.equal(coverage.minNoticeFontPx(VIEWS[0]), 11.5);
+  assert.equal(coverage.minNoticeFontPx(VIEWS[1]), 17.92);
+});
+
+test('the 692 render judges the shown part and enforces the 200% text view', async () => {
+  const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
+  assert.match(source, /shownNoticeProblems\(/);
+  assert.match(source, /minNoticeFontPx\(view\)/);
+  assert.match(source, /\(view\.largeText \? record\.largeText : record\.layout\)\.push\(\{ \.\.\.where, \.\.\.result, findings: found \}\);\n\s+for \(const text of found\) problem\(where, text\);/);
+});
