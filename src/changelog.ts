@@ -1364,7 +1364,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 478, partial: 11, active: 0, missing: 262,
     },
     changes: [
-      "Boa trades one printed amount (6 food / 6 water / 6 ore / 3 materials / 6 fuel) from its docked host for 1 Scrap up to twice per fuelled Coordination cycle.",
+      "Boa trades one printed amount (6 food / 6 water / 6 ore / 3 materials / 6 fuel) from its docked host for 1 Scrap, at most two times in each fuelled Coordination cycle.",
       "478 of 751 planned items are complete (63.65%).",
     ],
   },
