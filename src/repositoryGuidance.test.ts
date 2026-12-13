@@ -509,6 +509,28 @@ describe('repository guidance', () => {
       }
     });
 
+    // 0.6.4 review F11 (#698): the guard read one spelling only. It also catches a lower-case root, a path
+    // that ends at the account name, and the dash-encoded form Claude session folders use, and still
+    // passes prose with "home" in a word or a slash-separated list.
+    it('catches a lower-case root, a path ending at the account name and the dash-encoded session form', async () => {
+      const repo = mkdtempSync(join(tmpdir(), 'account-paths-forms-'));
+      try {
+        const git = inRepo(repo);
+        await git('init', '-q');
+        const lower = account('users', 'someone');
+        const bare = account('Users', 'someone').slice(0, -1);
+        const dashed = ['', 'Users', 'someone', 'Documents', 'app'].join('-');
+        writeFileSync(join(repo, 'forms.md'), [`Lower case: ${lower}Documents.`, `Ends at the name: ${bare}`,
+          `Session folder: projects/${dashed}/memory`, 'Prose: the actor/home/current-host rule and the-home-page link.',
+          ''].join('\n'));
+        await git('add', '.');
+        expect(findAccountPaths({ cwd: repo }).map((finding) => finding.split(': ')[0])).toEqual([
+          'forms.md:1', 'forms.md:2', 'forms.md:3']);
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
+
     it('finds no local account path in this repository\'s tracked files', () => {
       expect(findAccountPaths({ cwd: root })).toEqual([]);
     });
