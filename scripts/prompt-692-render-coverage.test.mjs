@@ -212,6 +212,9 @@ test('the 692 render measures with the shown-part checks', async () => {
   const source = await readFile(new URL('./prompt-692-render-ratelimit-wait.mjs', import.meta.url), 'utf8');
   assert.match(source, /result = await measureContrast\(page, \(\) => inspectShown\(page\)\);/);
   assert.doesNotMatch(source, /measureContrast\(page, \(\) => inspect\(page\)\)/);
+  // The samples it measures come from the shared page sampler, never ones it builds itself.
+  assert.ok(source.includes('contrastSamples.push(globalThis.renderContrastSample(element));'),
+    'the 692 render samples each text element with renderContrastSample');
 });
 
 test('the missing-pairs loop follows the gap label as its own statement, with no guard', async () => {
