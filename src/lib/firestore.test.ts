@@ -6570,6 +6570,31 @@ it('publishes an unchanged GM roster when reconnect changes only snapshot metada
   ]);
 });
 
+// 0.6.4 (#596 X2): the facilitator's roster marks a record that carries a kick, as the server reads one (any stored
+// kickedAt that is not null), so the replacement panel can leave it out.
+it('marks a kicked record on the GM roster, and only that one', () => {
+  const callbacks: Array<(snapshot: unknown) => void> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, callback: unknown) => {
+    callbacks.push(callback as (snapshot: unknown) => void);
+    return vi.fn();
+  }) as never);
+  const onPlayers = vi.fn();
+  subscribeSessionPlayers('kicked-records', onPlayers, vi.fn());
+  callbacks[0]?.({
+    metadata: { fromCache: false },
+    docs: [
+      { id: 'kicked', data: () => ({ role: 'player', displayName: 'Kicked', connected: false,
+        kickedAt: { seconds: 1, nanoseconds: 0 } }) },
+      { id: 'cleared', data: () => ({ role: 'player', displayName: 'Cleared', kickedAt: null }) },
+      { id: 'present', data: () => ({ role: 'player', displayName: 'Present', connected: true }) },
+    ],
+  });
+  const [kicked, cleared, present] = onPlayers.mock.lastCall?.[0] as Record<string, unknown>[];
+  expect(kicked).toMatchObject({ uid: 'kicked', kicked: true });
+  expect(cleared).not.toHaveProperty('kicked');
+  expect(present).not.toHaveProperty('kicked');
+});
+
 // #620: an escape record the console cannot read is not dropped silently from the
 // facilitator's roster: it is marked, so the facilitator can repair it.
 it('marks a stored escape record that no longer reads on the GM roster, and only that one', () => {

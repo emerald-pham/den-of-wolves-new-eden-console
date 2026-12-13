@@ -382,7 +382,7 @@ describe('A ship whose docked craft has a broken custody record is refused befor
 // roll too, so the refusal never reveals a loss or discards a die.
 describe('A crew member with a malformed escape record is refused before the Nebula roll', () => {
   for (const [die, outcome] of [[2, 'lost'], [5, 'reached']] as const) {
-    it(`refuses without rolling, naming the crew member, when the die would have ${outcome}`, async () => {
+    it(`refuses without rolling, naming no one, when the die would have ${outcome}`, async () => {
       for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
       patchSession({ activeRoleIds: ['admiral', 'executive-officer', 'dione-captain'] });
       put('sessions/s1/players/xo-1', {
@@ -393,7 +393,10 @@ describe('A crew member with a malformed escape record is refused before the Neb
       mock.randomInt.mockImplementation(() => die);
       const before = structuredClone(session());
 
-      await expect(attempt('admiral-1')).rejects.toThrow(/Kara.*escape record/);
+      // 0.6.4 (release 0.6.3 security review N6): the raw text names no crew member and no ship.
+      const refusal = await attempt('admiral-1').catch((cause: unknown) => cause);
+      expect(refusal).toMatchObject({ message: expect.stringMatching(/^A crew member's escape record cannot be read/) });
+      expect((refusal as Error).message).not.toMatch(/Kara|aegis/i);
 
       expect(mock.randomInt).not.toHaveBeenCalled();
       expect(session()).toEqual(before);

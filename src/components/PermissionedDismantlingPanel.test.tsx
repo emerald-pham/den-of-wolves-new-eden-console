@@ -917,3 +917,25 @@ it('closes the consented Macaw apply for an unfuelled second ship with its reaso
   await user.click(apply);
   expect(sent('applyPermissionedDismantling')).toEqual([]);
 });
+
+// 0.6.4 (0.6.3 lane risk review N6): the consented apply names every reason it is closed for, as the request button
+// does, so a screen reader hears the allowance as well as the fleet pause.
+it('describes a consented Macaw apply by both the fleet pause and the allowance when both close it (#691)', async () => {
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:captain:macaw', JSON.stringify({
+    proposalId: 'macaw-proposal', craftId: 'macaw', targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...macawInbox, status: 'consented', consentId: 'consent-macaw' });
+    return vi.fn();
+  });
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  setMacawCycle(liveCoordination);
+  setMacawAllowance({ cycle: 3, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor'] }] }, false);
+  const panel = renderMacawProposer();
+  pauseFleetForPursuitEmergency();
+
+  const apply = await within(panel).findByRole('button', { name: 'Apply consented dismantling' });
+  expect(apply).toBeDisabled();
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(FLEET_PAUSE_AWAITING));
+  expect(apply).toHaveAccessibleDescription(expect.stringContaining(MACAW_NEEDS_FUEL));
+});
