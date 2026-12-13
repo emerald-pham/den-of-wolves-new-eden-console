@@ -26,8 +26,8 @@ test('an open alertdialog over the target is named; none is named once it is dis
     await page.setContent(PAGE);
     const selector = 'section[aria-label="Boarding choices lost to a lapse"]';
     assert.deepEqual(await alertsCovering(page, selector), ['Survivor population threshold reached']);
-    assert.deepEqual(await dismissOpenAlerts(page), [{ title: 'Survivor population threshold reached',
-      control: 'Dismiss population alert' }]);
+    assert.deepEqual(await dismissOpenAlerts(page), [{ round: 1, title: 'Survivor population threshold reached',
+      words: 'Survivor population threshold reached', control: 'Dismiss population alert' }]);
     assert.deepEqual(await alertsCovering(page, selector), []);
     assert.deepEqual(await dismissOpenAlerts(page), [], 'Nothing is left to dismiss.');
   } finally {
@@ -105,9 +105,15 @@ test('a second alert swapped into the same alertdialog after the first is dismis
   const page = await browser.newPage();
   try {
     await page.setContent(IN_PLACE.replace('__QUEUE__', "'DIONE survivor population has reached 900.'"));
+    // Review F6: each record keeps the alert's own words and its round, so two distinct alerts read apart
+    // from one alert dismissed twice.
     assert.deepEqual(await dismissOpenAlerts(page, { timeoutMs: 3_000 }), [
-      { title: 'Survivor population threshold reached', control: 'Dismiss population alert' },
-      { title: 'Survivor population threshold reached', control: 'Dismiss population alert' },
+      { round: 1, title: 'Survivor population threshold reached',
+        words: 'Survivor population threshold reached AEGIS survivor population has reached 1,200.',
+        control: 'Dismiss population alert' },
+      { round: 2, title: 'Survivor population threshold reached',
+        words: 'Survivor population threshold reached DIONE survivor population has reached 900.',
+        control: 'Dismiss population alert' },
     ]);
     assert.deepEqual(await alertsCovering(page, '#target'), []);
   } finally {
