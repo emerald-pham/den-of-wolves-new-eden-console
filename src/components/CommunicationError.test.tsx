@@ -267,3 +267,33 @@ it('ends the resume wait notice at its retry time when the reclaim is slow', () 
   act(() => vi.advanceTimersByTime(1));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+
+// Pin (0.6.4 lane 3 risk review S2a, mutant RV-HOLD-LINE-ANY-SESSION): the seconds line counts only the shown session's
+// hold. A hold left from another session (it outlives a leave) holds back none of this session's resumes.
+it('adds no reconnect wait under the reselect instruction for a hold of another session', () => {
+  showMember('offline');
+  useSessionStore.setState({ resumeRateLimitHold: { sessionId: 's-other', uid: 'u1', retryAtMs: Date.now() + 30_000,
+    requestGeneration: 1 } } as never);
+  useSessionStore.getState().setCommunicationError(reselect());
+  render(<CommunicationError />);
+  expect(screen.getByRole('alert')).toHaveTextContent(/reselect your role/i);
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/Reconnecting in about/);
+});
+
+// Pin (0.6.4 lane 3 risk review S2b, mutant RV-B5-KIND-COMPARE; 0.6.3 W3b): a second rate-limited notice raised just
+// before the first one's life ends stays up for its own wait. A clear that compared kinds would take it down too.
+it('leaves a second rate-limited notice up when the first one\'s life ends', () => {
+  useSessionStore.getState().setCommunicationError(Object.assign(
+    resumeRateLimitedNotice({ details: { retryAfterSeconds: 3 } }), { retryAt: Date.now() + 3_000 },
+  ));
+  render(<CommunicationError />);
+  act(() => vi.advanceTimersByTime(2_999));
+
+  act(() => {
+    useSessionStore.getState().setCommunicationError(Object.assign(
+      resumeRateLimitedNotice({ details: { retryAfterSeconds: 5 } }), { retryAt: Date.now() + 5_001 },
+    ));
+    vi.advanceTimersByTime(1);
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent(/Reconnecting in about 5 seconds\./);
+});

@@ -1265,3 +1265,21 @@ describe('GM access sign-out names the shown session when it holds no instance i
     });
   });
 });
+
+// Pin (0.6.4 lane 3 risk review S2c, mutant RV-B8-DROP-EVEN-WELL-FORMED): a refused sign-out keeps a well-formed
+// installed instance on the device, so the next sign-out can still name it and the server can release it.
+it('a refused sign-out names a well-formed installed instance and keeps it installed', async () => {
+  seed({ claim: null as never });
+  state().setGmInstance(instance() as never);
+  const sent: unknown[] = [];
+  vi.mocked(httpsCallable).mockImplementation((_, name) => (name === 'logoutGmAccess'
+    ? Object.assign(vi.fn(async (data: unknown) => {
+      sent.push(data);
+      throw Object.assign(new Error('refused'), { code: 'functions/permission-denied' });
+    }), { stream: vi.fn() })
+    : rejecting(new Error(`Unexpected callable ${name}`))) as never);
+
+  await expect(logoutGmAccess()).rejects.toMatchObject({ code: 'functions/permission-denied' });
+  expect({ sent, installed: state().gmInstance?.id ?? null })
+    .toEqual({ sent: [{ sessionId: 's1', instanceId: 'claim-x' }], installed: 'claim-x' });
+});
