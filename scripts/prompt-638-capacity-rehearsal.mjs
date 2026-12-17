@@ -26,6 +26,7 @@ import {
   httpsCallable,
 } from 'firebase/functions';
 import { createHealthMetricsRecorder, listenerDelayAfter } from './health-metrics.mjs';
+import { EMULATOR_GM_PASSWORD, seedEmulatorGmAccess } from './emulator-gm-access.mjs';
 
 const repositoryDirectory = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const firebaseConfigPath = resolve(repositoryDirectory, 'firebase.local.json');
@@ -285,7 +286,8 @@ async function main() {
     const extraCoreJoin = await call(extraCore, 'joinSession', { joinCode, displayName: 'P638 ordinary extra' });
 
     await call(owner, 'elevateToGm', { sessionId, targetUid: owner.uid });
-    await call(owner, 'loginGmAccess', { password: 'bananasplit' });
+    await seedEmulatorGmAccess({ firestorePort: ports.firestore, projectId });
+    await call(owner, 'loginGmAccess', { password: EMULATOR_GM_PASSWORD });
     await call(owner, 'claimGmInstance', {
       sessionId,
       instanceId: 'p638-bridge',
@@ -294,7 +296,7 @@ async function main() {
     });
     if (expandedScenario) {
       await call(owner, 'elevateToGm', { sessionId, targetUid: extraGm.uid });
-      await call(extraGm, 'loginGmAccess', { password: 'bananasplit' });
+      await call(extraGm, 'loginGmAccess', { password: EMULATOR_GM_PASSWORD });
       await call(extraGm, 'claimGmInstance', {
         sessionId,
         instanceId: 'p638-observer',

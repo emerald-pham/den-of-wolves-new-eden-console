@@ -312,6 +312,15 @@ function request<T extends Record<string, unknown>>(data: T, uid: string) {
   return callableRequest(data, uid);
 }
 
+// Test-only GM password. The digest was computed independently with
+// `printf '%s' 'test-gm-passphrase' | shasum -a 256`.
+async function loginTestGm(uid: string) {
+  mock.documents.set('serverConfig/gmAccess', {
+    passwordSha256: '6bf3552f42035f58d855c076cc36110a5b817a2f36a6da926697c8e5d7d06632',
+  });
+  await loginGmAccess.run(request({ password: 'test-gm-passphrase' }, uid));
+}
+
 function read(path: string) {
   return mock.documents.get(path);
 }
@@ -424,7 +433,7 @@ async function composeProductionSession(
   }
 
   await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
-  await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+  await loginTestGm(ownerUid);
   await claimGmInstance.run(request({
     sessionId,
     instanceId: `bridge-${playerCount}`,
@@ -433,7 +442,7 @@ async function composeProductionSession(
   }, ownerUid));
   if (extraGmUid) {
     await elevateToGm.run(request({ sessionId, targetUid: extraGmUid }, ownerUid));
-    await loginGmAccess.run(request({ password: 'bananasplit' }, extraGmUid));
+    await loginTestGm(extraGmUid);
     await claimGmInstance.run(request({
       sessionId,
       instanceId: `observer-${playerCount}`,
@@ -890,7 +899,7 @@ describe('Prompt 020 production lobby-to-Team-Phase composition', () => {
     const joinCode = (created.session as Record<string, unknown>).joinCode as string;
     await joinSession.run(request({ joinCode, displayName: 'Setup owner' }, ownerUid));
     await elevateToGm.run(request({ sessionId, targetUid: ownerUid }, ownerUid));
-    await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+    await loginTestGm(ownerUid);
     await claimGmInstance.run(request({
       sessionId, instanceId: 'setup-bridge', name: 'Setup bridge', deviceLabel: 'Composition test',
     }, ownerUid));
@@ -1670,7 +1679,7 @@ it('starts a newly created empty roster after reducing and preserving its prior 
     playerCount: 18, chartId: 'A', expansion: 'base', turnLimit: 8,
   }, ownerUid));
   const sessionId = (created.session as StoredDocument).id as string;
-  await loginGmAccess.run(request({ password: 'bananasplit' }, ownerUid));
+  await loginTestGm(ownerUid);
   await claimGmInstance.run(request({ sessionId, instanceId: 'empty-bridge', name: 'GM', deviceLabel: 'Composition test' }, ownerUid));
   const confirmed = await confirmSetup.run(request({
     sessionId, instanceId: 'empty-bridge', requestId: 'empty-confirm', expectedSetupRevision: 0,

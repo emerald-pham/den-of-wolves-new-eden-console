@@ -142,6 +142,42 @@ transactions; Firestore rules deny privileged client writes. Never commit a
 service-account key or App Check debug token. Production App Check, monitoring
 and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTION_HANDOFF.md).
 
+### GM access password
+
+The GM access password is never stored in this repository. `loginGmAccess`
+compares a SHA-256 digest of the submitted password with the server-only
+Firestore document `serverConfig/gmAccess`, which Firestore rules deny to every
+client. If that document is missing or malformed, every GM login is refused:
+the server answers `failed-precondition`, and the app shows its generic "could
+not be completed" notice. Remembered GM access already granted keeps working
+until its seven-day window ends.
+
+Choose a long random passphrase: five or six random words, or at least 20
+random characters, and at most 128 characters. The digest is unsalted, so a
+short or dictionary password could be guessed by anyone who sees a Firestore
+export. Work out its digest on your own machine. This reads the passphrase
+without echoing it or saving it to shell history; the server trims surrounding
+spaces before checking, so type none:
+
+```bash
+read -rs GM_PW && printf '%s' "$GM_PW" | shasum -a 256; unset GM_PW
+```
+
+Then, in the Firebase console for `dow-new-eden-console`, go to Firestore
+Database and open collection `serverConfig`, document `gmAccess`. Set its string
+field `passwordSha256` to the 64 lowercase hex characters before the `-`. Never
+commit or paste the password itself anywhere.
+
+Order matters when this first ships or when the password changes:
+
+1. Create or update `serverConfig/gmAccess` before the change that needs it
+   deploys. Merging with the `automerge` label deploys straight away.
+2. After deploy, check in production that the old password is refused and the
+   new one is accepted.
+3. If the password changed because it was exposed, delete every document in the
+   `gmAccess` collection too. A digest change does not end remembered GM access,
+   so this forces every GM to log in again with the new password.
+
 ## Session lifecycle
 
 - Zustand holds local, per-browser view state only; Firestore holds shared
